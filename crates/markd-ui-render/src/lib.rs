@@ -12,5 +12,6 @@ pub use markd_core::{
     video, workspace, yfm,
 };
 pub use markd_ui_shared::{
-    Action, BLANK_ROW_HEIGHT, TABLE_SEL_KEY, TableOp, TableSel, table_sel_id, table_sel_rect,
+    Action, BLANK_ROW_HEIGHT, TABLE_BAR_RECT_KEY, TABLE_SEL_KEY, TableOp, TableSel,
+    table_bar_rect_id, table_sel_id, table_sel_rect,
 };

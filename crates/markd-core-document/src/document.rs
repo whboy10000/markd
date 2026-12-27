@@ -933,7 +933,13 @@ impl Document {
             | Block::Div { content, .. }
             | Block::Quote { content, .. }
             | Block::Footnote { content, .. } => *content = ast::parse_inline(new_src),
-            Block::ListItem { item, .. } => item.content = ast::parse_inline(new_src),
+            Block::List { items, .. } => {
+                let parsed = match ast::parse(new_src).into_iter().next() {
+                    Some(Block::List { items, .. }) => items,
+                    _ => Vec::new(),
+                };
+                *items = parsed;
+            }
             _ => {}
         }
         self.touch(Change::Splice {
@@ -1260,7 +1266,7 @@ pub fn block_inlines(b: &Block) -> Vec<&Inline> {
         | Block::Paragraph { content, .. }
         | Block::Quote { content, .. }
         | Block::Footnote { content, .. } => content.iter().collect(),
-        Block::ListItem { item, .. } => item.content.iter().collect(),
+        Block::List { items, .. } => items.iter().flat_map(|i| i.content.iter()).collect(),
         Block::Table { head, rows, .. } | Block::LiveTable { head, rows, .. } => {
             let mut v: Vec<&Inline> = head.iter().flatten().collect();
             for row in rows {

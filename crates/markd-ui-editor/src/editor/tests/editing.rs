@@ -450,20 +450,26 @@ fn list_enter_and_tab_match_typora() {
 
     // Tab：第二项缩进成子列表；Shift+Tab 退回。
     let mut doc = Document::new("- 父项\n- 子项", None);
+    assert_eq!(doc.blocks.len(), 1, "连续列表应为一个列表块");
     let mut state = EditorState {
-        active: 1,
-        focus_req: Some(1),
+        active: 0,
+        focus_req: Some(0),
+        last_cursor: "父项\n".chars().count(),
         tab_size: 2,
         ..Default::default()
     };
     run(&mut doc, &mut state, key(egui::Key::Tab, false));
     assert_eq!(
-        doc.blocks[1].source(),
-        "  - 子项",
-        "Tab 应把列表项缩进为子列表"
+        doc.blocks[0].source(),
+        "- 父项\n  - 子项",
+        "Tab 应把当前列表项缩进为子列表"
     );
     run(&mut doc, &mut state, key(egui::Key::Tab, true));
-    assert_eq!(doc.blocks[1].source(), "- 子项", "Shift+Tab 应退回上一级");
+    assert_eq!(
+        doc.blocks[0].source(),
+        "- 父项\n- 子项",
+        "Shift+Tab 应退回上一级"
+    );
 
     // 最多四级：连续 Tab 到第四级后再按不再增加缩进，Shift+Tab 可逐级退回。
     let mut doc = Document::new("- 四级项", None);
@@ -505,7 +511,7 @@ fn list_enter_and_tab_match_typora() {
     };
     run(&mut doc, &mut state, key(egui::Key::Enter, false));
     assert!(
-        matches!(&doc.blocks[1], Block::ListItem { item, .. } if item.marker == "-"),
+        matches!(&doc.blocks[0], Block::List { items, .. } if items.last().is_some_and(|item| item.marker == "-")),
         "回车后应新建同类型的无序列表项，实际 {:?}",
         doc.blocks
     );
@@ -521,7 +527,7 @@ fn list_enter_and_tab_match_typora() {
     };
     run(&mut doc, &mut state, key(egui::Key::Enter, false));
     assert!(
-        matches!(&doc.blocks[1], Block::ListItem { item, .. } if item.marker == "4."),
+        matches!(&doc.blocks[0], Block::List { items, .. } if items.last().is_some_and(|item| item.marker == "4.")),
         "有序列表回车序号应 +1，实际 {:?}",
         doc.blocks
     );
@@ -538,8 +544,8 @@ fn list_enter_and_tab_match_typora() {
     run(&mut doc, &mut state, key(egui::Key::Enter, false));
     assert!(
         matches!(
-            &doc.blocks[1],
-            Block::ListItem { item, .. } if item.checked == Some(false)
+            &doc.blocks[0],
+            Block::List { items, .. } if items.last().is_some_and(|item| item.checked == Some(false))
         ),
         "任务列表回车应新建未勾选的任务项，实际 {:?}",
         doc.blocks
@@ -903,8 +909,7 @@ fn front_matter_edit_shows_permanent_header() {
         .iter()
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Rect(r)
-                if (r.rect.width() - btn).abs() < 0.5
-                    && (r.rect.height() - btn).abs() < 0.5 =>
+                if (r.rect.width() - btn).abs() < 0.5 && (r.rect.height() - btn).abs() < 0.5 =>
             {
                 Some(r.rect)
             }
@@ -1203,7 +1208,8 @@ fn quoted_list_edit_format_and_prefix_commands_stay_quoted() {
     apply_prefix(&mut doc, &mut state, "- ");
     assert_eq!(doc.source(), "> - 引用文字");
     match &doc.blocks[0] {
-        Block::ListItem { item, .. } => {
+        Block::List { items, .. } => {
+            let item = items.first().expect("缺少列表项");
             assert_eq!(item.quote, 1);
             assert_eq!(item.marker, "-");
         }
@@ -1222,7 +1228,7 @@ fn quoted_list_edit_format_and_prefix_commands_stay_quoted() {
     assert_eq!(doc.source(), "> - **引用文字**");
     assert!(matches!(
         &doc.blocks[0],
-        Block::ListItem { item, .. } if item.quote == 1 && item.marker == "-"
+        Block::List { items, .. } if items.first().is_some_and(|item| item.quote == 1 && item.marker == "-")
     ));
 
     // 切换成有序列表、任务列表仍在引用里。
@@ -1230,13 +1236,13 @@ fn quoted_list_edit_format_and_prefix_commands_stay_quoted() {
     assert_eq!(doc.source(), "> 1. **引用文字**");
     assert!(matches!(
         &doc.blocks[0],
-        Block::ListItem { item, .. } if item.quote == 1 && item.marker == "1."
+        Block::List { items, .. } if items.first().is_some_and(|item| item.quote == 1 && item.marker == "1.")
     ));
     apply_prefix(&mut doc, &mut state, "- [ ] ");
     assert_eq!(doc.source(), "> - [ ] **引用文字**");
     assert!(matches!(
         &doc.blocks[0],
-        Block::ListItem { item, .. } if item.quote == 1 && item.checked == Some(false)
+        Block::List { items, .. } if items.first().is_some_and(|item| item.quote == 1 && item.checked == Some(false))
     ));
 
     // 取消引用后保留列表标记；再加引用仍回到引用内列表。
@@ -1244,13 +1250,13 @@ fn quoted_list_edit_format_and_prefix_commands_stay_quoted() {
     assert_eq!(doc.source(), "- [ ] **引用文字**");
     assert!(matches!(
         &doc.blocks[0],
-        Block::ListItem { item, .. } if item.quote == 0
+        Block::List { items, .. } if items.first().is_some_and(|item| item.quote == 0)
     ));
     apply_prefix(&mut doc, &mut state, "> ");
     assert_eq!(doc.source(), "> - [ ] **引用文字**");
     assert!(matches!(
         &doc.blocks[0],
-        Block::ListItem { item, .. } if item.quote == 1
+        Block::List { items, .. } if items.first().is_some_and(|item| item.quote == 1)
     ));
 
     // 还原成普通段落时引用与列表一起去掉。
@@ -1346,9 +1352,15 @@ fn quoted_list_enter_inherits_quote_prefix() {
             modifiers: Default::default(),
         }],
     );
-    assert_eq!(doc.blocks.len(), 2, "回车应拆出下一项: {:?}", doc.source());
+    assert_eq!(
+        doc.blocks.len(),
+        1,
+        "回车应在同一引用列表块内新增一项: {:?}",
+        doc.source()
+    );
     assert!(
-        matches!(&doc.blocks[1], Block::ListItem { item, .. } if item.quote == 1 && item.marker == "-"),
+        matches!(&doc.blocks[0], Block::List { items, .. } if items.len() == 2
+            && items[1].quote == 1 && items[1].marker == "-"),
         "新项应仍在引用里: {}",
         doc.source()
     );

@@ -7,7 +7,9 @@ use crate::app::dialogs::comment::CommentTarget;
 /// 点一次语言项（语言改掉、弹层收起）。这是用户报告的「需要点两次」bug 的原始场景。
 #[test]
 fn real_app_code_lang_combo_one_click() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1846,7 +1848,7 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 18 个盒子（「块引用」在超链接与锚点之间；「HTML 内嵌」入口已移除），1280 宽下仍应居中。
+    // 插入页 18 个盒子（「块嵌入」「块引用」在超链接与锚点之间；「HTML 内嵌」已移除；「元数据」移至高级页），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
@@ -1881,15 +1883,15 @@ fn toolbar_button_boxes_are_centered() {
     );
 
     // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，公式拆成 3 个独立按钮并新增公式识别，
-    // 外加沙箱代码与时光机；高级页共 12 个盒子，1280 宽下应整组居中。
+    // 外加元数据、沙箱代码与时光机；高级页共 13 个盒子，1280 宽下应整组居中。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let advanced_rects = box_rects(&shapes);
     assert_bottom_gap(&advanced_rects, "高级页");
     assert_eq!(
         advanced_rects.len(),
-        12,
-        "高级页应有 12 个盒子（代码 3 + 行内公式 + 数学公式 + 化学公式 + 公式识别 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
+        13,
+        "高级页应有 13 个盒子（代码 3 + 行内公式 + 数学公式 + 化学公式 + 公式识别 + 快照/关系图/统计 + 元数据 + 沙箱代码 + 时光机），实际 {}",
         advanced_rects.len()
     );
     let advanced_left = advanced_rects
@@ -2273,7 +2275,7 @@ fn toolbar_line_break_box_inserts_tag() {
 }
 
 /// 已移除的「插入 → HTML 内嵌」盒子：命令面板不再登记，插入页也不再有这个工具盒，
-/// 同组的「内容提示 / 元数据」仍正常保留。
+/// 同组的「内容提示」仍正常保留，元数据入口则在高级页。
 #[test]
 fn toolbar_html_embed_box_is_removed() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
@@ -2310,8 +2312,8 @@ fn toolbar_html_embed_box_is_removed() {
         "同组的「内容提示」盒子应保留"
     );
     assert!(
-        label_pos(&shapes, "元数据").is_some(),
-        "同组的「元数据」盒子应保留"
+        label_pos(&shapes, "元数据").is_none(),
+        "「元数据」已移到高级页，插入页不应再显示"
     );
 }
 
@@ -2595,10 +2597,10 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
     );
 }
 
-/// 「插入」选项卡的「YAML Front Matter」盒子：点击真的插入 front matter 围栏，
-/// 且只出现在插入页（开始/工具页不该冒出同一个按钮）。
+/// 「高级」选项卡的「YAML Front Matter」盒子：点击真的打开 front matter 编辑弹窗，
+/// 且只出现在高级页（开始/插入/工具页不该冒出同一个按钮）。
 #[test]
-fn toolbar_insert_tab_front_matter_box_inserts_block() {
+fn toolbar_advanced_tab_front_matter_box_inserts_block() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -2627,12 +2629,12 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
     let mut app = test_app();
     app.home = false;
     app.doc = Document::new("正文", None);
-    app.toolbar_tab = ToolbarTab::Insert;
+    app.toolbar_tab = ToolbarTab::Advanced;
     for _ in 0..3 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let p = label_pos(&shapes, "元数据").expect("插入页应有元数据盒子");
+    let p = label_pos(&shapes, "元数据").expect("高级页应有元数据盒子");
     assert!(
         !shapes.iter().any(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == "?" => {
@@ -2641,7 +2643,7 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
             }
             _ => false,
         }),
-        "插入页有盒子落在兜底「?」图标上（图标名拼错）"
+        "高级页有盒子落在兜底「?」图标上（图标名拼错）"
     );
     click(&ctx, &mut app, &mut frame, p);
     assert!(app.yfm_modal.is_some(), "点击工具栏元数据应打开编辑弹窗");
@@ -2663,7 +2665,7 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
         app.doc.blocks
     );
 
-    for tab in [ToolbarTab::Start, ToolbarTab::Tools, ToolbarTab::Advanced] {
+    for tab in [ToolbarTab::Start, ToolbarTab::Insert, ToolbarTab::Tools] {
         app.toolbar_tab = tab;
         let shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
         assert!(
@@ -3959,7 +3961,11 @@ fn toolbar_view_margin_button_opens_popup_and_applies_presets() {
         &mut frame,
         left_value + egui::vec2(54.0, 0.0),
     );
-    assert_eq!(app.config.editor_margin_left, Some(40.0), "点「+」左边距应 +4");
+    assert_eq!(
+        app.config.editor_margin_left,
+        Some(40.0),
+        "点「+」左边距应 +4"
+    );
     assert_eq!(app.config.editor_margin_right, Some(36.0));
     assert_eq!(app.editor.margin_left, Some(40.0));
 
@@ -3971,7 +3977,11 @@ fn toolbar_view_margin_button_opens_popup_and_applies_presets() {
         &mut frame,
         left_value - egui::vec2(54.0, 0.0),
     );
-    assert_eq!(app.config.editor_margin_left, Some(36.0), "点「−」左边距应 −4");
+    assert_eq!(
+        app.config.editor_margin_left,
+        Some(36.0),
+        "点「−」左边距应 −4"
+    );
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let reset = find_text(&shapes, "恢复默认").expect("应有恢复默认");
@@ -4542,6 +4552,14 @@ fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
     app.toolbar_tab = ToolbarTab::Insert;
     app.doc = Document::open("# 概览\n\n## 架构\n\n正文。\n".to_string(), None);
     let mut frame = eframe::Frame::_new_kittest();
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let mut rects: Vec<egui::Rect> = shapes
         .iter()
@@ -4556,9 +4574,33 @@ fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
         })
         .collect();
     rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
-    assert_eq!(rects.len(), 18, "插入页含块引用共 18 个工具盒");
-    // 顺序：图片(0) / 超链接(1) / 块引用(2) / 锚点(3) …
-    let p = rects[2].center();
+    assert_eq!(rects.len(), 18, "插入页含块嵌入/块引用共 18 个工具盒");
+    // 分组：图片 / 书签 / 标签 / 表情 / 视频 / 文件；超链接 / 块嵌入 / 块引用 / 锚点 / 脚注；…
+    let p = label_pos(&shapes, "块嵌入").expect("插入页应有「块嵌入」盒子");
+    let p = rects
+        .iter()
+        .find(|r| r.contains(p))
+        .map(|r| r.center())
+        .expect("「块嵌入」文字应落在工具盒内");
+    let _ = run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p)],
+    );
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, true)]);
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.embed_dialog.open, "点击「块嵌入」应打开块嵌入选择弹窗");
+    assert!(!app.embed_dialog.block_ref, "块嵌入弹窗不应处于块引用模式");
+    // 关闭后点击「块引用」：同一选择器切到块引用模式。
+    app.embed_dialog.open = false;
+    let p = label_pos(&shapes, "块引用").expect("插入页应有「块引用」盒子");
+    let p = rects
+        .iter()
+        .find(|r| r.contains(p))
+        .map(|r| r.center())
+        .expect("「块引用」文字应落在工具盒内");
     let _ = run_real_frame_ext(
         &ctx,
         &mut app,
@@ -4569,4 +4611,107 @@ fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(app.embed_dialog.open, "点击「块引用」应打开块引用选择弹窗");
+    assert!(app.embed_dialog.block_ref, "块引用弹窗应处于块引用模式");
+}
+
+/// 插入页分组与顺序：引用/定位五件套（超链接、块嵌入、块引用、锚点、脚注）同组，
+/// 文件紧跟在视频后面，批注/目录留在内容提示前一组。
+#[test]
+fn toolbar_insert_groups_link_refs_together_and_file_follows_video() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Insert;
+    let mut frame = eframe::Frame::_new_kittest();
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let order = [
+        "图片",
+        "书签",
+        "标签",
+        "表情",
+        "视频",
+        "文件",
+        "超链接",
+        "块嵌入",
+        "块引用",
+        "锚点",
+        "脚注",
+        "表格",
+        "活表",
+        "分隔线",
+        "换行",
+        "批注",
+        "内容提示",
+        "目录",
+    ];
+    let xs: Vec<f32> = order
+        .iter()
+        .map(|label| {
+            label_pos(&shapes, label)
+                .unwrap_or_else(|| panic!("插入页缺少「{label}」按钮"))
+                .x
+        })
+        .collect();
+    for i in 1..xs.len() {
+        assert!(
+            xs[i] > xs[i - 1],
+            "插入页按钮顺序应为 {:?}，但「{}」没有排在「{}」右边: {:?}",
+            order,
+            order[i],
+            order[i - 1],
+            xs
+        );
+    }
+    // 组内间距与组间间距：文件→超链接、脚注→表格、换行→批注 应是跨组大间距。
+    let gap = |a: usize, b: usize| xs[b] - xs[a];
+    let in_group = gap(6, 7); // 超链接 → 块嵌入
+    for (a, b) in [(5, 6), (10, 11), (14, 15)] {
+        assert!(
+            gap(a, b) > in_group + 8.0,
+            "「{}」与「{}」之间应有分组间距：跨组 {} vs 组内 {}",
+            order[a],
+            order[b],
+            gap(a, b),
+            in_group
+        );
+    }
+}
+
+/// 插入 → 块引用：弹窗确认得到 `[[文档#目标]]`，插到光标处成为可跳转引用，
+/// 并在全文索引里自动收录反向引用、计入引用次数。
+#[test]
+fn block_ref_button_inserts_reference_and_counts_backlink() {
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("目标段落\n\n插入位置", None);
+    app.editor.active = 1;
+    app.toolbar_tab = ToolbarTab::Insert;
+    // 无路径、无标题的文档在索引里显示为「未命名文档」。
+    let name = "未命名文档".to_string();
+    let target = format!("^{}", app.doc.block_id(0));
+    let syntax = format!("[[{name}#{target}]]");
+
+    app.open_block_ref_dialog();
+    assert!(app.embed_dialog.open && app.embed_dialog.block_ref);
+    app.insert_block_ref_syntax(&syntax);
+
+    assert!(
+        app.doc.source().contains(&syntax),
+        "应把块引用插进光标所在段落: {:?}",
+        app.doc.source()
+    );
+    assert!(!app.embed_dialog.open, "确认插入后弹窗应关闭");
+    app.refresh_embed_index();
+    let links = app.embed_index.backlinks_for(&name, &target);
+    assert_eq!(links.len(), 1, "应自动收录一条反向引用: {links:?}");
+    assert_eq!(links[0].syntax, syntax);
+    assert!(app.embed_index.reference_count() >= 1);
 }

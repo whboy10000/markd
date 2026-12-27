@@ -285,7 +285,7 @@ fn clipped_left_bar_polygon(rect: Rect, radius: f32, bar_w: f32) -> Vec<Pos2> {
 
 /// 引用参考页 `::before` 的左侧 3px 竖条：按卡片内缘圆角裁切，
 /// 并从顶部 `c0` 渐隐到底部 `c1`（`linear-gradient(180deg, ...)`）。
-fn left_bar_mesh(
+pub(super) fn left_bar_mesh(
     card_rect: Rect,
     radius: f32,
     border_w: f32,

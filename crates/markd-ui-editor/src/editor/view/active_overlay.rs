@@ -14,6 +14,8 @@ pub(in crate::editor) struct ActiveOverlayArgs<'a> {
     pub idx: usize,
     pub id: egui::Id,
     pub out: &'a mut egui::text_edit::TextEditOutput,
+    /// 点击进入编辑时 `pending_caret` 的坐标修正（提示框带标题时正文起点更低）。
+    pub pending_caret_offset: egui::Vec2,
     pub row_resp: egui::Response,
     pub code_scroll: Option<(egui::Rect, Option<f32>)>,
     pub actions: &'a mut Vec<Action>,
@@ -198,6 +200,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         idx,
         id,
         out,
+        pending_caret_offset,
         row_resp,
         code_scroll,
         actions,
@@ -265,7 +268,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 点击进入编辑：把光标放到刚才点击的位置，而不是跳到末尾/居中
     if let Some(off) = state.pending_caret.take() {
         let len = active_buf.chars().count();
-        let pos = render::cursor_index_at_pos(&out.galley, off).min(len);
+        let pos = render::cursor_index_at_pos(&out.galley, off + pending_caret_offset).min(len);
         let ccursor = egui::text::CCursor::new(pos);
         store_cursor_range(ui.ctx(), id, out, egui::text::CCursorRange::one(ccursor));
         cursor_idx = pos;
@@ -429,16 +432,22 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 选区在活动块/渲染态块交界处会出现一边能拖一边不能拖、
     // 高宽窄也不一样的断层。
     let band_left = ui.min_rect().left().min(out.galley_pos.x);
-    // 引用块 / 引用内列表项编辑态：TextEdit 在 `add_space(pad_left)`（以及列表
-    // 标记槽）之后才开始排版，外层横向 Ui 的 min_rect 左缘落在引用竖线/内边距/
-    // 圆点处。选区底色若从这里起画，整行选中时会向左超出文字边界、把圆点和
-    // 引用左侧也涂上蓝色，和相邻渲染态行对不齐；这里把选区行带左缘收回到正文起点。
-    let sel_band_left = if matches!(edit_kind, EditKind::Quote { .. })
-        || matches!(edit_kind, EditKind::List { quote, .. } if *quote > 0)
-    {
-        out.galley_pos.x
-    } else {
-        band_left
+    // 引用块编辑态：TextEdit 在 `add_space(pad_left)` 之后才开始排版，外层横向 Ui
+    // 的 min_rect 左缘落在引用竖线/内边距处。选区底色若从这里起画，整行选中时会
+    // 向左超出文字边界、把引用左侧也涂上蓝色，和相邻渲染态行对不齐；这里把选区行带
+    // 左缘收回到正文起点。
+    // 引用内列表块则用单个多行 TextEdit，引用内边距与列表标记槽走的是首行
+    // `leading_space`，所以正文起点还要再加上首项的引用内边距与标记槽宽。
+    let sel_band_left = match edit_kind {
+        EditKind::Quote { .. } => out.galley_pos.x,
+        EditKind::List { items } if items.first().is_some_and(|i| i.quote > 0) => {
+            let first = items.first().unwrap();
+            let quote_pad =
+                render::quote_indent(first.quote) + theme.quote_bar_width + render::QUOTE_PAD_X;
+            let plan = render::list_marker_plan(theme, first.indent, &first.marker, first.checked);
+            out.galley_pos.x + quote_pad + plan.marker_left + plan.slot_w
+        }
+        _ => band_left,
     };
     let band_right = ui
         .max_rect()
@@ -478,7 +487,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
                 let hi = pcell.max(cur_idx).saturating_add(1);
                 (render::range_has_visible_html_span_tag(&out.galley, lo, hi)
                     || render::range_has_visible_inline_math(&out.galley, lo, hi))
-                    .then_some(pcell)
+                .then_some(pcell)
             })
         } else {
             None

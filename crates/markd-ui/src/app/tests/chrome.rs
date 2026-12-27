@@ -3115,7 +3115,6 @@ fn outline_section_move_remaps_folded_code_and_table_state() {
     );
 }
 
-
 /// 超大文档（达到 1000 万字 / 10 MB 阈值）走后台加载：打开后先亮出主题化的
 /// 「正在打开文档」进度卡片，进度条推进完才挂标签页进入编辑态。
 #[test]
@@ -3124,10 +3123,7 @@ fn large_file_open_shows_progress_overlay_then_opens_tab() {
     assert!(!is_large_document_len(9_999_999));
     assert!(is_large_document_len(10_000_000));
 
-    let path = std::env::temp_dir().join(format!(
-        "markd-large-progress-{}.md",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("markd-large-progress-{}.md", std::process::id()));
     // 用少量长段落撑到阈值：块数不多，测试能快速完成解析与首帧排版。
     let unit = format!("{}\n\n", "a".repeat(1999));
     let mut src = String::with_capacity(10_200_000);

@@ -1624,3 +1624,104 @@ fn quote_inline_job_reveals_span_tags_only_before_first_char() {
     let none = inline_job_for_quote(src, &theme, 16.0, theme.text, 400.0, None, None);
     assert!(!tag_visible(&none), "无光标时应保持标签隐藏：{none:?}");
 }
+
+/// 块引用渲染态：圆角强调色芯片底（不是直角 TextFormat 背景），
+/// 编辑态：`#^blk-…` 不再被误判成井号标签，定界符与正文同字号、同基线。
+#[test]
+fn block_ref_chip_is_rounded_theme_styled_and_not_wiki_tag() {
+    for kind in [ThemeKind::Light, ThemeKind::Dark] {
+        let theme = Theme::get(kind);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let src = "前 [[markd#^blk-abc]] 后";
+        let inlines = crate::ast::parse_inline(src);
+        let job = build_layout(&inlines, &theme, 15.0, theme.text, false);
+        let link = job
+            .sections
+            .iter()
+            .find(|s| {
+                let t = &job.text[s.byte_range.start.0..s.byte_range.end.0];
+                t.contains("markd")
+            })
+            .expect("应有块引用文字段");
+        assert_eq!(
+            link.format.background,
+            egui::Color32::TRANSPARENT,
+            "渲染态块引用不应再用直角 TextFormat 背景"
+        );
+        assert_eq!(link.format.color, crate::render::block_ref_ink(&theme));
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        let origin = egui::pos2(10.0, 20.0);
+        let ranges = crate::render::block_ref_display_ranges(&inlines);
+        assert_eq!(ranges.len(), 1);
+        let shapes = crate::render::block_ref_bg_shapes_from_inlines(
+            &galley, origin, &theme, &inlines, None,
+        );
+        let fill = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill != egui::Color32::TRANSPARENT && r.stroke.width == 0.0 =>
+                {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .expect("应有圆角芯片底色");
+        assert_eq!(fill.corner_radius.nw, 7, "芯片底应为 7px 圆角");
+        assert!(
+            (fill.rect.center().y - (origin.y + galley.rows[0].row.size.y * 0.5)).abs() < 1.5,
+            "芯片底应与行文字垂直居中对齐：chip={:?} row_h={}",
+            fill.rect,
+            galley.rows[0].row.size.y
+        );
+        assert!(
+            shapes
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.stroke.width == 1.0)),
+            "应有 1px 主题色描边"
+        );
+
+        // 编辑态：光标位于引用末尾 → 露出 `[[` / `]]`，且整段同字号；`#` 不产生井号胶囊。
+        let cursor = 2 + "[[markd#^blk-abc]]".chars().count();
+        let edit = inline_job(src, &theme, 15.0, theme.text, 600.0, Some(cursor), None);
+        let galley_e = ctx.fonts_mut(|f| f.layout_job(edit.clone()));
+        let wiki = crate::render::tag_bg_shapes(&galley_e, origin, &theme, None);
+        assert!(
+            wiki.is_empty(),
+            "块引用内部的 `#` 不应被误判为井号标签并画出胶囊"
+        );
+        let delim = crate::render::block_ref_delim(&theme);
+        let ink = crate::render::block_ref_ink(&theme);
+        let open = src.chars().position(|c| c == '[').unwrap();
+        let bracket = edit
+            .sections
+            .iter()
+            .find(|s| {
+                let t = &edit.text[s.byte_range.start.0..s.byte_range.end.0];
+                t == "[[" && s.format.font_id.size > 10.0
+            })
+            .expect("光标在引用内时应露出完整字号的 [[ 定界符");
+        assert_eq!(bracket.format.color, delim);
+        let inner = edit
+            .sections
+            .iter()
+            .find(|s| {
+                let t = &edit.text[s.byte_range.start.0..s.byte_range.end.0];
+                t == "markd" || t.contains("markd")
+            })
+            .expect("应有引用正文段");
+        assert_eq!(inner.format.color, ink);
+        assert!((inner.format.font_id.size - 15.0).abs() < 0.01);
+        assert_eq!(open, 2);
+        let edit_shapes =
+            crate::render::block_ref_bg_shapes_from_source(&galley_e, origin, &theme, None);
+        assert!(
+            edit_shapes
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT && r.corner_radius.nw > 0)),
+            "编辑态也应有圆角芯片底"
+        );
+    }
+}

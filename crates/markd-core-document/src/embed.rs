@@ -67,9 +67,13 @@ impl EmbedRef {
     pub fn block_id(&self) -> Option<&str> {
         self.target.strip_prefix('^').filter(|s| !s.is_empty())
     }
-    /// 规范化后的完整 Markdown 语法。
+    /// 规范化后的完整 Markdown 语法（块嵌入卡片用）。
     pub fn syntax(&self) -> String {
         format!("![[{}#{}]]", self.doc, self.target)
+    }
+    /// 块引用（可点击跳转）的 Markdown 语法。
+    pub fn reference_syntax(&self) -> String {
+        format!("[[{}#{}]]", self.doc, self.target)
     }
     /// 目标键（文档 + 目标），用于反链统计。
     pub fn target_key(&self) -> String {
@@ -98,6 +102,45 @@ pub fn parse_embed_syntax(source: &str) -> Option<EmbedRef> {
 
 pub fn is_embed_source(source: &str) -> bool {
     parse_embed_syntax(source).is_some()
+}
+
+/// 解析单条块引用语法：`[[文档名#^块ID]]` / `[[文档名#标题|别名]]`。
+pub fn parse_block_ref_syntax(source: &str) -> Option<EmbedRef> {
+    let text = source.trim();
+    if text.starts_with("![[") {
+        return None;
+    }
+    let inner = text.strip_prefix("[[")?.strip_suffix("]]")?;
+    let (doc, target, _) = ast::block_ref_parts(inner)?;
+    Some(EmbedRef {
+        doc: doc.to_string(),
+        target: target.to_string(),
+    })
+}
+
+/// 从一段正文里找出所有块引用 `[[文档#目标]]`（忽略嵌入用的 `![[…]]` 和别名）。
+pub fn find_block_refs(text: &str) -> Vec<EmbedRef> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'[' && bytes[i + 1] == b'[' && (i == 0 || bytes[i - 1] != b'!') {
+            if let Some(rel) = text[i + 2..].find("]]") {
+                let end = i + 2 + rel;
+                let inner = &text[i + 2..end];
+                if let Some((doc, target, _)) = ast::block_ref_parts(inner) {
+                    out.push(EmbedRef {
+                        doc: doc.to_string(),
+                        target: target.to_string(),
+                    });
+                }
+                i = end + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// 解析结果：可直接渲染的嵌入数据。
@@ -188,7 +231,7 @@ fn block_kind_and_text(block: &Block) -> Option<(EmbedKind, String, String)> {
         | Block::Quote { .. }
         | Block::Div { .. }
         | Block::Footnote { .. } => Some((EmbedKind::Paragraph, String::new(), block.plain())),
-        Block::ListItem { .. } => Some((EmbedKind::List, String::new(), block.plain())),
+        Block::List { .. } => Some((EmbedKind::List, String::new(), block.plain())),
         Block::Code { lang, .. } => Some((EmbedKind::Code, lang.clone(), block.plain())),
         Block::CodeGroup { items, .. } => {
             let lang = items.first().map(|i| i.lang.clone()).unwrap_or_default();
@@ -309,17 +352,14 @@ pub fn extract_doc(
             i += 1;
             continue;
         }
-        // 连续列表项合并成一个可引用列表（目标是第一项的隐藏 ID）。
-        if matches!(block, Block::ListItem { .. }) {
-            let start = i;
-            let mut end = i + 1;
-            while end < blocks.len() && matches!(blocks[end], Block::ListItem { .. }) {
-                end += 1;
-            }
-            let first_text = blocks[start].plain();
+        // 一个列表块（连续列表项已由解析器收在同一块里）→ 一个可引用列表。
+        if let Block::List {
+            items: list_items, ..
+        } = block
+        {
+            let first_text = block.plain();
             let first_line = first_text.lines().next().unwrap_or("").trim().to_string();
-            let id = format!("^{}", block_ids.get(start).cloned().unwrap_or_default());
-            // 列表首项在参考页用文字当 id；这里保持隐藏 ID 形式以便实际定位。
+            let id = format!("^{}", block_ids.get(i).cloned().unwrap_or_default());
             let name = if first_line.is_empty() {
                 "列表".to_string()
             } else {
@@ -327,7 +367,7 @@ pub fn extract_doc(
             };
             let desc = format!(
                 "列表 · {} 项 · {}",
-                end - start,
+                list_items.len(),
                 clip_chars(&first_text, 36)
             );
             items.push(EmbedBlockEntry {
@@ -337,9 +377,9 @@ pub fn extract_doc(
                 desc,
                 preview: clip_chars(&first_text, 120),
                 syntax: String::new(),
-                blocks: blocks[start..end].iter().map(materialize_block).collect(),
+                blocks: vec![materialize_block(block)],
             });
-            i = end;
+            i += 1;
             continue;
         }
         if let Some((kind, extra, plain)) = block_kind_and_text(block) {
@@ -418,21 +458,30 @@ pub fn build_index(mut docs: Vec<EmbedDocEntry>) -> EmbedIndex {
     for doc in &docs {
         for (idx, block) in doc.blocks.iter().enumerate() {
             let src = block.source();
-            if !src.contains("![[") {
-                continue;
-            }
+            let preview = clip_chars(
+                &format!("{} · {}", doc.name, block_source_preview(block, idx)),
+                28,
+            );
+            // 整段嵌入卡片 `![[…]]`：算一次引用。
             if let Some(r) = parse_embed_syntax(src) {
-                let preview = clip_chars(
-                    &format!("{} · {}", doc.name, block_source_preview(block, idx)),
-                    28,
-                );
                 backlinks
                     .entry(r.target_key())
                     .or_default()
                     .push(EmbedBacklink {
                         doc: doc.name.clone(),
-                        block_preview: preview,
+                        block_preview: preview.clone(),
                         syntax: r.syntax(),
+                    });
+            }
+            // 正文里的双括号块引用 `[[…]]`：同一段可出现多次，逐条收录进反链。
+            for r in find_block_refs(src) {
+                backlinks
+                    .entry(r.target_key())
+                    .or_default()
+                    .push(EmbedBacklink {
+                        doc: doc.name.clone(),
+                        block_preview: preview.clone(),
+                        syntax: r.reference_syntax(),
                     });
             }
         }
@@ -501,4 +550,56 @@ pub fn extract_from_text(
     let blocks = ast::parse(text);
     let block_ids = Document::open(text.to_string(), path.clone()).block_ids;
     extract_doc(name, path, updated, &blocks, &block_ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_ref_syntax_parses_target_and_alias() {
+        let r = parse_block_ref_syntax(" [[01.03#^blk-2|见这里]] ").expect("应识别块引用");
+        assert_eq!(r.doc, "01.03");
+        assert_eq!(r.target, "^blk-2");
+        assert_eq!(r.reference_syntax(), "[[01.03#^blk-2]]");
+        assert!(parse_block_ref_syntax("![[01.03#^blk-2]]").is_none());
+        assert!(parse_block_ref_syntax("[[没有井号]]").is_none());
+        let refs = find_block_refs("前 [[a#^x]] 中 [[b#标题|别名]] 后 ![[c#^y]]");
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].target_key(), "a#^x");
+        assert_eq!(refs[1].target_key(), "b#标题");
+    }
+
+    #[test]
+    fn block_refs_are_indexed_as_backlinks_and_counted() {
+        let mut src = Document::new("被引用的一段正文。", None);
+        src.ensure_block_ids();
+        let id = src.block_ids[0].clone();
+        let target = format!("^{id}");
+        let cite_src =
+            format!("先 [[源文档#{target}]]，再 [[源文档#{target}|别名]]\n\n![[源文档#{target}]]");
+        let cite = Document::new(cite_src.as_str(), None);
+        // 别名在所见文本里取代完整地址。
+        assert!(
+            cite.blocks[0].plain().contains("别名"),
+            "别名应作为可见文字：{:?}",
+            cite.blocks[0].plain()
+        );
+        assert!(
+            !cite.blocks[0].plain().contains("|"),
+            "别名分隔符不应出现在正文"
+        );
+        let src_doc = extract_from_document(&src, "源文档", "刚刚");
+        let cite_doc = extract_from_document(&cite, "引用文档", "刚刚");
+        let index = build_index(vec![src_doc, cite_doc]);
+        let links = index.backlinks_for("源文档", &target);
+        // 两条双括号引用 + 一条嵌入卡片都算反链；嵌入与正文引用语法各自保留。
+        assert_eq!(links.len(), 3, "反链应包含两条块引用与一条嵌入: {links:?}");
+        assert_eq!(
+            links.iter().filter(|l| l.syntax.starts_with("[[")).count(),
+            2
+        );
+        assert_eq!(index.reference_count(), 3);
+        assert!(index.lookup(&format!("![[源文档#{target}]]")).is_some());
+    }
 }

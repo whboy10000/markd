@@ -116,7 +116,7 @@ fn drag_paragraph_to_below_list_selects_all() {
     drag_select(&ctx, &mut app, &mut frame, start, end);
     assert_eq!(
         crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel).as_deref(),
-        Some("上面这一段文字\n\n列表项一\n\n列表项二\n\n列表项三"),
+        Some("上面这一段文字\n\n列表项一\n列表项二\n列表项三"),
         "选区应覆盖整个列表，实际 {:?}",
         app.editor.cross_sel
     );
@@ -248,7 +248,7 @@ fn drag_list_up_to_paragraph_selects_all() {
     drag_select(&ctx, &mut app, &mut frame, start, end);
     assert_eq!(
         crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel).as_deref(),
-        Some("上面这一段文字\n\n列表项一\n\n列表项二"),
+        Some("上面这一段文字\n\n列表项一\n列表项二"),
         "反向拖选也应覆盖全部内容，实际 {:?}",
         app.editor.cross_sel
     );

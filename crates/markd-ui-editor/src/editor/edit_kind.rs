@@ -26,23 +26,27 @@ pub(super) enum EditKind {
         tab: usize,
         quote: usize,
     },
-    /// 列表项（含任务列表）：编辑时隐藏行首标记（- / 1. / [ ]），只编辑正文，
-    /// 复选框/圆点/编号照渲染态显示，所见即所得。
+    /// 连续列表（含任务列表）：整个列表作为一个块，编辑时隐藏每行行首标记
+    /// （- / 1. / [ ]）与缩进，只编辑各项正文；复选框/圆点/编号照渲染态显示。
     List {
-        indent: usize,
-        marker: String,
-        checked: Option<bool>,
-        quote: usize,
+        items: Vec<crate::ast::ListItem>,
     },
     /// 引用块：编辑时隐藏 `>` 标记，只编辑正文，左侧引用竖线照常显示。
     Quote {
         level: usize,
     },
+    /// 内容提示（`> [!NOTE]` 等）：编辑时不露出标记行与每行 `>` 前缀，
+    /// 只编辑提示框里的正文，卡片造型/配色照渲染态显示。
+    Callout {
+        kind: crate::ast::CalloutKind,
+        level: usize,
+    },
 }
 
 impl EditKind {
-    /// 围栏本身就是块语义的编辑形态：代码块（含引用内）、图表块、代码组、
-    /// YAML Front Matter。它们的 ` ``` ` / `---` 一旦丢掉，正文就掉成普通段落，所以：
+    /// 围栏/壳本身就是块语义的编辑形态：代码块（含引用内）、图表块、代码组、
+    /// YAML Front Matter、内容提示（`> [!KIND]`）。它们的 ` ``` ` / `---` /
+    /// `> [!KIND]` 一旦丢掉，正文就掉成普通段落，所以：
     /// 1) 行首退格不把这类块并回上一块（见 `view` 的「行首退格」分支）；
     /// 2) 正文删空仍写回空围栏，不写空源码（见 `view` 的「普通输入写回」分支）。
     /// 退出办法：空块连按两次回车、块头「删除」按钮，或拖选后删除。
@@ -53,6 +57,7 @@ impl EditKind {
                 | EditKind::Diagram(_)
                 | EditKind::CodeGroup { .. }
                 | EditKind::FrontMatter
+                | EditKind::Callout { .. }
         )
     }
 
@@ -74,11 +79,18 @@ impl EditKind {
                 .to_string(),
             ),
             Block::Quote { level, .. } => EditKind::Quote { level: *level },
-            Block::ListItem { item, .. } => EditKind::List {
-                indent: item.indent,
-                marker: item.marker.clone(),
-                checked: item.checked,
-                quote: item.quote,
+            Block::Div { tag, source, .. } => {
+                if let Some(kind) = crate::ast::callout_kind(tag) {
+                    EditKind::Callout {
+                        kind,
+                        level: callout_level(source.as_str()),
+                    }
+                } else {
+                    EditKind::Source
+                }
+            }
+            Block::List { items, .. } => EditKind::List {
+                items: items.clone(),
             },
             _ => EditKind::Source,
         }
@@ -161,24 +173,12 @@ impl EditKind {
                 s.push_str(" ```");
                 s
             }
-            EditKind::List {
-                indent,
-                marker,
-                quote,
-                ..
-            } => {
-                // 任务项的 marker 本身就是 "- [ ]"（解析器把勾选框并入 marker），
-                // 普通项是 "-" / "1."，勾选状态变化由 ToggleTask 直接改源码，
-                // 这里只补回引用层级、缩进、标记与一个空格。
-                let mut s = " ".repeat(*indent);
-                s.push_str(marker);
-                s.push(' ');
-                s.push_str(text);
-                if *quote > 0 {
-                    format!("{} {}", ">".repeat(*quote), s)
-                } else {
-                    s
+            EditKind::List { items } => {
+                if text.is_empty() {
+                    return String::new();
                 }
+                let quote = items.first().map(|i| i.quote).unwrap_or(0);
+                list_source_from_lines(text, items, quote)
             }
             EditKind::Quote { level } => {
                 // 引用层级用连续 `>` 表示，解析器只认行首连续 `>`。
@@ -192,8 +192,82 @@ impl EditKind {
                     format!("{prefix} {body}")
                 }
             }
+            EditKind::Callout { kind, level } => {
+                // 编辑缓冲只含提示框正文；写回时补回 `> [!KIND]` 标记行，
+                // 并给每一行正文补回同层级的 `>` 前缀（空行也保留 `> `，
+                // 回车新增的空行才不会掉出提示框）。
+                let prefix = ">".repeat((*level).max(1));
+                let mut s = format!("{prefix} {}", kind.marker());
+                for line in text.split('\n') {
+                    s.push('\n');
+                    s.push_str(&prefix);
+                    s.push(' ');
+                    s.push_str(line);
+                }
+                s
+            }
         }
     }
+}
+
+/// 列表项在源码里的行首（引用前缀 + 缩进 + 标记 + 空格）。
+pub(super) fn list_item_prefix(item: &crate::ast::ListItem) -> String {
+    let mut s = " ".repeat(item.indent);
+    s.push_str(&item.marker);
+    s.push(' ');
+    if item.quote > 0 {
+        format!("{} {}", ">".repeat(item.quote), s)
+    } else {
+        s
+    }
+}
+
+/// 用编辑缓冲的逐行正文 + 每项元数据（缩进/标记/引用层级）重建列表源码。
+/// 缓冲行数可能因中间插入而多于 `items`：多出的行沿用最后一项的标记；
+/// 少于 `items`（例如删掉中间一行）就只输出当前存在的行。
+pub(super) fn list_source_from_lines(
+    text: &str,
+    items: &[crate::ast::ListItem],
+    quote: usize,
+) -> String {
+    text.split('\n')
+        .enumerate()
+        .map(|(i, line)| {
+            let item = items.get(i).or_else(|| items.last());
+            let prefix = match item {
+                Some(item) => list_item_prefix(item),
+                None => {
+                    if quote > 0 {
+                        format!("{} - ", ">".repeat(quote))
+                    } else {
+                        "- ".to_string()
+                    }
+                }
+            };
+            format!("{prefix}{line}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 编辑缓冲里光标（字符下标）落在第几行（0 起）。
+pub(super) fn list_line_at(text: &str, char_pos: usize) -> usize {
+    text.chars().take(char_pos).filter(|c| *c == '\n').count()
+}
+
+/// 编辑缓冲第 `line` 行的字符区间（含行首、不含换行符）。
+pub(super) fn list_line_char_range(text: &str, line: usize) -> (usize, usize) {
+    let mut cur = 0usize;
+    for (i, part) in text.split('\n').enumerate() {
+        let start = cur;
+        let len = part.chars().count();
+        if i == line {
+            return (start, start + len);
+        }
+        cur = start + len + 1;
+    }
+    let total = text.chars().count();
+    (total, total)
 }
 
 /// 把当前块并回上一块：内容接在上一块末尾，光标停在拼接处。
@@ -235,6 +309,57 @@ pub(super) fn quote_editable_text(src: &str) -> String {
         .to_string()
 }
 
+/// 内容提示块在源码里的引用层级（首行行首连续 `>` 的个数）。
+fn callout_level(src: &str) -> usize {
+    src.lines()
+        .next()
+        .map(|l| l.chars().take_while(|c| *c == '>').count())
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// 内容提示的编辑缓冲：只保留 `> [!KIND]` 之后的正文行，逐行去掉 `>` 前缀。
+/// 不 trim 末尾空行——末尾的 `\n` 代表用户刚回车出来的新行。
+pub(super) fn callout_editable_text(src: &str) -> String {
+    let mut lines = src.lines();
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let level = first.chars().take_while(|c| *c == '>').count().max(1);
+    let strip_prefix = |line: &str| -> String {
+        let mut s = line;
+        for _ in 0..level {
+            s = s.strip_prefix('>').unwrap_or(s);
+        }
+        s.strip_prefix(' ').unwrap_or(s).to_string()
+    };
+    let mut out: Vec<String> = Vec::new();
+    // 标记行：`> [!NOTE]` 后面若同时写了正文（旧写法），把它作为正文首行。
+    let first_body = strip_prefix(first);
+    let trimmed = first_body.trim_start();
+    if let Some(end) = trimmed
+        .strip_prefix("[!")
+        .and_then(|r| r.find(']'))
+        .map(|i| i + 3)
+    {
+        let rest = trimmed[end..].trim();
+        if !rest.is_empty() {
+            out.push(rest.to_string());
+        }
+    } else if !trimmed.is_empty() {
+        out.push(trimmed.to_string());
+    }
+    out.extend(lines.map(strip_prefix));
+    out.join("\n")
+}
+
+/// 提示框编辑缓冲首行是否自带 `**标题**`（与渲染态 split_callout_content 同口径）。
+pub(super) fn callout_has_custom_title(text: &str) -> bool {
+    let first = text.split('\n').next().unwrap_or("");
+    let t = first.trim();
+    t.starts_with("**") && t[2..].contains("**")
+}
+
 /// 块的可编辑文本：引用只隐藏 `>`、标题/列表等只保留文字，其余块就是 Markdown 源码。
 ///
 /// 标题和列表走 `inline_cell_source` 而不是 `plain()`：后者把 `Inline::Break` 摊成
@@ -243,13 +368,18 @@ pub(super) fn quote_editable_text(src: &str) -> String {
 pub(super) fn block_editable_text(b: &Block) -> String {
     match b {
         Block::Heading { content, .. } => crate::ast::inline_cell_source(content),
-        Block::ListItem { item, .. } => crate::ast::inline_cell_source(&item.content),
+        Block::List { items, .. } => items
+            .iter()
+            .map(|item| crate::ast::inline_cell_source(&item.content))
+            .collect::<Vec<_>>()
+            .join("\n"),
         // 与代码块只编辑代码正文一致：Front Matter 只编辑 `---` 之间的 yaml，
         // 围栏不进缓冲，回车才能像代码块一样在正文里换行。
         Block::FrontMatter { yaml, .. } => yaml.clone(),
         _ => match EditKind::of(b) {
             EditKind::Source => b.source().to_string(),
             EditKind::Quote { .. } => quote_editable_text(b.source()),
+            EditKind::Callout { .. } => callout_editable_text(b.source()),
             _ => b.plain(),
         },
     }

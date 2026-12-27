@@ -35,6 +35,10 @@ pub const BLANK_ROW_HEIGHT: f32 = 9.0;
 
 pub const TABLE_SEL_KEY: &str = "markd_table_sel_frame";
 
+/// 当前帧表格快捷工具条的矩形。点击工具条时不能把刚拖好的单元格选区清掉，
+/// 否则「全选整表 → 点居中」会在按下帧丢掉整表选区，只剩活动单元格所在列生效。
+pub const TABLE_BAR_RECT_KEY: &str = "markd_table_bar_rect_frame";
+
 /// 抑制本帧编辑区通用右键菜单的标记键（由代码组语言按钮等自带右键菜单的控件写入）。
 pub const EDITOR_CTX_MENU_SUPPRESS_KEY: &str = "markd_editor_ctx_menu_suppress";
 
@@ -55,6 +59,14 @@ pub fn table_sel_id() -> egui::Id {
     #[allow(deprecated)]
     {
         egui::Id::unique(TABLE_SEL_KEY)
+    }
+}
+
+/// 表格工具条矩形对应的 egui Id（工具条与编辑器必须用同一个）。
+pub fn table_bar_rect_id() -> egui::Id {
+    #[allow(deprecated)]
+    {
+        egui::Id::unique(TABLE_BAR_RECT_KEY)
     }
 }
 
@@ -83,6 +95,8 @@ pub enum TableOp {
 #[derive(Clone, Debug)]
 pub enum Action {
     ToggleTask(usize),
+    /// 切换列表块里第 `item` 个任务项的勾选状态：`(block, item)`。
+    ToggleListItem(usize, usize),
     OpenLink(String),
     Jump(usize),
     Notify(String),

@@ -951,13 +951,13 @@ impl MarkdApp {
                                     // 导航/折叠正文/段落；1-6 级标题；行内格式 6 个；列表/引用；AI助手
                                     &[3, 6, 6, 2, 1]
                                 } else if insert {
-                                    // 图片/链接/块引用/锚点/书签/标签/表情/视频/文件；表格/活表/分隔线/换行；脚注/批注/目录；内容提示/元数据
-                                    &[9, 4, 3, 2]
+                                    // 图片/书签/标签/表情/视频/文件；超链接/块嵌入/块引用/锚点/脚注；表格/活表/分隔线/换行；批注/内容提示/目录
+                                    &[6, 5, 4, 3]
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
-                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；沙箱代码/时光机
-                                    &[3, 3, 4, 2]
+                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；元数据/沙箱代码/时光机
+                                    &[3, 3, 4, 3]
                                 } else if view {
                                     // 第 1 组：源码/专注/打字机/即时渲染/全屏；第 2 组：边距 + 缩略图 + 状态栏 + 滚动同步
                                     &[5, 4]
@@ -1238,38 +1238,32 @@ impl MarkdApp {
                                 }
 
                                 if insert {
-                                    // 第 1 组：图片 / 超链接 / 块引用 / 锚点 / 书签 / 标签 / 表情 / 视频 / 文件。
-                                    group_capsule(ui, 9);
-                                    // 图片入口保留点击直接弹出小窗口的行为，不画右上角下拉箭头。
-                                    let r = toolbar_box(
-                                        ui,
-                                        "ref_image",
-                                        "图片",
-                                        "插入图片：本地图片写本地路径，网络图片上传图床后写公网 URL",
-                                    );
-                                    if r.clicked() {
-                                        self.image_dialog.open = true;
-                                        upper_clicked = true;
-                                    }
-                                    for (icon, label, hover, cmd) in [
-                                        ("ref_link", "超链接", "插入超链接 (Cmd/Ctrl+K)", Some(Command::Link)),
+                                    // 第 1 组：图片 / 书签 / 标签 / 表情 / 视频 / 文件。
+                                    group_capsule(ui, 6);
+                                    for (i, (icon, label, hover, cmd)) in [
                                         (
-                                            "ref_embed",
-                                            "块引用",
-                                            "插入块引用：从当前文档 / 工作区挑选一个块，嵌入为随源块更新的卡片",
+                                            "ref_image",
+                                            "图片",
+                                            "插入图片：本地图片写本地路径，网络图片上传图床后写公网 URL",
                                             None,
-                                        ),
-                                        (
-                                            "ref_anchor",
-                                            "锚点",
-                                            "插入锚点：跳到本文或其它文件的某个标题（生成通用 Markdown 链接)",
-                                            Some(Command::Anchor),
                                         ),
                                         (
                                             "ref_bookmark",
                                             "书签",
                                             "在当前光标所在行插入书签",
                                             Some(Command::Bookmark),
+                                        ),
+                                        (
+                                            "ref_tag",
+                                            "标签",
+                                            "插入标签  #标签  ·  设置背景色",
+                                            None,
+                                        ),
+                                        (
+                                            "ref_emoji",
+                                            "表情",
+                                            "插入表情 · Emoji 选择器",
+                                            None,
                                         ),
                                         (
                                             "ref_video",
@@ -1285,45 +1279,110 @@ impl MarkdApp {
                                         ),
                                     ]
                                     .into_iter()
+                                    .enumerate()
                                     {
-                                        ui.add_space(inner_gap);
-                                        if label == "视频" {
-                                            // 标签按钮：插入 `#内容` 并弹出背景色弹窗（插在书签与表情之间）。
-                                            ui.add_space(inner_gap);
-                                            let tag_picked = self.tag_pop.is_open();
-                                            let tr = super::paint::toolbar_box_picked(
-                                                ui,
-                                                "ref_tag",
-                                                "标签",
-                                                "插入标签  #标签  ·  设置背景色",
-                                                tag_picked,
-                                            );
-                                            if tr.clicked() {
-                                                self.tag_toolbar_click(tr.rect, ui.ctx());
-                                            }
-                                            ui.add_space(inner_gap);
-                                            // 表情按钮：打开/收起 Emoji 选择器；弹窗打开期间保持 picked 高亮。
-                                            let picked = self.emoji_picker.is_open();
-                                            let er = super::paint::toolbar_box_picked(
-                                                ui,
-                                                "ref_emoji",
-                                                "表情",
-                                                "插入表情 · Emoji 选择器",
-                                                picked,
-                                            );
-                                            if er.clicked() {
-                                                self.toggle_emoji_picker(er.rect, ui.ctx());
-                                            }
+                                        if i > 0 {
                                             ui.add_space(inner_gap);
                                         }
-                                        let r = if icon.starts_with("arch:") {
-                                            super::paint::toolbar_box_svg(ui, &mut self.icons, icon, label, hover)
+                                        let r = if label == "标签" {
+                                            let picked = self.tag_pop.is_open();
+                                            super::paint::toolbar_box_picked(
+                                                ui,
+                                                icon,
+                                                label,
+                                                hover,
+                                                picked,
+                                            )
+                                        } else if label == "表情" {
+                                            let picked = self.emoji_picker.is_open();
+                                            super::paint::toolbar_box_picked(
+                                                ui,
+                                                icon,
+                                                label,
+                                                hover,
+                                                picked,
+                                            )
                                         } else {
                                             toolbar_box(ui, icon, label, hover)
                                         };
                                         if r.clicked() {
-                                            if label == "块引用" {
+                                            match label {
+                                                "图片" => {
+                                                    self.image_dialog.open = true;
+                                                    upper_clicked = true;
+                                                }
+                                                "标签" => self.tag_toolbar_click(r.rect, ui.ctx()),
+                                                "表情" => {
+                                                    self.toggle_emoji_picker(r.rect, ui.ctx())
+                                                }
+                                                _ => {
+                                                    if let Some(cmd) = cmd {
+                                                        chosen = Some(cmd);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(pad_x);
+                                    ui.add_space(group_gap);
+
+                                    // 第 2 组：超链接 / 块嵌入 / 块引用 / 锚点 / 脚注（引用与定位一组）。
+                                    group_capsule(ui, 5);
+                                    for (i, (icon, label, hover, cmd)) in [
+                                        (
+                                            "ref_link",
+                                            "超链接",
+                                            "插入超链接 (Cmd/Ctrl+K)",
+                                            Some(Command::Link),
+                                        ),
+                                        (
+                                            "ref_embed",
+                                            "块嵌入",
+                                            "插入块嵌入：从当前文档 / 工作区挑选一个块，嵌入为随源块更新的卡片",
+                                            None,
+                                        ),
+                                        (
+                                            "ref_link",
+                                            "块引用",
+                                            "插入块引用：单击跳转到目标块，支持悬浮预览、别名与反向引用",
+                                            None,
+                                        ),
+                                        (
+                                            "ref_anchor",
+                                            "锚点",
+                                            "插入锚点：跳到本文或其它文件的某个标题（生成通用 Markdown 链接)",
+                                            Some(Command::Anchor),
+                                        ),
+                                        (
+                                            "ref_fn",
+                                            "脚注",
+                                            "插入脚注",
+                                            Some(Command::Footnote),
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(inner_gap);
+                                        }
+                                        let r = if icon.starts_with("arch:") {
+                                            super::paint::toolbar_box_svg(
+                                                ui,
+                                                &mut self.icons,
+                                                icon,
+                                                label,
+                                                hover,
+                                            )
+                                        } else {
+                                            toolbar_box(ui, icon, label, hover)
+                                        };
+                                        if r.clicked() {
+                                            if label == "块嵌入" {
                                                 self.open_embed_dialog();
+                                                upper_clicked = true;
+                                            } else if label == "块引用" {
+                                                self.open_block_ref_dialog();
                                                 upper_clicked = true;
                                             } else if let Some(cmd) = cmd {
                                                 chosen = Some(cmd);
@@ -1333,7 +1392,7 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 2 组：表格 / 活表 / 分隔线 / 换行（活表紧跟表格）。
+                                    // 第 3 组：表格 / 活表 / 分隔线 / 换行（活表紧跟表格）。
                                     group_capsule(ui, 4);
                                     for (i, (icon, label, hover, cmd)) in [
                                         (
@@ -1379,17 +1438,22 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 3 组：脚注 / 批注 / 目录。
+                                    // 第 4 组：批注 / 内容提示 / 目录。
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, hover, cmd)) in [
-                                        ("ref_fn", "脚注", "插入脚注", Command::Footnote),
                                         (
                                             "ref_comment",
                                             "批注",
                                             "给选中文字插入批注 (悬停显示)",
-                                            Command::Comment,
+                                            Some(Command::Comment),
                                         ),
-                                        ("ref_toc", "目录", "目录", Command::Toc),
+                                        (
+                                            "ref_alert",
+                                            "内容提示",
+                                            "插入内容提示框：提醒 / 建议 / 重要 / 注意 / 警告",
+                                            None,
+                                        ),
+                                        ("ref_toc", "目录", "目录", Some(Command::Toc)),
                                     ]
                                     .into_iter()
                                     .enumerate()
@@ -1399,35 +1463,12 @@ impl MarkdApp {
                                         }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
-                                            chosen = Some(cmd);
+                                            if label == "内容提示" {
+                                                self.callout_picker_open = true;
+                                            } else if let Some(cmd) = cmd {
+                                                chosen = Some(cmd);
+                                            }
                                         }
-                                    }
-                                    ui.add_space(pad_x);
-                                    ui.add_space(group_gap);
-
-                                    // 第 4 组：内容提示 / YAML Front Matter。
-                                    group_capsule(ui, 2);
-
-                                    // 「内容提示」：普通工具盒（不带右上角下拉箭头），
-                                    // 点击后弹出居中的类型选择弹窗。
-                                    let r = toolbar_box(
-                                        ui,
-                                        "ref_alert",
-                                        "内容提示",
-                                        "插入内容提示框：提醒 / 建议 / 重要 / 注意 / 警告",
-                                    );
-                                    if r.clicked() {
-                                        self.callout_picker_open = true;
-                                    }
-                                    ui.add_space(inner_gap);
-                                    let r = toolbar_box(
-                                        ui,
-                                        "ref_meta",
-                                        "元数据",
-                                        "元数据（YAML Front Matter）：编辑文档开头的元数据",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::FrontMatter);
                                     }
                                     ui.add_space(pad_x);
                                 }
@@ -1782,7 +1823,7 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「高级」页：3 / 3 / 4 / 2 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；沙箱代码/时光机）。
+                                // 「高级」页：3 / 3 / 4 / 3 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；元数据/沙箱代码/时光机）。
                                 if advanced {
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, cmd)) in [
@@ -1902,8 +1943,19 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 4 组：沙箱代码 / 时光机（能力尚未接入，点击只提示开发中）。
-                                    group_capsule(ui, 2);
+                                    // 第 4 组：元数据 / 沙箱代码 / 时光机（后两项能力尚未接入，点击只提示开发中）。
+                                    group_capsule(ui, 3);
+                                    if toolbar_box(
+                                        ui,
+                                        "ref_meta",
+                                        "元数据",
+                                        "元数据（YAML Front Matter）：编辑文档开头的元数据",
+                                    )
+                                    .clicked()
+                                    {
+                                        chosen = Some(Command::FrontMatter);
+                                    }
+                                    ui.add_space(inner_gap);
                                     if toolbar_box(
                                         ui,
                                         "sandbox",

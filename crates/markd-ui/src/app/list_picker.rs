@@ -399,9 +399,10 @@ pub(super) fn detect_current_list(
     doc: &Document,
     active: usize,
 ) -> Option<(ListKind, &'static str)> {
-    let Some(Block::ListItem { item, .. }) = doc.blocks.get(active) else {
+    let Some(Block::List { items, .. }) = doc.blocks.get(active) else {
         return None;
     };
+    let item = items.first()?;
     let style = marker_style(&item.marker).unwrap_or("");
     if item.checked.is_some() {
         let choice = match style {

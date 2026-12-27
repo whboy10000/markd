@@ -394,7 +394,7 @@ fn stress_pipeline() {
                 Block::Paragraph { .. } => "para",
                 Block::Div { .. } => "div",
                 Block::Quote { .. } => "quote",
-                Block::ListItem { .. } => "list",
+                Block::List { .. } => "list",
                 Block::Code { .. } => "code",
                 Block::CodeGroup { .. } => "codegroup",
                 Block::Table { .. } => "table",

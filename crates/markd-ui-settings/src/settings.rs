@@ -226,6 +226,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
         Page::Editor,
     ),
     ("源码模式行距", "行高 行间距 leading", Page::Editor),
+    (
+        "源码模式自动换行",
+        "源码 自动换行 折行 wrap 横滚",
+        Page::Editor,
+    ),
     ("Tab 宽度", "缩进 制表位", Page::Editor),
     ("输入括号/引号时自动补全", "自动配对 括号", Page::Editor),
     ("显示行号栏", "行号 源码", Page::Editor),
@@ -8008,6 +8013,14 @@ impl Settings {
                             })
                             .inner
                         },
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "源码模式自动换行",
+                        "开启后，源码模式中的长行会在编辑区内自动折行；关闭后长行保持单行，可横向滚动查看。",
+                        focus,
+                        &mut cfg.source_wrap,
                     );
                     group_changed |= row(
                         ui,

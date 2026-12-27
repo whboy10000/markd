@@ -402,3 +402,50 @@ fn block_plus_paragraph_reuses_existing_blank_block() {
         Some(crate::ast::Block::Blank { .. })
     ));
 }
+
+/// 新建标签页/空白文档首行：左侧加号 + 六点手柄的中心必须和空行光标中心对齐，
+/// 不能因为块贴在滚动视口上缘被钳制到更靠下的位置（回车换行后正常，首行不正常）。
+#[test]
+fn new_tab_first_line_grip_aligns_with_caret_center() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("", None);
+    app.editor = EditorState {
+        focus_req: Some(0),
+        ..Default::default()
+    };
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let p = egui::pos2(120.0, EDITOR_TOP + 20.0);
+    for _ in 0..9 {
+        let _ = run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(p)],
+        );
+    }
+    let grip = app
+        .editor
+        .block_drag
+        .hover_grip
+        .expect("空白首行应显示悬停手柄");
+    let (_, (_, top, _, _)) = app
+        .editor
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .copied()
+        .expect("应有首块矩形");
+    let caret_center = top + app.theme.blank_edit_height() * 0.5;
+    assert!(
+        (grip.center().y - caret_center).abs() < 1.0,
+        "空白页首行手柄中心应与光标中心对齐：grip={} caret={} rects={:?}",
+        grip.center().y,
+        caret_center,
+        app.editor.last_block_rects
+    );
+}

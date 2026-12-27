@@ -43,7 +43,7 @@ pub(super) fn text_selection_block(b: &Block) -> bool {
         Block::Paragraph { .. } => !pure_image_block(b),
         Block::Heading { .. }
         | Block::Quote { .. }
-        | Block::ListItem { .. }
+        | Block::List { .. }
         | Block::Footnote { .. } => true,
         _ => false,
     }

@@ -38,7 +38,9 @@ fn group_lang_rect(
 /// 以前这类点击会被当成「点空白」，把光标甩到文档末尾，看起来像代码块不能编辑。
 #[test]
 fn click_quoted_code_padding_focuses_code_block() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -190,7 +192,9 @@ fn code_group_inserts_and_switches_tabs() {
 /// 渲染态代码组：点标签只切换显示的语言，不进入编辑态。
 #[test]
 fn rendered_code_group_tab_switches_displayed_language() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -305,7 +309,9 @@ fn rendered_code_group_tab_switches_displayed_language() {
 /// 超过三行（第四行起）才平滑转移到右下角并贴齐内层右边框。
 #[test]
 fn code_group_short_language_button_sits_left_of_actions_until_fourth_line() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -428,7 +434,9 @@ fn code_group_short_language_button_sits_left_of_actions_until_fourth_line() {
 /// 共用的语言浮层，点非激活标签只切换分组。
 #[test]
 fn code_group_duplicate_labels_and_shared_language_popover() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -553,7 +561,9 @@ fn code_group_duplicate_labels_and_shared_language_popover() {
 /// 代码组的按钮：复制只复制当前标签的代码；折叠/展开、删除（带确认）与代码块一致。
 #[test]
 fn code_group_copy_fold_and_delete_buttons() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -694,7 +704,9 @@ fn code_group_copy_fold_and_delete_buttons() {
 /// 代码组的语言下拉：改的是当前标签的语言，tab 标签与源码围栏同步更新。
 #[test]
 fn code_group_language_combo_changes_active_tab() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -820,7 +832,9 @@ fn code_group_language_combo_changes_active_tab() {
 /// 新增组插在当前组右侧并激活，删减时其它标签的代码不受影响。
 #[test]
 fn code_group_add_and_remove_tabs() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -2130,7 +2144,9 @@ fn mermaid_frontmatter_theme_applies_to_rendered_diagram() {
 /// 没有语言按钮；点「编辑」回填并打开公式工作室，确认后原地更新而不是再插入一块。
 #[test]
 fn math_block_overlay_edit_opens_studio_and_updates_in_place() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.home = false;
@@ -2503,7 +2519,9 @@ fn deleting_partial_selection_in_code_group_keeps_group() {
 /// 渲染层按块最右侧垂直居中显示。
 #[test]
 fn math_formula_settings_popover_saves_custom_number() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -2525,14 +2543,15 @@ fn math_formula_settings_popover_saves_custom_number() {
         .find(|e| e.2 == me)
         .map(|e| e.0)
         .expect("公式块应记录右上角操作盒");
-    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
-        for _ in 0..2 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
     // 悬浮操作盒最右侧是齿轮设置按钮。
     let gear = egui::Pos2::new(act.right() - 16.0, act.center().y);
     click(&ctx, &mut app, &mut frame, gear);
@@ -2547,7 +2566,9 @@ fn math_formula_settings_popover_saves_custom_number() {
     let pop_left = title.pos.x - 16.0;
     let pop_top = title.pos.y + title.galley.size().y * 0.5 - 20.0;
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "编号内容")),
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "编号内容")),
         "设置浮层应显示自定义编号输入项"
     );
     // 点击编号输入框，删除旧编号 7 后输入 2.1。
@@ -2568,7 +2589,12 @@ fn math_formula_settings_popover_saves_custom_number() {
         vec![egui::Event::Text("2.1".to_string())],
     );
     // 点击浮层外部：失焦提交自定义编号并关闭浮层。
-    click(&ctx, &mut app, &mut frame, egui::Pos2::new(pop_left - 12.0, pop_top + 10.0));
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        egui::Pos2::new(pop_left - 12.0, pop_top + 10.0),
+    );
     let src = app.doc.source();
     assert!(
         src.contains("E = mc^2 \\tag{2.1}") && !src.contains("\\tag{7}"),
@@ -2591,20 +2617,19 @@ fn formula_studio_saves_custom_number() {
     for _ in 0..4 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
-    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
-        for _ in 0..2 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let find_text = |shapes: &[egui::epaint::ClippedShape], name: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => {
-                Some((t.pos, t.galley.size()))
-            }
+            egui::Shape::Text(t) if t.galley.text() == name => Some((t.pos, t.galley.size())),
             _ => None,
         })
     };
@@ -2636,15 +2661,9 @@ fn formula_studio_saves_custom_number() {
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let (update_pos, update_size) =
         find_text(&shapes, "更新公式").expect("编辑态应有「更新公式」按钮");
-    click(
-        &ctx,
-        &mut app,
-        &mut frame,
-        update_pos + update_size * 0.5,
-    );
+    click(&ctx, &mut app, &mut frame, update_pos + update_size * 0.5);
     assert!(
-        app.doc.source().contains("E = mc^2 \\tag{2.2}")
-            && !app.doc.source().contains("\\tag{7}"),
+        app.doc.source().contains("E = mc^2 \\tag{2.2}") && !app.doc.source().contains("\\tag{7}"),
         "工作室应保存自定义编号，实际：{:?}",
         app.doc.source()
     );

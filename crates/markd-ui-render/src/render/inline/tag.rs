@@ -812,3 +812,249 @@ pub fn tag_info_in_buffer(text: &str, ordinal: usize) -> Option<(String, Option<
     let (content, spec) = wiki_parts(&inner);
     Some((content.to_string(), spec.map(|s| s.to_string())))
 }
+
+// ---------------------------------------------------------------------------
+// 块引用 `[[文档#目标]]` 的行内芯片样式
+// ---------------------------------------------------------------------------
+
+fn mix_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// 块引用正文色：浅色主题用主题强调色，深色主题稍提亮以保证对比度。
+pub fn block_ref_ink(theme: &Theme) -> Color32 {
+    if theme.kind.is_dark() {
+        mix_rgb(theme.accent, Color32::from_rgb(0xf4, 0xf4, 0xff), 0.16)
+    } else {
+        mix_rgb(theme.accent, theme.text, 0.08)
+    }
+}
+
+/// 部分源码模式下 `[[` / `]]` 定界符的颜色：比正文浅一档，仍保持主题色系。
+pub fn block_ref_delim(theme: &Theme) -> Color32 {
+    mix_rgb(
+        block_ref_ink(theme),
+        theme.dim,
+        if theme.kind.is_dark() { 0.42 } else { 0.5 },
+    )
+}
+
+fn block_ref_fill(theme: &Theme, hovered: bool) -> Color32 {
+    let base = theme.bg;
+    let t = if theme.kind.is_dark() {
+        if hovered { 0.27 } else { 0.17 }
+    } else if hovered {
+        0.135
+    } else {
+        0.075
+    };
+    mix_rgb(base, theme.accent, t)
+}
+
+fn block_ref_border(theme: &Theme, hovered: bool) -> Color32 {
+    let t = if theme.kind.is_dark() {
+        if hovered { 0.62 } else { 0.42 }
+    } else if hovered {
+        0.58
+    } else {
+        0.32
+    };
+    mix_rgb(theme.bg, theme.accent, t)
+}
+
+/// 所见文本里所有块引用标签的字符区间（渲染态，按 `inline` 树的 plain 下标）。
+pub fn block_ref_display_ranges(inlines: &[Inline]) -> Vec<(usize, usize)> {
+    fn label_len(v: &[Inline]) -> usize {
+        v.iter()
+            .map(|inl| match inl {
+                Inline::Text(t) | Inline::Code(t) | Inline::CodeChip { text: t, .. } => {
+                    t.chars().count()
+                }
+                Inline::Math(t) => math_pretty(t).chars().count(),
+                Inline::Strong(v)
+                | Inline::Emph(v)
+                | Inline::Strike(v)
+                | Inline::Highlight(v)
+                | Inline::Sup(v)
+                | Inline::Sub(v)
+                | Inline::Link { label: v, .. } => label_len(v),
+                Inline::Underline { content, .. } | Inline::Span { content, .. } => {
+                    label_len(content)
+                }
+                Inline::Image { alt, url, .. } => {
+                    let txt = if alt.is_empty() { url } else { alt };
+                    format!("[图片: {}]", txt).chars().count()
+                }
+                Inline::Footnote(id) => format!("[{}]", id).chars().count(),
+                Inline::Wiki(raw) => 1 + wiki_parts(raw).0.chars().count(),
+                Inline::Anchor(_) => 0,
+                Inline::Break => 1,
+            })
+            .sum()
+    }
+    fn walk(inlines: &[Inline], pos: &mut usize, out: &mut Vec<(usize, usize)>) {
+        for inl in inlines {
+            match inl {
+                Inline::Link { label, url } if url.starts_with("markd-blockref://") => {
+                    let len = label_len(label);
+                    let start = *pos;
+                    out.push((start, start + len));
+                    *pos += len;
+                }
+                Inline::Text(t) | Inline::Code(t) | Inline::CodeChip { text: t, .. } => {
+                    *pos += t.chars().count()
+                }
+                Inline::Math(t) => *pos += math_pretty(t).chars().count(),
+                Inline::Strong(v)
+                | Inline::Emph(v)
+                | Inline::Strike(v)
+                | Inline::Highlight(v)
+                | Inline::Sup(v)
+                | Inline::Sub(v)
+                | Inline::Link { label: v, .. } => walk(v, pos, out),
+                Inline::Underline { content, .. } | Inline::Span { content, .. } => {
+                    walk(content, pos, out)
+                }
+                Inline::Image { alt, url, .. } => {
+                    let txt = if alt.is_empty() { url } else { alt };
+                    *pos += format!("[图片: {}]", txt).chars().count();
+                }
+                Inline::Footnote(id) => *pos += format!("[{}]", id).chars().count(),
+                Inline::Wiki(raw) => *pos += 1 + wiki_parts(raw).0.chars().count(),
+                Inline::Anchor(_) => {}
+                Inline::Break => *pos += 1,
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    walk(inlines, &mut pos, &mut out);
+    out
+}
+
+/// 给编辑态源码里的 `[[...]]` 块引用画圆角芯片底（底层，文字绘制在其上）。
+pub fn block_ref_bg_shapes_from_source(
+    galley: &egui::Galley,
+    origin: Pos2,
+    theme: &Theme,
+    hover_pos: Option<Pos2>,
+) -> Vec<egui::Shape> {
+    let text = galley.job.text.as_str();
+    if !text.contains("[[") {
+        return Vec::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let ranges: Vec<(usize, usize)> = crate::ast::block_ref_spans(&chars)
+        .into_iter()
+        .map(|sp| (sp.open, sp.end))
+        .collect();
+    block_ref_bg_shapes(galley, origin, theme, &ranges, hover_pos)
+}
+
+/// 给渲染态行内树里的块引用标签画圆角芯片底（底层，文字绘制在其上）。
+pub fn block_ref_bg_shapes_from_inlines(
+    galley: &egui::Galley,
+    origin: Pos2,
+    theme: &Theme,
+    inlines: &[Inline],
+    hover_pos: Option<Pos2>,
+) -> Vec<egui::Shape> {
+    let ranges = block_ref_display_ranges(inlines);
+    block_ref_bg_shapes(galley, origin, theme, &ranges, hover_pos)
+}
+
+/// 块引用芯片底：圆角、淡强调色填充 + 同色系 1px 描边，纵向以字形中心对齐，
+/// 高度限制在行框内，不再用 `TextFormat.background` 的直角色块。
+pub fn block_ref_bg_shapes(
+    galley: &egui::Galley,
+    origin: Pos2,
+    theme: &Theme,
+    ranges: &[(usize, usize)],
+    hover_pos: Option<Pos2>,
+) -> Vec<egui::Shape> {
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    const PAD_L: f32 = 6.0;
+    const PAD_R: f32 = 6.5;
+    let radius = egui::CornerRadius::same(7);
+    let mut shapes = Vec::new();
+    let mut acc = 0usize;
+    for row in &galley.rows {
+        let n = row.char_count_including_newline().0;
+        let (rs, re) = (acc, acc + n);
+        acc = re;
+        for &(cs, ce) in ranges {
+            let lo = cs.max(rs);
+            let hi = ce.min(re);
+            if lo >= hi {
+                continue;
+            }
+            let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
+            let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).left();
+            let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
+                .iter()
+                .rev()
+                .find(|g| !g.chr.is_whitespace())
+                .map(|g| g.pos.x + g.advance_width);
+            let next_edge = row.glyphs[hi.saturating_sub(rs).min(row.glyphs.len())..]
+                .iter()
+                .find(|g| !g.chr.is_whitespace())
+                .map(|g| g.pos.x);
+            let gap_l = prev_edge.map(|e| (x0 - e).max(0.0)).unwrap_or(PAD_L);
+            let gap_r = next_edge.map(|e| (e - x1).max(0.0)).unwrap_or(PAD_R);
+            let pad_l = PAD_L.min(gap_l.max(2.0));
+            let pad_r = PAD_R.min(gap_r.max(2.0));
+
+            // 只按可见字形算纵向范围：隐藏的 `[[` / `]]` 是 0.1px 透明字，
+            // 不能把芯片高度带成一条细线；再以字形中心上下对称扩展 2px。
+            let mut top = f32::INFINITY;
+            let mut bottom = f32::NEG_INFINITY;
+            for (gi, gl) in row.glyphs.iter().enumerate() {
+                let k = rs + gi;
+                if k < lo || k >= hi || gl.font_height < 1.5 {
+                    continue;
+                }
+                let desc = (gl.font_height - gl.font_ascent).max(0.0);
+                top = top.min(gl.pos.y - gl.font_ascent);
+                bottom = bottom.max(gl.pos.y + desc);
+            }
+            let glyph_mid = if bottom > top {
+                (top + bottom) * 0.5
+            } else {
+                row.pos.y + row.row.size.y * 0.5
+            };
+            let glyph_h = if bottom > top {
+                bottom - top
+            } else {
+                row.row.size.y
+            };
+            let h = (glyph_h + 4.0)
+                .min((row.row.size.y - 1.0).max(12.0))
+                .max(12.0);
+            let row_top = row.pos.y + 0.5;
+            let row_bottom = row.pos.y + row.row.size.y - 0.5;
+            let rect_top =
+                (row.pos.y + glyph_mid - h * 0.5).clamp(row_top, (row_bottom - h).max(row_top));
+            let rect = Rect::from_min_max(
+                Pos2::new(x0 - pad_l, rect_top),
+                Pos2::new(x1.max(x0) + pad_r, rect_top + h),
+            )
+            .translate(origin.to_vec2());
+            let hovered = hover_pos.is_some_and(|p| rect.expand(1.5).contains(p));
+            shapes.push(egui::Shape::rect_filled(
+                rect,
+                radius,
+                block_ref_fill(theme, hovered),
+            ));
+            shapes.push(egui::Shape::rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, block_ref_border(theme, hovered)),
+                egui::StrokeKind::Inside,
+            ));
+        }
+    }
+    shapes
+}

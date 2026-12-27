@@ -701,9 +701,10 @@ fn hover_candidate_at(
     block_rects: &[(usize, Rect)],
     blocks: &[Block],
 ) -> Option<usize> {
-    if let Some((i, _)) = block_rects.iter().find(|(i, r)| {
-        is_draggable_block(blocks.get(*i)) && r.contains(p)
-    }) {
+    if let Some((i, _)) = block_rects
+        .iter()
+        .find(|(i, r)| is_draggable_block(blocks.get(*i)) && r.contains(p))
+    {
         return Some(*i);
     }
     if p.x < viewport.left() || p.x >= content_left {
@@ -779,8 +780,14 @@ fn hover_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<(Rec
     // 竖向固定在块的垂直中心（块很高时也不会跟着鼠标上下走动）；块中心
     // 滚出视口时贴到视口内缘，保证控件仍然可见。只有悬停块切换时才由动画
     // `grip_anim` 平滑过渡到新块中心。
-    let top =
-        (block.center().y - GRIP_H * 0.5).clamp(view_top, (view_bottom - GRIP_H).max(view_top));
+    // 注意：这里按「实际绘制的视觉盒」而不是 32px 点击区贴边。点击区比
+    // 加号视觉盒（26px）上下各多出 3px，之前直接按点击区贴到
+    // `viewport.top()+8`，会把新建空白页/文档首行（块中心就在视口上缘）
+    // 的加号与六点手柄整体往下推约 10px，和首行光标错开；按视觉盒贴边后
+    // 首行仍能贴住视口且控件中心与光标/段落中心对齐。
+    let grip_min_top = viewport.top() + 1.0 - GRIP_PAINT_INSET;
+    let grip_max_top = (viewport.bottom() - 1.0 - (GRIP_H - GRIP_PAINT_INSET)).max(grip_min_top);
+    let top = (block.center().y - GRIP_H * 0.5).clamp(grip_min_top, grip_max_top);
     let grip = Rect::from_min_size(
         Pos2::new(grip_left.round(), top.round()),
         Vec2::new(GRIP_RECT_W, GRIP_H),
@@ -814,13 +821,24 @@ const PLUS_HIT_W: f32 = 13.5;
 const PLUS_PAINT_W: f32 = 13.5;
 /// 六点手柄悬停视觉盒宽度（比旧版 11px 略宽；右边与光标标记点光晕留约 3px）。
 const GRIP_PAINT_W: f32 = 12.5;
+/// 加号悬停视觉盒高度；点击区高 32px，视觉盒 26px，上下各有 3px 内缩。
+const PLUS_PAINT_H: f32 = 26.0;
+/// 六点手柄悬停视觉盒高度。
+const GRIP_PAINT_H: f32 = 24.0;
+/// 视觉盒相对点击区矩形中心的上下内缩量（用于贴视口边缘时只钳制视觉盒）。
+const GRIP_PAINT_INSET: f32 = (GRIP_H - PLUS_PAINT_H) * 0.5;
 
 /// 悬停时两个按钮的视觉盒子：加号贴在点击区中心，六点手柄同样居中；
 /// 配合上面的宽度，两个视觉盒之间以及与右侧光标圆点之间都不重叠。
 fn grip_visual_rects(grip: Rect) -> (Rect, Rect) {
-    let plus = Rect::from_center_size(plus_hit_rect(grip).center(), Vec2::new(PLUS_PAINT_W, 26.0));
-    let handle =
-        Rect::from_center_size(grip_hit_rect(grip).center(), Vec2::new(GRIP_PAINT_W, 24.0));
+    let plus = Rect::from_center_size(
+        plus_hit_rect(grip).center(),
+        Vec2::new(PLUS_PAINT_W, PLUS_PAINT_H),
+    );
+    let handle = Rect::from_center_size(
+        grip_hit_rect(grip).center(),
+        Vec2::new(GRIP_PAINT_W, GRIP_PAINT_H),
+    );
     (plus, handle)
 }
 
@@ -932,7 +950,7 @@ fn block_type_name(b: &Block) -> &'static str {
             }
         }
         Block::Quote { .. } => "引用",
-        Block::ListItem { .. } => "列表项",
+        Block::List { .. } => "列表",
         Block::Code { .. } => "代码块",
         Block::CodeGroup { .. } => "代码组",
         Block::Table { .. } => "表格",
@@ -966,7 +984,7 @@ fn block_type_badge(b: &Block) -> &'static str {
             }
         }
         Block::Quote { .. } => "❝",
-        Block::ListItem { .. } => "≡",
+        Block::List { .. } => "≡",
         Block::Code { .. } => "</>",
         Block::CodeGroup { .. } => "</>",
         Block::Table { .. } => "▦",
@@ -1194,7 +1212,10 @@ fn paint_grip(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
             CornerRadius::same(9),
             Stroke::new(
                 1.0,
-                alpha(mix(pal.primary, pal.card, 0.72), if pal.dark { 0.55 } else { 0.70 } * a),
+                alpha(
+                    mix(pal.primary, pal.card, 0.72),
+                    if pal.dark { 0.55 } else { 0.70 } * a,
+                ),
             ),
             StrokeKind::Inside,
         );
@@ -1237,7 +1258,10 @@ fn paint_plus(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
             CornerRadius::same(7),
             Stroke::new(
                 1.0,
-                alpha(mix(pal.primary, pal.card, 0.74), if pal.dark { 0.52 } else { 0.68 } * a),
+                alpha(
+                    mix(pal.primary, pal.card, 0.74),
+                    if pal.dark { 0.52 } else { 0.68 } * a,
+                ),
             ),
             StrokeKind::Inside,
         );
@@ -1836,6 +1860,38 @@ mod hover_center_tests {
         assert!(
             (short_grip.center().y - short.center().y).abs() < 1.0,
             "短块手柄也应对齐块中心"
+        );
+    }
+
+    /// 首行块紧贴滚动视口上缘时，手柄仍要对齐块中心，不能被旧的
+    /// `viewport.top()+8` 钳制往下推（新建标签页首行按钮偏低就是它导致的）。
+    #[test]
+    fn first_line_block_grip_aligns_with_block_center_at_viewport_top() {
+        let viewport = Rect::from_min_size(Pos2::new(1.0, 168.0), Vec2::new(1270.0, 595.0));
+        let line = Rect::from_min_size(Pos2::new(52.8, 168.0), Vec2::new(1143.0, 28.675));
+        let (grip, _) = hover_geometry(line, viewport, 52.8).expect("应有手柄");
+        assert!(
+            (grip.center().y - line.center().y).abs() < 0.6,
+            "首行手柄中心应贴着块中心：grip={}, block={}",
+            grip.center().y,
+            line.center().y
+        );
+        // 视觉加号盒也不能越过视口上缘。
+        let (plus, _) = grip_visual_rects(grip);
+        assert!(
+            plus.top() >= viewport.top() - 0.01,
+            "加号盒不应溢出视口上缘"
+        );
+        // 紧凑空块（9px）在首行时手柄中心也不能被推到视口顶部下方太深，
+        // 应与空行光标中心（block.top + blank_edit_height/2）大致一致。
+        let blank = Rect::from_min_size(Pos2::new(52.8, 168.0), Vec2::new(1143.0, 9.0));
+        let (blank_grip, _) = hover_geometry(blank, viewport, 52.8).expect("应有手柄");
+        let cursor_cy = blank.top() + 28.675 * 0.5;
+        assert!(
+            (blank_grip.center().y - cursor_cy).abs() < 1.0,
+            "空白首行手柄中心应对齐光标中心：grip={}, cursor={}",
+            blank_grip.center().y,
+            cursor_cy
         );
     }
 }

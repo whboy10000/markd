@@ -509,7 +509,9 @@ fn real_app_blank_secondary_click_opens_context_menu() {
 /// 空白处命不中，active/focus 都不变，看起来就是「代码块不能输入」。
 #[test]
 fn clicking_rendered_empty_code_block_enters_edit() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -590,7 +592,9 @@ fn clicking_rendered_empty_code_block_enters_edit() {
 /// 也要能继续输入（不能因为「点击区只是文字宽度」而点不中）。
 #[test]
 fn moving_away_and_reclicking_empty_code_block_keeps_editing() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();

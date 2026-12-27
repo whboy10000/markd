@@ -2865,7 +2865,7 @@ impl MarkdApp {
     pub(super) fn reset_embed_index_for_active_doc(&mut self) {
         self.embed_index = std::sync::Arc::new(crate::embed::EmbedIndex::default());
         self.embed_index_sig = self.embed_signature();
-        let has_refs = self.doc.blocks.iter().any(|b| b.source().contains("![["));
+        let has_refs = self.doc.blocks.iter().any(|b| b.source().contains("[["));
         self.embed_index_dirty = has_refs || self.embed_dialog.open;
         self.embed_index_at = std::time::Instant::now();
     }
@@ -2953,7 +2953,7 @@ impl MarkdApp {
             .doc
             .blocks
             .get(self.editor.active)
-            .is_some_and(|b| b.source().trim_start().starts_with("![["));
+            .is_some_and(|b| b.source().contains("[["));
         let sig_changed = sig != self.embed_index_sig;
         let due = self.embed_index_dirty
             || self.embed_index_sig.is_empty()
@@ -2976,17 +2976,32 @@ impl MarkdApp {
         });
     }
 
-    /// 打开「插入块引用」弹窗（工具条插入页按钮）。
+    /// 打开「插入块嵌入」弹窗（工具条插入页「块嵌入」按钮）。
     pub(super) fn open_embed_dialog(&mut self) {
         self.embed_dialog = EmbedDialog {
             open: true,
+            block_ref: false,
             doc: 0,
             filter: EmbedFilter::All,
             query: String::new(),
             selected: String::new(),
             focus_search: true,
         };
-        self.embed_dialog.open = true;
+        self.embed_index_dirty = true;
+        self.refresh_embed_index();
+    }
+
+    /// 打开「插入块引用」弹窗（工具条插入页「块引用」按钮）。
+    pub(super) fn open_block_ref_dialog(&mut self) {
+        self.embed_dialog = EmbedDialog {
+            open: true,
+            block_ref: true,
+            doc: 0,
+            filter: EmbedFilter::All,
+            query: String::new(),
+            selected: String::new(),
+            focus_search: true,
+        };
         self.embed_index_dirty = true;
         self.refresh_embed_index();
     }
@@ -3029,6 +3044,26 @@ impl MarkdApp {
         self.on_changed();
         self.embed_index_dirty = true;
         self.embed_dialog.open = false;
+        self.status = format!("已插入块嵌入 {trimmed}");
+    }
+
+    /// 把一条 `[[文档#目标]]` 行内块引用插到光标处。
+    pub(super) fn insert_block_ref_syntax(&mut self, syntax: &str) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
+        let trimmed = syntax.trim();
+        if crate::embed::parse_block_ref_syntax(trimmed).is_none() {
+            self.status = "块引用语法无效：需要 [[文档名#^块ID]] 或 [[文档名#标题]]".to_string();
+            return;
+        }
+        if !editor::insert_inline_tag(&mut self.doc, &mut self.editor, trimmed) {
+            self.status = "当前位置无法插入块引用，请把光标放到段落或标题中".to_string();
+            return;
+        }
+        self.on_changed();
+        self.embed_index_dirty = true;
+        self.embed_dialog.open = false;
         self.status = format!("已插入块引用 {trimmed}");
     }
 
@@ -3057,7 +3092,11 @@ impl MarkdApp {
                 self.status = format!("已复制块引用语法 {syntax}");
             }
             crate::app::dialogs::embed_dialog::EmbedDialogAction::Confirm(syntax) => {
-                self.insert_embed_syntax(&syntax);
+                if self.embed_dialog.block_ref {
+                    self.insert_block_ref_syntax(&syntax);
+                } else {
+                    self.insert_embed_syntax(&syntax);
+                }
             }
         }
     }
@@ -3086,7 +3125,9 @@ impl MarkdApp {
 
     /// 卡片「查看来源」：在当前文档 / 其它标签 / 工作区文件里定位源块并跳转。
     pub(super) fn jump_to_embed_source(&mut self, syntax: &str) {
-        let Some(r) = crate::embed::parse_embed_syntax(syntax) else {
+        let Some(r) = crate::embed::parse_embed_syntax(syntax)
+            .or_else(|| crate::embed::parse_block_ref_syntax(syntax))
+        else {
             return;
         };
         if self.embed_index.docs.is_empty() || self.embed_index_dirty {

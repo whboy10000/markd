@@ -344,7 +344,7 @@ pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<St
         Block::Paragraph { .. }
             | Block::Heading { .. }
             | Block::Quote { .. }
-            | Block::ListItem { .. }
+            | Block::List { .. }
             | Block::Footnote { .. }
             | Block::Blank { .. }
     ) {
@@ -419,7 +419,7 @@ pub fn cursor_bookmark_location(doc: &Document, state: &EditorState) -> (usize, 
             Block::Paragraph { .. }
             | Block::Heading { .. }
             | Block::Quote { .. }
-            | Block::ListItem { .. }
+            | Block::List { .. }
             | Block::Footnote { .. }
             | Block::Blank { .. } => block_buffer(b),
             _ => b.source().to_string(),
@@ -622,7 +622,7 @@ fn supports_inline_markup(b: &Block) -> bool {
         Block::Paragraph { .. }
             | Block::Heading { .. }
             | Block::Quote { .. }
-            | Block::ListItem { .. }
+            | Block::List { .. }
             | Block::Div { .. }
             | Block::Footnote { .. }
             | Block::Blank { .. }
@@ -673,10 +673,7 @@ fn mapped_plain_range(
     // 普通段落与引用的缓冲区就是行内 Markdown 源码——都交给同一个扫描器。
     if !matches!(
         b,
-        Block::Paragraph { .. }
-            | Block::Heading { .. }
-            | Block::Quote { .. }
-            | Block::ListItem { .. }
+        Block::Paragraph { .. } | Block::Heading { .. } | Block::Quote { .. } | Block::List { .. }
     ) {
         return None;
     }
@@ -1077,7 +1074,7 @@ fn accepts_inline_tag(b: &Block) -> bool {
             | Block::Paragraph { .. }
             | Block::Div { .. }
             | Block::Quote { .. }
-            | Block::ListItem { .. }
+            | Block::List { .. }
             | Block::Footnote { .. }
             | Block::Blank { .. }
     )

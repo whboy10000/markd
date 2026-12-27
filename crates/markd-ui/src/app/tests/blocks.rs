@@ -33,7 +33,7 @@ fn list_buttons_convert_current_block() {
         app.execute(cmd.clone(), &ctx);
         assert_eq!(app.doc.blocks.len(), 1, "不应新增块");
         assert!(
-            matches!(&app.doc.blocks[0], crate::ast::Block::ListItem { item, .. } if item.marker == want_marker),
+            matches!(&app.doc.blocks[0], crate::ast::Block::List { items, .. } if items.first().is_some_and(|item| item.marker == want_marker)),
             "{:?} 应转成标记 {want_marker} 的列表项: {:?}",
             &cmd,
             app.doc.blocks[0]
@@ -50,7 +50,7 @@ fn task_button_converts_current_block() {
     app.execute(Command::Task, &ctx);
     assert_eq!(app.doc.blocks.len(), 1, "不应新增块，只转换当前块");
     assert!(
-        matches!(&app.doc.blocks[0], crate::ast::Block::ListItem { item, .. } if item.checked == Some(false)),
+        matches!(&app.doc.blocks[0], crate::ast::Block::List { items, .. } if items.first().is_some_and(|item| item.checked == Some(false))),
         "当前段应转成任务项: {:?}",
         app.doc.blocks[0]
     );

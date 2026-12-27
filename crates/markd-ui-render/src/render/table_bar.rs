@@ -1199,6 +1199,9 @@ pub struct TableBarParams<'a> {
     pub cols: usize,
     /// 当前活动单元格（行号含表头）
     pub active: Option<(usize, usize)>,
+    /// 当前是否通过拖选覆盖了整张表（含表头与全部列）。
+    /// 整表选中时对齐按钮作用于整表，而不是仍被活动单元格锁到某一列。
+    pub whole_table_selected: bool,
     pub aligns: &'a [Align],
     pub show_bar: bool,
     /// 表格当前是否有标题（「标题」按钮高亮与提示用）
@@ -1220,7 +1223,11 @@ pub struct TableBarOut {
     /// 齿轮浮层里点了「导入 CSV」。
     pub import_csv: bool,
     pub notify: Option<String>,
+    /// 本帧工具条占用的矩形（点击它不应清掉表格选区）。
+    pub bar_rect: Option<egui::Rect>,
 }
+
+pub use markd_ui_shared::{TABLE_BAR_RECT_KEY, table_bar_rect_id};
 
 fn interact_btn(ui: &mut Ui, rect: Rect, id: Id, enabled: bool, tip: &str) -> (bool, bool) {
     let resp = ui.interact(
@@ -1492,10 +1499,13 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         if ctx.data(|d| d.get_temp::<usize>(pop_key)) == Some(params.idx) {
             ctx.data_mut(|d| d.remove::<usize>(pop_key));
         }
+        ctx.data_mut(|d| d.remove::<egui::Rect>(table_bar_rect_id()));
         return out;
     }
     let width = ui.available_width().max(360.0);
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
+    out.bar_rect = Some(bar_rect);
+    ctx.data_mut(|d| d.insert_temp(table_bar_rect_id(), bar_rect));
     let p = ui.painter().clone();
     let bar_fill = mix(pal.card, pal.primary, if pal.dark { 0.045 } else { 0.035 });
     p.rect_filled(
@@ -1703,8 +1713,14 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         out.notify = Some("已删除一列".to_string());
     }
 
-    // 对齐分段控件
-    let current_align = active_col
+    // 对齐分段控件：整张表被拖选时，即使活动单元格还停在第一列，
+    // 对齐操作也必须落到整表（否则用户全选后点「居中」只有一列生效）。
+    let align_col = if params.whole_table_selected {
+        None
+    } else {
+        active_col
+    };
+    let current_align = align_col
         .and_then(|c| params.aligns.get(c).copied())
         .or_else(|| params.aligns.first().copied())
         .unwrap_or(Align::Left);
@@ -1732,7 +1748,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         ax += btn_w + gap;
         let selected = current_align == *al;
         let id = Id::unique(("tbl_bar_align", params.idx, i));
-        let tip = if active.is_some() {
+        let tip = if align_col.is_some() {
             format!("{toast_label}（当前列）")
         } else {
             format!("{toast_label}（整表）")
@@ -1768,7 +1784,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
             *al,
         );
         if clicked {
-            if let Some(col) = active_col {
+            if let Some(col) = align_col {
                 out.op = Some(TableOp::SetAlignCol(col, *al));
                 out.notify = Some(format!("第 {} 列已设为{}", col + 1, toast_label));
             } else {
@@ -2525,6 +2541,7 @@ mod tests {
                             rows: 3,
                             cols: 3,
                             active: Some((1, 1)),
+                            whole_table_selected: false,
                             aligns: &aligns,
                             show_bar: true,
                             has_caption: false,
@@ -2561,6 +2578,105 @@ mod tests {
         assert_eq!(bars, 4, "选中的左对齐应画 4 条实心横杠，实际 {bars}");
     }
 
+    /// 整张表被拖选后，即使活动单元格仍在第一列，点「居中」也必须给整表
+    /// 发 `SetAlign(Center)`；只有零散单元格选区才沿用「当前列」语义。
+    #[test]
+    fn whole_table_selection_sets_alignment_for_whole_table() {
+        let theme = Theme::get(ThemeKind::Light);
+        let aligns = [Align::Left, Align::Left, Align::Left];
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
+        let click_center = |whole: bool| -> Option<TableOp> {
+            let ctx = egui::Context::default();
+            let mut last_op = None;
+            let mut run = |events: Vec<egui::Event>| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            let bar = table_bar(
+                                ui,
+                                &theme,
+                                TableBarParams {
+                                    idx: 0,
+                                    rows: 3,
+                                    cols: 3,
+                                    active: Some((0, 0)),
+                                    whole_table_selected: whole,
+                                    aligns: &aligns,
+                                    show_bar: true,
+                                    has_caption: false,
+                                    caption: "",
+                                },
+                            );
+                            if bar.op.is_some() {
+                                last_op = bar.op;
+                            }
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+                out
+            };
+            // 先量出对齐分段控件（第三个 100×30、圆角 10 的盒子），点中间按钮。
+            let probe = run(Vec::new());
+            let mut flat: Vec<&egui::Shape> = Vec::new();
+            for cs in &probe.shapes {
+                flatten_shape(&cs.shape, &mut flat);
+            }
+            let mut boxes: Vec<Rect> = flat
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if (r.rect.width() - 100.0).abs() < 0.5
+                            && (r.rect.height() - 30.0).abs() < 0.5
+                            && r.corner_radius.nw == 10 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            let seg = *boxes.last().expect("应画出对齐分段控件");
+            let pos = Pos2::new(seg.center().x, seg.center().y);
+            run(vec![egui::Event::PointerMoved(pos)]);
+            run(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            run(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            last_op
+        };
+        assert!(
+            matches!(click_center(true), Some(TableOp::SetAlign(Align::Center))),
+            "整表选中时点居中应对整表生效"
+        );
+        assert!(
+            matches!(
+                click_center(false),
+                Some(TableOp::SetAlignCol(0, Align::Center))
+            ),
+            "未拖满整表时应保持当前列对齐语义"
+        );
+    }
+
     /// 右侧四个按钮（标题 / 复制 / 删除表格 / 齿轮）的可见内容间距必须一致：
     /// 以前复制按钮按「已复制」的较宽文案预留宽度，把复制到删除表格的间距撑大了 12px。
     #[test]
@@ -2584,6 +2700,7 @@ mod tests {
                             rows: 3,
                             cols: 3,
                             active: Some((1, 1)),
+                            whole_table_selected: false,
                             aligns: &aligns,
                             show_bar: true,
                             has_caption: false,
@@ -2685,6 +2802,7 @@ mod tests {
                                 rows: 3,
                                 cols: 3,
                                 active: Some((1, 1)),
+                                whole_table_selected: false,
                                 aligns: &aligns,
                                 show_bar: true,
                                 has_caption: true,
@@ -2787,6 +2905,7 @@ mod tests {
                             rows: 3,
                             cols: 3,
                             active: Some((1, 1)),
+                            whole_table_selected: false,
                             aligns: &aligns,
                             show_bar: true,
                             has_caption: false,

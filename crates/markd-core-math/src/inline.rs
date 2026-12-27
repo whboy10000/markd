@@ -186,7 +186,9 @@ pub fn math_image_shapes(
                 let text_glyph = row
                     .glyphs
                     .iter()
-                    .find(|g| !(MATH_MARKER_BASE..=MATH_MARKER_BASE + 0xFF).contains(&(g.chr as u32)))
+                    .find(|g| {
+                        !(MATH_MARKER_BASE..=MATH_MARKER_BASE + 0xFF).contains(&(g.chr as u32))
+                    })
                     .unwrap_or(glyph);
                 let text_center = row_top + text_glyph.pos.y - text_glyph.font_ascent
                     + text_glyph.font_height * 0.5;

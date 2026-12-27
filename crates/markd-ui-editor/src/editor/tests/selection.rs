@@ -1372,18 +1372,25 @@ fn quote_list_selection_band_starts_after_bullet() {
     let mut images = ImageCache::new();
     let mut actions: Vec<crate::render::Action> = Vec::new();
     let mut doc = Document::new(
-        "> - 记录一条经验：凡是使用过一次的参数，都要写进备注里，不要靠记忆\n> - 第二条引用内列表正文，用来验证相邻渲染态行的选区对齐\n> - 第三条引用内列表正文，也要从圆点后的文字左缘开始铺色",
+        "> - 记录一条经验：凡是使用过一次的参数，都要写进备注里，不要靠记忆\n\n> - 第二条引用内列表正文，用来验证相邻渲染态行的选区对齐\n\n> - 第三条引用内列表正文，也要从圆点后的文字左缘开始铺色",
         None,
     );
-    assert_eq!(doc.blocks.len(), 3, "三行引用列表应各成一个 Block::ListItem");
+    assert!(
+        doc.blocks.len() >= 3,
+        "引用列表夹具应拆成多个块：{:?}",
+        doc.blocks
+    );
     for b in &doc.blocks {
+        if matches!(b, Block::Blank { .. }) {
+            continue;
+        }
         assert!(
-            matches!(b, Block::ListItem { item, .. } if item.quote == 1),
+            matches!(b, Block::List { items, .. } if items.first().is_some_and(|item| item.quote == 1)),
             "应为 quote=1 的列表项：{b:?}"
         );
     }
     let mut state = EditorState::default();
-    state.active = 1; // 中间行处于活动编辑态，上下两行是渲染态
+    state.active = 2; // 中间行处于活动编辑态，上下两行是渲染态
     let ctx = egui::Context::default();
     run_editor_frame(
         &ctx,
@@ -1396,7 +1403,7 @@ fn quote_list_selection_band_starts_after_bullet() {
     );
     let total: usize = doc.blocks.iter().map(|b| b.plain().chars().count()).sum();
     assert!(total > 20);
-    state.cross_sel = Some((0, 0, 2, doc.blocks[2].plain().chars().count()));
+    state.cross_sel = Some((0, 0, 4, doc.blocks[4].plain().chars().count()));
     let shapes = run_editor_frame_shapes(
         &ctx,
         &mut doc,
@@ -1410,7 +1417,10 @@ fn quote_list_selection_band_starts_after_bullet() {
     for clipped in &shapes {
         collect_selection_rect(&clipped.shape, theme.selection, &mut rects);
     }
-    assert!(rects.len() >= 3, "三行引用列表都应有选区矩形，实际 {rects:?}");
+    assert!(
+        rects.len() >= 3,
+        "三行引用列表都应有选区矩形，实际 {rects:?}"
+    );
     let block_rect = |idx: usize| {
         state
             .last_block_rects
@@ -1422,11 +1432,11 @@ fn quote_list_selection_band_starts_after_bullet() {
     // 渲染态引用列表块记录的是正文矩形，它的左缘就是圆点后的正文起点。
     let text_left = block_rect(0).0;
     assert!(
-        text_left - block_rect(1).0 > 20.0,
+        text_left - block_rect(2).0 > 20.0,
         "活动块矩形应覆盖引用左侧/圆点槽，才能验证选区确实收回到正文：active={:?} text_left={text_left}",
-        block_rect(1)
+        block_rect(2)
     );
-    for idx in 0..3 {
+    for idx in [0usize, 2, 4] {
         let (_, t, _, b) = block_rect(idx);
         let row: Vec<egui::Rect> = rects
             .iter()

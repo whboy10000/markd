@@ -177,20 +177,23 @@ pub(crate) fn split_callout_content(content: &[Inline]) -> (Option<Vec<Inline>>,
     (None, content)
 }
 
-/// 提示框：`> [!NOTE]` / `> [!TIP]` 等标记解析出的 Div。
-/// 造型对齐参考页 `.md-callout`：整圈浅色底 + 细描边圆角卡片、左侧 3px 竖条、
-/// 26×26 图标盒、标题与正文两行；颜色随语义类型变化，浅色 / 深色都跟随主题表面。
-fn callout_panel(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    env: &mut RenderEnv<'_>,
-    idx: usize,
-    kind: CalloutKind,
-    content: &[Inline],
-    color: Color32,
-) -> egui::Response {
+/// 提示框配色：渲染态卡片与编辑态卡片共用这一份，进入编辑时不换色、不闪跳。
+#[derive(Clone, Copy)]
+pub struct CalloutStyle {
+    pub base: Color32,
+    pub bg: Color32,
+    pub border: Color32,
+    pub paper_soft: Color32,
+    pub title_color: Color32,
+    pub icon_bg: Color32,
+    pub icon_color: Color32,
+    pub icon_ring: Color32,
+    pub bar: Color32,
+}
+
+/// 按语义类型与当前主题算出提示框配色（语义色来自参考页 `.md-callout`）。
+pub fn callout_style(theme: &Theme, kind: CalloutKind) -> CalloutStyle {
     let dark = theme.kind.is_dark();
-    // 语义色与参考页 `.md-callout.note/tip/important/warn/danger` 的 `--co` 一致。
     let base = match kind {
         CalloutKind::Note => Color32::from_rgb(0x3b, 0x82, 0xf6),
         CalloutKind::Tip => Color32::from_rgb(0x10, 0xb9, 0x81),
@@ -206,12 +209,43 @@ fn callout_panel(
     } else {
         Color32::from_rgba_unmultiplied(20, 30, 60, 18)
     };
-    let bg = callout_mix(paper, base, if dark { 0.13 } else { 0.07 });
-    let border = callout_mix(base, line, if dark { 0.66 } else { 0.76 });
-    let title_color = callout_mix(base, paper_ink, 0.24);
-    let icon_bg = callout_mix(paper, base, if dark { 0.18 } else { 0.13 });
-    let icon_color = callout_mix(base, paper_ink, if dark { 0.24 } else { 0.18 });
-    let icon_ring = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 41);
+    CalloutStyle {
+        base,
+        bg: callout_mix(paper, base, if dark { 0.13 } else { 0.07 }),
+        border: callout_mix(base, line, if dark { 0.66 } else { 0.76 }),
+        paper_soft,
+        title_color: callout_mix(base, paper_ink, 0.24),
+        icon_bg: callout_mix(paper, base, if dark { 0.18 } else { 0.13 }),
+        icon_color: callout_mix(base, paper_ink, if dark { 0.24 } else { 0.18 }),
+        icon_ring: Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 41),
+        bar: Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 209),
+    }
+}
+
+/// 提示框：`> [!NOTE]` / `> [!TIP]` 等标记解析出的 Div。
+/// 造型对齐参考页 `.md-callout`：整圈浅色底 + 细描边圆角卡片、左侧 3px 竖条、
+/// 26×26 图标盒、标题与正文两行；颜色随语义类型变化，浅色 / 深色都跟随主题表面。
+fn callout_panel(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    env: &mut RenderEnv<'_>,
+    idx: usize,
+    kind: CalloutKind,
+    content: &[Inline],
+    color: Color32,
+) -> egui::Response {
+    let style = callout_style(theme, kind);
+    let CalloutStyle {
+        base: _,
+        bg,
+        border,
+        paper_soft,
+        title_color,
+        icon_bg,
+        icon_color,
+        icon_ring,
+        bar: bar_color,
+    } = style;
 
     let (custom_title, body_slice) = split_callout_content(content);
     let title_text: String = match &custom_title {
@@ -279,7 +313,6 @@ fn callout_panel(
             Pos2::new(rect.left(), rect.top() + 12.0),
             Vec2::new(3.0, bar_h),
         );
-        let bar_color = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 209);
         ui.painter().rect_filled(
             bar,
             egui::CornerRadius {
@@ -1183,11 +1216,8 @@ pub fn render_block(
                 }
                 resp
             }
-            Block::ListItem { item, .. } => {
-                let plan = list_marker_plan(theme, item.indent, &item.marker, item.checked);
-                // 引用里的列表项：左侧给引用竖线与内边距让位，首尾再补引用块
-                // 的上下内边距；背景与竖线由编辑器按连续引用组统一绘制。
-                let quote = item.quote;
+            Block::List { items, .. } => {
+                let quote = items.first().map(|i| i.quote).unwrap_or(0);
                 let quote_pad = if quote > 0 {
                     super::quote_indent(quote) + theme.quote_bar_width + super::QUOTE_PAD_X
                 } else {
@@ -1195,104 +1225,130 @@ pub fn render_block(
                 };
                 let first = quote > 0 && env.quote_first;
                 let last = quote > 0 && env.quote_last;
-                let mut row = |ui: &mut egui::Ui| -> egui::Response {
-                    // 标记槽与正文顶端对齐，标记在槽内按第一行行框居中，
-                    // 多行换行时不会再被垂直居中到整段中间。
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(quote_pad + plan.marker_left);
-                        match item.checked {
-                            Some(checked) => {
-                                let style = marker_style(&item.marker).unwrap_or("");
-                                if style.is_empty() || style == "checkbox" {
-                                    let id = ui.make_persistent_id(("list_task", idx));
-                                    let resp = paint_task_checkbox(ui, &plan, theme, checked, id);
-                                    if resp.clicked() {
-                                        env.actions.push(Action::ToggleTask(idx));
+                // 整块 `plain()` 的字符数：每个条目的渲染响应只覆盖本项 galley，
+                // 上报点击/拖选下标时要换算回整块坐标（项间以 `\n` 连接）。
+                let block_len = block.plain().chars().count();
+                let mut char_offset = 0usize;
+                let mut first_row_top: Option<f32> = None;
+                let outer = ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if first {
+                        ui.add_space(super::QUOTE_PAD_Y);
+                    }
+                    let mut merged: Option<egui::Response> = None;
+                    for (ii, item) in items.iter().enumerate() {
+                        if ii > 0 {
+                            ui.add_space(6.0);
+                        }
+                        let row_top = ui.cursor().min.y;
+                        let first_top = *first_row_top.get_or_insert(row_top);
+                        let plan = list_marker_plan(theme, item.indent, &item.marker, item.checked);
+                        let caret_offset = Vec2::new(
+                            quote_pad + plan.marker_left + plan.slot_w,
+                            row_top - first_top,
+                        );
+                        let item_char_offset = char_offset;
+                        let row = ui
+                            .horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(quote_pad + plan.marker_left);
+                                match item.checked {
+                                    Some(checked) => {
+                                        let style = marker_style(&item.marker).unwrap_or("");
+                                        if style.is_empty() || style == "checkbox" {
+                                            let id = ui.make_persistent_id(("list_task", idx, ii));
+                                            let resp =
+                                                paint_task_checkbox(ui, &plan, theme, checked, id);
+                                            if resp.clicked() {
+                                                env.actions.push(Action::ToggleListItem(idx, ii));
+                                            }
+                                        } else {
+                                            // 自定义任务样式（空心方块 / 圆圈 / 星形…）：与弹窗预览同一套形状，
+                                            // 点击标记同样切换勾选状态；仍占参考页 32px 的固定标记槽。
+                                            let (slot, _) = ui.allocate_exact_size(
+                                                Vec2::new(plan.slot_w, plan.line_height),
+                                                Sense::hover(),
+                                            );
+                                            let d = ((theme.body * 0.82).clamp(13.0, 16.0)
+                                                * theme.list_marker_scale)
+                                                .max(4.0);
+                                            let color = list_level_color(theme, 0, false, style);
+                                            let size = d + 2.0;
+                                            let marker_rect = Rect::from_center_size(
+                                                pos2(
+                                                    slot.left() + size * 0.5,
+                                                    slot.top() + plan.line_height * 0.5,
+                                                ),
+                                                Vec2::splat(size),
+                                            );
+                                            let resp = ui
+                                                .scope_builder(
+                                                    egui::UiBuilder::new().max_rect(marker_rect),
+                                                    |ui| {
+                                                        task_list_marker(
+                                                            ui, style, checked, color, d,
+                                                        )
+                                                    },
+                                                )
+                                                .inner;
+                                            if resp.clicked() {
+                                                env.actions.push(Action::ToggleListItem(idx, ii));
+                                            }
+                                        }
                                     }
-                                } else {
-                                    // 自定义任务样式（空心方块 / 圆圈 / 星形…）：与弹窗预览同一套形状，
-                                    // 点击标记同样切换勾选状态；仍占参考页 32px 的固定标记槽。
-                                    let (slot, _) = ui.allocate_exact_size(
-                                        Vec2::new(plan.slot_w, plan.line_height),
-                                        Sense::hover(),
-                                    );
-                                    let d = ((theme.body * 0.82).clamp(13.0, 18.0)
-                                        * theme.list_marker_scale)
-                                        .max(4.0);
-                                    let color = list_level_color(theme, 0, false, style);
-                                    let size = d + 2.0;
-                                    let marker_rect = Rect::from_center_size(
-                                        pos2(
-                                            slot.left() + size * 0.5,
-                                            slot.top() + plan.line_height * 0.5,
-                                        ),
-                                        Vec2::splat(size),
-                                    );
-                                    let resp = ui
-                                        .scope_builder(
-                                            egui::UiBuilder::new().max_rect(marker_rect),
-                                            |ui| task_list_marker(ui, style, checked, color, d),
-                                        )
-                                        .inner;
-                                    if resp.clicked() {
-                                        env.actions.push(Action::ToggleTask(idx));
+                                    None => {
+                                        paint_list_marker(ui, &plan, theme, &item.marker);
                                     }
                                 }
-                            }
-                            None => {
-                                paint_list_marker(ui, &plan, theme, &item.marker);
-                            }
-                        }
-                        let done = item.checked == Some(true);
-                        let text_color = if done {
-                            list_done_text_color(theme)
-                        } else {
-                            color
-                        };
-                        text_response(
-                            ui,
-                            &item.content,
-                            theme,
-                            theme.body,
-                            text_color,
-                            false,
-                            env,
-                            idx,
-                            Some(TextBlockStyle::List {
-                                line_height: plan.line_height,
-                                strike: done.then_some(list_done_text_color(theme)),
-                                // 引用里的列表项：选区从圆点后的正文起画，
-                                // 普通列表仍保留「整行带铺色」的既有体验。
-                                selection_from_text: quote > 0,
-                            }),
-                        )
-                    })
-                    .inner
-                };
-                if quote > 0 {
-                    let outer = ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        if first {
-                            ui.add_space(super::QUOTE_PAD_Y);
-                        }
-                        let r = row(ui);
-                        if last {
-                            ui.add_space(super::QUOTE_PAD_Y);
-                        }
-                        r
-                    });
-                    let mut resp = outer.inner;
-                    if first {
-                        resp.rect.min.y -= super::QUOTE_PAD_Y;
+                                let done = item.checked == Some(true);
+                                let text_color = if done {
+                                    list_done_text_color(theme)
+                                } else {
+                                    color
+                                };
+                                text_response_list_item(
+                                    ui,
+                                    &item.content,
+                                    theme,
+                                    theme.body,
+                                    text_color,
+                                    false,
+                                    env,
+                                    idx,
+                                    Some(TextBlockStyle::List {
+                                        line_height: plan.line_height,
+                                        strike: done.then_some(list_done_text_color(theme)),
+                                        // 引用里的列表项：选区从圆点后的正文起画，
+                                        // 普通列表仍保留「整行带铺色」的既有体验。
+                                        selection_from_text: quote > 0,
+                                    }),
+                                    item_char_offset,
+                                    block_len,
+                                    caret_offset,
+                                )
+                            })
+                            .inner;
+                        char_offset = item_char_offset
+                            .saturating_add(inline_plain(&item.content).chars().count())
+                            .saturating_add(1);
+                        merged = Some(match merged {
+                            Some(prev) => prev.union(row),
+                            None => row,
+                        });
                     }
                     if last {
-                        resp.rect.max.y += super::QUOTE_PAD_Y;
+                        ui.add_space(super::QUOTE_PAD_Y);
                     }
-                    resp
-                } else {
-                    row(ui)
+                    merged
+                });
+                let mut resp = outer.inner.unwrap_or(outer.response);
+                if first {
+                    resp.rect.min.y -= super::QUOTE_PAD_Y;
                 }
+                if last {
+                    resp.rect.max.y += super::QUOTE_PAD_Y;
+                }
+                resp
             }
             Block::Code {
                 lang, code, quote, ..
@@ -1376,6 +1432,14 @@ pub fn render_block(
                     .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
                     .filter(|(r, c)| *r <= visible_data_rows && *c < cols);
                 let show_bar = table_bar_visible(env.ctx);
+                let whole_table_selected = env
+                    .ctx
+                    .memory(|m| m.data.get_temp::<markd_ui_shared::TableSel>(table_sel_id()))
+                    .filter(|sel| sel.0 == idx)
+                    .is_some_and(|sel| {
+                        markd_ui_shared::table_sel_rect(sel)
+                            == ((0, 0), (rows.len(), cols.saturating_sub(1)))
+                    });
                 // 表格正文与表头都跟正文同字号：小字号放在表格里发虚，
                 // 放大到与正文一致后笔画更清晰，阅读密度也可接受。
                 let text_size = theme.body;
@@ -1454,6 +1518,7 @@ pub fn render_block(
                                     rows: rows.len() + 1,
                                     cols,
                                     active: active_cell,
+                                    whole_table_selected,
                                     aligns: align,
                                     show_bar: true,
                                     has_caption: !caption.trim().is_empty(),
@@ -1542,7 +1607,15 @@ pub fn render_block(
                                                         ..Default::default()
                                                     },
                                                 );
-                                                align_cell_label(ui, job, inner, a, theme, &[]);
+                                                align_cell_label(
+                                                    ui,
+                                                    job,
+                                                    inner,
+                                                    a,
+                                                    theme,
+                                                    &[],
+                                                    &[],
+                                                );
                                             } else {
                                                 let styles = crate::ast::inline_code_styles(&cell);
                                                 align_cell_label(
@@ -1558,6 +1631,7 @@ pub fn render_block(
                                                     a,
                                                     theme,
                                                     &styles,
+                                                    &cell,
                                                 );
                                             }
                                         });
@@ -1626,7 +1700,15 @@ pub fn render_block(
                                                             ..Default::default()
                                                         },
                                                     );
-                                                    align_cell_label(ui, job, inner, a, theme, &[]);
+                                                    align_cell_label(
+                                                        ui,
+                                                        job,
+                                                        inner,
+                                                        a,
+                                                        theme,
+                                                        &[],
+                                                        &[],
+                                                    );
                                                 } else {
                                                     let styles =
                                                         crate::ast::inline_code_styles(&cell);
@@ -1643,6 +1725,7 @@ pub fn render_block(
                                                         a,
                                                         theme,
                                                         &styles,
+                                                        &cell,
                                                     );
                                                 }
                                             });

@@ -27,7 +27,12 @@ struct View {
 fn list_doc(items: usize, tail: impl Fn(usize) -> String) -> String {
     let mut s = String::new();
     for i in 0..items {
-        s.push_str(&format!("- 条目 {i}：{}\n", tail(i)));
+        // 交替引用层级让每个条目各自成块，同时不插入空行块，保持块下标 = 条目下标。
+        if i % 2 == 0 {
+            s.push_str(&format!("- 条目 {i}：{}\n", tail(i)));
+        } else {
+            s.push_str(&format!("> - 条目 {i}：{}\n", tail(i)));
+        }
     }
     s
 }

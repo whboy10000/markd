@@ -436,8 +436,8 @@ pub enum Block {
         content: Vec<Inline>,
         source: SourceText,
     },
-    ListItem {
-        item: ListItem,
+    List {
+        items: Vec<ListItem>,
         source: SourceText,
     },
     Code {
@@ -514,7 +514,7 @@ impl Block {
             | Block::Paragraph { source, .. }
             | Block::Div { source, .. }
             | Block::Quote { source, .. }
-            | Block::ListItem { source, .. }
+            | Block::List { source, .. }
             | Block::Code { source, .. }
             | Block::CodeGroup { source, .. }
             | Block::Table { source, .. }
@@ -543,7 +543,7 @@ impl Block {
                     | Block::Div { .. }
                     | Block::Quote { .. }
                     | Block::Footnote { .. }
-                    | Block::ListItem { .. }
+                    | Block::List { .. }
                     | Block::Table { .. }
                     | Block::LiveTable { .. }
             )
@@ -556,7 +556,7 @@ impl Block {
             | Block::Paragraph { source, .. }
             | Block::Div { source, .. }
             | Block::Quote { source, .. }
-            | Block::ListItem { source, .. }
+            | Block::List { source, .. }
             | Block::Code { source, .. }
             | Block::CodeGroup { source, .. }
             | Block::Table { source, .. }
@@ -618,7 +618,11 @@ impl Block {
             | Block::Div { content, .. }
             | Block::Quote { content, .. }
             | Block::Footnote { content, .. } => inline_plain(content),
-            Block::ListItem { item, .. } => inline_plain(&item.content),
+            Block::List { items, .. } => items
+                .iter()
+                .map(|i| inline_plain(&i.content))
+                .collect::<Vec<_>>()
+                .join("\n"),
             Block::Code { code, .. } | Block::Diagram { code, .. } => code.clone(),
             Block::CodeGroup { items, .. } => items
                 .iter()
@@ -716,8 +720,13 @@ impl Block {
             | Block::Footnote { content, .. } => {
                 inline_code_ranges_with(content, &mut cursor, &mut out)
             }
-            Block::ListItem { item, .. } => {
-                inline_code_ranges_with(&item.content, &mut cursor, &mut out)
+            Block::List { items, .. } => {
+                for (n, item) in items.iter().enumerate() {
+                    if n > 0 {
+                        cursor += 1;
+                    }
+                    inline_code_ranges_with(&item.content, &mut cursor, &mut out);
+                }
             }
             Block::Table {
                 caption,
@@ -806,9 +815,15 @@ impl Block {
                     inline_code_ranges_in_plain(body, &mut cursor, &mut out);
                 }
             }
-            Block::ListItem { .. } => {
-                if let Some((_, _, _, body)) = list_marker(src) {
-                    inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+            Block::List { .. } => {
+                for (n, line) in src.lines().enumerate() {
+                    if n > 0 {
+                        cursor += 1;
+                    }
+                    let body = quote_level_code(line).map(|(_, b)| b).unwrap_or(line);
+                    if let Some((_, _, _, body)) = list_marker(body) {
+                        inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                    }
                 }
             }
             Block::Table { caption, .. } => {
@@ -920,9 +935,15 @@ impl Block {
                     plain_inline(body, out);
                 }
             }
-            Block::ListItem { .. } => {
-                if let Some((_, _, _, body)) = list_marker(src) {
-                    plain_inline(body, out);
+            Block::List { .. } => {
+                for (n, line) in src.lines().enumerate() {
+                    if n > 0 {
+                        out.push_plain("\n");
+                    }
+                    let body = quote_level_code(line).map(|(_, b)| b).unwrap_or(line);
+                    if let Some((_, _, _, body)) = list_marker(body) {
+                        plain_inline(body, out);
+                    }
                 }
             }
             Block::Table { caption, .. } => {
@@ -1362,6 +1383,118 @@ pub fn wiki_parts(inner: &str) -> (&str, Option<&str>) {
         }
     }
     (inner, None)
+}
+
+/// 解析双括号块引用内部：`文档#目标` 或 `文档#目标|别名`。
+/// 返回 `(文档, 目标, 可选别名)`；不含 `#`、空文档/空目标或含换行/括号都判无效。
+pub fn block_ref_parts(inner: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (addr, alias) = match inner.split_once('|') {
+        Some((a, b)) => (a, Some(b.trim()).filter(|x| !x.is_empty())),
+        None => (inner, None),
+    };
+    let (doc, target) = addr.split_once('#')?;
+    let doc = doc.trim();
+    let target = target.trim();
+    if doc.is_empty()
+        || target.is_empty()
+        || doc.contains(['[', ']', '\n', '\r', '#'])
+        || target.contains(['[', ']', '\n', '\r', '#'])
+    {
+        return None;
+    }
+    Some((doc, target, alias))
+}
+
+/// 块引用在正文里的默认显示文字：有别名用别名，否则显示 `文档#目标`。
+pub fn block_ref_display(inner: &str) -> String {
+    if let Some((_doc, _target, alias)) = block_ref_parts(inner)
+        && let Some(a) = alias
+    {
+        return a.to_string();
+    }
+    inner.split('|').next().unwrap_or(inner).trim().to_string()
+}
+
+/// 源码里的一个双括号块引用 `[[文档#目标]]`（字符下标）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockRefSpan {
+    /// 开头的 `[[` 起始下标。
+    pub open: usize,
+    /// 引用正文起点（`open + 2`）。
+    pub inner_start: usize,
+    /// 引用正文终点（闭合 `]]` 之前）。
+    pub inner_end: usize,
+    /// 闭合 `]]` 的起始下标。
+    pub close_start: usize,
+    /// 整段引用之后的下标（含闭合 `]]`）。
+    pub end: usize,
+}
+
+/// 扫描源码字符里的双括号块引用；跳过行内代码反引号段，普通 `[[文字]]`
+/// （内部不含 `#`）不算块引用。
+pub fn block_ref_spans(chars: &[char]) -> Vec<BlockRefSpan> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            let run = chars[i..]
+                .iter()
+                .take_while(|&&ch| ch == '`')
+                .count()
+                .max(1);
+            // 找同长度闭合反引号段，跳过其中的内容。
+            let mut j = i + run;
+            let mut closed = None;
+            while j < chars.len() {
+                if chars[j] == '`' {
+                    let n = chars[j..]
+                        .iter()
+                        .take_while(|&&ch| ch == '`')
+                        .count()
+                        .max(1);
+                    if n == run {
+                        closed = Some(j + n);
+                        break;
+                    }
+                    j += n;
+                    continue;
+                }
+                j += 1;
+            }
+            i = closed.unwrap_or(i + run);
+            continue;
+        }
+        if chars[i] == '[' && chars.get(i + 1) == Some(&'[') {
+            let mut close = None;
+            let mut k = i + 2;
+            while k + 1 < chars.len() {
+                if matches!(chars[k], '\n' | '\r') {
+                    break;
+                }
+                if chars[k] == ']' && chars[k + 1] == ']' {
+                    close = Some(k);
+                    break;
+                }
+                k += 1;
+            }
+            if let Some(close_start) = close {
+                let inner: String = chars[i + 2..close_start].iter().collect();
+                if block_ref_parts(&inner).is_some() {
+                    out.push(BlockRefSpan {
+                        open: i,
+                        inner_start: i + 2,
+                        inner_end: close_start,
+                        close_start,
+                        end: close_start + 2,
+                    });
+                    i = close_start + 2;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// 标签在所见文本里的内容：`内容{violet}` → `内容`。
@@ -2563,6 +2696,35 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
             continue;
         }
         if ch == '[' {
+            // 双括号块引用：`[[文档#^块ID]]` / `[[文档#标题|别名]]`。
+            // 内部必须含 `#`；普通 `[[文字]]` 保持原样，不当成引用。
+            if i + 1 < c.len() && c[i + 1] == '[' {
+                let mut close = None;
+                let mut k = i + 2;
+                while k + 1 < c.len() {
+                    if c[k] == '\n' || c[k] == '\r' {
+                        break;
+                    }
+                    if c[k] == ']' && c[k + 1] == ']' {
+                        close = Some(k);
+                        break;
+                    }
+                    k += 1;
+                }
+                if let Some(end) = close {
+                    let inner: String = c[i + 2..end].iter().collect();
+                    if let Some((doc, target, _)) = block_ref_parts(&inner) {
+                        flush!();
+                        let display = block_ref_display(&inner);
+                        out.push(Inline::Link {
+                            label: vec![Inline::Text(display)],
+                            url: format!("markd-blockref://{doc}#{target}"),
+                        });
+                        i = end + 2;
+                        continue;
+                    }
+                }
+            }
             if i + 1 < c.len() && c[i + 1] == '^' {
                 if let Some(end) = find_seq(&c, i + 2, &[b']' as char]) {
                     let id: String = c[i + 2..end].iter().collect();
@@ -2735,6 +2897,630 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
     }
     flush!();
     out
+}
+
+// ---------------------------------------------------------------- 选区清除行内格式
+
+/// 选区「清除格式」在行内源码上的一次带区间解析结果。
+///
+/// 只需要区分「保留原样」「可剥掉的受支持格式包裹」「可剥掉的行内代码/公式」
+/// 与「本次不支持的格式」；行内代码/公式即使只选中一部分也整体退化成正文。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearSpanKind {
+    Text,
+    Break,
+    Wrapper,
+    Code,
+    CodeChip,
+    Math,
+    Unsupported,
+}
+
+#[derive(Clone, Debug)]
+struct ClearSpan {
+    /// 源码字符下标（`src.chars()` 下标），闭开区间 `[start, end)`。
+    start: usize,
+    end: usize,
+    kind: ClearSpanKind,
+    /// 包裹节点内部的子节点；叶子为空。坐标同样是整段源码的字符下标。
+    children: Vec<ClearSpan>,
+    /// 节点在所见文本（plain）里的字符数。
+    plain_len: usize,
+    /// 行内代码 / 公式退化后的字面正文。
+    unwrapped: Option<String>,
+}
+
+fn clear_text_plain_len(cs: &[char]) -> usize {
+    let mut i = 0usize;
+    let mut n = 0usize;
+    while i < cs.len() {
+        if cs[i] == '\\' && i + 1 < cs.len() {
+            i += 2;
+        } else {
+            i += 1;
+        }
+        n += 1;
+    }
+    n
+}
+
+fn clear_plain_len_of(cs: &[char]) -> usize {
+    let s: String = cs.iter().collect();
+    let mut out = String::new();
+    plain_inline(&s, &mut out);
+    out.chars().count()
+}
+
+/// 只允许字体颜色 / 高亮（`color`、`background`、`background-color`）的 `<span>`。
+/// 带 `data-note`、`class`、`font-size` 等其他属性/样式的 span 属于「其他格式」，
+/// 清除格式时必须整体拒绝，不能只剥掉一半标签。
+fn clearable_span_tag(tag: &str) -> bool {
+    let t = tag.trim().to_ascii_lowercase();
+    let Some(inner) = t.strip_prefix('<').and_then(|x| x.strip_suffix('>')) else {
+        return false;
+    };
+    let inner = inner.trim_end_matches('/').trim();
+    let Some(rest) = inner.strip_prefix("span") else {
+        return false;
+    };
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return false;
+    }
+    let b = rest.as_bytes();
+    let mut i = 0usize;
+    let mut saw_style = false;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let ks = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' {
+            i += 1;
+        }
+        let key = &rest[ks..i];
+        if key.is_empty() {
+            return false;
+        }
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if b.get(i) != Some(&b'=') {
+            return false;
+        }
+        i += 1;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let quote = match b.get(i) {
+            Some(b'"') => {
+                i += 1;
+                Some(b'"')
+            }
+            Some(b'\'') => {
+                i += 1;
+                Some(b'\'')
+            }
+            _ => None,
+        };
+        let vs = i;
+        if let Some(q) = quote {
+            while i < b.len() && b[i] != q {
+                i += 1;
+            }
+            if i >= b.len() {
+                return false;
+            }
+            let value = &rest[vs..i];
+            i += 1;
+            if !key.eq_ignore_ascii_case("style") {
+                return false;
+            }
+            saw_style = true;
+            for decl in value.split(';') {
+                let decl = decl.trim();
+                if decl.is_empty() {
+                    continue;
+                }
+                let Some((prop, val)) = decl.split_once(':') else {
+                    return false;
+                };
+                let prop = prop.trim();
+                let val = val.trim();
+                if val.is_empty()
+                    || !(prop.eq_ignore_ascii_case("color")
+                        || prop.eq_ignore_ascii_case("background")
+                        || prop.eq_ignore_ascii_case("background-color"))
+                {
+                    return false;
+                }
+            }
+        } else {
+            while i < b.len() && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if !key.eq_ignore_ascii_case("style") {
+                return false;
+            }
+            let value = &rest[vs..i];
+            saw_style = true;
+            for decl in value.split(';') {
+                let decl = decl.trim();
+                if decl.is_empty() {
+                    continue;
+                }
+                let Some((prop, val)) = decl.split_once(':') else {
+                    return false;
+                };
+                let prop = prop.trim();
+                let val = val.trim();
+                if val.is_empty()
+                    || !(prop.eq_ignore_ascii_case("color")
+                        || prop.eq_ignore_ascii_case("background")
+                        || prop.eq_ignore_ascii_case("background-color"))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    saw_style
+}
+
+fn parse_clear_spans(cs: &[char], base: usize) -> Vec<ClearSpan> {
+    let mut out: Vec<ClearSpan> = Vec::new();
+    let mut text_start = 0usize;
+    let mut i = 0usize;
+    macro_rules! flush_text {
+        () => {
+            if text_start < i {
+                out.push(ClearSpan {
+                    start: base + text_start,
+                    end: base + i,
+                    kind: ClearSpanKind::Text,
+                    children: Vec::new(),
+                    plain_len: clear_text_plain_len(&cs[text_start..i]),
+                    unwrapped: None,
+                });
+            }
+        };
+    }
+    macro_rules! push_wrapper {
+        ($start:expr, $inner_start:expr, $inner_end:expr, $end:expr) => {{
+            let children = parse_clear_spans(&cs[$inner_start..$inner_end], base + $inner_start);
+            let plain_len = children.iter().map(|c| c.plain_len).sum();
+            out.push(ClearSpan {
+                start: base + $start,
+                end: base + $end,
+                kind: ClearSpanKind::Wrapper,
+                children,
+                plain_len,
+                unwrapped: None,
+            });
+        }};
+    }
+    macro_rules! push_leaf {
+        ($start:expr, $end:expr, $kind:expr, $plain_len:expr) => {{
+            out.push(ClearSpan {
+                start: base + $start,
+                end: base + $end,
+                kind: $kind,
+                children: Vec::new(),
+                plain_len: $plain_len,
+                unwrapped: None,
+            });
+        }};
+    }
+    macro_rules! push_unsupported {
+        ($start:expr, $end:expr, $plain_len:expr) => {{
+            out.push(ClearSpan {
+                start: base + $start,
+                end: base + $end,
+                kind: ClearSpanKind::Unsupported,
+                children: Vec::new(),
+                plain_len: $plain_len,
+                unwrapped: None,
+            });
+        }};
+    }
+
+    while i < cs.len() {
+        let ch = cs[i];
+        // 数学公式：优先于反斜杠转义，与 parse_inline_slow 同序。
+        if (ch == '$'
+            || ch == '^'
+            || (ch == '\\' && matches!(cs.get(i + 1), Some('(') | Some('['))))
+            && let Some(m) = markd_core_math::scan_inline_math_chars(cs, i)
+        {
+            flush_text!();
+            let tex = m.tex.clone();
+            let len = tex.chars().count();
+            out.push(ClearSpan {
+                start: base + i,
+                end: base + m.end,
+                kind: ClearSpanKind::Math,
+                children: Vec::new(),
+                plain_len: len,
+                unwrapped: Some(tex),
+            });
+            i = m.end;
+            text_start = i;
+            continue;
+        }
+        if ch == '\\' && i + 1 < cs.len() {
+            i += 2;
+            continue;
+        }
+        if ch == '\n' {
+            flush_text!();
+            push_leaf!(i, i + 1, ClearSpanKind::Break, 1);
+            i += 1;
+            text_start = i;
+            continue;
+        }
+        if ch == '`' {
+            let mut n = 1usize;
+            while i + n < cs.len() && cs[i + n] == '`' {
+                n += 1;
+            }
+            let mut j = i + n;
+            let mut found = None;
+            while j < cs.len() {
+                if cs[j] == '`' {
+                    let rs = j;
+                    let mut k = j;
+                    while k < cs.len() && cs[k] == '`' {
+                        k += 1;
+                    }
+                    if k - rs == n {
+                        found = Some((rs, k));
+                        break;
+                    }
+                    j = k;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some((rs, k)) = found {
+                let mut inner_start = i + n;
+                let mut inner_end = rs;
+                if n > 1
+                    && inner_end > inner_start + 1
+                    && cs[inner_start] == ' '
+                    && cs[inner_end - 1] == ' '
+                    && cs[inner_start..inner_end].iter().any(|&x| x != ' ')
+                {
+                    inner_start += 1;
+                    inner_end -= 1;
+                }
+                let inner: String = cs[inner_start..inner_end].iter().collect();
+                flush_text!();
+                let len = inner.chars().count();
+                out.push(ClearSpan {
+                    start: base + i,
+                    end: base + k,
+                    kind: ClearSpanKind::Code,
+                    children: Vec::new(),
+                    plain_len: len,
+                    unwrapped: Some(inner),
+                });
+                i = k;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '<'
+            && let Some((_style, inner, next)) = crate::inline_code::chip_tag_chars(cs, i)
+        {
+            flush_text!();
+            let len = inner.chars().count();
+            out.push(ClearSpan {
+                start: base + i,
+                end: base + next,
+                kind: ClearSpanKind::CodeChip,
+                children: Vec::new(),
+                plain_len: len,
+                unwrapped: Some(inner),
+            });
+            i = next;
+            text_start = i;
+            continue;
+        }
+        if ch == '!' && i + 1 < cs.len() && cs[i + 1] == '[' {
+            if let Some((alt, _url, end)) = parse_link(cs, i + 1) {
+                let (width, end) = image_width_attr(cs, end);
+                let _ = width;
+                flush_text!();
+                let len = alt.chars().count();
+                push_unsupported!(i, end, len);
+                i = end;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '#'
+            && let Some((_, end)) = tag_at_chars(cs, i)
+        {
+            let inner: String = cs[i + 1..end].iter().collect();
+            flush_text!();
+            let len = wiki_visible_len(&inner);
+            push_unsupported!(i, end, len);
+            i = end;
+            text_start = i;
+            continue;
+        }
+        if ch == '[' {
+            if i + 1 < cs.len() && cs[i + 1] == '[' {
+                let mut close = None;
+                let mut k = i + 2;
+                while k + 1 < cs.len() {
+                    if cs[k] == '\n' || cs[k] == '\r' {
+                        break;
+                    }
+                    if cs[k] == ']' && cs[k + 1] == ']' {
+                        close = Some(k);
+                        break;
+                    }
+                    k += 1;
+                }
+                if let Some(end) = close {
+                    let inner: String = cs[i + 2..end].iter().collect();
+                    if let Some((_doc, _target, _)) = block_ref_parts(&inner) {
+                        flush_text!();
+                        let len = block_ref_display(&inner).chars().count();
+                        push_unsupported!(i, end + 2, len);
+                        i = end + 2;
+                        text_start = i;
+                        continue;
+                    }
+                }
+            }
+            if i + 1 < cs.len() && cs[i + 1] == '^' {
+                if let Some(end) = find_seq(cs, i + 2, &[']']) {
+                    let id: String = cs[i + 2..end].iter().collect();
+                    flush_text!();
+                    let len = id.chars().count();
+                    push_unsupported!(i, end + 1, len);
+                    i = end + 1;
+                    text_start = i;
+                    continue;
+                }
+            }
+            if let Some((label, _url, end)) = parse_link(cs, i) {
+                flush_text!();
+                let len = {
+                    let mut s = String::new();
+                    plain_inline(&label, &mut s);
+                    s.chars().count()
+                };
+                push_unsupported!(i, end, len);
+                i = end;
+                text_start = i;
+                continue;
+            }
+        }
+        if (ch == '*' || ch == '_') && i + 1 < cs.len() && cs[i + 1] == ch {
+            if let Some(end) = find_seq(cs, i + 2, &[ch, ch]) {
+                flush_text!();
+                push_wrapper!(i, i + 2, end, end + 2);
+                i = end + 2;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '<' {
+            if let Some(n) = break_tag_len(&cs[i..]) {
+                flush_text!();
+                push_leaf!(i, i + n, ClearSpanKind::Break, 1);
+                i += n;
+                text_start = i;
+                continue;
+            }
+            if let Some((_tag, next)) = anchor_tag_chars(cs, i) {
+                flush_text!();
+                push_unsupported!(i, next, 0);
+                i = next;
+                text_start = i;
+                continue;
+            }
+            if let Some((tag, after)) = open_tag_at_chars(cs, i, "span") {
+                if let Some(close) = span_close_chars(cs, after) {
+                    flush_text!();
+                    if clearable_span_tag(&tag) {
+                        push_wrapper!(i, after, close, close + 7);
+                    } else {
+                        let plen = clear_plain_len_of(&cs[after..close]);
+                        push_unsupported!(i, close + 7, plen);
+                    }
+                    i = close + 7;
+                    text_start = i;
+                    continue;
+                }
+            }
+            if let Some((alt, _url, _width, next)) = html_img_tag_chars(cs, i) {
+                flush_text!();
+                let len = alt.chars().count();
+                push_unsupported!(i, next, len);
+                i = next;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '<' {
+            if let Some((_color, next)) = underline_open_chars(cs, i) {
+                if let Some(end) = find_seq(cs, next, &['<', '/', 'u', '>']) {
+                    flush_text!();
+                    push_wrapper!(i, next, end, end + 4);
+                    i = end + 4;
+                    text_start = i;
+                    continue;
+                }
+            }
+        }
+        if ch == '<' && i + 4 <= cs.len() && cs[i + 1..i + 4].iter().collect::<String>() == "em>" {
+            if let Some(end) = find_seq(cs, i + 4, &['<', '/', 'e', 'm', '>']) {
+                flush_text!();
+                push_wrapper!(i, i + 4, end, end + 5);
+                i = end + 5;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '<'
+            && i + 8 <= cs.len()
+            && cs[i + 1..i + 8].iter().collect::<String>() == "strong>"
+        {
+            if let Some(end) = find_seq(cs, i + 8, &['<', '/', 's', 't', 'r', 'o', 'n', 'g', '>']) {
+                flush_text!();
+                push_wrapper!(i, i + 8, end, end + 9);
+                i = end + 9;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '<'
+            && i + 5 <= cs.len()
+            && (cs[i + 1..i + 5].iter().collect::<String>() == "sup>"
+                || cs[i + 1..i + 5].iter().collect::<String>() == "sub>")
+        {
+            let (close, tag_len, close_len) = if cs[i + 1..i + 5] == ['s', 'u', 'p', '>'] {
+                (['<', '/', 's', 'u', 'p', '>'], 5usize, 6usize)
+            } else {
+                (['<', '/', 's', 'u', 'b', '>'], 5usize, 6usize)
+            };
+            if let Some(end) = find_seq(cs, i + tag_len, &close) {
+                flush_text!();
+                let plen = clear_plain_len_of(&cs[i + tag_len..end]);
+                push_unsupported!(i, end + close_len, plen);
+                i = end + close_len;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '~' && i + 1 < cs.len() && cs[i + 1] == '~' {
+            if let Some(end) = find_seq(cs, i + 2, &['~', '~']) {
+                flush_text!();
+                push_wrapper!(i, i + 2, end, end + 2);
+                i = end + 2;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '=' && i + 1 < cs.len() && cs[i + 1] == '=' {
+            if let Some(end) = find_seq(cs, i + 2, &['=', '=']) {
+                flush_text!();
+                push_wrapper!(i, i + 2, end, end + 2);
+                i = end + 2;
+                text_start = i;
+                continue;
+            }
+        }
+        if ch == '*' || ch == '_' {
+            if let Some(end) = find_seq(cs, i + 1, &[ch]) {
+                if end > i + 1 {
+                    flush_text!();
+                    push_wrapper!(i, i + 1, end, end + 1);
+                    i = end + 1;
+                    text_start = i;
+                    continue;
+                }
+            }
+        }
+        if ch == '<' {
+            if let Some(end) = find_seq(cs, i + 1, &['>']) {
+                let inside: String = cs[i + 1..end].iter().collect();
+                if inside.starts_with("http://") || inside.starts_with("https://") {
+                    flush_text!();
+                    let mut plain = String::new();
+                    plain_inline(&inside, &mut plain);
+                    let len = plain.chars().count();
+                    push_unsupported!(i, end + 1, len);
+                    i = end + 1;
+                    text_start = i;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    flush_text!();
+    out
+}
+
+fn clear_rewrite_node(
+    node: &ClearSpan,
+    src: &str,
+    char_byte: &[usize],
+    lo: usize,
+    hi: usize,
+) -> Result<String, ()> {
+    let original = || src[char_byte[node.start]..char_byte[node.end]].to_string();
+    if lo >= hi || node.plain_len == 0 {
+        return Ok(original());
+    }
+    match node.kind {
+        ClearSpanKind::Text | ClearSpanKind::Break => Ok(original()),
+        ClearSpanKind::Unsupported => Err(()),
+        ClearSpanKind::Code | ClearSpanKind::CodeChip | ClearSpanKind::Math => {
+            Ok(node.unwrapped.clone().unwrap_or_else(|| original()))
+        }
+        ClearSpanKind::Wrapper => {
+            let mut out = String::new();
+            let mut p = 0usize;
+            let mut overlapped = false;
+            for child in &node.children {
+                let c0 = p;
+                let c1 = p + child.plain_len;
+                p = c1;
+                if c0 < hi && lo < c1 {
+                    let l = lo.saturating_sub(c0);
+                    let h = (hi - c0).min(child.plain_len);
+                    out.push_str(&clear_rewrite_node(child, src, char_byte, l, h)?);
+                    overlapped = true;
+                } else {
+                    out.push_str(&src[char_byte[child.start]..char_byte[child.end]]);
+                }
+            }
+            if !overlapped {
+                return Err(());
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// 清除 `src` 里 plain 字符区间 `[lo, hi)` 上的受支持行内格式：加粗、斜体、
+/// 下划线、删除线、高亮、字体颜色/高亮 span、行内代码、行内公式。
+///
+/// 选区覆盖到的受支持包裹节点整体退化成正文，选区之外的内容（包括链接、上下标、
+/// 批注 span 等未受支持格式）按原源码字节原样保留。若选区碰到任何未受支持的
+/// 行内格式，返回 `Err(())`，调用方必须保持原文不动并提示「暂不支持」。
+pub fn clear_inline_format_range(src: &str, lo: usize, hi: usize) -> Result<String, ()> {
+    if lo >= hi {
+        return Ok(src.to_string());
+    }
+    let chars: Vec<char> = src.chars().collect();
+    let mut char_byte = Vec::with_capacity(chars.len() + 1);
+    char_byte.extend(src.char_indices().map(|(b, _)| b));
+    char_byte.push(src.len());
+    let nodes = parse_clear_spans(&chars, 0);
+    let mut out = String::with_capacity(src.len());
+    let mut p = 0usize;
+    for node in &nodes {
+        let p0 = p;
+        let p1 = p + node.plain_len;
+        p = p1;
+        if p0 < hi && lo < p1 {
+            let l = lo.saturating_sub(p0);
+            let h = (hi - p0).min(node.plain_len);
+            out.push_str(&clear_rewrite_node(node, src, &char_byte, l, h)?);
+        } else {
+            out.push_str(&src[char_byte[node.start]..char_byte[node.end]]);
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- 块级解析
@@ -3257,6 +4043,7 @@ struct InlineJobs<'a> {
     inputs: Vec<JobText<'a>>,
     /// `(块下标, 输入下标)`：段落/标题/引用/列表项/脚注，一块一条。
     singles: Vec<(usize, usize)>,
+    lists: Vec<(usize, Vec<usize>)>,
     tables: Vec<(usize, TableShape)>,
     /// 大文档快开模式：不登记任务、不构建行内树，渲染时按需补。
     skip: bool,
@@ -3267,6 +4054,7 @@ impl<'a> InlineJobs<'a> {
         Self {
             inputs: Vec::new(),
             singles: Vec::new(),
+            lists: Vec::new(),
             tables: Vec::new(),
             skip,
         }
@@ -3295,6 +4083,13 @@ impl<'a> InlineJobs<'a> {
         self.singles.push((block, input));
     }
 
+    fn list(&mut self, block: usize, items: Vec<usize>) {
+        if self.skip {
+            return;
+        }
+        self.lists.push((block, items));
+    }
+
     fn table(&mut self, block: usize, head: Vec<usize>, rows: Vec<Vec<usize>>) {
         if self.skip {
             return;
@@ -3310,6 +4105,13 @@ impl<'a> InlineJobs<'a> {
         let mut results = parse_inlines(&self.inputs, threads);
         for (b, n) in &self.singles {
             set_content(&mut blocks[*b], std::mem::take(&mut results[*n]));
+        }
+        for (b, items) in &self.lists {
+            if let Block::List { items: dst, .. } = &mut blocks[*b] {
+                for (item, n) in dst.iter_mut().zip(items) {
+                    item.content = std::mem::take(&mut results[*n]);
+                }
+            }
         }
         for (b, shape) in &self.tables {
             let head: Vec<Vec<Inline>> = shape
@@ -3375,7 +4177,6 @@ fn set_content(b: &mut Block, content: Vec<Inline>) {
         | Block::Div { content: c, .. }
         | Block::Quote { content: c, .. }
         | Block::Footnote { content: c, .. } => *c = content,
-        Block::ListItem { item, .. } => item.content = content,
         other => panic!("行内结果写到了不支持行内的块：{other:?}"),
     }
 }
@@ -3728,23 +4529,35 @@ fn parse_with_lines(
         // 引用里的列表项：`> - 项` / `> 1. 项` / `> - [ ] 任务`。
         // 必须排在普通引用行之前，否则会被当成一行带字面 `-` 的引用文字。
         if let Some((qlevel, body)) = quote_level_code(line)
-            && let Some((indent, marker, checked, content)) = list_marker(body)
+            && list_marker(body).is_some()
         {
-            let job = jobs.borrow(content);
-            let item = ListItem {
-                indent,
-                marker,
-                checked,
-                content: Vec::new(),
-                line: line.to_string(),
-                quote: qlevel,
-            };
-            out.push(Block::ListItem {
-                item,
-                source: block_source(&lines, i, i + 1, shared, || line.to_string()),
-            });
-            jobs.single(out.len() - 1, job);
-            i += 1;
+            let start = i;
+            let mut items = Vec::new();
+            let mut tasks = Vec::new();
+            while i < lines.len() {
+                let Some((lv, body)) = quote_level_code(lines[i]) else {
+                    break;
+                };
+                if lv != qlevel {
+                    break;
+                }
+                let Some((indent, marker, checked, content)) = list_marker(body) else {
+                    break;
+                };
+                tasks.push(jobs.borrow(content));
+                items.push(ListItem {
+                    indent,
+                    marker,
+                    checked,
+                    content: Vec::new(),
+                    line: lines[i].to_string(),
+                    quote: qlevel,
+                });
+                i += 1;
+            }
+            let source = block_source(&lines, start, i, shared, || lines[start..i].join("\n"));
+            out.push(Block::List { items, source });
+            jobs.list(out.len() - 1, tasks);
             continue;
         }
 
@@ -4074,22 +4887,31 @@ fn parse_with_lines(
             i = j;
             continue;
         }
-        if let Some((indent, marker, checked, body)) = list_marker(line) {
-            let job = jobs.borrow(body);
-            let item = ListItem {
-                indent,
-                marker,
-                checked,
-                content: Vec::new(),
-                line: line.to_string(),
-                quote: 0,
-            };
-            out.push(Block::ListItem {
-                item,
-                source: block_source(&lines, i, i + 1, shared, || line.to_string()),
-            });
-            jobs.single(out.len() - 1, job);
-            i += 1;
+        if list_marker(line).is_some() {
+            let start = i;
+            let mut items = Vec::new();
+            let mut tasks = Vec::new();
+            while i < lines.len() {
+                if quote_level_code(lines[i]).is_some() {
+                    break;
+                }
+                let Some((indent, marker, checked, body)) = list_marker(lines[i]) else {
+                    break;
+                };
+                tasks.push(jobs.borrow(body));
+                items.push(ListItem {
+                    indent,
+                    marker,
+                    checked,
+                    content: Vec::new(),
+                    line: lines[i].to_string(),
+                    quote: 0,
+                });
+                i += 1;
+            }
+            let source = block_source(&lines, start, i, shared, || lines[start..i].join("\n"));
+            out.push(Block::List { items, source });
+            jobs.list(out.len() - 1, tasks);
             continue;
         }
         if let Some((id, body)) = footnote_def(t) {

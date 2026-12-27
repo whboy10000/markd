@@ -32,6 +32,13 @@ pub struct SourceCache {
     /// 上一帧实测的「光标行 (行号, 行顶 y, 行高)」。光标行底色必须垫在文字下层，
     /// 只能在 `TextEdit` 之前画，所以只能用上一帧的行几何（滞后一帧，不可见）。
     band: Option<(usize, f32, f32)>,
+    /// 计算自动换行行数时用的正文列宽（`0` = 当前未开启换行布局）。
+    wrap_width: f32,
+    /// 每个源码行在自动换行后占几个视觉行（与 `starts` 一一对应）。
+    wrap_rows: Vec<usize>,
+    /// 视觉行前缀和：`wrap_prefix[i]` 是源码行 `i` 之前累计的视觉行数，
+    /// 长度 = `starts.len() + 1`。虚拟切片只靠它二分，不扫描全文。
+    wrap_prefix: Vec<usize>,
 }
 
 impl Default for SourceCache {
@@ -46,6 +53,9 @@ impl Default for SourceCache {
             content_w: 0.0,
             line_widths: Vec::new(),
             band: None,
+            wrap_width: 0.0,
+            wrap_rows: Vec::new(),
+            wrap_prefix: vec![0],
         }
     }
 }
@@ -125,6 +135,7 @@ impl SourceCache {
         // `band` 是上一帧的实测行几何，与文档内容只有「差一帧」的关系，
         // 改文档时留着比清空好：否则每敲一个字，光标行底色就闪没一帧。
         let band = self.band;
+        let wrap_width = self.wrap_width;
         *self = Self {
             rev,
             mono,
@@ -135,7 +146,52 @@ impl SourceCache {
             content_w,
             line_widths,
             band,
+            wrap_width,
+            wrap_rows: Vec::new(),
+            wrap_prefix: vec![0],
         };
+        if wrap_width > 0.0 {
+            self.rebuild_wrap_indices();
+        }
+    }
+
+    /// 按当前 `wrap_width` 重算每行折行视觉行数与前缀和。
+    ///
+    /// 用缓存里的估算行宽（与 `content_w` 同一口径）折算，不逐字跑 egui 排版：
+    /// 10M 文档几十万行也只做一趟线性除法。实际可见片段的行号/光标行仍以
+    /// `TextEdit` 排出的真实 galley 行为准（见 `show_source_mode`）。
+    fn rebuild_wrap_indices(&mut self) {
+        let wrap_w = self.wrap_width.max(1.0);
+        self.wrap_rows.clear();
+        self.wrap_rows.reserve(self.line_widths.len());
+        let mut prefix = Vec::with_capacity(self.line_widths.len() + 1);
+        prefix.push(0usize);
+        let mut total = 0usize;
+        for &w in &self.line_widths {
+            let rows = if w <= wrap_w {
+                1
+            } else {
+                (w / wrap_w).ceil() as usize
+            };
+            let rows = rows.max(1);
+            self.wrap_rows.push(rows);
+            total += rows;
+            prefix.push(total);
+        }
+        self.wrap_prefix = prefix;
+    }
+
+    /// 保证折行布局与当前正文列宽一致；列宽变了才重算。
+    fn ensure_wrap_layout(&mut self, wrap_width: f32) {
+        let w = wrap_width.max(1.0);
+        let fresh = (self.wrap_width - w).abs() < 0.25
+            && self.wrap_rows.len() == self.line_widths.len()
+            && self.wrap_prefix.len() == self.line_widths.len() + 1;
+        if fresh {
+            return;
+        }
+        self.wrap_width = w;
+        self.rebuild_wrap_indices();
     }
 
     /// 源码模式每次按键后原地更新行首/字符数/行宽，避免下一帧重建整篇 10M 源码
@@ -230,6 +286,9 @@ impl SourceCache {
         }
         self.rev = rev;
         self.mono = mono;
+        if self.wrap_width > 0.0 {
+            self.rebuild_wrap_indices();
+        }
     }
 
     /// 派生数据是否对应当前修订号（测试用）。
@@ -237,6 +296,38 @@ impl SourceCache {
     fn is_fresh(&self, rev: u64) -> bool {
         self.rev == rev
     }
+
+    /// 当前自动换行正文列宽（测试用）。
+    #[cfg(test)]
+    pub(in crate::editor) fn wrap_columns(&self) -> f32 {
+        self.wrap_width
+    }
+}
+
+/// galley 每个视觉行首在片段里的字符下标；`offsets[i]` 是第 `i` 行起点，
+/// 最后一项是片段总字符数。自动换行后一个源码行会占多行，靠它把视觉行
+/// 映射回源码行号。
+fn row_char_offsets(rows: &[egui::epaint::text::PlacedRow]) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(rows.len() + 1);
+    let mut at = 0usize;
+    offsets.push(0);
+    for row in rows {
+        at += row.char_count_including_newline().0;
+        offsets.push(at);
+    }
+    offsets
+}
+
+/// 字符下标所在的视觉行下标。
+fn row_index_for_char(offsets: &[usize], char_idx: usize) -> Option<usize> {
+    if offsets.len() < 2 {
+        return None;
+    }
+    let row = offsets
+        .partition_point(|&off| off <= char_idx)
+        .saturating_sub(1)
+        .min(offsets.len() - 2);
+    Some(row)
 }
 
 /// 视口内可见的 galley 行下标区间 `[first, last)`。
@@ -270,6 +361,7 @@ pub(super) fn show_source_mode(
     // 字号与正文一致（跟随设置里的字体大小），行高 = 字号 × 行距倍数。
     let src_font = source_font_size(theme);
     let row_h = source_row_height(theme);
+    let source_wrap = state.source_wrap;
     // 派生数据只在文档改过（或字号改过）之后重算：静置、滚动时一帧都不扫全文。
     if state.source.rev != doc.rev || state.source.mono != src_font {
         state.source.rebuild(doc.rev, src_font, doc.source());
@@ -285,6 +377,19 @@ pub(super) fn show_source_mode(
     let gutter_w = gutter_width(ctx, true, state.source.starts.len());
     // 数字右缘距栏右边框固定物理 0.4 cm，按显示器折算；行号右对齐到这条线。
     let gutter_pad = gutter_pad(ctx);
+    // 源码模式同样尊重「视图 → 边距」：行号栏固定在左侧，左边距至少从栏右缘起算。
+    // 自动换行的折行宽度必须与实际 TextEdit 拿到的一致，先在这里算好并注入缓存。
+    let left_margin = state.margin_left.unwrap_or(gutter_w).max(0.0);
+    let right_margin = state.margin_right.unwrap_or(0.0).max(0.0);
+    let text_left = left_margin.max(gutter_w);
+    let extra_left = (text_left - gutter_w).max(0.0);
+    let wrap_edit_w = (ui.available_width() - gutter_w - extra_left - right_margin).max(80.0);
+    if source_wrap {
+        state.source.ensure_wrap_layout(wrap_edit_w);
+    } else {
+        // 关闭自动换行：下次编辑不必再维护折行前缀和。
+        state.source.wrap_width = 0.0;
+    }
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {
         let cur = state.last_cursor.min(state.source.chars);
@@ -299,25 +404,40 @@ pub(super) fn show_source_mode(
     let mut src = std::mem::take(&mut state.source.src);
     let mut band_next: Option<(usize, f32, f32)> = None;
     // 行高：字号 × 行距倍数，空行与有字的行一致。
-    let total_rows = state.source.starts.len();
+    let total_lines = state.source.starts.len();
+    // 自动换行时一个源码行可能占多个视觉行；不换行时两者一一对应。
+    let total_visual_rows = if source_wrap {
+        state
+            .source
+            .wrap_prefix
+            .last()
+            .copied()
+            .unwrap_or(total_lines)
+            .max(1)
+    } else {
+        total_lines
+    };
     // 视口上下各多留一点余量，滚动时不会出现「刚好处在 chunk 边缘」的空白。
     const OVERSCAN: usize = 80;
 
-    // 纵向 + 横向都要滚：长行不换行，超出视口的部分靠横向滚动露出
-    //（光标移动时 TextEdit 会调 scroll_to_rect，ScrollArea 跟随平移）。
+    // 换行时只需纵向滚动；关闭换行仍保留纵向 + 横向滚动，长行靠横向滚动露出。
     // 滚动条与混合模式同一套悬浮胶囊：默认隐藏、不占宽度，滚动或鼠标移动时才显形。
     apply_scrollbar_style(ui, theme);
     let now = ctx.input(|i| i.time);
     note_scrollbar_activity(state, ctx, ui.max_rect(), now);
     let bar_interactive = scrollbar_opacity(state, now, ctx) > 0.0;
-    let mut source_scroll = egui::ScrollArea::both()
-        .id_salt("source_scroll")
-        .auto_shrink([false, false])
-        .scroll_bar_visibility(if bar_interactive {
-            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
-        } else {
-            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
-        });
+    let mut source_scroll = if source_wrap {
+        egui::ScrollArea::vertical()
+    } else {
+        egui::ScrollArea::both()
+    }
+    .id_salt("source_scroll")
+    .auto_shrink([false, false])
+    .scroll_bar_visibility(if bar_interactive {
+        egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+    } else {
+        egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+    });
     // 用户滚轮 / 触控板介入时立刻交还控制权：正在跑的回顶 / 到底动画取消。
     // 只看「本帧有没有新的滚轮事件」，不看 smooth_scroll_delta（残留惯性不算用户介入）。
     if state.scroll_anim.is_some() {
@@ -366,26 +486,57 @@ pub(super) fn show_source_mode(
         // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
         // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
         // 滚动条与可滚范围跟整篇显示时一致。
-        let first_visible = (view.min.y / row_h).floor().max(0.0) as usize;
-        let last_visible = ((view.min.y + view.height()) / row_h).ceil().max(1.0) as usize;
-        let first = first_visible.saturating_sub(OVERSCAN).min(total_rows);
-        let last = (last_visible + OVERSCAN).clamp(first + 1, total_rows);
+        let (first, last) = if source_wrap {
+            // 先把视口纵向像素换算成视觉行，再用折行前缀和二分到源码行。
+            let total_v = total_visual_rows;
+            let first_visual =
+                ((view.min.y.max(0.0) / row_h).floor() as usize).min(total_v.saturating_sub(1));
+            let last_visual = (((view.min.y + view.height()).max(0.0) / row_h).ceil() as usize)
+                .max(first_visual + 1)
+                .min(total_v);
+            let prefix = &state.source.wrap_prefix;
+            let first_line = prefix
+                .partition_point(|&p| p <= first_visual)
+                .saturating_sub(1)
+                .min(total_lines.saturating_sub(1));
+            let end_line = prefix
+                .partition_point(|&p| p < last_visual)
+                .clamp(first_line + 1, total_lines);
+            let first = first_line.saturating_sub(OVERSCAN);
+            let last = (end_line + OVERSCAN).clamp(first + 1, total_lines);
+            (first, last)
+        } else {
+            let first_visible = (view.min.y / row_h).floor().max(0.0) as usize;
+            let last_visible = ((view.min.y + view.height()) / row_h).ceil().max(1.0) as usize;
+            let first = first_visible.saturating_sub(OVERSCAN).min(total_lines);
+            let last = (last_visible + OVERSCAN).clamp(first + 1, total_lines);
+            (first, last)
+        };
         let char_first = state.source.starts[first];
-        let char_last = if last < total_rows {
+        let char_last = if last < total_lines {
             state.source.starts[last]
         } else {
             state.source.chars
         };
         let byte_first = state.source.byte_starts[first];
-        let byte_last = if last < total_rows {
+        let byte_last = if last < total_lines {
             state.source.byte_starts[last]
         } else {
             src.len()
         };
         let chunk_chars = char_last - char_first;
         let mut chunk = src[byte_first..byte_last].to_string();
-        let upper_h = first as f32 * row_h;
-        let lower_h = (total_rows - last) as f32 * row_h;
+        let (upper_h, lower_h) = if source_wrap {
+            let prefix = &state.source.wrap_prefix;
+            let before = prefix.get(first).copied().unwrap_or(first);
+            let after = prefix.get(last).copied().unwrap_or(total_lines);
+            (
+                before as f32 * row_h,
+                total_visual_rows.saturating_sub(after) as f32 * row_h,
+            )
+        } else {
+            (first as f32 * row_h, (total_lines - last) as f32 * row_h)
+        };
 
         // TextEdit 的 cursor 在 ctx.memory 里按 id 存；进帧前把全文坐标
         // 换算成片段坐标，帧末再换回全文坐标，保证跨片段滚动时光标不跳。
@@ -413,31 +564,31 @@ pub(super) fn show_source_mode(
         // 的行号栏/数字/正文整体右移 8pt，与其余三种模式不对齐。
         let vpl = ui.max_rect().left();
         let vpr = ui.clip_rect().right();
-        // 不换行：一行源码 = 一个视觉行。换行会让一个源码行占多行，
-        // 行号随之忽上忽下（用户反馈的"跳动"）。
-        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+        // 自动换行：把 TextEdit 的折行宽度交给 egui 排版；关闭换行时保持
+        // `max_width = INFINITY`，一行源码 = 一个视觉行，靠横向滚动查看。
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
             // 字号跟随主题（与正文一致），行高 = 字号 × 行距倍数。
             let mut fmt = theme.mono_fmt();
             fmt.font_id.size = src_font;
             fmt.line_height = Some(row_h);
             job.append(buf.as_str(), 0.0, fmt);
-            job.wrap.max_width = f32::INFINITY;
+            job.wrap.max_width = if source_wrap {
+                wrap_width.max(1.0)
+            } else {
+                f32::INFINITY
+            };
             ui.fonts_mut(|f| f.layout_job(job))
         };
         // 源码模式同样尊重「视图 → 边距」：行号栏固定在左侧，左边距至少从栏右缘起算；
-        // 显式设置右边界距后，正文框宽度扣掉左右边距（仍不窄于最长行，保证横向可滚）。
-        let explicit_margins = state.margin_left.is_some() || state.margin_right.is_some();
-        let left_margin = state.margin_left.unwrap_or(gutter_w).max(0.0);
-        let right_margin = state.margin_right.unwrap_or(0.0).max(0.0);
-        let text_left = left_margin.max(gutter_w);
-        let extra_left = (text_left - gutter_w).max(0.0);
-        let edit_w = if explicit_margins {
+        // 显式设置右边界距后，正文框宽度扣掉左右边距。换行时不再按最长行撑宽，
+        // 宽度恒等于可用正文列宽；关闭换行时仍不窄于最长行，保证横向可滚。
+        let edit_w = if source_wrap {
+            wrap_edit_w
+        } else {
             (ui.available_width() - gutter_w - extra_left - right_margin)
                 .max(80.0)
                 .max(content_w)
-        } else {
-            (ui.available_width() - gutter_w).max(content_w)
         };
         state.applied_margin_left = text_left;
         state.applied_margin_right = right_margin;
@@ -517,8 +668,35 @@ pub(super) fn show_source_mode(
             out
         });
         let out = out.inner;
-        // 记下本帧真实行几何，下一帧拿它垫光标行底色。行号在片段内的下标要减去 first。
-        if cur_line > first && cur_line <= last {
+        let row_offsets = source_wrap.then(|| row_char_offsets(&out.galley.rows));
+        // 记下本帧真实行几何，下一帧拿它垫光标行底色。换行后一个源码行可能
+        // 占多行，必须按「字符下标 → 真实视觉行」定位，不能再用行号减 first。
+        if let Some(offsets) = &row_offsets {
+            let cursor_in_chunk = out.cursor_range.map(|r| r.primary.index.0);
+            let line_start_in_chunk = state
+                .source
+                .starts
+                .get(cur_line.saturating_sub(1))
+                .map(|&s| s.saturating_sub(char_first));
+            let target = cursor_in_chunk
+                .or(line_start_in_chunk)
+                .unwrap_or(0)
+                .min(chunk_chars);
+            let band_line = cursor_in_chunk
+                .map(|c| {
+                    let global = c + char_first;
+                    match state.source.starts.binary_search(&global) {
+                        Ok(i) => i + 1,
+                        Err(i) => i.max(1),
+                    }
+                })
+                .unwrap_or(cur_line);
+            if let Some(ri) = row_index_for_char(offsets, target)
+                && let Some(row) = out.galley.rows.get(ri)
+            {
+                band_next = Some((band_line, row.pos.y, row.row.size.y));
+            }
+        } else if cur_line > first && cur_line <= last {
             if let Some(row) = out.galley.rows.get(cur_line - 1 - first) {
                 band_next = Some((cur_line, row.pos.y, row.row.size.y));
             }
@@ -549,23 +727,55 @@ pub(super) fn show_source_mode(
             let p = ui.painter();
             // 数字右对齐到 gutter 右缘内固定物理 0.4 cm，与混合模式完全一致。
             let num_right = vpl + gutter_w - gutter_pad;
-            for (k, row) in out.galley.rows[vfirst..vlast].iter().enumerate() {
-                let line_no = first + vfirst + k + 1;
-                let color = if line_no == cur_line {
-                    theme.accent
-                } else {
-                    theme.dim.gamma_multiply(0.7)
-                };
-                p.text(
-                    egui::Pos2::new(
-                        num_right,
-                        out.galley_pos.y + row.pos.y + row.row.size.y * 0.5,
-                    ),
-                    egui::Align2::RIGHT_CENTER,
-                    line_no.to_string(),
-                    egui::FontId::monospace(src_font),
-                    color,
-                );
+            if let Some(offsets) = &row_offsets {
+                // 换行后只有每个源码行的**首个视觉行**写行号，续行不重复写；
+                // 行号仍按源码行递增，不会因为折行忽上忽下。
+                let line_offsets: Vec<usize> = state.source.starts[first..last]
+                    .iter()
+                    .map(|&s| s.saturating_sub(char_first))
+                    .collect();
+                for r in vfirst..vlast {
+                    let row = &out.galley.rows[r];
+                    let row_start = offsets.get(r).copied().unwrap_or(usize::MAX);
+                    let Ok(k) = line_offsets.binary_search(&row_start) else {
+                        continue;
+                    };
+                    let line_no = first + k + 1;
+                    let color = if line_no == cur_line {
+                        theme.accent
+                    } else {
+                        theme.dim.gamma_multiply(0.7)
+                    };
+                    p.text(
+                        egui::Pos2::new(
+                            num_right,
+                            out.galley_pos.y + row.pos.y + row.row.size.y * 0.5,
+                        ),
+                        egui::Align2::RIGHT_CENTER,
+                        line_no.to_string(),
+                        egui::FontId::monospace(src_font),
+                        color,
+                    );
+                }
+            } else {
+                for (k, row) in out.galley.rows[vfirst..vlast].iter().enumerate() {
+                    let line_no = first + vfirst + k + 1;
+                    let color = if line_no == cur_line {
+                        theme.accent
+                    } else {
+                        theme.dim.gamma_multiply(0.7)
+                    };
+                    p.text(
+                        egui::Pos2::new(
+                            num_right,
+                            out.galley_pos.y + row.pos.y + row.row.size.y * 0.5,
+                        ),
+                        egui::Align2::RIGHT_CENTER,
+                        line_no.to_string(),
+                        egui::FontId::monospace(src_font),
+                        color,
+                    );
+                }
             }
         }
         changed = out.response.changed();
@@ -609,13 +819,24 @@ pub(super) fn show_source_mode(
     // 光标行位置：一行 = 一个视觉行，行号乘行高即内容坐标。
     let vbar = scroll.content_size.y > scroll.inner_rect.height() + 0.5;
     if vbar && scrollbar_alpha > 0.0 {
+        let marker_y = if source_wrap {
+            let visual_row = state
+                .source
+                .wrap_prefix
+                .get(cur_line.saturating_sub(1))
+                .copied()
+                .unwrap_or(cur_line.saturating_sub(1));
+            (visual_row as f32 + 0.5) * row_h
+        } else {
+            (cur_line as f32 - 0.5) * row_h
+        };
         paint_scrollbar_marks(
             ui,
             theme,
             scroll.inner_rect,
             scroll.content_size.y,
             scroll.state.offset().y,
-            (cur_line as f32 - 0.5) * row_h,
+            marker_y,
             scrollbar_alpha,
         );
     }

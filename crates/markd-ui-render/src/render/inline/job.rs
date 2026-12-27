@@ -267,22 +267,53 @@ pub fn append_inline(
             // 圆角底、渐变、边框、阴影同样由 inline_code_bg_shapes_styled 绘制。
             job.append(text, 0.0, chip_text_format(theme, size, style));
         }
-        Inline::Link { label, .. } => {
-            for x in label {
-                append_inline(
-                    job,
-                    x,
-                    theme,
-                    size,
-                    color,
-                    bold,
-                    italic,
-                    strike,
-                    underline,
-                    highlight,
-                    true,
-                    math.as_deref_mut(),
-                );
+        Inline::Link { label, url } => {
+            if url.starts_with("markd-blockref://") {
+                // 块引用 `[[文档#目标]]`：强调色文字，圆角芯片底由
+                // `block_ref_bg_shapes_from_inlines` 在文字下层叠画（TextFormat
+                // 的背景只能画直角矩形，视觉上像普通高亮，和主题不搭）。
+                // 不加链接下划线，具体点击跳转 / 悬浮预览在 widget 里处理。
+                let start = job.sections.len();
+                for x in label {
+                    append_inline(
+                        job,
+                        x,
+                        theme,
+                        size,
+                        theme.accent,
+                        bold,
+                        italic,
+                        strike,
+                        underline,
+                        highlight,
+                        false,
+                        math.as_deref_mut(),
+                    );
+                }
+                let sec_start = start.min(job.sections.len());
+                let ink = crate::render::block_ref_ink(theme);
+                for sec in &mut job.sections[sec_start..] {
+                    sec.format.color = ink;
+                    sec.format.background = Color32::TRANSPARENT;
+                    sec.format.underline = Stroke::NONE;
+                }
+            } else {
+                for x in label {
+                    append_inline(
+                        job,
+                        x,
+                        theme,
+                        size,
+                        color,
+                        bold,
+                        italic,
+                        strike,
+                        underline,
+                        highlight,
+                        true,
+                        math.as_deref_mut(),
+                    );
+                }
             }
         }
         Inline::Image { alt, url, .. } => {
@@ -1017,9 +1048,31 @@ fn inline_job_impl(
     };
     let mut span_stack: Vec<(Option<Color32>, Option<Color32>)> = Vec::new();
 
+    // 预扫描双括号块引用 `[[文档#目标]]`：编辑态整段按强调色芯片显示，
+    // 光标在引用范围内时露出 `[[` / `]]` 定界符（部分源码模式），否则隐藏。
+    let block_refs = if text.contains("[[") {
+        crate::ast::block_ref_spans(&chars)
+    } else {
+        Vec::new()
+    };
+    let mut block_ref_at = vec![usize::MAX; chars.len()];
+    for (idx, sp) in block_refs.iter().enumerate() {
+        if let Some(slot) = block_ref_at.get_mut(sp.open) {
+            *slot = idx;
+        }
+    }
     // 预扫描井号标签（`#内容{颜色}`），编辑态与渲染态一样始终显示为胶囊。
-    let wiki_spans = if text.as_bytes().contains(&b'#') {
+    // 块引用内部的 `#`（如 `#^blk-…`）不是井号标签，必须排除，否则会被涂成
+    // 紫色胶囊并和块引用文字错位（用户反馈的「块没有对齐、配色难看」）。
+    let wiki_spans: Vec<_> = if text.as_bytes().contains(&b'#') {
         crate::ast::wiki_spans(&chars)
+            .into_iter()
+            .filter(|sp| {
+                !block_refs
+                    .iter()
+                    .any(|r| sp.open >= r.open && sp.open < r.end)
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -1422,6 +1475,50 @@ fn inline_job_impl(
             }
             for k in sp.content_end..sp.end {
                 push(&mut job, chars[k], &marker);
+            }
+            i = sp.end;
+            continue;
+        }
+        // 块引用 `[[文档#目标]]`：编辑态用强调色芯片显示；光标位于引用范围内
+        // 时露出 `[[` / `]]`（浅一档的主题色，和正文同字号同基线），否则用
+        // 透明标记隐藏定界符；整段不会被后面的普通 `[label](url)` 或 `#` 标签拆散。
+        if c == '['
+            && !code
+            && let Some(&idx) = block_ref_at.get(i)
+            && idx != usize::MAX
+        {
+            let sp = block_refs[idx];
+            let revealed = cursor.is_some_and(|c| c >= sp.open && c <= sp.end);
+            let ink = crate::render::block_ref_ink(theme);
+            let delim = crate::render::block_ref_delim(theme);
+            let mut bracket_fmt = fmt_now(false, italic, false, strike, highlight, underline);
+            bracket_fmt.color = delim;
+            bracket_fmt.background = Color32::TRANSPARENT;
+            bracket_fmt.underline = Stroke::NONE;
+            let mut inner_fmt = fmt_now(false, italic, bold, strike, highlight, underline);
+            inner_fmt.color = ink;
+            inner_fmt.background = Color32::TRANSPARENT;
+            inner_fmt.underline = Stroke::NONE;
+            if revealed {
+                for k in sp.open..sp.inner_start {
+                    push(&mut job, chars[k], &bracket_fmt);
+                }
+                for k in sp.inner_start..sp.close_start {
+                    push(&mut job, chars[k], &inner_fmt);
+                }
+                for k in sp.close_start..sp.end {
+                    push(&mut job, chars[k], &bracket_fmt);
+                }
+            } else {
+                for k in sp.open..sp.inner_start {
+                    push(&mut job, chars[k], &marker);
+                }
+                for k in sp.inner_start..sp.close_start {
+                    push(&mut job, chars[k], &inner_fmt);
+                }
+                for k in sp.close_start..sp.end {
+                    push(&mut job, chars[k], &marker);
+                }
             }
             i = sp.end;
             continue;

@@ -143,6 +143,19 @@ impl MarkdApp {
             selbar::Action::TextColor(rgb) => self.apply_font_color_rgb(rgb),
             selbar::Action::Highlight(rgb) => self.apply_highlight_rgb(rgb),
             selbar::Action::ClearHighlight => self.clear_highlight(),
+            selbar::Action::ClearFormat => {
+                match crate::editor::clear_format_selection(&mut self.doc, &mut self.editor) {
+                    crate::editor::ClearSelectionOutcome::Cleared => {
+                        self.on_changed();
+                        self.status = "已清除格式".to_string();
+                    }
+                    crate::editor::ClearSelectionOutcome::Unsupported => {
+                        // 选区碰到暂不支持的格式：整篇不改，给一个轻提示即可。
+                        self.notify(ctx, "暂不支持".to_string());
+                    }
+                    crate::editor::ClearSelectionOutcome::Nothing => {}
+                }
+            }
         }
         if self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
@@ -191,8 +204,11 @@ impl MarkdApp {
         false
     }
 
-    /// 当前选区是否落在代码内容里（代码块 / 代码组 / Front Matter / 行内代码）。
-    /// 这些场景不弹出快捷格式栏：按钮对代码文本没有意义，还会挡住内容。
+    /// 当前选区是否落在整块代码区域里（代码块 / 代码组 / Front Matter / 图示）。
+    /// 这类块不弹文字格式快捷栏：按钮对代码文本没有意义，还会挡住内容。
+    ///
+    /// 行内代码不再隐藏快捷栏——「清除格式」支持把行内代码退化成普通文字，
+    /// 选中行内代码或包含它的句子时仍需弹出工具条。
     fn selection_touches_code(&self) -> bool {
         let code_block = |bi: usize| -> bool {
             self.doc.blocks.get(bi).is_some_and(|b| {
@@ -205,64 +221,15 @@ impl MarkdApp {
                 )
             })
         };
-        // 拖选产生的跨块选区按所见文本（plain）下标记录。
-        if let Some((ab, bc, hb, hc)) = self.editor.cross_sel {
-            let block_len = |bi: usize| -> usize {
-                self.doc
-                    .blocks
-                    .get(bi)
-                    .map(|b| b.plain().chars().count())
-                    .unwrap_or(0)
-            };
-            let block_in_code = |bi: usize, a: usize, z: usize| -> bool {
-                a < z
-                    && self
-                        .doc
-                        .blocks
-                        .get(bi)
-                        .is_some_and(|b| b.selection_in_code(a, z))
-            };
-            let (sb, sc, eb, ec) = if ab <= hb {
-                (ab, bc, hb, hc)
-            } else {
-                (hb, hc, ab, bc)
-            };
-            let lo = sb.min(eb);
-            let hi = sb.max(eb);
-            for bi in lo..=hi {
-                let (a, z) = if sb == eb {
-                    (sc.min(ec), sc.max(ec))
-                } else if bi == sb {
-                    (sc, block_len(bi))
-                } else if bi == eb {
-                    (0, ec)
-                } else {
-                    (0, block_len(bi))
-                };
-                if block_in_code(bi, a, z) {
-                    return true;
-                }
-            }
-            return false;
+        if let Some((ab, _, hb, _)) = self.editor.cross_sel {
+            let lo = ab.min(hb);
+            let hi = ab.max(hb);
+            return (lo..=hi).any(code_block);
         }
-        // 活动块的键盘选区（Shift+方向键 / 全选）记在编辑缓冲区下标上，
-        // 不是 plain 下标：缓冲里保留着 `**` / 反引号等行内标记，直接用
-        // plain 区间判断会整体错位（选中行内代码后仍弹出快捷栏）。
         if let Some((bi, a, z)) = self.editor.last_sel
             && a < z
         {
-            if code_block(bi) {
-                return true;
-            }
-            if let Some(block) = self.doc.blocks.get(bi) {
-                let buf = crate::editor::block_buffer(block);
-                if crate::ast::inline_code_ranges_in_source(&buf)
-                    .iter()
-                    .any(|(s, e)| a < *e && *s < z)
-                {
-                    return true;
-                }
-            }
+            return code_block(bi);
         }
         false
     }

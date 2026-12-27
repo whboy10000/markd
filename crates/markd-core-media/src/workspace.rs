@@ -223,6 +223,9 @@ pub struct Config {
     /// 编辑区是否显示行号（源码模式整栏行号 + 混合模式逐块行号）。
     #[serde(default = "default_show_line_numbers")]
     pub show_line_numbers: bool,
+    /// 源码模式长行自动换行（默认开启）；关闭后长行保持单行并横向滚动。
+    #[serde(default = "default_true")]
+    pub source_wrap: bool,
     /// 正文区域到编辑区左边缘的距离（pt）。`None` 表示沿用随视图 / 窗口自适应的默认边距。
     #[serde(default)]
     pub editor_margin_left: Option<f32>,
@@ -671,6 +674,7 @@ impl Default for Config {
             scroll_sync: true,
             compact_toolbar: false,
             show_line_numbers: false,
+            source_wrap: true,
             editor_margin_left: None,
             editor_margin_right: None,
             show_minimap: false,
@@ -1557,7 +1561,8 @@ mod tests {
     #[test]
     fn explorer_tree_lists_all_files_but_skips_hidden() {
         // 不能用 markd- 前缀：同 crate 的 clear_cache 测试会并发删除 /tmp 下全部 markd-*。
-        let root = std::env::temp_dir().join(format!("mdtest-explorer-tree-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mdtest-explorer-tree-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("notes")).unwrap();
         fs::write(root.join("a.md"), "# A").unwrap();
@@ -1726,6 +1731,29 @@ mod tests {
         // 旧配置缺自动换行字段：默认开启（长行在容器内折行）。
         assert!(c.code_wrap, "老配置缺 code_wrap 应默认开启");
         assert!(Config::default().code_wrap, "全新配置默认开启自动换行");
+        // 源码模式同样默认自动换行。
+        assert!(c.source_wrap, "老配置缺 source_wrap 应默认开启");
+        assert!(
+            Config::default().source_wrap,
+            "全新配置源码模式默认自动换行"
+        );
+    }
+
+    /// 源码模式自动换行偏好：默认开启，关闭后保存再读取保持关闭，缺字段回落开启。
+    #[test]
+    fn source_wrap_config_roundtrips() {
+        let mut c = Config::default();
+        assert!(c.source_wrap);
+        c.source_wrap = false;
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(
+            json.contains("\"source_wrap\":false"),
+            "序列化应写出 source_wrap：{json}"
+        );
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert!(!back.source_wrap, "往返后应保持源码模式自动换行关闭");
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert!(legacy.source_wrap, "缺字段时应回退为默认开启");
     }
 
     /// 自动换行偏好序列化往返：关闭后保存再读取仍是关闭，缺字段回退默认开启。

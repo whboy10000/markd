@@ -800,7 +800,11 @@ fn advanced_inline_code_style_and_radius_write_config() {
     assert_eq!(cfg.inline_code_prefs.last, "outline");
 
     // 圆角行靠近滚动区下缘，先往下滚一点让它完整露出再点「胶囊」。
-    h.frame(&mut s, &mut cfg, scroll_down(egui::pos2(600.0, 300.0), 100.0));
+    h.frame(
+        &mut s,
+        &mut cfg,
+        scroll_down(egui::pos2(600.0, 300.0), 100.0),
+    );
     let scrolled = h.idle(&mut s, &mut cfg, 2);
     h.frame(&mut s, &mut cfg, click_at(&scrolled, "胶囊"));
     let _ = h.idle(&mut s, &mut cfg, 2);

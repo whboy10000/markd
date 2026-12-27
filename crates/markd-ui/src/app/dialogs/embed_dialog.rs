@@ -1,6 +1,6 @@
-//! 「插入块引用」弹窗：按 `markdown-toolbar.html` 的 `embModal` / `.emb-picker`
+//! 「插入块嵌入」弹窗：按 `markdown-toolbar.html` 的 `embModal` / `.emb-picker`
 //! 结构与尺寸 1:1 复现：720 宽卡片、左侧 192 文档栏、右侧搜索 + 5 个筛选 +
-//! 222 高块列表 + 154 高实时预览 + 语法条、底部说明与「取消 / 插入块引用」。
+//! 222 高块列表 + 154 高实时预览 + 语法条、底部说明与「取消 / 插入块嵌入」。
 //!
 //! 数据来自真实工作区 / 已打开标签页的块索引；样式颜色沿用当前主题调色板。
 
@@ -220,7 +220,11 @@ pub(crate) fn show(
             let title_x = header.left() + 38.0 + 11.0;
             small_text(
                 ui,
-                "插入块引用",
+                if state.block_ref {
+                    "插入块引用"
+                } else {
+                    "插入块嵌入"
+                },
                 egui::pos2(title_x, header.top() + 2.0),
                 15.5,
                 pal.ink,
@@ -230,7 +234,11 @@ pub(crate) fn show(
             );
             small_text(
                 ui,
-                "从当前文档与工作区里挑选一个块，嵌入后随源块自动更新",
+                if state.block_ref {
+                    "从当前文档与工作区里挑选一个块，生成可单击跳转的块引用"
+                } else {
+                    "从当前文档与工作区里挑选一个块，嵌入后随源块自动更新"
+                },
                 egui::pos2(title_x, header.top() + 23.0),
                 11.0,
                 pal.muted,
@@ -752,7 +760,11 @@ pub(crate) fn show(
             paint_embed_glyph(ui.painter(), ic, pal.primary, 1.2);
             small_text(
                 ui,
-                "嵌入预览",
+                if state.block_ref {
+                    "引用预览"
+                } else {
+                    "嵌入预览"
+                },
                 egui::pos2(ic.right() + 5.0, pv_head.center().y - 7.0),
                 11.0,
                 pal.ink_soft,
@@ -872,8 +884,15 @@ pub(crate) fn show(
                 false,
                 copy_w,
             );
+            let output_syntax = |sel: &str| -> String {
+                if state.block_ref {
+                    sel.strip_prefix('!').unwrap_or(sel).to_string()
+                } else {
+                    sel.to_string()
+                }
+            };
             let syntax_text = if selected_item.is_some() {
-                state.selected.clone()
+                output_syntax(&state.selected)
             } else {
                 "选择一个块后生成语法".to_string()
             };
@@ -894,14 +913,18 @@ pub(crate) fn show(
                 sw,
             );
             if copy_resp.clicked() && selected_item.is_some() {
-                action = EmbedDialogAction::Copy(state.selected.clone());
+                action = EmbedDialogAction::Copy(output_syntax(&state.selected));
             }
 
             // ---------- 底部 ----------
             ui.add_space(14.0);
             let (footer, _) =
                 ui.allocate_exact_size(egui::vec2(BODY_W, 37.0), egui::Sense::hover());
-            let note = "插入后渲染为块引用卡片；复制语法可在任意段落使用 ![[文档#^ID]]";
+            let note = if state.block_ref {
+                "插入后是块引用：单击直接跳转，悬浮可预览；支持 [[文档#^ID|别名]] 简写"
+            } else {
+                "插入后渲染为块嵌入卡片；复制语法可在任意段落使用 ![[文档#^ID]]"
+            };
             small_text(
                 ui,
                 note,
@@ -983,7 +1006,11 @@ pub(crate) fn show(
                     pal.fade(pal.primary, false),
                 );
             }
-            let ok_text = "插入块引用";
+            let ok_text = if state.block_ref {
+                "插入块引用"
+            } else {
+                "插入块嵌入"
+            };
             small_text(
                 ui,
                 ok_text,
@@ -998,7 +1025,7 @@ pub(crate) fn show(
                 110.0,
             );
             if ok_resp.clicked() && has_sel {
-                action = EmbedDialogAction::Confirm(state.selected.clone());
+                action = EmbedDialogAction::Confirm(output_syntax(&state.selected));
             }
             if ok_resp.hovered()
                 || cancel_resp.hovered()
@@ -1075,7 +1102,7 @@ fn render_preview_blocks(
                     rows.push((1, t));
                 }
             }
-            Block::ListItem { .. } => {
+            Block::List { .. } => {
                 let t = b.plain();
                 if !t.trim().is_empty() {
                     rows.push((2, t));

@@ -130,6 +130,14 @@ pub(in crate::editor) fn show_active_table(
                 .map(|(r, c)| (r.min(grid.len().saturating_sub(1)), c.min(cols - 1)));
             // ---------------- 快捷工具条 ----------------
             if !state.table_bar_hidden {
+                let whole_table_selected = state.table_sel.is_some_and(|sel| {
+                    sel.0 == idx
+                        && table_sel_rect(sel)
+                            == (
+                                (0, 0),
+                                (grid.len().saturating_sub(1), cols.saturating_sub(1)),
+                            )
+                });
                 let out = render::table_bar(
                     ui,
                     theme,
@@ -138,6 +146,7 @@ pub(in crate::editor) fn show_active_table(
                         rows: grid.len(),
                         cols,
                         active: active_cell,
+                        whole_table_selected,
                         aligns,
                         show_bar: true,
                         has_caption: !table_caption.trim().is_empty(),
@@ -414,6 +423,12 @@ pub(in crate::editor) fn show_active_table(
                             ));
                             let hover = ui.input(|i| i.pointer.hover_pos());
                             bg_shapes.extend(render::tag_bg_shapes(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                hover,
+                            ));
+                            bg_shapes.extend(render::block_ref_bg_shapes_from_source(
                                 &out.galley,
                                 out.galley_pos,
                                 theme,

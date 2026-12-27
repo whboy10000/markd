@@ -5,9 +5,9 @@
 //! 进度走完后才把标签页挂进编辑器，拖入文件与「打开方式」打开都走同一条路径。
 
 use super::*;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// 约 1000 万字：ASCII 文本约 10 MB；中文按 UTF-8 三字节会更早触发。
@@ -124,10 +124,7 @@ fn short_name(name: &str, max_chars: usize) -> String {
     }
     let keep = max_chars.saturating_sub(1);
     let head: String = name.chars().take(keep * 2 / 3).collect();
-    let tail: String = name
-        .chars()
-        .skip(count - (keep - keep * 2 / 3))
-        .collect();
+    let tail: String = name.chars().skip(count - (keep - keep * 2 / 3)).collect();
     format!("{head}…{tail}")
 }
 
@@ -255,7 +252,11 @@ impl MarkdApp {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| job.path.display().to_string());
         let file_line = if job.size_bytes > 0 {
-            format!("{} · {}", short_name(&file_name, 36), format_size(job.size_bytes))
+            format!(
+                "{} · {}",
+                short_name(&file_name, 36),
+                format_size(job.size_bytes)
+            )
         } else {
             short_name(&file_name, 36)
         };
@@ -268,7 +269,8 @@ impl MarkdApp {
             .interactable(true)
             .show(ctx, |ui| {
                 ui.set_clip_rect(screen);
-                let (full, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                let (full, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
                 let p = ui.painter();
                 let dim = if dark {
                     Color32::from_rgba_unmultiplied(5, 4, 12, 150)
@@ -307,9 +309,19 @@ impl MarkdApp {
                     egui::vec2(26.0, 26.0),
                 );
                 let icon_bg = if dark {
-                    Color32::from_rgba_unmultiplied(theme.accent.r(), theme.accent.g(), theme.accent.b(), 42)
+                    Color32::from_rgba_unmultiplied(
+                        theme.accent.r(),
+                        theme.accent.g(),
+                        theme.accent.b(),
+                        42,
+                    )
                 } else {
-                    Color32::from_rgba_unmultiplied(theme.accent.r(), theme.accent.g(), theme.accent.b(), 24)
+                    Color32::from_rgba_unmultiplied(
+                        theme.accent.r(),
+                        theme.accent.g(),
+                        theme.accent.b(),
+                        24,
+                    )
                 };
                 p.rect_filled(icon_rect, 8.0, icon_bg);
                 // 文档线条

@@ -65,6 +65,84 @@ pub(in crate::editor) struct ActiveTextOut {
     pub list_tab: Option<bool>,
 }
 
+/// 活动列表块的多行排版：给每一行按该列表项缩进/标记槽加首行前导空间，
+/// 逐行套列表行高与已完成任务的删除线。状态与渲染态同一套 `list_marker_plan`，
+/// 编辑时隐藏标记后正文仍停在与渲染态一致的正文列上。
+fn apply_list_block_layout(
+    job: &mut egui::text::LayoutJob,
+    text: &str,
+    items: &[crate::ast::ListItem],
+    theme: &Theme,
+    quote_pad: f32,
+    right_pad: f32,
+    line_height: f32,
+) {
+    job.wrap.max_width = (job.wrap.max_width - right_pad).max(80.0);
+    // 每行在字节坐标里的 [start, end)（end 不含换行符；换行符归前一行）。
+    let mut bounds: Vec<(usize, usize)> = Vec::new();
+    let mut cur = 0usize;
+    for part in text.split('\n') {
+        let end = cur + part.len();
+        bounds.push((cur, end));
+        cur = end + 1;
+    }
+    let line_for_byte = |b: usize| -> usize {
+        let mut lo = 0usize;
+        let mut hi = bounds.len();
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if bounds[mid].0 <= b {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    let make_format = |li: usize, src: &egui::text::TextFormat| -> egui::text::TextFormat {
+        let item = items.get(li).or_else(|| items.last());
+        let mut f = src.clone();
+        if f.color.a() == 0 || f.extra_letter_spacing != 0.0 {
+            return f;
+        }
+        // 渲染态列表项之间留 6px 间距（项末的空隙算进该行行高），活动
+        // TextEdit 用同一口径把空隙算进非末项的行高，进出编辑不跳版，
+        // 点击后面条目的 pending_caret 纵向坐标也能准确落到对应行。
+        let item_gap = if li + 1 < items.len() { 6.0 } else { 0.0 };
+        f.line_height = Some(line_height + item_gap);
+        if item.and_then(|i| i.checked) == Some(true) && f.strikethrough == egui::Stroke::NONE {
+            f.strikethrough = egui::Stroke::new(1.0, render::list_done_text_color(theme));
+        }
+        f
+    };
+    let mut sections: Vec<egui::text::LayoutSection> = Vec::new();
+    for sec in job.sections.drain(..) {
+        let mut a = sec.byte_range.start.0;
+        let end = sec.byte_range.end.0;
+        while a < end {
+            let li = line_for_byte(a);
+            let (ls, le) = bounds[li];
+            let seg_end = end.min(le + 1);
+            let item = items.get(li).or_else(|| items.last());
+            let plan =
+                item.map(|it| render::list_marker_plan(theme, it.indent, &it.marker, it.checked));
+            let leading = if a == ls {
+                plan.map(|p| quote_pad + p.marker_left + p.slot_w)
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            sections.push(egui::text::LayoutSection {
+                leading_space: leading,
+                format: make_format(li, &sec.format),
+                byte_range: egui::text::ByteIndex(a)..egui::text::ByteIndex(seg_end),
+            });
+            a = seg_end;
+        }
+    }
+    job.sections = sections;
+}
+
 pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTextOut {
     let ActiveTextArgs {
         ui,
@@ -111,6 +189,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         active_buf.lines().count().max(1)
     } else if matches!(edit_kind, EditKind::FrontMatter) {
         active_buf.lines().count().max(1) + 1
+    } else if matches!(edit_kind, EditKind::Callout { .. }) {
+        active_buf.split('\n').count().max(1)
     } else if block.is_multiline() {
         2
     } else {
@@ -154,11 +234,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     let sel = state.sel;
     // 列表项正文跟随参考页 1.85 倍行高，与渲染态保持同一行框，
     // 光标上下移动与点击命中不会因为编辑/渲染切换而跳动。
-    let list_checked = match &edit_kind {
-        EditKind::List { checked, .. } => Some(*checked),
-        _ => None,
-    };
-    let list_line_height = list_checked.map(|_| theme.body * theme.paragraph.lh.max(1.0));
+    let list_line_height = matches!(edit_kind, EditKind::List { .. })
+        .then(|| theme.body * theme.paragraph.lh.max(1.0));
     // 「设置 → 段落」只作用于普通段落；标题 / 列表 / 引用
     // 仍沿用各自样式，所以这里只对 Block::Paragraph 套段落口径。
     let paragraph_style_opt = match block {
@@ -182,10 +259,23 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         if let Some(style) = paragraph_style_opt.as_ref() {
             render::apply_paragraph_layout(&mut job, style, theme.text);
         }
-        if let Some(line_height) = list_line_height {
-            let strike = matches!(list_checked, Some(Some(true)))
-                .then_some(render::list_done_text_color(theme));
-            render::apply_list_layout(&mut job, line_height, strike);
+        if let (Some(line_height), EditKind::List { items }) = (list_line_height, &edit_kind) {
+            let quote = items.first().map(|i| i.quote).unwrap_or(0);
+            let quote_pad = if quote > 0 {
+                render::quote_indent(quote) + theme.quote_bar_width + render::QUOTE_PAD_X
+            } else {
+                0.0
+            };
+            let right_pad = if quote > 0 { render::QUOTE_PAD_X } else { 0.0 };
+            apply_list_block_layout(
+                &mut job,
+                buf.as_str(),
+                items,
+                theme,
+                quote_pad,
+                right_pad,
+                line_height,
+            );
         }
         render::strip_link_underlines(&mut job, theme.link);
         ui.fonts_mut(|f| f.layout_job(job))
@@ -380,6 +470,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         group_remove_tab = res.group_remove_tab;
         (res.out, res.row_resp)
     } else {
+        let callout_custom_title =
+            matches!(edit_kind, EditKind::Callout { .. }) && callout_has_custom_title(active_buf);
         let mut te = TextEdit::multiline(active_buf)
             .id(id)
             .desired_rows(rows)
@@ -417,6 +509,15 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                         .inner_margin(12.0)
                         .corner_radius(6.0),
                 ),
+            // 内容提示：卡片外框与图标由下方 Callout 分支绘制，TextEdit 只负责
+            // 卡片里的正文，去掉默认 margin / frame 才能贴齐卡片内边距。
+            EditKind::Callout { .. } => te
+                .font(egui::FontId::new(
+                    theme.body * 0.9,
+                    egui::FontFamily::Proportional,
+                ))
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO),
             // 段落/列表：TextEdit 主题默认的垂直 margin 会让
             // 编辑态比渲染态（Label 无 margin）高约 5px，点击进入
             // 编辑时整块往下跳。归零后两态高度一致，块不再跳动。
@@ -454,15 +555,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 styled
             }
         };
-        if let EditKind::List {
-            indent,
-            marker,
-            checked,
-            quote,
-        } = &edit_kind
-        {
-            let quote_level = *quote;
-            let plan = render::list_marker_plan(theme, *indent, marker, *checked);
+        if let EditKind::List { items } = &edit_kind {
+            let quote_level = items.first().map(|i| i.quote).unwrap_or(0);
             let quote_pad = if quote_level > 0 {
                 render::quote_indent(quote_level) + theme.quote_bar_width + render::QUOTE_PAD_X
             } else {
@@ -473,127 +567,133 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             } else {
                 0.0
             };
-            let row = |row_ui: &mut egui::Ui| -> (_, egui::Response) {
-                let hr = row_ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(quote_pad + plan.marker_left);
-                    match checked {
-                        Some(c) => {
-                            let style = crate::ast::marker_style(marker).unwrap_or("");
-                            if style.is_empty() || style == "checkbox" {
-                                let id = ui.make_persistent_id(("list_task", idx));
-                                let cb = render::paint_task_checkbox(ui, &plan, theme, *c, id);
-                                if cb.clicked() {
-                                    actions.push(render::Action::ToggleTask(idx));
-                                }
-                            } else {
-                                // 自定义任务标记：仍占参考页 32px 固定槽，点击同样切换勾选。
-                                let (slot, _) = ui.allocate_exact_size(
-                                    egui::vec2(plan.slot_w, plan.line_height),
-                                    egui::Sense::hover(),
-                                );
-                                let d = ((theme.body * 0.82).clamp(13.0, 18.0)
-                                    * theme.list_marker_scale)
-                                    .max(4.0);
-                                let color = render::list_level_color(theme, 0, false, style);
-                                let size = d + 2.0;
-                                let marker_rect = egui::Rect::from_center_size(
-                                    egui::pos2(
-                                        slot.left() + size * 0.5,
-                                        slot.top() + plan.line_height * 0.5,
-                                    ),
-                                    egui::Vec2::splat(size),
-                                );
-                                let resp = ui
-                                    .scope_builder(
-                                        egui::UiBuilder::new().max_rect(marker_rect),
-                                        |ui| render::task_list_marker(ui, style, *c, color, d),
-                                    )
-                                    .inner;
-                                if resp.clicked() {
-                                    actions.push(render::Action::ToggleTask(idx));
-                                }
-                            }
-                        }
-                        None => {
-                            render::paint_list_marker(ui, &plan, theme, marker);
-                        }
-                    }
-                    // Tab / Shift+Tab 在列表项里表示调整缩进层级，
-                    // 不能让它变成 \t 插进正文，也不能把焦点移走。
-                    let shift_tab = ui.input(|i| {
-                        i.events.iter().find_map(|e| match e {
+            if quote_level > 0 && quote_first {
+                ui.add_space(render::QUOTE_PAD_Y);
+            }
+            // Tab / Shift+Tab 在列表项里表示调整当前项缩进层级，
+            // 不能让它变成 \t 插进正文，也不能把焦点移走。
+            let shift_tab = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key: Key::Tab,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(modifiers.shift),
+                    _ => None,
+                })
+            });
+            if let Some(shift_tab) = shift_tab {
+                list_tab = Some(shift_tab);
+                ui.ctx().input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
                             egui::Event::Key {
                                 key: Key::Tab,
                                 pressed: true,
-                                modifiers,
                                 ..
-                            } => Some(modifiers.shift),
-                            _ => None,
-                        })
+                            }
+                        )
                     });
-                    if let Some(shift_tab) = shift_tab {
-                        list_tab = Some(shift_tab);
-                        ui.ctx().input_mut(|i| {
-                            i.events.retain(|e| {
-                                !matches!(
-                                    e,
-                                    egui::Event::Key {
-                                        key: Key::Tab,
-                                        pressed: true,
-                                        ..
-                                    }
-                                )
-                            });
-                        });
-                    }
-                    let te = te
-                        .event_filter(egui::EventFilter {
-                            tab: true,
-                            ..Default::default()
-                        })
-                        .desired_width((ui.available_width() - 8.0 - right_pad).max(80.0));
-                    // 行内代码的圆角底色垫在文字下层。
-                    let code_bg = ui.painter().add(egui::Shape::Noop);
-                    let out = show_caretless_text_edit(ui, te);
-                    let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
-                    let mut shapes = render::inline_code_bg_shapes_styled(
-                        &out.galley,
-                        out.galley_pos,
-                        theme,
-                        &styles,
-                    );
-                    let tag_hover = ui.input(|i| i.pointer.hover_pos());
-                    shapes.extend(render::tag_bg_shapes(
-                        &out.galley,
-                        out.galley_pos,
-                        theme,
-                        tag_hover,
-                    ));
-                    if !shapes.is_empty() {
-                        ui.painter().set(code_bg, egui::Shape::Vec(shapes));
-                    }
-                    paint_link_underlines(ui, &out, theme);
-                    out
                 });
-                (hr.inner, hr.response)
-            };
-            if quote_level > 0 {
-                let outer = ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    if quote_first {
-                        ui.add_space(render::QUOTE_PAD_Y);
-                    }
-                    let r = row(ui);
-                    if quote_last {
-                        ui.add_space(render::QUOTE_PAD_Y);
-                    }
-                    r
-                });
-                (outer.inner.0, outer.response)
-            } else {
-                row(ui)
             }
+            let te = te
+                .event_filter(egui::EventFilter {
+                    tab: true,
+                    ..Default::default()
+                })
+                .desired_width((page_w - right_pad).max(80.0));
+            // 行内代码的圆角底色垫在文字下层。
+            let code_bg = ui.painter().add(egui::Shape::Noop);
+            let out = show_caretless_text_edit(ui, te);
+            let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+            let mut shapes =
+                render::inline_code_bg_shapes_styled(&out.galley, out.galley_pos, theme, &styles);
+            let tag_hover = ui.input(|i| i.pointer.hover_pos());
+            shapes.extend(render::tag_bg_shapes(
+                &out.galley,
+                out.galley_pos,
+                theme,
+                tag_hover,
+            ));
+            shapes.extend(render::block_ref_bg_shapes_from_source(
+                &out.galley,
+                out.galley_pos,
+                theme,
+                tag_hover,
+            ));
+            if !shapes.is_empty() {
+                ui.painter().set(code_bg, egui::Shape::Vec(shapes));
+            }
+            paint_link_underlines(ui, &out, theme);
+
+            // 每项的行首标记（圆点 / 编号 / 任务框）按该行在 galley 里的位置补画。
+            // 活动缓冲区已隐藏缩进与标记，正文靠 layouter 的 leading_space 让位。
+            let display_text = out.galley.job.text.clone();
+            for (li, item) in items.iter().enumerate() {
+                let (start, _) = list_line_char_range(&display_text, li);
+                let row_rect = out.galley.pos_from_cursor(egui::text::CCursor::new(start));
+                let plan = render::list_marker_plan(theme, item.indent, &item.marker, item.checked);
+                let slot_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        out.galley_pos.x + quote_pad + plan.marker_left,
+                        out.galley_pos.y + row_rect.top(),
+                    ),
+                    egui::vec2(plan.slot_w, plan.line_height),
+                );
+                // 用独立子 Ui 画行首标记而不是 `ui.scope_builder`：后者会把
+                // 父 Ui 的光标推进回当前行顶部，覆盖掉 TextEdit 已经推进的块高，
+                // 多行列表（或窄窗换行）就会被量成单行高度。
+                let mut marker_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(slot_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                );
+                let marker_resp = match item.checked {
+                    Some(c) => {
+                        let style = crate::ast::marker_style(&item.marker).unwrap_or("");
+                        if style.is_empty() || style == "checkbox" {
+                            let id = marker_ui.make_persistent_id(("list_task", idx, li));
+                            render::paint_task_checkbox(&mut marker_ui, &plan, theme, c, id)
+                        } else {
+                            let d = ((theme.body * 0.82).clamp(13.0, 16.0)
+                                * theme.list_marker_scale)
+                                .max(4.0);
+                            let color = render::list_level_color(theme, 0, false, style);
+                            let (slot, _) = marker_ui.allocate_exact_size(
+                                egui::vec2(plan.slot_w, plan.line_height),
+                                egui::Sense::hover(),
+                            );
+                            let size = d + 2.0;
+                            let marker_rect = egui::Rect::from_center_size(
+                                egui::pos2(slot.left() + size * 0.5, slot.center().y),
+                                egui::Vec2::splat(size),
+                            );
+                            marker_ui
+                                .scope_builder(egui::UiBuilder::new().max_rect(marker_rect), |ui| {
+                                    render::task_list_marker(ui, style, c, color, d)
+                                })
+                                .inner
+                        }
+                    }
+                    None => render::paint_list_marker(&mut marker_ui, &plan, theme, &item.marker),
+                };
+                if marker_resp.clicked() && item.checked.is_some() {
+                    actions.push(render::Action::ToggleListItem(idx, li));
+                }
+            }
+            if quote_level > 0 && quote_last {
+                ui.add_space(render::QUOTE_PAD_Y);
+            }
+            let mut row_resp = out.response.response.clone();
+            if quote_level > 0 && quote_first {
+                row_resp.rect.min.y -= render::QUOTE_PAD_Y;
+            }
+            if quote_level > 0 && quote_last {
+                row_resp.rect.max.y += render::QUOTE_PAD_Y;
+            }
+            (out, row_resp)
         } else if let EditKind::Quote { level } = &edit_kind {
             // 引用编辑态与渲染态一致：左侧竖线 + 18px/13px 内边距，
             // 引用配色、常规字重，不显示 `>` 源码标记。`**加粗**` 由 inline_job
@@ -664,6 +764,12 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                         theme,
                         tag_hover,
                     ));
+                    shapes.extend(render::block_ref_bg_shapes_from_source(
+                        &out.galley,
+                        out.galley_pos,
+                        theme,
+                        tag_hover,
+                    ));
                     if !shapes.is_empty() {
                         ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                     }
@@ -676,6 +782,144 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 hr.inner
             });
             (outer.inner, outer.response)
+        } else if let EditKind::Callout { kind, .. } = &edit_kind {
+            // 内容提示编辑态与渲染态同一张卡片：同样的底色/描边/圆角/左侧竖条/
+            // 图标盒与语义色，正文在卡片里直接编辑（不露出 `> [!KIND]` 源码）。
+            // 自带 `**标题**` 的提示框，标题就在正文缓冲首行由 TextEdit 直接改；
+            // 没写标题的空提示框，上方仍显示语义默认标题。
+            let style = render::callout_style(theme, *kind);
+            let text_size = theme.body * 0.9;
+            let custom_title = callout_custom_title;
+            let callout_cursor = if drag_in_progress {
+                state.drag_reveal_cursor
+            } else if state.suppress_span_reveal {
+                None
+            } else {
+                Some(caret)
+            };
+            let mut callout_layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                let mut job = render::inline_job_for_quote(
+                    buf.as_str(),
+                    theme,
+                    text_size,
+                    style.paper_soft,
+                    wrap,
+                    callout_cursor,
+                    sel,
+                );
+                render::strip_link_underlines(&mut job, theme.link);
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            let inner_w = (ui.available_width() - 36.0).max(10.0);
+            let mut te_out: Option<egui::text_edit::TextEditOutput> = None;
+            let card = egui::Frame::new()
+                .fill(style.bg)
+                .stroke(egui::Stroke::new(1.0, style.border))
+                .corner_radius(14)
+                .inner_margin(egui::Margin {
+                    left: 18,
+                    right: 16,
+                    top: 13,
+                    bottom: 13,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 11.0;
+                        let (raw_icon, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
+                        let icon_rect = raw_icon.translate(egui::Vec2::new(0.0, 1.0));
+                        {
+                            let ip = ui.painter();
+                            ip.rect_filled(icon_rect, egui::CornerRadius::same(8), style.icon_bg);
+                            ip.rect_stroke(
+                                icon_rect,
+                                egui::CornerRadius::same(8),
+                                egui::Stroke::new(1.0, style.icon_ring),
+                                egui::StrokeKind::Inside,
+                            );
+                            render::paint_callout_icon(
+                                ip,
+                                egui::Rect::from_center_size(
+                                    icon_rect.center(),
+                                    egui::Vec2::splat(16.0),
+                                ),
+                                *kind,
+                                style.icon_color,
+                            );
+                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            let col_w = (inner_w - 26.0 - 11.0).max(40.0);
+                            ui.set_width(col_w);
+                            if !custom_title {
+                                ui.label(
+                                    egui::RichText::new(kind.title())
+                                        .size(text_size)
+                                        .strong()
+                                        .color(style.title_color),
+                                );
+                                ui.add_space(2.0);
+                            }
+                            let te = te
+                                .desired_width(col_w)
+                                .text_color(style.paper_soft)
+                                .layouter(&mut callout_layouter);
+                            // 行内代码 / 标签 / 块引用的圆角底色垫在文字下层。
+                            let code_bg = ui.painter().add(egui::Shape::Noop);
+                            let out = show_caretless_text_edit(ui, te);
+                            let styles =
+                                crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+                            let mut shapes = render::inline_code_bg_shapes_styled(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                &styles,
+                            );
+                            let tag_hover = ui.input(|i| i.pointer.hover_pos());
+                            shapes.extend(render::tag_bg_shapes(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                tag_hover,
+                            ));
+                            shapes.extend(render::block_ref_bg_shapes_from_source(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                tag_hover,
+                            ));
+                            if !shapes.is_empty() {
+                                ui.painter().set(code_bg, egui::Shape::Vec(shapes));
+                            }
+                            paint_link_underlines(ui, &out, theme);
+                            te_out = Some(out);
+                        });
+                    });
+                });
+            let rect = card.response.rect;
+            let bar_h = (rect.height() - 24.0).max(0.0);
+            if bar_h > 0.0 {
+                let bar = egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.top() + 12.0),
+                    egui::vec2(3.0, bar_h),
+                );
+                ui.painter().rect_filled(
+                    bar,
+                    egui::CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: 2,
+                        se: 2,
+                    },
+                    style.bar,
+                );
+            }
+            (
+                te_out.expect("callout TextEdit always shown"),
+                card.response,
+            )
         } else {
             // 图片块：上方露出 `![文件名](路径)` 源码，
             // 下方保留图片预览（可拖动右下角缩放）；
@@ -765,6 +1009,12 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     theme,
                     tag_hover,
                 ));
+                shapes.extend(render::block_ref_bg_shapes_from_source(
+                    &out.galley,
+                    out.galley_pos,
+                    theme,
+                    tag_hover,
+                ));
                 if !shapes.is_empty() {
                     ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                 }
@@ -791,6 +1041,21 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     ) {
         changed = true;
     }
+    // 自带 `**标题**` 的提示框：渲染态正文在标题行下方，点击位置相对正文排版；
+    // 编辑态标题也在同一份缓冲里，点正文时把待落光标下移一个标题行高，
+    // 才不会点正文却落到标题上。
+    let pending_caret_offset =
+        if matches!(edit_kind, EditKind::Callout { .. }) && callout_has_custom_title(active_buf) {
+            let title_h = out
+                .galley
+                .rows
+                .first()
+                .map(|r| r.row.size.y)
+                .unwrap_or(theme.body * 0.9 * 1.4);
+            egui::vec2(0.0, title_h + 2.0)
+        } else {
+            egui::Vec2::ZERO
+        };
     let finished = active_overlay::finish_active_text(active_overlay::ActiveOverlayArgs {
         ui,
         theme,
@@ -801,6 +1066,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         idx,
         id,
         out: &mut out,
+        pending_caret_offset,
         row_resp,
         code_scroll,
         actions,

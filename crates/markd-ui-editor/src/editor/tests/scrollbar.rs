@@ -251,7 +251,7 @@ impl Bar {
 }
 
 fn list_doc(items: usize) -> String {
-    (0..items).map(|i| format!("- 条目 {i}\n")).collect()
+    (0..items).map(|i| format!("条目 {i}\n\n")).collect()
 }
 
 fn first_visible_item(b: &Bar) -> Option<usize> {
@@ -637,7 +637,10 @@ fn clicking_the_visible_scrollbar_is_not_a_blank_click() {
     let text = list_doc(6);
     let mut margin = Bar::new(&text, 3);
     let n = margin.doc.blocks.len();
-    assert!((6..=7).contains(&n), "前提：六个列表项各占一块：{n}");
+    assert!(
+        (12..=13).contains(&n),
+        "前提：六个段落各占一块并带空行块：{n}"
+    );
     assert_eq!(margin.state.active, 3, "前提：起点不在文末");
     // 正文下方空白：仍然落到最后一块。
     margin.click(egui::pos2(400.0, 700.0));

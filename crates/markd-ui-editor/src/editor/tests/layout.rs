@@ -1395,6 +1395,234 @@ fn source_mode_font_follows_theme_size() {
     out.textures_delta.clear();
 }
 
+/// 源码模式默认自动换行：长行在正文列宽内折成多个视觉行、不产生横向滚动；
+/// 行号只在每个源码行的先头写一次（续行不重复编号），关闭换行后恢复单行横滚。
+#[test]
+fn source_mode_wraps_long_lines_and_keeps_source_line_numbers() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let row_h = source_row_height(&theme);
+    let long = "alpha ".repeat(90);
+    let src = format!("{long}\nsecond line\ntail");
+
+    let run = |wrap: bool| -> (Vec<String>, f32, Vec<(String, f32)>, f32) {
+        let ctx = egui::Context::default();
+        let mut doc = Document::new(&src, None);
+        let mut state = EditorState::default();
+        state.source_wrap = wrap;
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut rows: Vec<String> = Vec::new();
+        let mut max_row_w = 0.0f32;
+        let mut digits: Vec<(String, f32)> = Vec::new();
+        for f in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(620.0, 800.0),
+                    )),
+                    time: Some(f as f64 / 60.0),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let c = ui.ctx().clone();
+                        let _ = show_editor(
+                            ui,
+                            &mut doc,
+                            &mut state,
+                            &theme,
+                            &c,
+                            &mut images,
+                            None,
+                            &[],
+                            true,
+                            false,
+                            false,
+                            true,
+                            1,
+                            &mut actions,
+                        );
+                    });
+                },
+            );
+            if f == 1 {
+                for cs in &out.shapes {
+                    let egui::Shape::Text(t) = &cs.shape else {
+                        continue;
+                    };
+                    let text = t.galley.text();
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+                        digits.push((trimmed.to_string(), t.pos.y));
+                    } else if text.contains("alpha") {
+                        rows = t
+                            .galley
+                            .rows
+                            .iter()
+                            .map(|r| r.text().trim_end_matches('\n').to_string())
+                            .collect();
+                        max_row_w = t
+                            .galley
+                            .rows
+                            .iter()
+                            .map(|r| r.row.size.x)
+                            .fold(0.0f32, f32::max);
+                    }
+                }
+            }
+            out.textures_delta.clear();
+        }
+        (rows, max_row_w, digits, state.source.wrap_columns())
+    };
+
+    let (rows, max_row_w, mut digits, wrap_w) = run(true);
+    let wrap_w = wrap_w.max(1.0);
+    assert!(
+        rows.len() >= 6,
+        "长行应自动折成多行，实际只有 {} 行：{rows:?}",
+        rows.len()
+    );
+    assert!(
+        max_row_w <= wrap_w + 1.5,
+        "自动换行后每行宽度不得超过正文列宽 {wrap_w}，实际 {max_row_w}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("second line")),
+        "折行后第二个源码行也必须完整显示：{rows:?}"
+    );
+    assert!(
+        rows.last().is_some_and(|r| r.trim() == "tail"),
+        "最后一个源码行应显示在折行后的末尾：{rows:?}"
+    );
+    digits.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let nums: Vec<&str> = digits.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(
+        nums,
+        vec!["1", "2", "3"],
+        "行号只能按源码行递增、不重复写续行"
+    );
+    assert!(
+        digits[1].1 - digits[0].1 > row_h * 1.5,
+        "第 1 个源码行折成了多行，行号 2 应明显下移：{digits:?}, row_h={row_h}"
+    );
+
+    // 关闭自动换行：回到一行源码一个视觉行，长行撑宽供横向滚动。
+    let (rows_off, max_w_off, digits_off, _) = run(false);
+    assert_eq!(rows_off.len(), 3, "关闭换行后三行源码各占一个视觉行");
+    assert!(
+        max_w_off > wrap_w + 10.0,
+        "关闭换行时长行应超过正文列宽以便横向滚动：{max_w_off} vs {wrap_w}"
+    );
+    let nums_off: Vec<&str> = digits_off.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(nums_off, vec!["1", "2", "3"]);
+}
+
+/// 自动换行模式下滚动到文末：虚拟切片要按视觉行前缀和定位到后面的源码行，
+/// 末尾内容与真实源码行号都必须完整显示（不能因折行前缀算错而停在旧片段）。
+#[test]
+fn source_mode_wrap_scroll_reaches_last_lines_with_correct_numbers() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut lines: Vec<String> = (0..160)
+        .map(|i| format!("line{i:03} {}", "word ".repeat(36)))
+        .collect();
+    lines.push("LAST_LINE_MARKER".to_string());
+    let total_lines = lines.len();
+    let src = lines.join("\n");
+
+    let ctx = egui::Context::default();
+    let mut doc = Document::new(&src, None);
+    let mut state = EditorState::default();
+    state.source_wrap = true;
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+
+    let mut last_out = None;
+    for f in 0..6 {
+        let mut events = vec![egui::Event::PointerMoved(egui::pos2(300.0, 260.0))];
+        if f > 0 {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1.0e7),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            });
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(620.0, 520.0),
+                )),
+                time: Some(f as f64 / 60.0),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let c = ui.ctx().clone();
+                    let _ = show_editor(
+                        ui,
+                        &mut doc,
+                        &mut state,
+                        &theme,
+                        &c,
+                        &mut images,
+                        None,
+                        &[],
+                        true,
+                        false,
+                        false,
+                        true,
+                        7,
+                        &mut actions,
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        last_out = Some(out);
+    }
+    let out = last_out.expect("至少应跑一帧");
+    let mut body = String::new();
+    let mut digits: Vec<String> = Vec::new();
+    for cs in &out.shapes {
+        let egui::Shape::Text(t) = &cs.shape else {
+            continue;
+        };
+        let text = t.galley.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+            digits.push(trimmed.to_string());
+        } else if text.contains("word") || text.contains("LAST_LINE_MARKER") {
+            for row in &t.galley.rows {
+                body.push_str(&row.text());
+                body.push('\n');
+            }
+        }
+    }
+    assert!(
+        body.contains("LAST_LINE_MARKER"),
+        "滚到文末后应显示最后一行；实际可见片段：{body:?}"
+    );
+    assert!(
+        digits.iter().any(|d| d == &total_lines.to_string()),
+        "滚到文末后应写出最后一个源码行的行号 {total_lines}，实际行号：{digits:?}"
+    );
+    assert!(
+        state.scroll_offset > 0.0,
+        "应确实滚动到文末，实际 offset={}",
+        state.scroll_offset
+    );
+}
+
 /// 「视图 → 边距」：显式左右边距会把正文列左缘右推、右缘左收，
 /// 并把实际生效的边距写回 `EditorState` 供调节面板展示。
 #[test]

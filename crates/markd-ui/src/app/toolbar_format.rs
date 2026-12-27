@@ -101,9 +101,9 @@ pub(super) fn current_format(doc: &Document, state: &EditorState) -> ToolbarForm
         Block::Heading { level, .. } => out.heading = Some((*level).clamp(1, 6)),
         Block::Paragraph { .. } | Block::Div { .. } | Block::Blank { .. } => out.paragraph = true,
         Block::Quote { .. } => out.quote = true,
-        Block::ListItem { item, .. } => {
+        Block::List { items, .. } => {
             out.list = true;
-            if item.quote > 0 {
+            if items.first().is_some_and(|i| i.quote > 0) {
                 out.quote = true;
             }
         }
@@ -129,7 +129,7 @@ pub(super) fn current_format(doc: &Document, state: &EditorState) -> ToolbarForm
         Block::Paragraph { .. } | Block::Div { .. } => {
             apply_inline(&mut out, block.source(), state.last_cursor, state.sel);
         }
-        Block::Heading { .. } | Block::ListItem { .. } | Block::Quote { .. } => {
+        Block::Heading { .. } | Block::List { .. } | Block::Quote { .. } => {
             let buf = editor::block_buffer(block);
             apply_inline(&mut out, &buf, state.last_cursor, state.sel);
         }

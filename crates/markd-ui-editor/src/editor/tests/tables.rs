@@ -296,6 +296,165 @@ fn drag_in_table_selects_cells_not_whole_table() {
         );
     }
 }
+/// 拖选整张表后点工具条的「居中」：必须整表所有列都居中，不能只在活动单元格
+/// 所在的第一列生效；而且按下工具条时不能把刚拖好的表格选区提前清掉。
+#[test]
+fn whole_table_selection_then_center_aligns_every_column() {
+    use crate::ast::Align;
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(
+        "| 甲列 | 乙列 |\n| --- | --- |\n| 丙 | 丁 |\n| 戊 | 己 |",
+        None,
+    );
+    let mut state = EditorState::default(); // active=0 → 表格编辑态
+    let ctx = egui::Context::default();
+    let mut run = |doc: &mut Document,
+                   state: &mut EditorState,
+                   events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    doc,
+                    state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    false,
+                    1,
+                    &mut actions,
+                );
+            });
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    fn cell_of(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().trim() == want => {
+                Some(egui::Rect::from_min_size(t.pos, t.galley.rect.size()))
+            }
+            _ => None,
+        })
+    }
+    fn boxes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 100.0).abs() < 0.5
+                        && (r.rect.height() - 30.0).abs() < 0.5
+                        && r.corner_radius.nw == 10 =>
+                {
+                    out.push(r.rect);
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut out);
+        }
+        out.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        out
+    }
+
+    // 静置两帧，让编辑态草稿与工具条建起来。
+    run(&mut doc, &mut state, vec![]);
+    let shapes = run(&mut doc, &mut state, vec![]);
+    let start = cell_of(&shapes, "甲列").expect("应找到表头第一格").center();
+    let end = cell_of(&shapes, "己").expect("应找到数据最后一格").center();
+    let step = |k: usize| {
+        let t = k as f32 / 8.0;
+        egui::pos2(
+            start.x + (end.x - start.x) * t,
+            start.y + (end.y - start.y) * t,
+        )
+    };
+    run(
+        &mut doc,
+        &mut state,
+        vec![egui::Event::PointerMoved(start), btn(start, true)],
+    );
+    for k in 1..=8 {
+        run(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::PointerMoved(step(k))],
+        );
+    }
+    run(&mut doc, &mut state, vec![btn(end, false)]);
+    run(&mut doc, &mut state, vec![]);
+    assert_eq!(
+        state.table_sel,
+        Some((0, (0, 0), (2, 1))),
+        "从表头第一格拖到最后一格应选中整张表"
+    );
+
+    // 工具条渲染一帧并记录矩形；对齐分段控件是第三个 100×30 圆角盒子。
+    let shapes = run(&mut doc, &mut state, vec![]);
+    let seg = *boxes(&shapes).last().expect("应画出对齐分段控件");
+    let pos = seg.center();
+    run(&mut doc, &mut state, vec![egui::Event::PointerMoved(pos)]);
+    run(
+        &mut doc,
+        &mut state,
+        vec![egui::Event::PointerMoved(pos), btn(pos, true)],
+    );
+    run(
+        &mut doc,
+        &mut state,
+        vec![egui::Event::PointerMoved(pos), btn(pos, false)],
+    );
+    run(&mut doc, &mut state, vec![]);
+    run(&mut doc, &mut state, vec![]);
+
+    let draft_aligns = state
+        .table_draft
+        .as_ref()
+        .map(|(_, _, a)| a.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        draft_aligns,
+        vec![Align::Center, Align::Center],
+        "整表选中后点居中应让草稿里所有列都居中"
+    );
+    match &doc.blocks[0] {
+        Block::Table { align, .. } => assert!(
+            align.iter().all(|a| *a == Align::Center),
+            "写回源码后整表所有列都应居中，实际 {align:?}"
+        ),
+        other => panic!("应仍是表格块：{other:?}"),
+    }
+}
+
 /// 编辑态表格单元格也要按对齐设置排版：之前点「居中/右对齐」只改了源码，
 /// 单元格 TextEdit 永远左对齐，看起来像按钮失效。
 #[test]

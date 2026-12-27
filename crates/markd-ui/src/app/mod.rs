@@ -351,6 +351,8 @@ enum EmbedFilter {
 #[derive(Debug, Default)]
 struct EmbedDialog {
     open: bool,
+    /// true = 插入「块引用」`[[文档#目标]]`；false = 插入「块嵌入」`![[文档#目标]]`。
+    block_ref: bool,
     doc: usize,
     filter: EmbedFilter,
     query: String,

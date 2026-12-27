@@ -42,8 +42,8 @@ pub fn collect_link_ranges(
     }
 }
 
-/// 点击字符下标 `idx` 处时，如果它落在某个链接标签里就返回该链接地址。
-pub fn link_at(inlines: &[Inline], idx: usize) -> Option<String> {
+/// 点击字符下标 `idx` 处时，返回所在链接的字符区间与地址。
+pub fn link_range_at(inlines: &[Inline], idx: usize) -> Option<(usize, usize, String)> {
     let mut ranges = Vec::new();
     let mut pos = 0usize;
     collect_link_ranges(inlines, &mut ranges, &mut pos);
@@ -51,7 +51,11 @@ pub fn link_at(inlines: &[Inline], idx: usize) -> Option<String> {
         .into_iter()
         // 点到标签最后一个字的右半部分时，光标下标会落在区间末尾，也算命中。
         .find(|(a, z, _)| idx >= *a && idx <= *z)
-        .map(|(_, _, url)| url)
+}
+
+/// 点击字符下标 `idx` 处时，如果它落在某个链接标签里就返回该链接地址。
+pub fn link_at(inlines: &[Inline], idx: usize) -> Option<String> {
+    link_range_at(inlines, idx).map(|(_, _, url)| url)
 }
 
 /// 编辑态（TextEdit 里显示的是原始 Markdown）的链接命中测试。

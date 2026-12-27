@@ -159,7 +159,7 @@ fn comment_block_supported(b: &Block) -> bool {
         Block::Heading { .. }
             | Block::Paragraph { .. }
             | Block::Quote { .. }
-            | Block::ListItem { .. }
+            | Block::List { .. }
             | Block::Footnote { .. }
             | Block::Div { .. }
     )

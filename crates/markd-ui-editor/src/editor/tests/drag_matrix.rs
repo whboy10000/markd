@@ -794,10 +794,10 @@ fn nested_list_drag_selects_every_item_completely() {
 /// 缩进越深越不能失效。终点用行末字符，避免和「指针在行首」的语义混在一起。
 #[test]
 fn drag_started_in_bullet_and_indent_margin_anchors() {
-    let src = "- 顶层条目甲，按下点在它的圆点空白里\n  \
-               - 二级条目乙，指针经过这里\n    \
-               - 三级条目丙，指针经过这里\n  \
-               - [ ] 任务条目丁，复选框左边同样是本行\n- 尾条目戊，不该被选中";
+    let src = "- 顶层条目甲，按下点在它的圆点空白里\n\n  \
+               - 二级条目乙，指针经过这里\n\n    \
+               - 三级条目丙，指针经过这里\n\n  \
+               - [ ] 任务条目丁，复选框左边同样是本行\n\n- 尾条目戊，不该被选中";
     let mut doc = Document::new(src, None);
     let mut rig = Rig::new();
     let mut st = EditorState::default();
@@ -806,21 +806,22 @@ fn drag_started_in_bullet_and_indent_margin_anchors() {
     for back in [4.0f32, 10.0, 16.0] {
         let g0 = rig.galley(&mut doc, &mut st, 0).expect("条目 0 可定位");
         let a = egui::pos2(g0.0.x - back, g0.0.y + g0.1.rect.height() * 0.5);
+        // 事项之间隔了空行：条目 k 所在列表块下标 = 2k。
         let n3 = rig
-            .galley(&mut doc, &mut st, 3)
+            .galley(&mut doc, &mut st, 6)
             .map(|(_, g)| g.text().chars().count())
             .expect("条目 3 可定位");
         let b = rig
-            .aim(&mut doc, &mut st, 3, n3)
+            .aim(&mut doc, &mut st, 6, n3)
             .expect("条目 3 末尾可定位");
         let sel = rig.drag(&mut doc, &mut st, &[a, b.0]);
         match sel {
             None => fails.push(format!("左移 {back:.0}px 按下起拖：完全没有选区")),
             Some(s) => {
                 let n = norm(s);
-                if (n.0, n.2) != (0, 3) {
+                if (n.0, n.2) != (0, 6) {
                     fails.push(format!(
-                        "左移 {back:.0}px 按下起拖：覆盖块 {}..={}，应为 0..=3（选区 {n:?}）",
+                        "左移 {back:.0}px 按下起拖：覆盖块 {}..={}，应为 0..=6（选区 {n:?}）",
                         n.0, n.2
                     ));
                 }
@@ -828,15 +829,15 @@ fn drag_started_in_bullet_and_indent_margin_anchors() {
                     &crate::editor::selection::cross_sel_text(&doc, Some(s)).unwrap_or_default(),
                 );
                 for i in 0..=3 {
-                    let want = squash(&doc.blocks[i].plain());
+                    let want = squash(&doc.blocks[i * 2].plain());
                     if !want.is_empty() && !copied.contains(&want) {
                         fails.push(format!(
                             "左移 {back:.0}px：条目 {i}「{}」没被完整选中",
-                            doc.blocks[i].plain()
+                            doc.blocks[i * 2].plain()
                         ));
                     }
                 }
-                if copied.contains(&squash(&doc.blocks[4].plain())) {
+                if copied.contains(&squash(&doc.blocks[8].plain())) {
                     fails.push(format!("左移 {back:.0}px：终点之后的条目 4 也被选进来了"));
                 }
             }
@@ -849,20 +850,21 @@ fn drag_started_in_bullet_and_indent_margin_anchors() {
 /// 不能停在更靠后的块上——表现为「拖到某一行就是选不上」。
 #[test]
 fn drag_into_bullet_margin_extends_to_line_start() {
-    let src = "- 顶层条目甲，从这里起拖\n  \
-               - 二级条目乙，中间经过\n    \
-               - 三级条目丙，终点落在它的圆点空白里\n- 尾条目丁";
+    let src = "- 顶层条目甲，从这里起拖\n\n  \
+               - 二级条目乙，中间经过\n\n    \
+               - 三级条目丙，终点落在它的圆点空白里\n\n- 尾条目丁";
     let mut doc = Document::new(src, None);
     let mut rig = Rig::new();
     let mut st = EditorState::default();
     let a = rig.aim(&mut doc, &mut st, 0, 0).expect("条目 0 起点");
-    let g2 = rig.galley(&mut doc, &mut st, 2).expect("条目 2 可定位");
-    let b = egui::pos2(g2.0.x - 10.0, g2.0.y + g2.1.rect.height() * 0.5);
+    let g2 = rig.galley(&mut doc, &mut st, 4).expect("条目 2 可定位");
+    let body_x = g2.0.x + g2.1.pos_from_cursor(egui::text::CCursor::new(0)).left();
+    let b = egui::pos2(body_x - 10.0, g2.0.y + g2.1.rect.height() * 0.5);
     let sel = rig.drag(&mut doc, &mut st, &[a.0, b]);
     let n = norm(sel.expect("拖进圆点空白应建立选区"));
     assert_eq!(
         (n.0, n.2),
-        (0, 2),
+        (0, 4),
         "端点应跟随指针进入条目 2，实际选区 {n:?}"
     );
     assert_eq!(
@@ -872,15 +874,15 @@ fn drag_into_bullet_margin_extends_to_line_start() {
     );
     let copied = squash(&crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default());
     for i in 0..=1 {
-        let want = squash(&doc.blocks[i].plain());
+        let want = squash(&doc.blocks[i * 2].plain());
         assert!(
             copied.contains(&want),
             "条目 {i}「{}」应被完整选中，实选「{copied}」",
-            doc.blocks[i].plain()
+            doc.blocks[i * 2].plain()
         );
     }
     assert!(
-        !copied.contains(&squash(&doc.blocks[2].plain())),
+        !copied.contains(&squash(&doc.blocks[4].plain())),
         "终点在条目 2 行首，不该把条目 2 的文字也选进来"
     );
 }
@@ -890,39 +892,44 @@ fn drag_into_bullet_margin_extends_to_line_start() {
 #[test]
 fn selection_highlight_paints_bullet_indent_and_line_tail() {
     // 截图那种混合形态：三层缩进、任务复选框、行内代码，逐条都要铺满行带。
-    let src = "- 顶层条目甲，整行都要有底色\n  \
-               - 二级条目乙，整行都要有底色\n    \
-               - 三级条目丙，带 `inline_code` 也要整行有底色\n  \
-               - [ ] 任务条目丁，复选框那片也要有底色\n- 尾条目戊，不该有底色";
+    let src = "- 顶层条目甲，整行都要有底色\n\n  \
+               - 二级条目乙，整行都要有底色\n\n    \
+               - 三级条目丙，带 `inline_code` 也要整行有底色\n\n  \
+               - [ ] 任务条目丁，复选框那片也要有底色\n\n- 尾条目戊，不该有底色";
     let mut doc = Document::new(src, None);
     let mut rig = Rig::new();
     let mut st = EditorState::default();
     let g0 = rig.galley(&mut doc, &mut st, 0).expect("条目 0 可定位");
-    let a = egui::pos2(g0.0.x - 10.0, g0.0.y + g0.1.rect.height() * 0.5);
-    let g3 = rig.galley(&mut doc, &mut st, 3).expect("条目 3 可定位");
+    let body_x0 = g0.0.x + g0.1.pos_from_cursor(egui::text::CCursor::new(0)).left();
+    let a = egui::pos2(body_x0 - 10.0, g0.0.y + g0.1.rect.height() * 0.5);
+    let g3 = rig.galley(&mut doc, &mut st, 6).expect("条目 3 可定位");
     let n3 = g3.1.text().chars().count();
     let b = rig
-        .aim(&mut doc, &mut st, 3, n3)
+        .aim(&mut doc, &mut st, 6, n3)
         .expect("条目 3 末尾可定位");
     let sel = rig.drag(&mut doc, &mut st, &[a, b.0]);
     assert!(sel.is_some(), "行带内起拖应建立选区");
     let rects = rig.sel_rects(&mut doc, &mut st);
     let mut fails: Vec<String> = Vec::new();
     for i in 0..=3 {
-        let (o, g) = rig.galley(&mut doc, &mut st, i).expect("条目可定位");
+        let (o, g) = rig.galley(&mut doc, &mut st, i * 2).expect("条目可定位");
         let mid_y = o.y + g.rect.height() * 0.5;
+        let text_x = o.x
+            + g.rows
+                .first()
+                .map_or(0.0, |r| r.rect_without_leading_space().left());
         let Some(r) = rects
             .iter()
-            .find(|r| r.contains(egui::pos2(o.x + 2.0, mid_y)))
+            .find(|r| r.contains(egui::pos2(text_x + 2.0, mid_y)))
         else {
             fails.push(format!("条目 {i} 这一行没有任何选区底色矩形"));
             continue;
         };
-        if r.left() > o.x - 5.0 {
+        if r.left() > text_x - 5.0 {
             fails.push(format!(
                 "条目 {i} 底色没铺到圆点/缩进区：底色左缘 {:.1}，文字左缘 {:.1}",
                 r.left(),
-                o.x
+                text_x
             ));
         }
         if r.right() < o.x + g.rect.width() {
@@ -935,7 +942,7 @@ fn selection_highlight_paints_bullet_indent_and_line_tail() {
     }
     assert!(fails.is_empty(), "\n{}", fails.join("\n"));
     // 反面：终点之后的条目不能有底色，否则就是「铺过头」，选区边界不可信。
-    let (o4, g4) = rig.galley(&mut doc, &mut st, 4).expect("尾条目可定位");
+    let (o4, g4) = rig.galley(&mut doc, &mut st, 8).expect("尾条目可定位");
     let mid4 = o4.y + g4.rect.height() * 0.5;
     assert!(
         !rects
@@ -955,7 +962,10 @@ fn click_task_checkbox_toggles_without_activating_edit() {
     let mut st = EditorState::default();
     let (o, g) = rig.galley(&mut doc, &mut st, 0).expect("条目 0 可定位");
     // 复选框在文字左缘再往左约 24..5px 这段里，取其中 12px 处。
-    let p = egui::pos2(o.x - 12.0, o.y + g.rect.height() * 0.5);
+    // 活动列表的锚点在内容列左缘，任务复选框盒在标记槽内居中（槽宽 32、盒宽 18），
+    // 取盒心点击（不是正文左缘再往左猜偏移，正文列由首行 `leading_space` 决定）。
+    let row0 = g.rows.first().expect("首行存在");
+    let p = egui::pos2(o.x + 9.0, o.y + row0.rect().center().y);
     let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -970,7 +980,7 @@ fn click_task_checkbox_toggles_without_activating_edit() {
     acts.extend(rig.actions(&mut doc, &mut st, vec![btn(p, false)]));
     let toggled = acts
         .iter()
-        .any(|a| matches!(a, crate::render::Action::ToggleTask(0)));
+        .any(|a| matches!(a, crate::render::Action::ToggleListItem(0, 0)));
     let activated = acts
         .iter()
         .any(|a| matches!(a, crate::render::Action::Caret(0, _)));
@@ -987,13 +997,16 @@ fn click_task_checkbox_toggles_without_activating_edit() {
 /// 表现就是「要点两下才能勾选」——这条测试锁住这个回归。
 #[test]
 fn rendered_task_checkbox_toggles_in_one_click() {
-    let src = "- [ ] 任务条目甲，点在复选框上\n- [ ] 任务条目乙";
+    let src = "- [ ] 任务条目甲，点在复选框上\n- [ ] 任务条目乙\n\n尾部段落";
     let mut doc = Document::new(src, None);
     let mut rig = Rig::new();
     let mut st = EditorState::default();
-    st.active = 1; // 块 0 处于渲染态
+    st.active = 2; // 块 0（整个任务列表）处于渲染态
     let (o, g) = rig.galley(&mut doc, &mut st, 0).expect("条目 0 可定位");
-    let p = egui::pos2(o.x - 12.0, o.y + g.rect.height() * 0.5);
+    // 渲染态（非活动块）的 galley 原点就在正文左缘（标记由渲染层另画在左侧槽位），
+    // 所以复选框在正文左缘再往左约 24..5px 的槽里，取其中 12px 处点击。
+    let body_x = o.x + g.pos_from_cursor(egui::text::CCursor::new(0)).left();
+    let p = egui::pos2(body_x - 12.0, o.y + g.rect.height() * 0.5);
     let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -1008,13 +1021,13 @@ fn rendered_task_checkbox_toggles_in_one_click() {
     acts.extend(rig.actions(&mut doc, &mut st, vec![btn(p, false)]));
     let toggled = acts
         .iter()
-        .any(|a| matches!(a, crate::render::Action::ToggleTask(0)));
+        .any(|a| matches!(a, crate::render::Action::ToggleListItem(0, 0)));
     let activated = acts
         .iter()
         .any(|a| matches!(a, crate::render::Action::Caret(0, _)));
     assert!(
         toggled,
-        "渲染态点复选框应一次产生 ToggleTask，实际动作 {acts:?}"
+        "渲染态点复选框应一次产生 ToggleListItem(0,0)，实际动作 {acts:?}"
     );
     assert!(
         !activated,

@@ -562,6 +562,7 @@ impl eframe::App for MarkdApp {
                     },
                 );
                 self.editor.code_wrap = self.config.code_wrap;
+                self.editor.source_wrap = self.config.source_wrap;
                 self.editor.show_minimap = self.config.show_minimap;
                 self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
                 let ev = editor::show_editor(
@@ -687,6 +688,10 @@ impl eframe::App for MarkdApp {
             match a {
                 Action::ToggleTask(i) => {
                     editor::toggle_task(&mut self.doc, i);
+                    self.on_changed();
+                }
+                Action::ToggleListItem(i, ii) => {
+                    editor::toggle_list_item_task(&mut self.doc, i, ii);
                     self.on_changed();
                 }
                 // 块左侧「+」：打开常用块快捷插入轻弹窗；再点同一个加号收起。
@@ -1443,6 +1448,7 @@ fn action_edits_document(a: &Action) -> bool {
     matches!(
         a,
         Action::ToggleTask(_)
+            | Action::ToggleListItem(_, _)
             | Action::Caret(..)
             | Action::TableCellClick(..)
             | Action::TableOp(..)

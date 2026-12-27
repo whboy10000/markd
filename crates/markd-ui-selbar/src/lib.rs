@@ -1,7 +1,7 @@
 //! 选中文字后的轻量快捷工具栏（`selbar`）。
 //!
 //! 视觉与交互按参考网页 `.selbar` 1:1 复刻：胶囊玻璃底、14px 圆角、
-//! 底部小三角箭头、12 个「图标 + 文字」按钮、悬停提示、字体颜色 / 高亮
+//! 底部小三角箭头、13 个「图标 + 文字」按钮、悬停提示、字体颜色 / 高亮
 //! 两个弹出调色板。组件只负责画界面与收集动作，真正的格式化仍由
 //! `markd-ui` 映射到现有编辑器命令。
 
@@ -47,6 +47,7 @@ pub enum Action {
     TextColor([u8; 3]),
     Highlight([u8; 3]),
     ClearHighlight,
+    ClearFormat,
 }
 
 /// 当前选区上已有的格式，用于按钮高亮态（`.on`）与色条颜色。
@@ -143,6 +144,7 @@ enum Icon {
     CodeBlock,
     Color,
     Highlight,
+    ClearFormat,
 }
 
 fn btn_width(label: &str) -> f32 {
@@ -198,6 +200,16 @@ pub fn show_in(
     let now = ctx.input(|i| i.time);
 
     let buttons: Vec<Btn> = vec![
+        Btn {
+            label: "清除格式",
+            tip: "清除格式 · ⌘\\",
+            icon: Icon::ClearFormat,
+            swatch: None,
+            caret: false,
+            palette: None,
+            action: Some(Action::ClearFormat),
+            on: false,
+        },
         Btn {
             label: "加粗",
             tip: "加粗 · ⌘B",
@@ -320,8 +332,9 @@ pub fn show_in(
         },
     ];
 
-    // 布局：左右 6、上下 5，按钮间 2；两处分隔线各占 1 + 左右 3。
-    let sep_after = [6usize, 9usize];
+    // 布局：左右 6、上下 5，按钮间 2；三处分隔线各占 1 + 左右 3。
+    // 清除格式固定在浮条最左侧，随后才是字符格式 / 列表 / 颜色三组。
+    let sep_after = [0usize, 7usize, 10usize];
     let mut width = 12.0f32;
     for (i, b) in buttons.iter().enumerate() {
         if i > 0 {
@@ -1167,8 +1180,27 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
             path(p, rect, fg, &[(12.8, 6.2), (17.8, 11.2)], w * 19.0 / 20.0);
             path(p, rect, fg, &[(5.0, 20.0), (19.0, 20.0)], w * 19.0 / 20.0);
         }
+        Icon::ClearFormat => {
+            // 橡皮擦：斜放的擦体 + 分段折线，表示擦掉选区字符格式。
+            path(
+                p,
+                rect,
+                fg,
+                &[
+                    (5.2, 15.9),
+                    (12.6, 5.0),
+                    (19.2, 9.9),
+                    (12.0, 20.4),
+                    (5.2, 20.4),
+                    (5.2, 15.9),
+                ],
+                w,
+            );
+            path(p, rect, fg, &[(8.7, 10.6), (15.3, 15.5)], w);
+            path(p, rect, fg, &[(17.2, 17.8), (21.0, 17.8)], w);
+        }
     }
 }
 
 /// 方便测试/外部复用的按钮总数。
-pub const BUTTON_COUNT: usize = 12;
+pub const BUTTON_COUNT: usize = 13;

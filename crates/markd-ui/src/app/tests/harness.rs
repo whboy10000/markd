@@ -648,8 +648,10 @@ pub(super) const GRID_DOCS: [&str; 5] = [
      - LangChain：这些工具里出现最早、最成熟的，适合复杂任务分解和单智能体应用\n      \
      - Llamalndex：专注于高效的索引和检索，适合 RAG 场景。\n        \
      - DeepSeek：注意不是Meta开发的，功能略少于LangChain，但核心功能都有。\n  \
-     - [ ] 任务条目带 `code`，复选框左边也属于本行\n\
-     收尾段落文字内容在这里。",
+     - [ ] 任务条目带 `code`，复选框左边也属于本行\n\n\
+     第一段收尾文字内容在这里。\n\n\
+     第二段收尾文字内容在这里。\n\n\
+     第三段收尾文字内容在这里。",
 ];
 
 pub(super) fn grid_sweep(src: &str) {
@@ -840,7 +842,7 @@ pub(super) fn kind_of(b: &crate::ast::Block) -> &'static str {
         B::Heading { .. } => "Heading",
         B::Paragraph { .. } => "Paragraph",
         B::Quote { .. } => "Quote",
-        B::ListItem { .. } => "ListItem",
+        B::List { .. } => "List",
         B::Code { .. } => "Code",
         B::Table { .. } => "Table",
         B::Math { .. } => "Math",

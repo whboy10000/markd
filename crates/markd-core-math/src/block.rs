@@ -36,9 +36,7 @@ pub fn paint_display_math(
         )
     });
     let full_w = ui.available_width().min(max_width.max(1.0)).max(1.0);
-    let tag_reserve = tag_galley
-        .as_ref()
-        .map_or(0.0, |g| g.size().x + 16.0);
+    let tag_reserve = tag_galley.as_ref().map_or(0.0, |g| g.size().x + 16.0);
     // 左右各预留编号宽度，保证公式中心始终与块中心重合，长公式也不会压到编号。
     let max_formula_w = (full_w - tag_reserve * 2.0).max(40.0);
     let scale = (max_formula_w / rendered.size.x.max(1.0)).min(1.0);
@@ -108,9 +106,7 @@ pub fn paint_display_chem(
         ui.painter().layout_job(job)
     });
     let full_w = ui.available_width().min(max_width.max(1.0)).max(1.0);
-    let tag_reserve = tag_galley
-        .as_ref()
-        .map_or(0.0, |g| g.size().x + 16.0);
+    let tag_reserve = tag_galley.as_ref().map_or(0.0, |g| g.size().x + 16.0);
     // 对称预留编号宽度：化学式保持块居中，编号固定贴块最右侧且垂直居中。
     let avail_w = (full_w - tag_reserve * 2.0).max(60.0);
 
@@ -127,8 +123,7 @@ pub fn paint_display_chem(
     let line_h = fs * 1.35;
     let draw_h = layout.bounds.height().max(line_h).max(1.0);
     let row_h = draw_h.max(54.0);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     // `paint_centered` 以流程行盒中心对齐，而分配高度用的是含上下条件胶囊的
     // 视觉包围盒；这里补偿两者差值，避免顶部「点燃」胶囊被裁掉半截。
@@ -167,14 +162,9 @@ mod tests {
             |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     ui.set_width(600.0);
-                    out_rect = paint_display_math(
-                        ui,
-                        "E = mc^2 \\tag{2.1}",
-                        &mut cache,
-                        &theme,
-                        600.0,
-                    )
-                    .map(|r| r.rect);
+                    out_rect =
+                        paint_display_math(ui, "E = mc^2 \\tag{2.1}", &mut cache, &theme, 600.0)
+                            .map(|r| r.rect);
                 });
             },
         );
@@ -220,13 +210,9 @@ mod tests {
             |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     ui.set_width(600.0);
-                    out_rect = paint_display_chem(
-                        ui,
-                        "\\ce{2H2 + O2 -> 2H2O} \\tag{3-a}",
-                        &theme,
-                        600.0,
-                    )
-                    .map(|r| r.rect);
+                    out_rect =
+                        paint_display_chem(ui, "\\ce{2H2 + O2 -> 2H2O} \\tag{3-a}", &theme, 600.0)
+                            .map(|r| r.rect);
                 });
             },
         );

@@ -141,7 +141,7 @@ pub(in crate::editor) fn handle_post_keys(
                 Some(Block::Paragraph { .. })
                     | Some(Block::Heading { .. })
                     | Some(Block::Quote { .. })
-                    | Some(Block::ListItem { .. })
+                    | Some(Block::List { .. })
                     | Some(Block::Code { .. })
                     | Some(Block::CodeGroup { .. })
                     | Some(Block::Table { .. })
@@ -350,6 +350,7 @@ pub(in crate::editor) fn handle_post_keys(
         && active_buf == pre_buf
         && (buf_was_empty || state.last_cursor == 0)
         && !edit_kind.is_fenced()
+        && !matches!(edit_kind, EditKind::List { .. })
     {
         merge_into_previous_block(doc, state, &active_buf);
         return EditorEvent::Changed;
@@ -491,40 +492,152 @@ pub(in crate::editor) fn handle_post_keys(
             state.sel = None;
             return EditorEvent::Changed;
         }
+        // 连续列表（一个块里含多项）：回车在光标所在项内部拆分，
+        // 仍写回同一个列表块；空项回车则把该位置拆成普通空段落。
+        if let EditKind::List { items } = &edit_kind {
+            let quote = items.first().map(|i| i.quote).unwrap_or(0);
+            let chars: Vec<char> = buf.chars().collect();
+            let pos = pos.min(chars.len());
+            let li = list_line_at(&buf, pos);
+            let (ls, le) = list_line_char_range(&buf, li);
+            let line_chars = &chars[ls..le];
+            let col = pos.saturating_sub(ls).min(line_chars.len());
+            let lines: Vec<String> = buf.split('\n').map(str::to_string).collect();
+            let exit_src = if quote > 0 {
+                EditKind::Quote { level: quote }.rebuild("")
+            } else {
+                String::new()
+            };
+            doc.record();
+            if line_chars.iter().all(|c| c.is_whitespace()) {
+                // 空列表项回车：退出列表。整个列表块拆成「前面的项 / 空段落 / 后面的项」，
+                // 中间空段落成为活动块，继续输入就是普通段落。
+                let mut before_metas = items.clone();
+                if li < before_metas.len() {
+                    before_metas.truncate(li);
+                }
+                let after_metas = if li + 1 < items.len() {
+                    items[li + 1..].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let before_lines = &lines[..li.min(lines.len())];
+                let after_lines = if li + 1 < lines.len() {
+                    &lines[li + 1..]
+                } else {
+                    &[][..]
+                };
+                let after_src = if after_lines.is_empty() {
+                    String::new()
+                } else {
+                    list_source_from_lines(&after_lines.join("\n"), &after_metas, quote)
+                };
+                if li == 0 {
+                    doc.edit_block(active, &exit_src);
+                    if !after_src.is_empty() {
+                        doc.insert_block_after(active, &after_src);
+                        state.note_block_inserted(active + 1);
+                    }
+                    state.active = active;
+                    state.enter_blanks.insert(active);
+                } else {
+                    let before_src =
+                        list_source_from_lines(&before_lines.join("\n"), &before_metas, quote);
+                    doc.edit_block(active, &before_src);
+                    doc.insert_block_after(active, &exit_src);
+                    state.note_block_inserted(active + 1);
+                    if !after_src.is_empty() {
+                        doc.insert_block_after(active + 1, &after_src);
+                        state.note_block_inserted(active + 2);
+                    }
+                    state.active = active + 1;
+                    state.enter_blanks.insert(active + 1);
+                }
+                state.blank_marker = Some(state.active);
+                state.focus_req = Some(state.active);
+                state.caret_req = Some((state.active, 0));
+                state.last_cursor = 0;
+                state.sel = None;
+                state.last_sel = None;
+                state.cross_sel = None;
+                return EditorEvent::Changed;
+            }
+            let base =
+                items
+                    .get(li)
+                    .or_else(|| items.last())
+                    .cloned()
+                    .unwrap_or(crate::ast::ListItem {
+                        indent: 0,
+                        marker: "-".to_string(),
+                        checked: None,
+                        content: Vec::new(),
+                        line: String::new(),
+                        quote,
+                    });
+            let inherited = if base.checked == Some(true) {
+                replace_task_checkbox(&base.marker)
+            } else if base.checked.is_none() {
+                next_ordered_marker(&base.marker)
+            } else {
+                base.marker.clone()
+            };
+            let mut next_item = base.clone();
+            next_item.marker = inherited;
+            next_item.checked = if base.checked.is_some() {
+                Some(false)
+            } else {
+                None
+            };
+            let left_line: String = line_chars[..col].iter().collect();
+            let right_line: String = line_chars[col..].iter().collect();
+            let mut new_lines = lines.clone();
+            if li < new_lines.len() {
+                new_lines[li] = left_line;
+            } else {
+                new_lines.push(left_line);
+            }
+            let insert_line_at = (li + 1).min(new_lines.len());
+            new_lines.insert(insert_line_at, right_line);
+            let mut new_metas = items.clone();
+            if li >= new_metas.len() {
+                while new_metas.len() < li {
+                    new_metas.push(base.clone());
+                }
+                new_metas.push(base);
+            }
+            new_metas.insert((li + 1).min(new_metas.len()), next_item);
+            let new_buf = new_lines.join("\n");
+            let src = list_source_from_lines(&new_buf, &new_metas, quote);
+            doc.edit_block(active, &src);
+            let cursor: usize = new_lines[..=li.min(new_lines.len() - 1)]
+                .iter()
+                .map(|l| l.chars().count())
+                .sum::<usize>()
+                + (li + 1);
+            state.active = active;
+            state.focus_req = Some(active);
+            state.caret_req = Some((active, cursor));
+            state.last_cursor = cursor;
+            state.sel = None;
+            state.last_sel = None;
+            state.cross_sel = None;
+            ctx.request_repaint();
+            return EditorEvent::Changed;
+        }
         let (left, right) = split_at_char(&buf, pos);
         // 列表项（含任务项）/ 引用块：编辑缓冲已去掉行首标记，不能用
         // inherited_marker(buf)，要从 EditKind 拿到当前标记来继承。
         // Typora 行为：非空项回车继承同类标记；空项再回车退出该块级格式。
         let quote_prefix_for_new = match &edit_kind {
-            EditKind::List { quote, .. } if *quote > 0 => {
-                format!("{} ", ">".repeat(*quote))
+            EditKind::List { items } if items.first().is_some_and(|i| i.quote > 0) => {
+                format!("{} ", ">".repeat(items[0].quote))
             }
             _ => String::new(),
         };
         let (marker, exit_prefix) = match &edit_kind {
-            EditKind::List {
-                indent,
-                marker,
-                checked,
-                ..
-            } => {
-                // 已勾选的任务项回车，新项从「未勾选」开始（Typora 行为）；
-                // 有序列表回车时序号自动 +1。
-                let inherited = if checked == &Some(true) {
-                    replace_task_checkbox(marker)
-                } else if checked.is_none() {
-                    next_ordered_marker(marker)
-                } else {
-                    marker.clone()
-                };
-                let prefix = format!("{}{} ", " ".repeat(*indent), inherited);
-                if buf.trim().is_empty() {
-                    // 空列表项回车：当前块去掉标记变普通段落，不再插入新块
-                    (String::new(), true)
-                } else {
-                    (prefix, false)
-                }
-            }
+            // 连续列表已在上面单独分支处理。
+            EditKind::List { .. } => (String::new(), true),
             EditKind::Quote { level } => {
                 if buf.trim().is_empty() {
                     // 空引用回车：当前块去掉 `>` 变普通段落，不再插入新块
@@ -542,8 +655,11 @@ pub(in crate::editor) fn handle_post_keys(
             // 退出列表 / 引用：当前空块直接写回正文（无标记），光标留在原块。
             // 引用里的列表项退出后保留引用行，继续留在引用内部。
             let exit_src = match &edit_kind {
-                EditKind::List { quote, .. } if *quote > 0 => {
-                    EditKind::Quote { level: *quote }.rebuild("")
+                EditKind::List { items } if items.first().is_some_and(|i| i.quote > 0) => {
+                    EditKind::Quote {
+                        level: items[0].quote,
+                    }
+                    .rebuild("")
                 }
                 _ => buf.trim_end().to_string(),
             };
@@ -581,7 +697,16 @@ pub(in crate::editor) fn handle_post_keys(
         state.last_cursor = 0;
         ctx.request_repaint();
     }
-    if down && state.active + 1 < doc.blocks.len() {
+    let down_at_block_end = match &edit_kind {
+        EditKind::List { .. } => {
+            let len = active_buf.chars().count();
+            let last_line = active_buf.split('\n').count().saturating_sub(1);
+            cursor_idx.min(len) >= len
+                && list_line_at(&active_buf, cursor_idx.min(len)) >= last_line
+        }
+        _ => true,
+    };
+    if down && down_at_block_end && state.active + 1 < doc.blocks.len() {
         state.active = active + 1;
         state.focus_req = Some(state.active);
         state.last_cursor = 0;
@@ -589,35 +714,33 @@ pub(in crate::editor) fn handle_post_keys(
     }
     if tab {
         if let Some(shift_tab) = list_tab {
-            // 列表项：Tab 增加一级缩进（成为子列表），Shift+Tab 退回上一级。
-            if let EditKind::List {
-                indent,
-                marker,
-                checked,
-                quote,
-            } = &edit_kind
-            {
-                let step = state.tab_size.max(1);
-                let new_indent = if shift_tab {
-                    indent.saturating_sub(step)
-                } else if *indent >= crate::render::MAX_LIST_INDENT {
-                    // 最多四级列表：已经到第四级时 Tab 不再继续增加缩进。
-                    *indent
-                } else {
-                    (*indent + step).min(crate::render::MAX_LIST_INDENT)
-                };
-                if new_indent != *indent {
-                    doc.record();
-                    let ek = EditKind::List {
-                        indent: new_indent,
-                        marker: marker.clone(),
-                        checked: *checked,
-                        quote: *quote,
+            // 列表项：Tab 增加当前项缩进（成为子列表），Shift+Tab 退回上一级。
+            if let EditKind::List { items } = &edit_kind {
+                let len = active_buf.chars().count();
+                let li = list_line_at(&active_buf, cursor_idx.min(len));
+                let mut new_items = items.clone();
+                let target = li.min(new_items.len().saturating_sub(1));
+                if let Some(item) = new_items.get_mut(target) {
+                    let step = state.tab_size.max(1);
+                    let old_indent = item.indent;
+                    let new_indent = if shift_tab {
+                        old_indent.saturating_sub(step)
+                    } else if old_indent >= crate::render::MAX_LIST_INDENT {
+                        // 最多四级列表：已经到第四级时 Tab 不再继续增加缩进。
+                        old_indent
+                    } else {
+                        (old_indent + step).min(crate::render::MAX_LIST_INDENT)
                     };
-                    doc.edit_block(active, &ek.rebuild(&active_buf));
-                    // 保持焦点与光标：缩进只改源码前缀，正文缓冲不变。
-                    state.focus_req = Some(active);
-                    return EditorEvent::Changed;
+                    if new_indent != old_indent {
+                        item.indent = new_indent;
+                        let quote = new_items.first().map(|i| i.quote).unwrap_or(0);
+                        let src = list_source_from_lines(&active_buf, &new_items, quote);
+                        doc.record();
+                        doc.edit_block(active, &src);
+                        // 保持焦点与光标：缩进只改源码前缀，正文缓冲不变。
+                        state.focus_req = Some(active);
+                        return EditorEvent::Changed;
+                    }
                 }
             }
         } else if !matches!(edit_kind, EditKind::List { .. }) {

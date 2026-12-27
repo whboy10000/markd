@@ -497,3 +497,147 @@ fn paste_converts_ai_latex_delimiters_but_keeps_plain_text() {
     ));
     assert_eq!(doc.source(), "价格 $5 和 $10，公式 $x$");
 }
+
+/// 选区清除格式：一次选中段落里的各类受支持行内格式，全部退化成普通文字。
+#[test]
+fn clear_format_selection_strips_all_supported_inline_formats() {
+    let src = "**粗** *斜* <u>下</u> ~~删~~ ==亮== <span style=\"color:#ff0000\">红</span> <span style=\"background:#ffff00\">黄</span> `代码` $x^2$";
+    let mut doc = Document::new(src, None);
+    let n = doc.blocks[0].plain().chars().count();
+    let mut st = EditorState::default();
+    st.cross_sel = Some((0, 0, 0, n));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    assert_eq!(doc.source(), "粗 斜 下 删 亮 红 黄 代码 x^2");
+    assert!(st.cross_sel.is_none());
+    assert!(st.last_sel.is_none());
+}
+
+/// 标题 / 引用 / 列表被选区触及的块都变成普通段落，列表里没选中的条目保持列表。
+#[test]
+fn clear_format_selection_converts_touched_block_formats_only() {
+    let mut doc = Document::new("## **标题**", None);
+    let mut st = EditorState::default();
+    st.cross_sel = Some((0, 0, 0, 2));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    assert_eq!(doc.source(), "标题");
+
+    let mut doc = Document::new("> *引用*", None);
+    let mut st = EditorState::default();
+    st.cross_sel = Some((0, 0, 0, 2));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    assert_eq!(doc.source(), "引用");
+
+    let mut doc = Document::new("- 甲\n- **乙**\n- 丙", None);
+    let mut st = EditorState::default();
+    st.cross_sel = Some((0, 2, 0, 3));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    assert_eq!(doc.source(), "- 甲\n\n乙\n\n- 丙");
+}
+
+/// 跨块选区把标题 / 列表 / 引用 + 行内格式一起清成普通段落。
+#[test]
+fn clear_format_selection_spans_multiple_blocks() {
+    let mut doc = Document::new("# **标题**\n\n- **列表**项\n\n> *引用*", None);
+    let last = doc.blocks.len() - 1;
+    let last_len = doc.blocks[last].plain().chars().count();
+    let mut st = EditorState::default();
+    st.cross_sel = Some((0, 0, last, last_len));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    let plain_blocks: Vec<String> = doc.blocks.iter().map(|b| b.plain()).collect();
+    assert!(
+        plain_blocks.contains(&"标题".to_string()),
+        "{plain_blocks:?}"
+    );
+    assert!(
+        plain_blocks.contains(&"列表项".to_string()),
+        "{plain_blocks:?}"
+    );
+    assert!(
+        plain_blocks.contains(&"引用".to_string()),
+        "{plain_blocks:?}"
+    );
+    assert!(!doc.blocks.iter().any(|b| matches!(
+        b,
+        Block::Heading { .. } | Block::Quote { .. } | Block::List { .. }
+    )));
+}
+
+/// 选区碰到上下标 / 链接等暂不支持格式时原子失效：整篇不动并返回 Unsupported。
+#[test]
+fn clear_format_selection_rejects_other_formats_without_editing() {
+    for src in [
+        "**粗** <sup>2</sup>",
+        "**粗** [链接](https://x)",
+        "**粗** <span data-note=\"批注\">批</span>",
+        "**粗** ![图](a.png)",
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+    ] {
+        let mut doc = Document::new(src, None);
+        let last = doc.blocks.len() - 1;
+        let n = doc.blocks[0].plain().chars().count();
+        let mut st = EditorState::default();
+        st.cross_sel = Some((0, 0, 0, n.max(1)));
+        let _ = last;
+        assert_eq!(
+            clear_format_selection(&mut doc, &mut st),
+            ClearSelectionOutcome::Unsupported,
+            "{src}"
+        );
+        assert_eq!(doc.source(), src, "不支持时应保持原文档不动");
+    }
+    // 表格是结构块，同样返回暂不支持。
+    let src = "| a | b |\n| - | - |\n| 1 | 2 |";
+    let mut doc = Document::new(src, None);
+    let mut st = EditorState::default();
+    st.last_sel = Some((0, 0, 1));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Unsupported
+    );
+    assert_eq!(doc.source(), src);
+}
+
+/// 活动编辑缓冲里的选区（按缓冲字符下标记录）也能清除行内代码 / 标题。
+#[test]
+fn clear_format_selection_maps_active_edit_buffer_selection() {
+    let src = "前文 **加粗** `code_here` 后文";
+    let mut doc = Document::new(src, None);
+    let buf = block_buffer(&doc.blocks[0]);
+    let (a, z) = crate::ast::inline_code_ranges_in_source(&buf)
+        .into_iter()
+        .next()
+        .unwrap();
+    let mut st = EditorState::default();
+    st.active = 0;
+    st.last_sel = Some((0, a, z));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    assert_eq!(doc.source(), "前文 **加粗** code_here 后文");
+
+    let mut doc = Document::new("# **标题**", None);
+    let mut st = EditorState::default();
+    st.active = 0;
+    st.last_sel = Some((0, 0, 2));
+    assert_eq!(
+        clear_format_selection(&mut doc, &mut st),
+        ClearSelectionOutcome::Cleared
+    );
+    assert_eq!(doc.source(), "标题");
+}

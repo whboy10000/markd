@@ -1886,8 +1886,8 @@ fn show_formula_set_popover(
                                     .font(FontId::proportional(11.5)),
                             ),
                     );
-                    commit_on_enter = resp.lost_focus()
-                        && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                    commit_on_enter =
+                        resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
                     input_resp = Some(resp);
                 } else {
                     p.text(

@@ -238,11 +238,7 @@ fn begin(
 fn finish(frame: &MinimapFrame, p: &egui::Painter) {
     let palette = frame.palette;
     let rect = frame.vp_rect;
-    p.rect_filled(
-        rect,
-        egui::CornerRadius::same(6),
-        palette.viewport_fill,
-    );
+    p.rect_filled(rect, egui::CornerRadius::same(6), palette.viewport_fill);
     let grip_h = (rect.height() - 10.0).clamp(6.0, 18.0);
     p.rect_filled(
         egui::Rect::from_center_size(
@@ -353,7 +349,8 @@ fn paint_block(
                 _ => 0.62,
             };
             let jitter = ((idx * 17 + *level as usize * 13) % 9) as f32 / 8.0;
-            let w = ((track.width() - 4.0) * (base - 0.12 * jitter)).clamp(8.0, track.width() - 4.0);
+            let w =
+                ((track.width() - 4.0) * (base - 0.12 * jitter)).clamp(8.0, track.width() - 4.0);
             p.rect_filled(
                 egui::Rect::from_min_size(
                     egui::pos2(track.left() + 1.0, top),
@@ -379,7 +376,10 @@ fn paint_block(
             p.rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(rect.left() + 1.4, rect.top() + 1.8),
-                    egui::pos2(rect.left() + 2.6, (rect.bottom() - 1.8).max(rect.top() + 2.4)),
+                    egui::pos2(
+                        rect.left() + 2.6,
+                        (rect.bottom() - 1.8).max(rect.top() + 2.4),
+                    ),
                 ),
                 egui::CornerRadius::same(1),
                 palette.accent_soft,
@@ -404,7 +404,15 @@ fn paint_block(
                 egui::CornerRadius::same(2),
                 with_alpha(palette.line, 34),
             );
-            paint_text_lines(p, rect.shrink2(egui::vec2(2.0, 1.2)), palette, idx, 3, 0.9, palette.line);
+            paint_text_lines(
+                p,
+                rect.shrink2(egui::vec2(2.0, 1.2)),
+                palette,
+                idx,
+                3,
+                0.9,
+                palette.line,
+            );
         }
         Block::Math { .. } => {
             let rect = egui::Rect::from_center_size(
@@ -471,26 +479,32 @@ fn paint_block(
                 palette.line_soft,
             );
         }
-        Block::ListItem { .. } => {
-            // 列表圆点 + 缩进正文线。
-            let dot_y = (y0 + 1.8).min(y1 - 0.8);
-            p.circle_filled(
-                egui::pos2(track.left() + 3.2, dot_y),
-                0.9,
-                palette.accent_soft,
-            );
-            paint_text_lines(
-                p,
-                egui::Rect::from_min_max(
-                    egui::pos2(track.left() + 6.0, y0 + 0.8),
-                    egui::pos2(track.right() - 2.0, (y1 - 0.8).max(y0 + 2.2)),
-                ),
-                palette,
-                idx,
-                3,
-                0.82,
-                palette.line_soft,
-            );
+        Block::List { items, .. } => {
+            // 列表块：每一项一个小圆点 + 缩进正文线，在块高度里均分。
+            let n = items.len().max(1) as f32;
+            let step = ((y1 - y0) / n).max(1.6);
+            for j in 0..items.len().max(1) {
+                let iy0 = y0 + j as f32 * step;
+                let iy1 = (iy0 + step).min(y1);
+                let dot_y = (iy0 + 1.8).min((iy1 - 0.6).max(iy0 + 1.0));
+                p.circle_filled(
+                    egui::pos2(track.left() + 3.2, dot_y),
+                    0.9,
+                    palette.accent_soft,
+                );
+                paint_text_lines(
+                    p,
+                    egui::Rect::from_min_max(
+                        egui::pos2(track.left() + 6.0, iy0 + 0.6),
+                        egui::pos2(track.right() - 2.0, (iy1 - 0.4).max(iy0 + 1.8)),
+                    ),
+                    palette,
+                    idx,
+                    3,
+                    0.82,
+                    palette.line_soft,
+                );
+            }
         }
         _ => {
             paint_text_lines(

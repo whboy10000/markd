@@ -62,8 +62,8 @@ fn selbar_appears_on_drag_selection_and_bold_click_applies() {
         .last_bar_rect
         .expect("拖选后应显示选中文字快捷栏");
     assert!(bar.height() > 40.0, "快捷栏应有完整高度: {bar:?}");
-    // 第一个按钮「加粗」：容器左 6 + 上下 5，按钮 40×42。
-    let bold_center = egui::pos2(bar.left() + 6.0 + 20.0, bar.top() + 5.0 + 21.0);
+    // 最左侧是「清除格式」（宽 50）与分隔线；「加粗」位于它们之后，按钮 40×42。
+    let bold_center = egui::pos2(bar.left() + 85.0, bar.top() + 5.0 + 21.0);
     run_real_frame(
         &ctx,
         &mut app,
@@ -119,9 +119,9 @@ fn selbar_hidden_when_selecting_code_inside_code_block() {
     );
 }
 
-/// 在行内代码里选中片段时同样不弹出快捷格式栏。
+/// 行内代码选区也要弹出快捷格式栏：浮条里的「清除格式」可以把行内代码退化成普通文字。
 #[test]
-fn selbar_hidden_when_selecting_inline_code() {
+fn selbar_shown_when_selecting_inline_code() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.doc = Document::new("前文 `let alpha = 1;` 后文", None);
@@ -143,13 +143,10 @@ fn selbar_hidden_when_selecting_inline_code() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     assert!(
-        app.selbar.last_bar_rect.is_none(),
-        "行内代码选区不应弹出快捷工具栏"
+        app.selbar.last_bar_rect.is_some(),
+        "行内代码选区应弹出快捷工具栏，供「清除格式」使用"
     );
-    assert!(
-        app.selbar_anchor.is_none(),
-        "行内代码选区不应生成快捷栏锚点"
-    );
+    assert!(app.selbar_anchor.is_some(), "行内代码选区应生成快捷栏锚点");
 }
 
 /// 先选正文弹出快捷栏、再改选代码块时，快捷栏必须立即消失，不能残留旧锚点。
@@ -251,8 +248,8 @@ fn selbar_color_palette_applies_text_color() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let bar = app.selbar.last_bar_rect.expect("拖选后应显示快捷栏");
-    // 第 11 个按钮「字体颜色」：前面 6 个按钮 + 分隔线 + 3 个按钮 + 分隔线后按宽度累加。
-    let color_center = egui::pos2(bar.left() + 470.0 + 25.0, bar.top() + 26.0);
+    // 「字体颜色」位于最左侧「清除格式」之后，整体比旧布局右移 50 + 2 + 7 = 59。
+    let color_center = egui::pos2(bar.left() + 529.0 + 25.0, bar.top() + 26.0);
     run_real_frame(
         &ctx,
         &mut app,
@@ -578,10 +575,10 @@ fn selbar_hidden_on_home_and_tab_switch() {
     );
 }
 
-/// 活动块内用键盘 / 原生选区选中行内代码：缓冲下标与 plain 下标错位时也不能
-/// 弹出快捷栏；改选行内代码后面的普通文字则要恢复显示。
+/// 活动块内用键盘 / 原生选区选中行内代码：缓冲下标与 plain 下标错位时仍应
+/// 显示快捷栏（清除格式支持行内代码）；改选后面的普通文字同样正常显示。
 #[test]
-fn selbar_hidden_for_inline_code_selection_in_active_edit() {
+fn selbar_shown_for_inline_code_selection_in_active_edit() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -618,14 +615,11 @@ fn selbar_hidden_for_inline_code_selection_in_active_edit() {
         "select_req 应在活动块里建立原生选区"
     );
     assert!(
-        app.selbar.last_bar_rect.is_none(),
-        "选中行内代码不应弹出快捷栏：{:?}",
+        app.selbar.last_bar_rect.is_some(),
+        "选中行内代码应弹出快捷栏：{:?}",
         app.selbar.last_bar_rect
     );
-    assert!(
-        app.selbar_anchor.is_none(),
-        "行内代码选区不应保留快捷栏锚点"
-    );
+    assert!(app.selbar_anchor.is_some(), "行内代码选区应保留快捷栏锚点");
 
     // 改选行内代码后的普通文字：不能被误判成代码。
     let tail_start = buf.chars().count() - 2; // 「后文」
@@ -640,8 +634,8 @@ fn selbar_hidden_for_inline_code_selection_in_active_edit() {
     );
 }
 
-/// 跨块拖选按 plain 下标判断：行内代码前有加粗等隐藏标记时位置会偏移，
-/// 选代码必须隐藏，选代码后面的普通文字必须显示（旧的源码下标扫描两者都会判错）。
+/// 跨块拖选落在行内代码上时也显示快捷栏；选行内代码或代码后的普通文字都应
+/// 正常显示（缓冲下标 / plain 下标错位时不能漏弹）。
 #[test]
 fn selbar_plain_cross_selection_handles_inline_code_offsets() {
     let ctx = egui::Context::default();
@@ -664,8 +658,8 @@ fn selbar_plain_cross_selection_handles_inline_code_offsets() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     assert!(
-        app.selbar.last_bar_rect.is_none(),
-        "跨块选区落在行内代码上时不应弹出快捷栏：{:?}",
+        app.selbar.last_bar_rect.is_some(),
+        "跨块选区落在行内代码上时应弹出快捷栏：{:?}",
         app.selbar.last_bar_rect
     );
 
@@ -858,7 +852,7 @@ fn quote_bold_from_selbar_actually_turns_selected_text_bold() {
         .selbar
         .last_bar_rect
         .expect("拖选后应显示选中文字快捷栏");
-    let bold_center = egui::pos2(bar.left() + 6.0 + 20.0, bar.top() + 5.0 + 21.0);
+    let bold_center = egui::pos2(bar.left() + 85.0, bar.top() + 5.0 + 21.0);
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
@@ -1269,5 +1263,83 @@ fn quote_visible_span_tag_can_be_selected_and_deleted() {
         app.doc.source(),
         "> jdsdjsjddjdj</span>",
         "应精确删除选中的 HTML 开标签源码，不能误删正文"
+    );
+}
+
+#[test]
+fn selbar_clear_format_sits_leftmost_and_clears_selection() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("**加粗文字**", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("加粗文字") && t.pos.y > EDITOR_TOP =>
+            {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染普通段落");
+    drag_select(
+        &ctx,
+        &mut app,
+        &mut frame,
+        pos + egui::vec2(2.0, size.y * 0.5),
+        pos + egui::vec2(size.x - 2.0, size.y * 0.5),
+    );
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let bar = app
+        .selbar
+        .last_bar_rect
+        .expect("拖选后应显示选中文字快捷栏");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let clear_x = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "清除格式" => Some(t.pos.x),
+            _ => None,
+        })
+        .expect("浮条应渲染「清除格式」按钮");
+    let bold_x = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "加粗" && t.pos.y > TOOLBOX_AREA_TOP => {
+                Some(t.pos.x)
+            }
+            _ => None,
+        })
+        .expect("浮条应渲染「加粗」按钮");
+    assert!(
+        clear_x < bold_x,
+        "「清除格式」必须排在浮条最左侧：clear={clear_x}, bold={bold_x}"
+    );
+    // 最左侧第一个按钮：容器左内边距 6，按钮「清除格式」宽 50、高 42。
+    let clear_center = egui::pos2(bar.left() + 6.0 + 25.0, bar.top() + 5.0 + 21.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(clear_center)],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    click_at(&ctx, &mut app, &mut frame, clear_center);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        "加粗文字",
+        "点击最左侧「清除格式」应去掉选区内的加粗"
     );
 }

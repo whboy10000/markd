@@ -3,6 +3,48 @@
 use super::annotation::Annotation;
 use super::*;
 
+/// 块引用文字在 galley 里的命中矩形；指针落在文字（含小内边距）里才算命中。
+fn block_ref_rect(galley: &egui::Galley, origin: Pos2, start: usize, end: usize) -> Option<Rect> {
+    let rows = tag_content_rows(galley, origin, start, end);
+    if rows.is_empty() {
+        return None;
+    }
+    let mut union: Option<Rect> = None;
+    for (r, _) in rows {
+        union = Some(match union {
+            Some(u) => u.union(r),
+            None => r,
+        });
+    }
+    union
+}
+
+fn block_ref_hit(
+    galley: &egui::Galley,
+    origin: Pos2,
+    start: usize,
+    end: usize,
+    pointer: Pos2,
+) -> bool {
+    block_ref_rect(galley, origin, start, end)
+        .is_some_and(|r| r.expand2(Vec2::new(4.0, 3.0)).contains(pointer))
+}
+
+fn block_ref_chip_rect(
+    galley: &egui::Galley,
+    origin: Pos2,
+    start: usize,
+    end: usize,
+    pointer: Pos2,
+) -> Option<(Pos2, Rect)> {
+    let rect = block_ref_rect(galley, origin, start, end)?;
+    if !rect.expand2(Vec2::new(4.0, 3.0)).contains(pointer) {
+        return None;
+    }
+    // Tooltip 锚在引用文字下方，贴近指针。
+    Some((Pos2::new(rect.center().x, rect.bottom() + 6.0), rect))
+}
+
 pub fn wrapped_label(
     ui: &mut egui::Ui,
     job: LayoutJob,
@@ -22,6 +64,7 @@ pub fn align_cell_label(
     a: crate::ast::Align,
     theme: &Theme,
     styles: &[crate::inline_code::InlineCodeStyle],
+    inlines: &[Inline],
 ) -> egui::Response {
     // 单元格里的行内代码也要有圆角代码片：占一个绘制槽，排版后填进去。
     let label = |ui: &mut egui::Ui, mut job: LayoutJob| -> egui::Response {
@@ -30,6 +73,13 @@ pub fn align_cell_label(
         let (resp, galley) = layout_label(ui, job, max_w, Sense::hover());
         let hover = ui.input(|i| i.pointer.hover_pos());
         let mut shapes = inline_code_bg_shapes_styled(&galley, resp.rect.min, theme, styles);
+        shapes.extend(block_ref_bg_shapes_from_inlines(
+            &galley,
+            resp.rect.min,
+            theme,
+            inlines,
+            hover,
+        ));
         shapes.extend(tag_bg_shapes(&galley, resp.rect.min, theme, hover));
         shapes.extend(link_underline_shapes(&galley, resp.rect.min, theme));
         if !shapes.is_empty() {
@@ -542,6 +592,73 @@ pub fn text_response(
     idx: usize,
     heading: Option<TextBlockStyle<'_>>,
 ) -> egui::Response {
+    text_response_impl(
+        ui,
+        inlines,
+        theme,
+        size,
+        color,
+        bold,
+        env,
+        idx,
+        heading,
+        0,
+        None,
+        Vec2::ZERO,
+    )
+}
+
+/// 渲染列表块里的单个条目：条目自带的 galley 只覆盖本项正文，但它所属的
+/// `Block::List` 是一个整体块。`char_offset` / `block_len` 把点击、拖选、
+/// 双击选词上报的字符下标换算回整块 `plain()` 坐标；`caret_offset` 把
+/// 点击位置从本条目的文字原点换算到整块活动 TextEdit 的 galley 原点
+/// （左侧标记槽 + 前面条目占用的行高）。
+#[allow(clippy::too_many_arguments)]
+pub fn text_response_list_item(
+    ui: &mut egui::Ui,
+    inlines: &[Inline],
+    theme: &Theme,
+    size: f32,
+    color: Color32,
+    bold: bool,
+    env: &mut RenderEnv<'_>,
+    idx: usize,
+    heading: Option<TextBlockStyle<'_>>,
+    char_offset: usize,
+    block_len: usize,
+    caret_offset: Vec2,
+) -> egui::Response {
+    text_response_impl(
+        ui,
+        inlines,
+        theme,
+        size,
+        color,
+        bold,
+        env,
+        idx,
+        heading,
+        char_offset,
+        Some(block_len),
+        caret_offset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_response_impl(
+    ui: &mut egui::Ui,
+    inlines: &[Inline],
+    theme: &Theme,
+    size: f32,
+    color: Color32,
+    bold: bool,
+    env: &mut RenderEnv<'_>,
+    idx: usize,
+    heading: Option<TextBlockStyle<'_>>,
+    char_offset: usize,
+    block_len: Option<usize>,
+    caret_offset: Vec2,
+) -> egui::Response {
     let max_width = ui.available_width().min(env.max_width);
     let mut math = MathBuild::new(env.ctx, env.images.math_cache(), max_width);
     let mut job = build_layout_with_math(inlines, theme, size, color, bold, &mut math);
@@ -687,8 +804,16 @@ pub fn text_response(
             let (cell, caret) = press_cells(&galley, local);
             // 先把「按下点落在哪个字」报给编辑器，锚点按拖动方向取左界/右界；
             // 只报插入点的话，按在字符右半边会把按下那个字漏掉。
-            env.actions.push(Action::PressCell(idx, cell, caret));
-            env.actions.push(Action::CrossDrag(idx, caret, true));
+            env.actions.push(Action::PressCell(
+                idx,
+                cell.saturating_add(char_offset),
+                caret.saturating_add(char_offset),
+            ));
+            env.actions.push(Action::CrossDrag(
+                idx,
+                caret.saturating_add(char_offset),
+                true,
+            ));
         }
     } else if !pressed_now
         && press_in_viewport
@@ -700,7 +825,8 @@ pub fn text_response(
         if let Some(p) = pointer {
             let local = p - text_origin;
             let c = cursor_index_at_pos(&galley, local);
-            env.actions.push(Action::CrossDrag(idx, c, false));
+            env.actions
+                .push(Action::CrossDrag(idx, c.saturating_add(char_offset), false));
         }
     } else if !pressed_now
         && press_in_viewport
@@ -715,14 +841,48 @@ pub fn text_response(
         if let Some(p) = pointer {
             let local = p - text_origin;
             let c = cursor_index_at_pos(&galley, local);
-            env.actions.push(Action::ShiftClick(idx, c));
+            env.actions
+                .push(Action::ShiftClick(idx, c.saturating_add(char_offset)));
         }
     }
     // 跨块选区底色：本块被选区覆盖时，按选中字符区间收集高亮矩形，
     // 最后填进前面预留的槽位（垫在文字下层）。
     let mut sel_shapes: Vec<egui::Shape> = Vec::new();
     let text_len = galley.text().chars().count();
-    if let Some((s0, e0)) = cross_sel_chars(env.cross_sel, idx, text_len) {
+    // 列表块内单项的选区：把整块 plain() 字符区间裁到本项 [char_offset, char_offset+text_len)。
+    // 选区含项间换行时，前一项仍铺到行尾、后一项从正文起铺。
+    let local_sel = env.cross_sel.and_then(|sel| {
+        let (a, ac, b, bc) = sel;
+        let (start_b, start_c, end_b, end_c) = if (a, ac) <= (b, bc) {
+            (a, ac, b, bc)
+        } else {
+            (b, bc, a, ac)
+        };
+        if idx < start_b || idx > end_b {
+            return None;
+        }
+        let total = block_len.unwrap_or(text_len).max(text_len);
+        let gs = if idx == start_b {
+            start_c.min(total)
+        } else {
+            0
+        };
+        let ge = if idx == end_b {
+            end_c.min(total)
+        } else {
+            total
+        };
+        let s0 = gs
+            .max(char_offset)
+            .saturating_sub(char_offset)
+            .min(text_len);
+        let e0 = ge
+            .min(char_offset.saturating_add(text_len))
+            .saturating_sub(char_offset)
+            .min(text_len);
+        (s0 < e0).then_some((s0, e0))
+    });
+    if let Some((s0, e0)) = local_sel {
         // 引用内列表项 / 引用正文：选区底色从正文左缘起画，不覆盖左侧引用竖线、
         // 内边距和圆点；命中/拖选热区仍用完整行带 `band_left`，不影响从圆点那片起拖。
         let sel_band_left = match heading {
@@ -809,6 +969,13 @@ pub fn text_response(
             .filter(|p| resp.rect.contains(*p))
             .filter(|p| pointer_on_ui_layer(ui, *p))
     };
+    bg_shapes.extend(block_ref_bg_shapes_from_inlines(
+        &galley,
+        text_origin,
+        theme,
+        inlines,
+        tag_hover,
+    ));
     bg_shapes.extend(tag_bg_shapes(&galley, text_origin, theme, tag_hover));
     bg_shapes.extend(link_underline_shapes(&galley, link_origin, theme));
     bg_shapes.extend(sel_shapes);
@@ -865,6 +1032,84 @@ pub fn text_response(
         env.actions.push(Action::BookmarkClick(id));
         return resp;
     }
+    // 块引用 `[[文档#目标]]`：悬浮在引用文字上时显示目标块预览与反向引用次数。
+    // 只在指针真正落在引用文字的矩形里才弹，避免整段悬浮都出提示。
+    if !pointer_down
+        && let Some(p) = pointer
+        && resp.rect.contains(p)
+        && let Some(local) = Some(p - text_origin)
+        && let char_idx = cursor_index_at_pos(&galley, local)
+        && let Some((a, z, url)) = link_range_at(inlines, char_idx)
+        && let Some(addr) = url.strip_prefix("markd-blockref://")
+        && let Some((doc, target)) = addr.split_once('#')
+        && let Some((anchor_pos, chip_rect)) = block_ref_chip_rect(&galley, text_origin, a, z, p)
+    {
+        let r = crate::embed::EmbedRef {
+            doc: doc.to_string(),
+            target: target.to_string(),
+        };
+        let index = env.ctx.data(|d| {
+            d.get_temp::<std::sync::Arc<crate::embed::EmbedIndex>>(egui::Id::unique(
+                crate::embed::INDEX_CACHE_KEY,
+            ))
+        });
+        let entry = index.as_ref().and_then(|i| i.lookup(&r.syntax()));
+        let ref_count = index
+            .as_ref()
+            .map(|i| i.backlinks_for(&r.doc, &r.target).len())
+            .unwrap_or(0);
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            egui::Id::unique(("block_ref_tip", idx, a, z)),
+            anchor_pos,
+        )
+        .width(320.0)
+        .gap(8.0)
+        .show(|tip| {
+            tip.set_max_width(310.0);
+            if let Some(it) = entry {
+                tip.label(
+                    egui::RichText::new(format!("{} › {}", r.doc, it.name))
+                        .strong()
+                        .color(theme.heading),
+                );
+                tip.label(
+                    egui::RichText::new(it.kind.label())
+                        .small()
+                        .color(theme.accent),
+                );
+                if !it.preview.trim().is_empty() {
+                    tip.label(
+                        egui::RichText::new(it.preview.clone())
+                            .small()
+                            .color(theme.text),
+                    );
+                }
+            } else {
+                tip.label(
+                    egui::RichText::new(format!("{}#{}", r.doc, r.target))
+                        .strong()
+                        .color(theme.heading),
+                );
+                tip.label(
+                    egui::RichText::new("未找到目标块（文档未打开或块已删除）")
+                        .small()
+                        .color(theme.dim),
+                );
+            }
+            tip.label(
+                egui::RichText::new(format!(
+                    "单击跳转 · 被引用 {} 次{}",
+                    ref_count,
+                    if ref_count > 1 { "（含反链）" } else { "" }
+                ))
+                .small()
+                .color(theme.dim),
+            );
+        });
+        let _ = chip_rect;
+    }
     // 双击选词 / 三击选整段 / Shift+点击扩选。必须在普通 clicked 之前处理：
     // egui 里双击的第二击也会触发 clicked，命中后直接 return，避免叠加 Caret。
     if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
@@ -879,12 +1124,19 @@ pub fn text_response(
         if resp.double_clicked() {
             // 双击：选中点击处的词（连续字母/数字/汉字；标点/表情选整个字素簇）
             let (a, z) = word_bounds_graphemes(galley.text(), raw_idx);
-            env.actions.push(Action::WordSel(idx, a, z));
+            env.actions.push(Action::WordSel(
+                idx,
+                a.saturating_add(char_offset),
+                z.saturating_add(char_offset),
+            ));
             return resp;
         }
         if resp.clicked() && ui.input(|i| i.modifiers.shift) {
             // Shift+点击：从光标位置到点击位置之间全部选中（不用按住拖动）
-            env.actions.push(Action::ShiftClick(idx, char_idx));
+            env.actions.push(Action::ShiftClick(
+                idx,
+                char_idx.saturating_add(char_offset),
+            ));
             return resp;
         }
     }
@@ -892,6 +1144,14 @@ pub fn text_response(
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             let local = p - text_origin;
             let char_idx = cursor_index_at_pos(&galley, local);
+            // 块引用：单击引用文字直接跳转到目标块（不需要 Cmd/Ctrl）。
+            if let Some((a, z, url)) = link_range_at(inlines, char_idx)
+                && let Some(addr) = url.strip_prefix("markd-blockref://")
+                && block_ref_hit(&galley, text_origin, a, z, p)
+            {
+                env.actions.push(Action::EmbedOpen(format!("![[{addr}]]")));
+                return resp;
+            }
             // 行内标签：点击胶囊任意位置（含左右内边距）都把光标放进标签中间，
             // 进入编辑态保持井号胶囊样式，并通知 app 打开标签背景色弹窗。
             if let Some(wr) = wiki_at(inlines, char_idx) {
@@ -923,7 +1183,7 @@ pub fn text_response(
                 env.actions.push(Action::OpenLink(url));
                 return resp;
             }
-            env.actions.push(Action::Caret(idx, local));
+            env.actions.push(Action::Caret(idx, local + caret_offset));
         }
     }
     let _ = idx;

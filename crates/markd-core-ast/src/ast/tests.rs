@@ -282,7 +282,7 @@ fn deferred_inline_fills_the_right_block() {
             Block::Heading { .. } => "Heading",
             Block::Paragraph { .. } => "Paragraph",
             Block::Quote { .. } => "Quote",
-            Block::ListItem { .. } => "ListItem",
+            Block::List { .. } => "List",
             Block::Footnote { .. } => "Footnote",
             Block::Table { .. } => "Table",
             _ => continue,
@@ -290,14 +290,7 @@ fn deferred_inline_fills_the_right_block() {
         *kinds.entry(name).or_insert(0usize) += 1;
     }
     // 六种带行内内容的块都得真的出现，否则这条测试什么都没检查。
-    for name in [
-        "Heading",
-        "Paragraph",
-        "Quote",
-        "ListItem",
-        "Footnote",
-        "Table",
-    ] {
+    for name in ["Heading", "Paragraph", "Quote", "List", "Footnote", "Table"] {
         assert!(
             kinds.get(name).copied().unwrap_or(0) >= 60,
             "{name} 应有 60 块，实际 {:?}",
@@ -374,7 +367,7 @@ fn empty_task_item_parses_as_list() {
     ] {
         let blocks = parse(src);
         assert!(
-            matches!(blocks.first(), Some(Block::ListItem { .. })),
+            matches!(blocks.first(), Some(Block::List { .. })),
             "{src:?} 应解析为列表项: {blocks:?}"
         );
     }
@@ -411,7 +404,8 @@ fn styled_list_markers_parse_with_body() {
     ] {
         let blocks = parse(src);
         match blocks.first() {
-            Some(Block::ListItem { item, .. }) => {
+            Some(Block::List { items, .. }) if items.len() == 1 => {
+                let item = &items[0];
                 assert_eq!(item.indent, indent, "{src}");
                 assert_eq!(item.marker, marker, "{src}");
                 assert_eq!(item.checked, checked, "{src}");
@@ -582,10 +576,10 @@ fn inline_br_in_paragraph_and_list_item() {
     assert!(
         b.iter().any(|x| matches!(
             x,
-            Block::ListItem {
-                item: ListItem { content, .. },
-                ..
-            } if content.iter().any(|i| matches!(i, Inline::Break))
+            Block::List { items, .. }
+                if items.iter().any(|ListItem { content, .. }| {
+                    content.iter().any(|i| matches!(i, Inline::Break))
+                })
         )),
         "列表项内应有硬换行: {b:?}"
     );
@@ -922,13 +916,8 @@ fn list_task_and_table() {
     let b = parse("- [x] 完成\n- [ ] 待办\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n");
     assert!(b.iter().any(|x| matches!(
         x,
-        Block::ListItem {
-            item: ListItem {
-                checked: Some(true),
-                ..
-            },
-            ..
-        }
+        Block::List { items, .. }
+            if items.iter().any(|item| item.checked == Some(true))
     )));
     assert!(b.iter().any(|x| matches!(x, Block::Table { .. })));
 }
@@ -1683,29 +1672,21 @@ fn mixed_math_document_roundtrips_without_swallowing() {
 fn quoted_list_and_code_group_parse_and_roundtrip() {
     let src = "> - 第一项\n> - [x] 已完成\n>   - 子项";
     let blocks = parse(src);
-    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks.len(), 1, "连续引用列表应合成一个块: {blocks:?}");
     match &blocks[0] {
-        Block::ListItem { item, .. } => {
+        Block::List { items, .. } => {
+            assert_eq!(items.len(), 3, "{items:?}");
+            let item = &items[0];
             assert_eq!(item.quote, 1);
             assert_eq!(item.marker, "-");
             assert_eq!(item.indent, 0);
-            assert_eq!(blocks[0].plain(), "第一项");
+            assert_eq!(inline_plain(&item.content), "第一项");
+            assert_eq!(items[1].quote, 1);
+            assert_eq!(items[1].checked, Some(true));
+            assert_eq!(items[2].quote, 1);
+            assert_eq!(items[2].indent, 2, "引用内列表的额外缩进必须保留");
         }
-        other => panic!("应解析为引用内列表项: {other:?}"),
-    }
-    match &blocks[1] {
-        Block::ListItem { item, .. } => {
-            assert_eq!(item.quote, 1);
-            assert_eq!(item.checked, Some(true));
-        }
-        other => panic!("应解析为引用内任务项: {other:?}"),
-    }
-    match &blocks[2] {
-        Block::ListItem { item, .. } => {
-            assert_eq!(item.quote, 1);
-            assert_eq!(item.indent, 2, "引用内列表的额外缩进必须保留");
-        }
-        other => panic!("应解析为引用内嵌套列表项: {other:?}"),
+        other => panic!("应解析为引用内列表块: {other:?}"),
     }
     assert_eq!(
         blocks
@@ -1736,4 +1717,104 @@ fn quoted_list_and_code_group_parse_and_roundtrip() {
         }
         other => panic!("应解析为引用内代码组: {other:?}"),
     }
+}
+
+fn clear_range_of(src: &str, needle: &str) -> (usize, usize) {
+    let plain = crate::ast::inline_plain(&crate::ast::parse_inline(src));
+    let byte = plain.find(needle).expect("待选文字应在所见文本中");
+    let a = plain[..byte].chars().count();
+    (a, a + needle.chars().count())
+}
+
+#[test]
+fn clear_inline_format_range_strips_supported_formats() {
+    use crate::ast::clear_inline_format_range;
+    let src = "**粗体** <em>斜体</em> <u>下划线</u> ~~删除~~ ==高亮== <span style=\"color:#ff0000\">红字</span> <span style=\"background:#ffff00\">黄字</span> `代码` $x^2$";
+    let plain = crate::ast::inline_plain(&crate::ast::parse_inline(src));
+    let n = plain.chars().count();
+    assert_eq!(
+        clear_inline_format_range(src, 0, n).unwrap(),
+        "粗体 斜体 下划线 删除 高亮 红字 黄字 代码 x^2"
+    );
+    // 只选中间「斜体」：只剥掉它自己的标签，其余受支持格式保持原样。
+    let (a, b) = clear_range_of(src, "斜体");
+    let out = clear_inline_format_range(src, a, b).unwrap();
+    assert_eq!(
+        out,
+        "**粗体** 斜体 <u>下划线</u> ~~删除~~ ==高亮== <span style=\"color:#ff0000\">红字</span> <span style=\"background:#ffff00\">黄字</span> `代码` $x^2$"
+    );
+}
+
+#[test]
+fn clear_inline_format_range_preserves_unsupported_formats_outside_selection() {
+    use crate::ast::clear_inline_format_range;
+    let src = "前**粗体**后 [链接](https://x) 尾";
+    let (a, b) = clear_range_of(src, "粗体");
+    assert_eq!(
+        clear_inline_format_range(src, a, b).unwrap(),
+        "前粗体后 [链接](https://x) 尾"
+    );
+    // 只选中普通文字时，后面的链接不受影响，原源码逐字节保留。
+    assert_eq!(clear_inline_format_range(src, 0, 1).unwrap(), src);
+}
+
+#[test]
+fn clear_inline_format_range_rejects_unsupported_formats_in_selection() {
+    use crate::ast::clear_inline_format_range;
+    for (src, pick) in [
+        ("前<sup>2</sup>后", "2"),
+        ("前<sub>x</sub>后", "x"),
+        ("前 [链接](https://x) 后", "链接"),
+        ("前 <span data-note=\"批注\">批</span> 后", "批"),
+        ("前 <span style=\"font-size:20px\">大</span> 后", "大"),
+        ("前 ![图](https://x/a.png) 后", "图"),
+    ] {
+        let (a, b) = clear_range_of(src, pick);
+        assert!(
+            clear_inline_format_range(src, a, b).is_err(),
+            "{src:?} 选中 {pick:?} 应返回不支持"
+        );
+        // 未选中的其他格式必须原样保留，不能被误报不支持。
+        if a > 0 {
+            assert_eq!(
+                clear_inline_format_range(src, 0, a).unwrap(),
+                src,
+                "{src:?} 只选普通文字不应变化"
+            );
+        }
+    }
+}
+
+#[test]
+fn clear_inline_format_range_unwraps_code_and_math_even_for_partial_selection() {
+    use crate::ast::clear_inline_format_range;
+    assert_eq!(
+        clear_inline_format_range("a `bc` d", 3, 4).unwrap(),
+        "a bc d"
+    );
+    assert_eq!(
+        clear_inline_format_range("a $x^2$ d", 3, 4).unwrap(),
+        "a x^2 d"
+    );
+    assert_eq!(
+        clear_inline_format_range("**<u>粗</u>**", 0, 1).unwrap(),
+        "粗"
+    );
+    assert_eq!(
+        clear_inline_format_range("<span style=\"color:red; background:#eee\">红</span>", 0, 1)
+            .unwrap(),
+        "红"
+    );
+}
+
+#[test]
+fn clear_inline_format_range_skips_hidden_anchors_and_keeps_breaks() {
+    use crate::ast::clear_inline_format_range;
+    let src = "<a id=\"pin\"></a>甲\n乙";
+    let plain = crate::ast::inline_plain(&crate::ast::parse_inline(src));
+    assert_eq!(plain, "甲 乙");
+    assert_eq!(
+        clear_inline_format_range(src, 0, 2).unwrap(),
+        "<a id=\"pin\"></a>甲\n乙"
+    );
 }

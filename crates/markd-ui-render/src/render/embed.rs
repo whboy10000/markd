@@ -104,6 +104,18 @@ fn paint_close_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
     painter.line_segment([c + Vec2::new(-4.2, 4.2), c + Vec2::new(4.2, -4.2)], stroke);
 }
 
+fn paint_check_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    painter.add(egui::Shape::line(
+        vec![
+            c + Vec2::new(-4.2, 0.2),
+            c + Vec2::new(-1.2, 3.2),
+            c + Vec2::new(4.4, -3.2),
+        ],
+        stroke,
+    ));
+}
+
 fn paint_chevron(painter: &egui::Painter, c: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     painter.line_segment([c + Vec2::new(-2.2, -3.6), c + Vec2::new(1.4, 0.0)], stroke);
@@ -130,6 +142,7 @@ fn paint_small_icon_box(
         0 => paint_copy_icon(p, center, color),
         1 => paint_close_icon(p, center, color),
         2 => paint_chevron(p, center + Vec2::new(-1.0, 0.0), color),
+        3 => paint_check_icon(p, center, Color32::from_rgb(16, 185, 129)),
         _ => {}
     }
     resp
@@ -208,56 +221,63 @@ pub(super) fn embed_card(
     ui.add_space(7.0);
     let start_y = ui.cursor().min.y;
     let w = ui.available_width().max(80.0);
-    // 背景 / 描边 / 左侧竖条先占住绘制顺序（在内容之下），量到整体高度后再回填。
+    // 背景先占住绘制顺序（垫在所有内容之下）；描边与左侧竖条等量到整体高度后
+    // 再画在内容之上，避免被头部/底栏的浅色底盖住。
     let bg_idx = ui.painter().add(egui::Shape::Noop);
-    let border_idx = ui.painter().add(egui::Shape::Noop);
-    let bar_top_idx = ui.painter().add(egui::Shape::Noop);
-    let bar_bottom_idx = ui.painter().add(egui::Shape::Noop);
 
     // ---------- 头部 ----------
     let (header, _) = ui.allocate_exact_size(Vec2::new(w, HEAD_H), Sense::hover());
+    let dark = theme.kind.is_dark();
     {
         let p = ui.painter();
         p.rect_filled(
             header,
-            0.0,
-            mix(
-                card_bg,
-                primary,
-                if theme.kind.is_dark() { 0.07 } else { 0.045 },
-            ),
+            egui::CornerRadius {
+                nw: CARD_RADIUS,
+                ne: CARD_RADIUS,
+                sw: 0,
+                se: 0,
+            },
+            mix(card_bg, primary, if dark { 0.055 } else { 0.03 }),
         );
         p.line_segment(
             [
-                Pos2::new(header.left() + 1.0, header.bottom() - 0.5),
-                Pos2::new(header.right() - 1.0, header.bottom() - 0.5),
+                Pos2::new(header.left() + 14.0, header.bottom() - 0.5),
+                Pos2::new(header.right() - 14.0, header.bottom() - 0.5),
             ],
-            Stroke::new(1.0, line),
+            Stroke::new(1.0, mix(line, card_bg, 0.18)),
         );
-        // 图标盒 24×24 紫蓝渐变
+        // 图标盒：浅紫底 + 品牌紫线稿，比一整块高饱和渐变更柔和耐看。
         let icon_rect = Rect::from_min_size(
             Pos2::new(header.left() + 15.0, header.top() + 9.0),
             Vec2::splat(24.0),
         );
         let cr = egui::CornerRadius::same(8);
-        p.rect_filled(icon_rect, cr, primary);
-        // 右下角叠一层 primary2 形成 135° 渐变观感
-        let tri = Rect::from_min_max(
-            Pos2::new(icon_rect.left() + 7.0, icon_rect.top() + 7.0),
-            icon_rect.max,
+        p.rect_filled(
+            icon_rect,
+            cr,
+            mix(card_bg, primary, if dark { 0.17 } else { 0.11 }),
         );
-        let clip = p.with_clip_rect(tri);
-        clip.rect_filled(icon_rect, cr, primary2);
         p.rect_stroke(
             icon_rect,
             cr,
-            Stroke::new(1.0, mix(primary, Color32::WHITE, 0.22)),
+            Stroke::new(1.0, mix(card_bg, primary, if dark { 0.28 } else { 0.18 })),
             egui::StrokeKind::Inside,
         );
         let glyph_rect = Rect::from_center_size(icon_rect.center(), Vec2::splat(14.0));
-        paint_embed_glyph(p, glyph_rect, Color32::WHITE, 1.15);
+        paint_embed_glyph(p, glyph_rect, mix(primary, primary2, 0.35), 1.3);
     }
-    // 头部按钮（从右往左）：删除、复制
+    // 头部按钮（从右往左）：删除、复制。复制成功后短暂显示对勾反馈。
+    let copied_key = egui::Id::unique(("embed_copied", idx));
+    let now = ui.input(|i| i.time);
+    let copied_recent = ui
+        .ctx()
+        .data(|d| d.get_temp::<f64>(copied_key))
+        .is_some_and(|t| now - t >= 0.0 && now - t < 1.25);
+    if copied_recent {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
     let remove_center = Pos2::new(header.right() - 10.0 - 12.0, header.center().y);
     let copy_center = Pos2::new(remove_center.x - 24.0 - 2.0, header.center().y);
     let remove_resp = paint_small_icon_box(
@@ -268,16 +288,30 @@ pub(super) fn embed_card(
         err,
         muted,
         1,
-    );
+    )
+    .on_hover_text("移除块引用");
     let copy_resp = paint_small_icon_box(
         ui,
         egui::Id::unique(("embed_copy", idx)),
         copy_center,
-        hover_bg,
-        primary,
+        if copied_recent {
+            Color32::from_rgba_unmultiplied(16, 185, 129, 26)
+        } else {
+            hover_bg
+        },
+        if copied_recent {
+            Color32::from_rgb(16, 185, 129)
+        } else {
+            primary
+        },
         muted,
-        0,
-    );
+        if copied_recent { 3 } else { 0 },
+    )
+    .on_hover_text(if copied_recent {
+        "已复制块引用语法"
+    } else {
+        "复制块引用语法"
+    });
     // 类型徽标
     let kind = entry.as_ref().map(|e| e.kind);
     let badge_text = match kind {
@@ -303,12 +337,12 @@ pub(super) fn embed_card(
         p.rect_filled(
             badge_rect,
             egui::CornerRadius::same(6),
-            mix(card_bg, bcol, 0.11),
+            mix(card_bg, bcol, if dark { 0.13 } else { 0.08 }),
         );
         p.rect_stroke(
             badge_rect,
             egui::CornerRadius::same(6),
-            Stroke::new(1.0, mix(card_bg, bcol, 0.18)),
+            Stroke::new(1.0, mix(card_bg, bcol, if dark { 0.22 } else { 0.14 })),
             egui::StrokeKind::Inside,
         );
         p.text(
@@ -316,7 +350,7 @@ pub(super) fn embed_card(
             egui::Align2::CENTER_CENTER,
             badge_text,
             badge_font,
-            bcol,
+            mix(bcol, ink, if dark { 0.18 } else { 0.12 }),
         );
     }
     // 面包屑：文档名 / 标题
@@ -362,9 +396,9 @@ pub(super) fn embed_card(
         .scope(|ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(18.0);
+                ui.add_space(20.0);
                 ui.vertical(|ui| {
-                    ui.set_width((w - 18.0 - 16.0).max(20.0));
+                    ui.set_width((w - 20.0 - 18.0).max(20.0));
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(11.0);
                     if let Some(entry) = entry {
@@ -385,7 +419,7 @@ pub(super) fn embed_card(
                                 base_dir: env.base_dir,
                                 outline: &[],
                                 actions: &mut body_actions,
-                                max_width: (w - 34.0).max(20.0),
+                                max_width: (w - 38.0).max(20.0),
                                 cross_sel: None,
                                 folded: &empty,
                                 group_tab: 0,
@@ -395,7 +429,7 @@ pub(super) fn embed_card(
                             };
                             for (bi, b) in entry.blocks.iter().enumerate() {
                                 ui.scope(|ui| {
-                                    ui.set_width((w - 34.0).max(20.0));
+                                    ui.set_width((w - 38.0).max(20.0));
                                     render_block(ui, 900_000 + bi, b, &mut sub_env, false);
                                 });
                                 if bi + 1 < entry.blocks.len() {
@@ -421,7 +455,7 @@ pub(super) fn embed_card(
                     }
                     ui.add_space(10.0);
                 });
-                ui.add_space(16.0);
+                ui.add_space(18.0);
             })
             .response
             .rect
@@ -436,27 +470,30 @@ pub(super) fn embed_card(
     );
     // 占位撑开布局游标
     let _ = ui.allocate_rect(footer, Sense::hover());
+    let footer_bg = mix(card_bg, theme.panel, if dark { 0.42 } else { 0.52 });
     {
         let p = ui.painter();
         p.rect_filled(
             footer,
-            egui::CornerRadius::same(0),
-            mix(
-                card_bg,
-                primary,
-                if theme.kind.is_dark() { 0.05 } else { 0.025 },
-            ),
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: CARD_RADIUS,
+                se: CARD_RADIUS,
+            },
+            footer_bg,
         );
-        // 顶部虚线
-        let mut x = footer.left() + 1.0;
-        while x < footer.right() - 1.0 {
-            let x1 = (x + 4.0).min(footer.right() - 1.0);
+        // 顶部虚线：比描边更轻一档，避免抢正文注意力。
+        let dash = mix(line, footer_bg, 0.28);
+        let mut x = footer.left() + 13.0;
+        while x < footer.right() - 13.0 {
+            let x1 = (x + 4.0).min(footer.right() - 13.0);
             p.line_segment(
                 [
                     Pos2::new(x, footer.top() + 0.5),
                     Pos2::new(x1, footer.top() + 0.5),
                 ],
-                Stroke::new(1.0, line),
+                Stroke::new(1.0, dash),
             );
             x += 8.0;
         }
@@ -470,23 +507,29 @@ pub(super) fn embed_card(
         .x;
     let open_rect = Rect::from_min_size(
         Pos2::new(
-            footer.right() - 11.0 - open_w - 16.0,
-            footer.center().y - 11.0,
+            footer.right() - 12.0 - open_w - 22.0,
+            footer.center().y - 12.0,
         ),
-        Vec2::new(open_w + 16.0, 22.0),
+        Vec2::new(open_w + 22.0, 24.0),
     );
-    let open_resp = ui.interact(
-        open_rect,
-        egui::Id::unique(("embed_open", idx)),
-        Sense::click(),
-    );
+    let open_resp = ui
+        .interact(
+            open_rect,
+            egui::Id::unique(("embed_open", idx)),
+            Sense::click(),
+        )
+        .on_hover_text("跳转到引用来源");
     {
         let p = ui.painter();
         if open_resp.hovered() {
-            p.rect_filled(open_rect, egui::CornerRadius::same(6), hover_bg);
+            p.rect_filled(
+                open_rect,
+                egui::CornerRadius::same(7),
+                mix(footer_bg, primary, if dark { 0.20 } else { 0.10 }),
+            );
         }
         p.text(
-            Pos2::new(open_rect.left() + 5.0, footer.center().y),
+            Pos2::new(open_rect.left() + 7.0, footer.center().y),
             egui::Align2::LEFT_CENTER,
             open_text,
             open_font,
@@ -494,16 +537,16 @@ pub(super) fn embed_card(
         );
         paint_chevron(
             p,
-            Pos2::new(open_rect.right() - 8.5, footer.center().y),
+            Pos2::new(open_rect.right() - 11.0, footer.center().y),
             primary,
         );
     }
-    // 左侧语法
+    // 左侧语法：做成轻量代码胶囊，长语法在按钮前省略，不再像一行散落的灰字。
     let syntax = r.syntax();
-    let syntax_x = footer.left() + 16.0;
-    let syntax_max = (open_rect.left() - 10.0 - syntax_x).max(20.0);
+    let chip_left = footer.left() + 12.0;
+    let chip_max_w = (open_rect.left() - 10.0 - chip_left).max(24.0);
     let mut sjob = LayoutJob::default();
-    sjob.wrap.max_width = syntax_max;
+    sjob.wrap.max_width = (chip_max_w - 16.0).max(8.0);
     sjob.wrap.max_rows = 1;
     sjob.wrap.break_anywhere = true;
     sjob.append(
@@ -511,77 +554,100 @@ pub(super) fn embed_card(
         0.0,
         egui::TextFormat {
             font_id: FontId::new(11.0, FontFamily::Monospace),
-            color: muted,
+            color: mix(muted, ink_soft, 0.25),
             ..Default::default()
         },
     );
     let sg = ui.fonts_mut(|f| f.layout_job(sjob));
-    ui.painter().galley(
-        Pos2::new(syntax_x, footer.center().y - sg.size().y * 0.5),
-        sg,
-        muted,
+    let chip_w = (sg.size().x + 16.0).min(chip_max_w);
+    let chip_rect = Rect::from_min_size(
+        Pos2::new(chip_left, footer.center().y - (sg.size().y + 8.0) * 0.5),
+        Vec2::new(chip_w, sg.size().y + 8.0),
     );
+    {
+        let p = ui.painter();
+        p.rect_filled(
+            chip_rect,
+            egui::CornerRadius::same(7),
+            mix(footer_bg, card_bg, if dark { 0.42 } else { 0.55 }),
+        );
+        p.rect_stroke(
+            chip_rect,
+            egui::CornerRadius::same(7),
+            Stroke::new(1.0, mix(footer_bg, line, 0.28)),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(
+            Pos2::new(
+                chip_rect.left() + 8.0,
+                footer.center().y - sg.size().y * 0.5,
+            ),
+            sg,
+            muted,
+        );
+    }
 
     let card_rect = Rect::from_min_max(
         Pos2::new(header.left(), start_y),
         Pos2::new(header.right(), footer.bottom()),
     );
-    // 回填卡片背景 / 描边 / 左侧竖条（这些占位在内容之前，不会盖住文字和按钮）。
     let hovered = ui.rect_contains_pointer(card_rect);
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(egui::Id::unique(("embed_hover", idx)), hovered, 0.16);
+    // 回填卡片背景 + 在内容之上描边与左侧 3px 渐变竖条。
     let painter = ui.painter();
     painter.set(
         bg_idx,
-        egui::epaint::RectShape::filled(card_rect, egui::CornerRadius::same(CARD_RADIUS), card_bg),
-    );
-    let border_col = if hovered {
-        mix(
-            line,
-            primary,
-            if theme.kind.is_dark() { 0.30 } else { 0.38 },
-        )
-    } else {
-        line
-    };
-    painter.set(
-        border_idx,
-        egui::epaint::RectShape::stroke(
+        egui::epaint::RectShape::filled(
             card_rect,
             egui::CornerRadius::same(CARD_RADIUS),
-            Stroke::new(1.0, border_col),
-            egui::StrokeKind::Inside,
+            mix(card_bg, primary, hover_t * if dark { 0.025 } else { 0.012 }),
         ),
     );
-    let mid_y = card_rect.center().y;
-    painter.set(
-        bar_top_idx,
-        egui::epaint::RectShape::filled(
-            Rect::from_min_max(card_rect.min, Pos2::new(card_rect.left() + 3.0, mid_y)),
-            egui::CornerRadius {
-                nw: CARD_RADIUS,
-                sw: 0,
-                ne: 0,
-                se: 0,
-            },
-            primary,
+    if hover_t > 0.01 {
+        let alpha = (hover_t * if dark { 34.0 } else { 22.0 }).round() as u8;
+        painter.add(egui::epaint::RectShape::stroke(
+            card_rect.expand(1.2),
+            egui::CornerRadius::same(CARD_RADIUS + 1),
+            Stroke::new(
+                2.0,
+                Color32::from_rgba_unmultiplied(primary.r(), primary.g(), primary.b(), alpha),
+            ),
+            egui::StrokeKind::Middle,
+        ));
+    }
+    painter.add(egui::epaint::RectShape::stroke(
+        card_rect,
+        egui::CornerRadius::same(CARD_RADIUS),
+        Stroke::new(
+            1.0,
+            mix(line, primary, hover_t * if dark { 0.42 } else { 0.34 }),
         ),
+        egui::StrokeKind::Inside,
+    ));
+    let bar_col_top = mix(primary, card_bg, if dark { 0.06 } else { 0.04 });
+    let bar_col_bottom = mix(primary2, card_bg, if dark { 0.06 } else { 0.04 });
+    // 左侧 3px 渐变竖条必须沿卡片内缘的圆角轮廓裁切：直接给 3px 宽的
+    // 圆角矩形套 16px 圆角会被 epaint 压成两个尖角，顶到卡片左上/左下角
+    // 外面；这里与元数据卡片共用 `left_bar_mesh`，上下端沿圆弧平滑收拢。
+    let bar = super::yfm::left_bar_mesh(
+        card_rect,
+        CARD_RADIUS as f32,
+        1.0,
+        3.0,
+        bar_col_top,
+        bar_col_bottom,
     );
-    painter.set(
-        bar_bottom_idx,
-        egui::epaint::RectShape::filled(
-            Rect::from_min_max(Pos2::new(card_rect.left(), mid_y), card_rect.max),
-            egui::CornerRadius {
-                nw: 0,
-                sw: CARD_RADIUS,
-                ne: 0,
-                se: 0,
-            },
-            primary2,
-        ),
-    );
+    if !bar.indices.is_empty() {
+        painter.add(bar);
+    }
 
     // 动作：复制 / 删除 / 查看来源（正文内的点击一律不穿透成「点进源码编辑」）。
     if copy_resp.clicked() {
         ui.ctx().copy_text(syntax.clone());
+        ui.ctx().data_mut(|d| d.insert_temp(copied_key, now));
+        ui.ctx().request_repaint();
         env.actions
             .push(Action::Notify(format!("已复制块引用语法 {syntax}")));
     }
@@ -603,4 +669,222 @@ pub(super) fn embed_card(
         egui::Id::unique(("embed_card", idx)),
         Sense::hover(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Document;
+    use crate::embed::{EmbedBlockEntry, EmbedIndex, EmbedKind};
+    use std::collections::HashMap;
+
+    fn walk_rect<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    walk_rect(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_mesh<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::epaint::Mesh>) {
+        match shape {
+            egui::Shape::Mesh(m) => out.push(m),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    walk_mesh(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 回归：左侧渐变竖条的下半段必须是 3px 宽的圆角细条，不能误把整张卡片的
+    /// 下半区（正文 + 底栏）铺成一片高饱和品牌紫。同时验证新配色里不再出现
+    /// 大面积刺眼的纯紫底色。
+    #[test]
+    fn embed_card_keeps_accent_bar_narrow_and_body_calm() {
+        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let src = Document::new(
+            "解释为什么这个办法可行：PostgreSQL 用户名与操作系统用户账户分开。",
+            None,
+        );
+        let r = EmbedRef {
+            doc: "01.03-创建数据库".to_string(),
+            target: "^blk-demo".to_string(),
+        };
+        let entry = EmbedBlockEntry {
+            id: r.target.clone(),
+            kind: EmbedKind::Paragraph,
+            name: "1 解释为什么这个办法可行".to_string(),
+            desc: String::new(),
+            preview: "解释为什么这个办法可行".to_string(),
+            syntax: r.syntax(),
+            blocks: vec![src.blocks[0].clone()],
+        };
+        let mut map = HashMap::new();
+        map.insert(r.syntax(), entry);
+        let index = EmbedIndex {
+            map,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique(crate::embed::INDEX_CACHE_KEY),
+                Arc::new(index),
+            )
+        });
+        let mut images = ImageCache::new();
+        let mut actions: Vec<Action> = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(980.0, 320.0))),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let mut env = RenderEnv {
+                        theme: &theme,
+                        ctx: &ctx,
+                        images: &mut images,
+                        base_dir: None,
+                        outline: &[],
+                        actions: &mut actions,
+                        max_width: 960.0,
+                        cross_sel: None,
+                        folded: &HashSet::new(),
+                        group_tab: 0,
+                        code_wrap: true,
+                        quote_first: true,
+                        quote_last: true,
+                    };
+                    ui.scope(|ui| {
+                        ui.set_width(960.0);
+                        let _ = embed_card(ui, &theme, &mut env, 0, &r);
+                    });
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let mut rects = Vec::new();
+        for cs in &out.shapes {
+            walk_rect(&cs.shape, &mut rects);
+        }
+        let brand_primary = Color32::from_rgb(99, 102, 241);
+        let brand_primary2 = Color32::from_rgb(139, 92, 246);
+        for rect in &rects {
+            let big = rect.rect.width() > 20.0 && rect.rect.height() > 20.0;
+            assert!(
+                !(big && (rect.fill == brand_primary || rect.fill == brand_primary2)),
+                "不应再出现大面积实心品牌紫底：{:?} fill={:?}",
+                rect.rect,
+                rect.fill
+            );
+        }
+        // 左侧渐变竖条仍然存在：必须沿卡片内缘的圆角裁切，宽度保持 3px，
+        // 上下端从圆弧收口（r=15、bar_w=3 时各缩进 6px），不能在卡片四角冒尖。
+        let mut meshes = Vec::new();
+        for cs in &out.shapes {
+            walk_mesh(&cs.shape, &mut meshes);
+        }
+        let bar = meshes
+            .iter()
+            .copied()
+            .find(|m| {
+                let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                );
+                for v in &m.vertices {
+                    min_x = min_x.min(v.pos.x);
+                    max_x = max_x.max(v.pos.x);
+                    min_y = min_y.min(v.pos.y);
+                    max_y = max_y.max(v.pos.y);
+                }
+                (max_x - min_x - 3.0).abs() < 0.2 && max_y - min_y > 20.0
+            })
+            .expect("块嵌入卡片左侧应有 3px 宽的渐变竖条网格");
+        let bar_rect = Rect::from_min_max(
+            bar.vertices
+                .iter()
+                .map(|v| v.pos)
+                .fold(Pos2::new(f32::INFINITY, f32::INFINITY), |a, b| {
+                    Pos2::new(a.x.min(b.x), a.y.min(b.y))
+                }),
+            bar.vertices
+                .iter()
+                .map(|v| v.pos)
+                .fold(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY), |a, b| {
+                    Pos2::new(a.x.max(b.x), a.y.max(b.y))
+                }),
+        );
+        let card = rects
+            .iter()
+            .filter(|r| r.rect.width() > 100.0 && r.rect.height() > 50.0)
+            .map(|r| r.rect)
+            .filter(|r| {
+                r.left() <= bar_rect.left() + 0.1
+                    && r.right() >= bar_rect.right()
+                    && r.top() <= bar_rect.top()
+                    && r.bottom() >= bar_rect.bottom()
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("应能在卡片背景矩形内找到左侧竖条");
+        let inner = card.shrink(1.0);
+        let r = CARD_RADIUS as f32 - 1.0;
+        let corner_off = r - (r * r - (r - 3.0) * (r - 3.0)).max(0.0).sqrt();
+        let min_y = bar_rect.top();
+        let max_y = bar_rect.bottom();
+        assert!(
+            (min_y - (inner.top() + corner_off)).abs() < 0.05,
+            "左侧竖条上端应沿卡片圆角收口：min_y={min_y}, 期望={}",
+            inner.top() + corner_off
+        );
+        assert!(
+            (max_y - (inner.bottom() - corner_off)).abs() < 0.05,
+            "左侧竖条下端应沿卡片圆角收口：max_y={max_y}, 期望={}",
+            inner.bottom() - corner_off
+        );
+        for v in &bar.vertices {
+            assert!(
+                v.pos.x >= inner.left() - 0.01 && v.pos.x <= inner.left() + 3.01,
+                "竖条不应超出卡片内缘左侧 3px：{:?}",
+                v.pos
+            );
+        }
+        let top_col = bar
+            .vertices
+            .iter()
+            .min_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+            .unwrap()
+            .color;
+        let bottom_col = bar
+            .vertices
+            .iter()
+            .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+            .unwrap()
+            .color;
+        assert_ne!(top_col, bottom_col, "左侧竖条应保留上下主题渐变");
+        let card_bg = mix(Color32::WHITE, brand_primary, 0.012);
+        let bar_top = mix(brand_primary, card_bg, 0.04);
+        let bar_bottom = mix(brand_primary2, card_bg, 0.04);
+        let t_bottom = (max_y - inner.top()) / inner.height();
+        let t_top = (min_y - inner.top()) / inner.height();
+        assert_eq!(
+            bottom_col,
+            mix(bar_top, bar_bottom, t_bottom),
+            "竖条下端应在主题主色一到主色二的竖向渐变上"
+        );
+        assert_eq!(
+            top_col,
+            mix(bar_top, bar_bottom, t_top),
+            "竖条上端应在主题主色一到主色二的竖向渐变上"
+        );
+    }
 }

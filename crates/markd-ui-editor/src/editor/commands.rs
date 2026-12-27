@@ -165,6 +165,91 @@ fn prefix_block(b: &Block, prefix: &str, cleaned: &str) -> String {
     // 列表前缀作用在引用内的块（引用行 / 引用里的列表项）时保留原有的引用层级：
     // `> 文字` → `> - 文字`，列表项之间互相切换也仍在引用里。
     let is_list_prefix = prefix.starts_with("- ") || ordered_prefix(prefix).is_some();
+    if let Block::List { .. } = b {
+        if prefix.starts_with('>') {
+            // 给整个列表加引用：每一行都要补 `>`，否则只有首项进引用。
+            let level = prefix.chars().take_while(|c| *c == '>').count().max(1);
+            let p = ">".repeat(level);
+            return b
+                .source()
+                .split('\n')
+                .map(|line| format!("{p} {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if is_list_prefix {
+            // 已经是列表：换列表类型 / 样式时逐项重建标记，保留每一项的引用层级、
+            // 缩进与正文；有序列表按起始序号逐项递增，不做「只换第一行」。
+            if let Block::List { items, .. } = b {
+                let ordered = ordered_prefix(prefix);
+                let mut num = ordered.as_ref().map(|(n, _)| *n);
+                let tail = ordered.as_ref().map(|(_, t)| t.clone());
+                return items
+                    .iter()
+                    .map(|item| {
+                        let meta = match (&tail, &mut num) {
+                            (Some(tail), Some(n)) => {
+                                let marker = format!("{n}{tail}");
+                                *n += 1;
+                                marker
+                            }
+                            _ => prefix.trim_end().to_string(),
+                        };
+                        let old_prefix = format!(
+                            "{}{}{} ",
+                            if item.quote > 0 {
+                                format!("{} ", ">".repeat(item.quote))
+                            } else {
+                                String::new()
+                            },
+                            " ".repeat(item.indent),
+                            item.marker
+                        );
+                        let body = item
+                            .line
+                            .strip_prefix(&old_prefix)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| strip_block_prefix(&item.line));
+                        let mut line = " ".repeat(item.indent);
+                        line.push_str(&meta);
+                        line.push(' ');
+                        line.push_str(&body);
+                        if item.quote > 0 {
+                            format!("{} {}", ">".repeat(item.quote), line)
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+        if prefix.trim().is_empty() {
+            // 列表样式选「无」：每一项剥掉块级标记，还原成独立段落。
+            if let Block::List { items, .. } = b {
+                return items
+                    .iter()
+                    .map(|item| {
+                        let old_prefix = format!(
+                            "{}{}{} ",
+                            if item.quote > 0 {
+                                format!("{} ", ">".repeat(item.quote))
+                            } else {
+                                String::new()
+                            },
+                            " ".repeat(item.indent),
+                            item.marker
+                        );
+                        item.line
+                            .strip_prefix(&old_prefix)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| strip_block_prefix(&item.line))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+            }
+        }
+    }
     if is_list_prefix && let Some(level) = quote_level_of(b) {
         return format!("{} {}{}", ">".repeat(level), prefix, cleaned);
     }
@@ -173,16 +258,7 @@ fn prefix_block(b: &Block, prefix: &str, cleaned: &str) -> String {
         if let Block::CodeGroup { items, quote, .. } = b {
             return crate::ast::code_group_source_quoted(items, (*quote).max(level));
         }
-        if let Block::ListItem { item, .. } = b {
-            if item.quote > 0 {
-                // 混选里已经是引用列表项：保持原样，不能把列表标记剥掉。
-                return b.source().to_string();
-            }
-        }
-        if matches!(
-            b,
-            Block::Code { .. } | Block::Diagram { .. } | Block::ListItem { .. }
-        ) {
+        if matches!(b, Block::Code { .. } | Block::Diagram { .. }) {
             let p = ">".repeat(level);
             return b
                 .source()
@@ -331,7 +407,9 @@ pub(super) fn quote_level_of(b: &Block) -> Option<usize> {
     match b {
         Block::Quote { level, .. } => Some(*level),
         Block::Code { quote, .. } | Block::CodeGroup { quote, .. } if *quote > 0 => Some(*quote),
-        Block::ListItem { item, .. } if item.quote > 0 => Some(item.quote),
+        Block::List { items, .. } if items.first().is_some_and(|i| i.quote > 0) => {
+            Some(items[0].quote)
+        }
         _ => None,
     }
 }
@@ -484,8 +562,12 @@ pub fn clear_format(doc: &mut Document, state: &mut EditorState) -> bool {
         Block::Heading { .. }
         | Block::Paragraph { .. }
         | Block::Quote { .. }
-        | Block::ListItem { .. }
         | Block::Footnote { .. } => strip_block_prefix(b.source()),
+        Block::List { items, .. } => items
+            .iter()
+            .map(|item| crate::ast::inline_cell_source(&item.content))
+            .collect::<Vec<_>>()
+            .join("\n"),
         // 代码块擦成段落时保留代码文字，但不再带围栏
         Block::Code { code, .. } => code.trim_end().to_string(),
         _ => return false,
@@ -494,6 +576,307 @@ pub fn clear_format(doc: &mut Document, state: &mut EditorState) -> bool {
     doc.record();
     doc.edit_block(idx, plain.trim());
     true
+}
+
+/// 格式浮条「清除格式」作用于当前选区后的结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearSelectionOutcome {
+    /// 已把选区内的受支持格式清除。
+    Cleared,
+    /// 选区里没有任何可清除的受支持格式，文档保持原样。
+    Nothing,
+    /// 选区碰到了暂不支持清除的格式，文档必须保持原样。
+    Unsupported,
+}
+
+/// 选区「清除格式」：把选区内的加粗、斜体、下划线、删除线、高亮、字体颜色、
+/// 行内代码、行内公式，以及所触及块的标题 / 列表 / 引用块级格式一并清成普通文字
+/// 与普通段落。
+///
+/// 选区只要碰到任何其他格式（上标/下标、链接、脚注、图片、批注或自定义 span、
+/// 代码块/表格/内容提示等未列出的块），整次操作原子失效：不修改文档，返回
+/// [`ClearSelectionOutcome::Unsupported`]，由界面给「暂不支持」轻提示。
+pub fn clear_format_selection(
+    doc: &mut Document,
+    state: &mut EditorState,
+) -> ClearSelectionOutcome {
+    let targets = match collect_clear_targets(doc, state) {
+        Ok(t) => t,
+        Err(()) => return ClearSelectionOutcome::Unsupported,
+    };
+    if targets.is_empty() {
+        return ClearSelectionOutcome::Nothing;
+    }
+    // 先全部预检并算出新源码，确认没有任何「暂不支持」后再统一写回，
+    // 保证报不支持时整篇一个字都不动。
+    let mut edits: Vec<(usize, String)> = Vec::new();
+    for (idx, lo, hi) in targets {
+        let Some(block) = doc.blocks.get(idx) else {
+            continue;
+        };
+        match clear_block_selection(block, lo, hi) {
+            Ok(Some(new_src)) if new_src != block.source() => edits.push((idx, new_src)),
+            Ok(_) => {}
+            Err(()) => return ClearSelectionOutcome::Unsupported,
+        }
+    }
+    if edits.is_empty() {
+        return ClearSelectionOutcome::Nothing;
+    }
+    edits.sort_by_key(|(idx, _)| *idx);
+    let first_idx = edits[0].0;
+    doc.record();
+    // 倒序写回：后面的块改成多块（列表项拆成普通段落）时，不会让前面的下标失效。
+    for (idx, src) in edits.iter().rev() {
+        doc.edit_block(*idx, src);
+    }
+    state.cross_sel = None;
+    state.sel = None;
+    state.last_sel = None;
+    state.press_hit = None;
+    let active = first_idx.min(doc.blocks.len().saturating_sub(1));
+    state.active = active;
+    let cursor = doc
+        .blocks
+        .get(active)
+        .map(|b| block_buffer(b).chars().count())
+        .unwrap_or(0);
+    state.focus_req = Some(active);
+    state.last_cursor = cursor;
+    state.caret_req = Some((active, cursor));
+    state.scroll_req = Some(active);
+    ClearSelectionOutcome::Cleared
+}
+
+/// 收集本次清除格式要改写的块与 plain 字符区间。
+/// 返回 `Err(())` 表示当前选区落在明确不支持的块结构里（表格/代码块等）。
+fn collect_clear_targets(
+    doc: &Document,
+    state: &EditorState,
+) -> Result<Vec<(usize, usize, usize)>, ()> {
+    if let Some((ab, ac, hb, hc)) = state.cross_sel {
+        let (sb, sc, eb, ec) = if ab < hb || (ab == hb && ac <= hc) {
+            (ab, ac, hb, hc)
+        } else {
+            (hb, hc, ab, ac)
+        };
+        if sb == eb && sc == ec {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for i in sb..=eb {
+            let Some(block) = doc.blocks.get(i) else {
+                break;
+            };
+            let len = block.plain().chars().count();
+            let (lo, hi) = if sb == eb {
+                (sc.min(len), ec.min(len))
+            } else if i == sb {
+                (sc.min(len), len)
+            } else if i == eb {
+                (0, ec.min(len))
+            } else {
+                (0, len)
+            };
+            if lo < hi {
+                out.push((i, lo, hi));
+            }
+        }
+        return Ok(out);
+    }
+    let (idx, a, z) = match state.sel {
+        Some((a, z)) => (state.active, a, z),
+        None => match state.last_sel.filter(|(b, _, _)| *b == state.active) {
+            Some((b, a, z)) => (b, a, z),
+            None => return Ok(Vec::new()),
+        },
+    };
+    let (a, z) = (a.min(z), a.max(z));
+    if a >= z {
+        return Ok(Vec::new());
+    }
+    let Some(block) = doc.blocks.get(idx) else {
+        return Ok(Vec::new());
+    };
+    let (lo, hi) = match block {
+        Block::Paragraph { .. } | Block::Heading { .. } | Block::Quote { .. } => {
+            let buf = block_buffer(block);
+            map_buffer_chars_to_plain(&buf, a, z)
+        }
+        Block::List { items, .. } => map_list_buffer_chars_to_plain(items, a, z),
+        Block::Blank { .. } => return Ok(Vec::new()),
+        _ => return Err(()),
+    };
+    if lo < hi {
+        Ok(vec![(idx, lo, hi)])
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// 把编辑缓冲（源码或剥掉标题/列表前缀后的行内源码）上的字符区间换算成
+/// 该块所见文本（plain）上的字符区间。
+fn map_buffer_chars_to_plain(text: &str, a: usize, z: usize) -> (usize, usize) {
+    let (_plain, offsets) = crate::ast::plain_inline_offsets(text);
+    if offsets.is_empty() {
+        return (0, 0);
+    }
+    let char_starts: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+    let mut lo = None;
+    let mut hi = 0usize;
+    for (k, &off) in offsets.iter().enumerate() {
+        let ci = match char_starts.binary_search(&off) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        };
+        if ci >= a && ci < z {
+            if lo.is_none() {
+                lo = Some(k);
+            }
+            hi = k + 1;
+        }
+    }
+    match lo {
+        Some(l) if l < hi => (l, hi),
+        _ => (0, 0),
+    }
+}
+
+/// 列表的编辑缓冲是各条目的 `inline_cell_source` 用 `\n` 拼起来的，而块 plain
+/// 是各条目 plain 用 `\n` 拼接；按条目分别换算再拼回整块 plain 坐标。
+fn map_list_buffer_chars_to_plain(
+    items: &[crate::ast::ListItem],
+    a: usize,
+    z: usize,
+) -> (usize, usize) {
+    let mut buf_pos = 0usize;
+    let mut plain_pos = 0usize;
+    let mut lo: Option<usize> = None;
+    let mut hi = 0usize;
+    for (k, item) in items.iter().enumerate() {
+        if k > 0 {
+            buf_pos += 1;
+            plain_pos += 1;
+        }
+        let buf = crate::ast::inline_cell_source(&item.content);
+        let blen = buf.chars().count();
+        let plen = crate::ast::inline_plain(&item.content).chars().count();
+        if a < buf_pos + blen && z > buf_pos {
+            let la = a.saturating_sub(buf_pos).min(blen);
+            let lz = z.saturating_sub(buf_pos).min(blen);
+            if la < lz {
+                let (l, h) = map_buffer_chars_to_plain(&buf, la, lz);
+                if l < h {
+                    let pl = plain_pos + l;
+                    let ph = plain_pos + h;
+                    lo = Some(lo.map_or(pl, |x| x.min(pl)));
+                    hi = hi.max(ph);
+                }
+            }
+        }
+        buf_pos += blen;
+        plain_pos += plen;
+    }
+    match lo {
+        Some(l) if l < hi => (l, hi),
+        _ => (0, 0),
+    }
+}
+
+fn clear_heading_body(src: &str) -> String {
+    let t = src.trim_start();
+    let mut n = 0usize;
+    for ch in t.chars() {
+        if ch == '#' {
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    let rest = &t[n..];
+    rest.strip_prefix(' ').unwrap_or(rest).to_string()
+}
+
+fn clear_quote_body(src: &str) -> String {
+    src.trim_end()
+        .trim_start_matches('>')
+        .trim_start_matches(' ')
+        .to_string()
+}
+
+fn clear_list_item_body(item: &crate::ast::ListItem) -> String {
+    let mut line = item.line.as_str();
+    for _ in 0..item.quote {
+        line = line.strip_prefix('>').unwrap_or(line);
+    }
+    if item.quote > 0 {
+        line = line.strip_prefix(' ').unwrap_or(line);
+    }
+    if line.len() >= item.indent {
+        line = &line[item.indent..];
+    }
+    line = line.strip_prefix(item.marker.as_str()).unwrap_or(line);
+    line.trim_start_matches(' ').to_string()
+}
+
+fn clear_block_selection(block: &Block, lo: usize, hi: usize) -> Result<Option<String>, ()> {
+    match block {
+        Block::Paragraph { source, .. } => {
+            let body = source.as_str().to_string();
+            let cleared = crate::ast::clear_inline_format_range(&body, lo, hi)?;
+            Ok((cleared != body).then_some(cleared))
+        }
+        Block::Heading { source, .. } => {
+            let body = clear_heading_body(source.as_str());
+            let cleared = crate::ast::clear_inline_format_range(&body, lo, hi)?;
+            Ok(Some(cleared))
+        }
+        Block::Quote { source, .. } => {
+            let body = clear_quote_body(source.as_str());
+            let cleared = crate::ast::clear_inline_format_range(&body, lo, hi)?;
+            Ok(Some(cleared))
+        }
+        Block::List { items, .. } => {
+            let mut runs: Vec<(bool, Vec<String>)> = Vec::new();
+            let mut plain_pos = 0usize;
+            let mut any_touched = false;
+            for item in items {
+                let plen = crate::ast::inline_plain(&item.content).chars().count();
+                let ip0 = plain_pos;
+                let ip1 = plain_pos + plen;
+                plain_pos = ip1 + 1;
+                let overlaps = lo < ip1 && ip0 < hi;
+                if overlaps {
+                    let l = lo.saturating_sub(ip0).min(plen);
+                    let h = (hi - ip0).min(plen);
+                    let body = clear_list_item_body(item);
+                    let cleared = crate::ast::clear_inline_format_range(&body, l, h)?;
+                    any_touched = true;
+                    match runs.last_mut() {
+                        Some((true, lines)) => lines.push(cleared),
+                        _ => runs.push((true, vec![cleared])),
+                    }
+                } else {
+                    match runs.last_mut() {
+                        Some((false, lines)) => lines.push(item.line.clone()),
+                        _ => runs.push((false, vec![item.line.clone()])),
+                    }
+                }
+            }
+            if !any_touched {
+                return Ok(None);
+            }
+            // 普通段落与仍在列表里的条目必须用空行隔开，否则后半段会被 Markdown
+            // 重新吸回列表；连续被清除的条目合成一段普通段落（行间保留软换行）。
+            let mut parts = Vec::new();
+            for (_, lines) in runs {
+                parts.push(lines.join("\n"));
+            }
+            Ok(Some(parts.join("\n\n")))
+        }
+        Block::Blank { .. } => Ok(None),
+        _ => Err(()),
+    }
 }
 
 /// 把当前块还原成普通段落：apply_prefix 的空前缀就是「去掉所有块级标记」。
@@ -629,6 +1012,33 @@ pub fn insert_paragraph(doc: &mut Document, state: &mut EditorState, above: bool
     state.sel = None;
     state.last_sel = None;
     state.cross_sel = None;
+}
+
+/// 切换列表块（连续多项同块）里第 `item_idx` 个任务项的勾选状态。
+/// 直接改源码对应行里的 `[ ]` / `[x]`，缩进、样式后缀与正文原样保留。
+pub fn toggle_list_item_task(doc: &mut Document, idx: usize, item_idx: usize) {
+    let Some(b) = doc.blocks.get(idx) else {
+        return;
+    };
+    let s = b.source().to_string();
+    let lines: Vec<&str> = s.split('\n').collect();
+    let Some(line) = lines.get(item_idx) else {
+        return;
+    };
+    let is_done = line.contains("[x]") || line.contains("[X]");
+    let new_line = if is_done {
+        line.replace("[x]", "[ ]").replace("[X]", "[ ]")
+    } else {
+        line.replacen("[ ]", "[x]", 1)
+    };
+    if new_line == *line {
+        return;
+    }
+    let mut new_lines = lines;
+    new_lines[item_idx] = &new_line;
+    let new = new_lines.join("\n");
+    doc.record();
+    doc.edit_block(idx, &new);
 }
 
 pub fn toggle_task(doc: &mut Document, idx: usize) {

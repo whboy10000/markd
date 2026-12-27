@@ -408,13 +408,25 @@ pub fn show_editor(
     let press_in_editor = ctx.input(|i| i.pointer.press_origin()).is_some_and(|p| {
         ui.clip_rect().contains(p) && state.pointer_guard.is_none_or(|g| !g.contains(p))
     });
+    // 表格快捷工具条也在编辑区矩形内，但点「居中 / 右对齐」时必须保留刚拖出的
+    // 单元格选区（尤其整表选区），否则按下帧就被清掉，只能按活动单元格所在列生效。
+    let press_on_table_bar = ctx.input(|i| i.pointer.press_origin()).is_some_and(|p| {
+        ctx.memory(|m| {
+            m.data
+                .get_temp::<egui::Rect>(render::table_bar_rect_id())
+                .is_some_and(|r| r.contains(p))
+        })
+    });
     if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
         && !shift
         && press_in_editor
     {
         state.cross_sel = None;
         // 表格单元格选区同理：在格子里重新按下就清掉上一轮，拖动会重新建立。
-        state.table_sel = None;
+        // 点在表格工具条上例外，选区要留给工具条读取（整表选区 → 整表对齐）。
+        if !press_on_table_bar {
+            state.table_sel = None;
+        }
     }
     if press_in_editor && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
         state.suppress_span_reveal = false;
@@ -514,38 +526,9 @@ pub fn show_editor(
         }
     }
 
-    // 内容提示下拉插入的是引用式 Div，编辑缓冲是带 `> ` 前缀的完整源码。
-    // 若让 TextEdit 直接插裸 `\n`，新行就不属于引用块：下一帧解析会把提示框
-    // 截断、多出一个框外块，用户看到的就是「回车没换行 / 字写到框外」。
-    // 这里把回车换成 `\n> `，并消费原生按键，免得 TextEdit 再插一次换行。
+    // 内容提示的编辑缓冲只含正文（不含 `> [!KIND]` 与行首 `>`），回车直接由
+    // TextEdit 插入裸 `\n` 即可；写回时 EditKind::Callout 会逐行补回 `> `。
     let mut changed = false;
-    if enter
-        && matches!(
-            doc.blocks.get(active),
-            Some(Block::Div { tag, .. }) if crate::ast::callout_kind(tag).is_some()
-        )
-    {
-        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-        let len = active_buf.chars().count();
-        let pos = state.last_cursor.min(len);
-        let (start, end) = state.sel.unwrap_or((pos, pos));
-        let (start, end) = (start.min(len), end.min(len).max(start.min(len)));
-        let chars: Vec<char> = active_buf.chars().collect();
-        let left: String = chars[..start].iter().collect();
-        let right: String = chars[end..].iter().collect();
-        active_buf = format!("{left}\n> {right}");
-        let caret = start + "\n> ".chars().count();
-        let id = Id::unique(("block_edit", tab_key, active));
-        let mut ts = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-            egui::text::CCursor::new(caret),
-        )));
-        ts.store(ctx, id);
-        state.last_cursor = caret;
-        state.sel = None;
-        changed = true;
-    }
-
     let mut new_active: Option<usize> = None;
     let mut active_rect: Option<egui::Rect> = None;
     // 兜底用已保存的光标位置，不能用行尾：点工具条/选项卡会让 TextEdit 失焦，
@@ -1295,20 +1278,13 @@ pub fn show_editor(
                                     } else {
                                         block_vertical_margins(next, theme)
                                     };
-                                    let adjacent_list_items = matches!(
-                                        block,
-                                        Block::ListItem { .. }
-                                    ) && matches!(next, Block::ListItem { .. })
-                                        && blank_run == 0;
+
                                     // 标题与普通段落相邻时由标题自己的下 / 上外边距决定间距：
                                     // 之前与段落的 11px 外边距取 max，等于给标题间距垫了一层
                                     // 下限，H1 和五、六级标题的下方留白都压不下来。
                                     let cur_heading = matches!(block, Block::Heading { .. });
                                     let next_heading = matches!(next, Block::Heading { .. });
-                                    let target = if adjacent_list_items {
-                                        // 参考页 `.paper li{margin:6px 0}`：同列表相邻项 6px。
-                                        shift_gap(6.0)
-                                    } else if cur_heading && !next_heading {
+                                    let target = if cur_heading && !next_heading {
                                         cur_margins.1
                                     } else if next_heading && !cur_heading {
                                         next_margins.0
@@ -1798,7 +1774,7 @@ fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
         },
         Block::Paragraph { .. } => (para, para),
         Block::Quote { .. } => shift((16.0, 16.0)),
-        Block::ListItem { .. } => shift((12.0, 12.0)),
+        Block::List { .. } => shift((12.0, 12.0)),
         Block::Code { .. } | Block::CodeGroup { .. } => shift((16.0, 16.0)),
         Block::Table { .. } | Block::LiveTable { .. } => shift((18.0, 18.0)),
         Block::Rule { .. } => shift((26.0, 26.0)),

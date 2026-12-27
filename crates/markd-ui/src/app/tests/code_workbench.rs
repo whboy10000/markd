@@ -55,7 +55,9 @@ fn text_pos(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::P
 
 #[test]
 fn code_workbench_corner_lang_button_reveals_and_searches() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cfg = ConfigGuard::new();
     let ctx = egui::Context::default();
@@ -306,7 +308,9 @@ fn code_workbench_toolbar_hides_to_mini_cluster() {
 /// 平滑转移到右下角，而操作盒保持贴齐内层右上边框不动。
 #[test]
 fn code_three_lines_share_row_then_fourth_moves_lang_down() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cfg = ConfigGuard::new();
     let ctx = egui::Context::default();
@@ -443,7 +447,9 @@ fn code_three_lines_share_row_then_fourth_moves_lang_down() {
 /// 只有代码块处于展开状态时才允许浮现。
 #[test]
 fn folded_code_block_hides_corner_lang_button() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cfg = ConfigGuard::new();
     let ctx = egui::Context::default();
@@ -555,9 +561,7 @@ fn open_code_block_click_anywhere_reveals_lang_button() {
     let code_pt = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t)
-                if t.galley.text().contains("fn main") && t.pos.y > EDITOR_TOP =>
-            {
+            egui::Shape::Text(t) if t.galley.text().contains("fn main") && t.pos.y > EDITOR_TOP => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,

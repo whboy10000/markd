@@ -113,15 +113,9 @@ fn step_button(ui: &mut egui::Ui, pal: &Palette, plus: bool, enabled: bool, tip:
         let c = rect.center();
         let arm = 4.2;
         let stroke = Stroke::new(1.7, col);
-        p.line_segment(
-            [c + Vec2::new(-arm, 0.0), c + Vec2::new(arm, 0.0)],
-            stroke,
-        );
+        p.line_segment([c + Vec2::new(-arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
         if plus {
-            p.line_segment(
-                [c + Vec2::new(0.0, -arm), c + Vec2::new(0.0, arm)],
-                stroke,
-            );
+            p.line_segment([c + Vec2::new(0.0, -arm), c + Vec2::new(0.0, arm)], stroke);
         }
     })
 }
@@ -131,14 +125,8 @@ fn close_button(ui: &mut egui::Ui, pal: &Palette) -> bool {
         let c = rect.center();
         let r = 4.2;
         let stroke = Stroke::new(1.55, col);
-        p.line_segment(
-            [c + Vec2::new(-r, -r), c + Vec2::new(r, r)],
-            stroke,
-        );
-        p.line_segment(
-            [c + Vec2::new(-r, r), c + Vec2::new(r, -r)],
-            stroke,
-        );
+        p.line_segment([c + Vec2::new(-r, -r), c + Vec2::new(r, r)], stroke);
+        p.line_segment([c + Vec2::new(-r, r), c + Vec2::new(r, -r)], stroke);
     })
 }
 
@@ -163,13 +151,7 @@ fn value_chip(ui: &mut egui::Ui, pal: &Palette, value: f32) {
 }
 
 /// 单条边距调节行：胶囊底盒 + 左侧标签 + 右侧「− 数值 +」。
-fn margin_row(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    label: &str,
-    value: &mut f32,
-    changed: &mut bool,
-) {
+fn margin_row(ui: &mut egui::Ui, pal: &Palette, label: &str, value: &mut f32, changed: &mut bool) {
     egui::Frame::new()
         .fill(pal.pill)
         .stroke(Stroke::new(1.0, pal.pill_border))
@@ -307,12 +289,7 @@ fn preview_strip(ui: &mut egui::Ui, pal: &Palette, dark: bool, left: f32, right:
 }
 
 /// 三档预设的分段控件：整体一个浅底胶囊，选中段变成白卡 + 主题紫字。
-fn preset_segments(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    left: f32,
-    right: f32,
-) -> Option<(f32, f32)> {
+fn preset_segments(ui: &mut egui::Ui, pal: &Palette, left: f32, right: f32) -> Option<(f32, f32)> {
     let mut picked = None;
     egui::Frame::new()
         .fill(pal.pill)
@@ -343,11 +320,7 @@ fn preset_segments(
                             StrokeKind::Inside,
                         );
                     } else if t > 0.01 {
-                        p.rect_filled(
-                            rect,
-                            CornerRadius::same(9),
-                            mix(pal.pill, pal.hover_bg, t),
-                        );
+                        p.rect_filled(rect, CornerRadius::same(9), mix(pal.pill, pal.hover_bg, t));
                     }
                     let col = if active {
                         pal.primary
@@ -483,12 +456,7 @@ pub(super) fn show(
                     );
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new("调整边距")
-                                .size(15.0)
-                                .strong()
-                                .color(pal.ink),
-                        );
+                        ui.label(RichText::new("调整边距").size(15.0).strong().color(pal.ink));
                         ui.label(
                             RichText::new("调节正文到编辑区左右边缘的距离")
                                 .size(10.5)

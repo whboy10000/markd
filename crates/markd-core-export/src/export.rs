@@ -490,7 +490,6 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
 
     for b in &blocks {
         match b {
-            Block::ListItem { .. } => {}
             _ => {
                 if let Some(tag) = list_open.take() {
                     out.push_str(&format!("</{}>", tag));
@@ -538,26 +537,25 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                     inline_html(content)
                 ));
             }
-            Block::ListItem { item, .. } => {
-                let tag = if item.checked.is_some() { "ul" } else { "ul" };
-                if list_open != Some(tag) {
-                    if let Some(prev) = list_open.take() {
-                        out.push_str(&format!("</{}>", prev));
-                    }
-                    out.push_str(&format!("<{}>\n", tag));
-                    list_open = Some(tag);
+            Block::List { items, .. } => {
+                if let Some(prev) = list_open.take() {
+                    out.push_str(&format!("</{}>", prev));
                 }
-                let cb = match item.checked {
-                    Some(true) => "<input type=\"checkbox\" checked disabled/> ",
-                    Some(false) => "<input type=\"checkbox\" disabled/> ",
-                    None => "",
-                };
-                out.push_str(&format!(
-                    "<li style=\"margin-left:{}em\">{}{}</li>\n",
-                    item.indent / 2,
-                    cb,
-                    inline_html(&item.content)
-                ));
+                out.push_str("<ul>\n");
+                for item in items {
+                    let cb = match item.checked {
+                        Some(true) => "<input type=\"checkbox\" checked disabled/> ",
+                        Some(false) => "<input type=\"checkbox\" disabled/> ",
+                        None => "",
+                    };
+                    out.push_str(&format!(
+                        "<li style=\"margin-left:{}em\">{}{}</li>\n",
+                        item.indent / 2,
+                        cb,
+                        inline_html(&item.content)
+                    ));
+                }
+                out.push_str("</ul>\n");
             }
             Block::Code { lang, code, .. } => {
                 if let Some(html) = video_html(lang, code) {
@@ -782,6 +780,34 @@ span[data-note]:hover::before{{content:attr(data-tag) "\A" attr(data-note);white
     )
 }
 
+/// 列表块按所见文本字符区间裁剪成 `<li>` 片段。
+fn list_html_range(items: &[ast::ListItem], lo: usize, hi: usize) -> String {
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    for item in items {
+        let len = ast::inline_plain(&item.content).chars().count();
+        let start = cursor;
+        let end = start + len;
+        if end > lo && start < hi {
+            let a = lo.saturating_sub(start).min(len);
+            let z = hi.saturating_sub(start).min(len);
+            let cb = match item.checked {
+                Some(true) => "<input type=\"checkbox\" checked disabled/> ",
+                Some(false) => "<input type=\"checkbox\" disabled/> ",
+                None => "",
+            };
+            out.push_str(&format!(
+                "<li style=\"margin-left:{}em\">{}{}</li>",
+                item.indent / 2,
+                cb,
+                inline_html_range(&item.content, a, z)
+            ));
+        }
+        cursor = end + 1;
+    }
+    out
+}
+
 /// 把一个块渲染成 HTML 片段（不含外层样式）。供剪贴板富文本复制复用。
 fn block_html(b: &Block, blocks: &[Block]) -> String {
     let mut out = String::new();
@@ -817,18 +843,22 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
                 inline_html(content)
             ));
         }
-        Block::ListItem { item, .. } => {
-            let cb = match item.checked {
-                Some(true) => "<input type=\"checkbox\" checked disabled/> ",
-                Some(false) => "<input type=\"checkbox\" disabled/> ",
-                None => "",
-            };
-            out.push_str(&format!(
-                "<li style=\"margin-left:{}em\">{}{}</li>",
-                item.indent / 2,
-                cb,
-                inline_html(&item.content)
-            ));
+        Block::List { items, .. } => {
+            out.push_str("<ul>");
+            for item in items {
+                let cb = match item.checked {
+                    Some(true) => "<input type=\"checkbox\" checked disabled/> ",
+                    Some(false) => "<input type=\"checkbox\" disabled/> ",
+                    None => "",
+                };
+                out.push_str(&format!(
+                    "<li style=\"margin-left:{}em\">{}{}</li>",
+                    item.indent / 2,
+                    cb,
+                    inline_html(&item.content)
+                ));
+            }
+            out.push_str("</ul>");
         }
         Block::Code { lang, code, .. } => {
             if let Some(html) = video_html(lang, code) {
@@ -1019,20 +1049,10 @@ pub fn cross_sel_html(blocks: &[Block], sel: (usize, usize, usize, usize)) -> St
                     inline_html_range(content, lo, hi)
                 ));
             }
-            Block::ListItem { item, .. } => {
+            Block::List { items, .. } => {
                 let lo = if idx == a { ac } else { 0 };
                 let hi = if idx == b { bc } else { usize::MAX };
-                let cb = match item.checked {
-                    Some(true) => "<input type=\"checkbox\" checked disabled/> ",
-                    Some(false) => "<input type=\"checkbox\" disabled/> ",
-                    None => "",
-                };
-                out.push_str(&format!(
-                    "<li style=\"margin-left:{}em\">{}{}</li>",
-                    item.indent / 2,
-                    cb,
-                    inline_html_range(&item.content, lo, hi)
-                ));
+                out.push_str(&list_html_range(items, lo, hi));
             }
             // 代码块：正文逐字符可映射（拖选可以只选其中几行），按区间裁剪。
             Block::Code { .. } => {
@@ -1076,6 +1096,25 @@ pub fn cross_sel_markdown(blocks: &[Block], sel: (usize, usize, usize, usize)) -
         } else {
             plain_len
         };
+        // 连续列表是一个块：整块选中用块源码；部分选中按条目裁内容并保留
+        // 选区完整覆盖的条目原来的前缀（`- ` / `1. ` / 任务框 / 引用层级）。
+        if let Block::List { items, .. } = block {
+            if lo >= hi {
+                continue;
+            }
+            if lo == 0 && hi >= plain_len {
+                let src = block.source();
+                if !src.is_empty() {
+                    parts.push(src.to_string());
+                }
+            } else {
+                let md = list_markdown_range(items, lo, hi, true);
+                if !md.is_empty() {
+                    parts.push(md);
+                }
+            }
+            continue;
+        }
         match block_inlines(block) {
             Some(content) => {
                 if lo >= hi {
@@ -1116,6 +1155,12 @@ pub fn cross_sel_markdown(blocks: &[Block], sel: (usize, usize, usize, usize)) -
 /// 加粗、链接会被 `plain()` 抹成纯文本（剪切中间几个字，整行格式就散了）。
 /// 代码块等没有行内树的块退回纯文本切片。
 pub fn block_markdown_range(b: &Block, lo: usize, hi: usize) -> String {
+    // 列表块的活动缓冲区是「每行一个条目正文」的源码（行前缀由
+    // `EditKind::List::rebuild` 补回），所以这里按条目裁行内源码、用 `\n`
+    // 拼接，不能再走 `plain()` 把 `**加粗**`、链接等标记抹掉。
+    if let Block::List { items, .. } = b {
+        return list_markdown_range(items, lo, hi, false);
+    }
     match block_inlines(b) {
         Some(content) => inline_markdown_range(content, lo, hi),
         None => {
@@ -1127,6 +1172,42 @@ pub fn block_markdown_range(b: &Block, lo: usize, hi: usize) -> String {
     }
 }
 
+/// 裁取列表块 `[lo, hi)` 的 Markdown 片段（字符坐标按整块 `plain()`，项间
+/// 是 `\n`）。`with_prefixes` 为真时，被完整选中的条目输出原行源码（保留
+/// 列表标记/引用前缀，供复制粘贴）；为假时只输出条目正文源码（供编辑缓冲
+/// 区重建，前缀由 `EditKind::List::rebuild` 统一补）。
+fn list_markdown_range(
+    items: &[ast::ListItem],
+    lo: usize,
+    hi: usize,
+    with_prefixes: bool,
+) -> String {
+    let mut out = String::new();
+    let mut off = 0usize;
+    for (ii, item) in items.iter().enumerate() {
+        let plen = item.content.iter().map(inline_plain_len).sum::<usize>();
+        let end = off.saturating_add(plen);
+        let a = lo.max(off);
+        let b = hi.min(end);
+        if a < b {
+            let local_a = a.saturating_sub(off);
+            let local_b = b.saturating_sub(off);
+            if with_prefixes && local_a == 0 && local_b == plen {
+                out.push_str(&item.line);
+            } else {
+                out.push_str(&inline_markdown_range(&item.content, local_a, local_b));
+            }
+        }
+        // 项间分隔符 `\n` 也是整块 `plain()` 的一个字符：选区包含它时
+        // 保留换行（删除「甲乙之间的换行」则会因为两段都不含它而合并成一行）。
+        if ii + 1 < items.len() && lo <= end && end < hi {
+            out.push('\n');
+        }
+        off = end.saturating_add(1);
+    }
+    out
+}
+
 /// 块里可按字符区间裁剪的行内内容（标题 / 段落 / 引用 / 列表项 / 提示框 / 脚注）。
 fn block_inlines(b: &Block) -> Option<&[Inline]> {
     match b {
@@ -1135,7 +1216,6 @@ fn block_inlines(b: &Block) -> Option<&[Inline]> {
         | Block::Div { content, .. }
         | Block::Quote { content, .. }
         | Block::Footnote { content, .. } => Some(content),
-        Block::ListItem { item, .. } => Some(&item.content),
         _ => None,
     }
 }
@@ -1155,11 +1235,14 @@ pub fn selected_text_html(block: &Block, text: &str) -> String {
             format!("<h{0}>{1}</h{0}>", level, inline_markdown_html(text))
         }
         Block::Quote { .. } => format!("<blockquote>{}</blockquote>", inline_markdown_html(text)),
-        Block::ListItem { item, .. } => format!(
-            "<li style=\"margin-left:{}em\">{}</li>",
-            item.indent / 2,
-            inline_markdown_html(text)
-        ),
+        Block::List { items, .. } => {
+            let indent = items.first().map(|i| i.indent).unwrap_or(0);
+            format!(
+                "<li style=\"margin-left:{}em\">{}</li>",
+                indent / 2,
+                inline_markdown_html(text)
+            )
+        }
         Block::Footnote { .. } => {
             format!(
                 "<div class=\"footnote\">{}</div>",
@@ -1185,11 +1268,7 @@ pub fn block_range_html(block: &Block, a: usize, z: usize) -> String {
             "<blockquote>{}</blockquote>",
             inline_html_range(content, a, z)
         ),
-        Block::ListItem { item, .. } => format!(
-            "<li style=\"margin-left:{}em\">{}</li>",
-            item.indent / 2,
-            inline_html_range(&item.content, a, z)
-        ),
+        Block::List { items, .. } => format!("<ul>{}</ul>", list_html_range(items, a, z)),
         _ => block_html(block, &[]),
     }
 }
@@ -1614,6 +1693,28 @@ a = 1
             html.contains("<figcaption>图 1 &amp; 说明</figcaption>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn list_block_partial_selection_keeps_inline_and_line_prefixes() {
+        let src = "- **甲乙**\n- 丙";
+        let blocks = ast::parse(src);
+        assert_eq!(blocks.len(), 1, "连续列表应是一个块");
+        // 所见文本：甲(0) 乙(1) \n(2) 丙(3)。
+        assert_eq!(
+            cross_sel_markdown(&blocks, (0, 1, 0, 4)),
+            "**乙**\n- 丙",
+            "复制列表部分选区要保留粗体标记、项间换行与完整条目的列表前缀"
+        );
+        assert_eq!(
+            cross_sel_markdown(&blocks, (0, 0, 0, 4)),
+            src,
+            "整块选中直接输出块源码"
+        );
+        // 编辑缓冲区的两段切片：行内标记不能丢，选区外的项间换行要保留。
+        let list = &blocks[0];
+        assert_eq!(block_markdown_range(list, 0, 1), "**甲**");
+        assert_eq!(block_markdown_range(list, 2, 4), "\n丙");
     }
 
     #[test]

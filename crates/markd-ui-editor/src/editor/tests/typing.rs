@@ -18,8 +18,7 @@ fn enter_task_list_inherits_then_exits() {
             modifiers: Default::default(),
         }]
     };
-    let is_task =
-        |b: &Block| matches!(b, Block::ListItem { item, .. } if item.checked == Some(false));
+    let is_task = |b: &Block| matches!(b, Block::List { items, .. } if items.last().is_some_and(|item| item.checked == Some(false)));
 
     // 从普通段落出发，先点「任务列表」转换成任务项（由 app 层 Command::Task 完成，
     // 这里用等价的 insert_task 模拟转换）。
@@ -48,11 +47,11 @@ fn enter_task_list_inherits_then_exits() {
         &mut actions,
         enter(),
     );
-    assert_eq!(doc.blocks.len(), 2, "回车应拆出新块");
+    assert_eq!(doc.blocks.len(), 1, "回车应在同一列表块内新增任务项");
     assert!(
-        is_task(&doc.blocks[1]),
+        is_task(&doc.blocks[0]),
         "非空任务项回车，下一行应仍是任务列表: {:?}",
-        doc.blocks[1]
+        doc.blocks[0]
     );
 
     // 现在光标在新空任务项上，再回车 → 退出列表变普通段落（空行）
@@ -66,7 +65,7 @@ fn enter_task_list_inherits_then_exits() {
         enter(),
     );
     assert!(
-        !matches!(doc.blocks.last(), Some(Block::ListItem { .. })),
+        !matches!(doc.blocks.last(), Some(Block::List { .. })),
         "空任务项再回车应退出列表、不再是任务项: {:?}",
         doc.blocks.last()
     );
@@ -116,13 +115,13 @@ fn enter_list_inherits_then_exits() {
             &mut actions,
             enter(),
         );
+        assert_eq!(doc.blocks.len(), 1, "{label}列表回车仍是一个列表块");
         assert!(
-            matches!(&doc.blocks[1], Block::ListItem { .. }),
-            "{label}列表非空项回车，下一行应仍是列表: {:?}",
-            doc.blocks[1]
+            matches!(&doc.blocks[0], Block::List { items, .. } if items.len() == 2),
+            "{label}列表非空项回车，同一列表块内应有新的一项: {:?}",
+            doc.blocks[0]
         );
-        // 空项再回车退出：不新增块（当前空项写回成普通段落）
-        let n_before = doc.blocks.len();
+        // 空项再回车退出：原列表块拆成 列表 / 空段落
         run_editor_frame(
             &ctx,
             &mut doc,
@@ -134,12 +133,12 @@ fn enter_list_inherits_then_exits() {
         );
         assert_eq!(
             doc.blocks.len(),
-            n_before,
-            "{label}列表空项回车退出时不应新增块: {:?}",
+            2,
+            "{label}列表空项回车应把空项拆成独立段落: {:?}",
             doc.blocks
         );
         assert!(
-            !matches!(doc.blocks.last(), Some(Block::ListItem { .. })),
+            !matches!(doc.blocks.last(), Some(Block::List { .. })),
             "{label}列表空项再回车应退出: {:?}",
             doc.blocks.last()
         );
@@ -183,9 +182,10 @@ fn enter_on_checked_task_inherits_unchecked() {
         }],
     );
     assert!(
-        matches!(&doc.blocks[1], Block::ListItem { item, .. } if item.checked == Some(false)),
+        matches!(&doc.blocks[0], Block::List { items, .. } if items.len() == 2
+            && items[1].checked == Some(false)),
         "已勾选任务项回车，新项应未勾选: {:?}",
-        doc.blocks[1]
+        doc.blocks[0]
     );
 }
 
@@ -229,10 +229,11 @@ fn enter_splits_task_item_and_paragraph() {
             modifiers: Default::default(),
         }],
     );
+    assert_eq!(doc.blocks.len(), 1, "连续任务列表仍是一个列表块");
     assert!(
-        doc.blocks.len() > 2,
-        "任务列表项里回车应换行拆块，实际块数 {}",
-        doc.blocks.len()
+        matches!(&doc.blocks[0], Block::List { items, .. } if items.len() == 3),
+        "第一项末尾回车应在同一列表块内拆成两项，实际 {:?}",
+        doc.blocks[0]
     );
 
     // 普通段落：光标在中间回车，拆成两段
@@ -653,6 +654,91 @@ fn enter_in_callout_block_inserts_newline_inside_box() {
     }
 }
 
+/// 内容提示的编辑缓冲只含提示框正文（不含 `> [!KIND]` 与行首 `>`），
+/// 自带 `**标题**` 的提示框标题也留在正文首行可直接改；写回时补回标记行与 `>`。
+#[test]
+fn callout_edit_buffer_hides_markers_and_roundtrips() {
+    use crate::ast::{Block, CalloutKind, callout_kind};
+    let src = "> [!TIP]\n> **标题**\n> 正文";
+    let doc = Document::new(src, None);
+    assert!(
+        matches!(&doc.blocks[0], Block::Div { tag, .. } if callout_kind(tag) == Some(CalloutKind::Tip)),
+        "夹具应解析为 Tip 提示框: {:?}",
+        doc.blocks[0]
+    );
+    let buf = crate::editor::block_buffer(&doc.blocks[0]);
+    assert_eq!(buf, "**标题**\n正文", "编辑缓冲不应露出标记行与 `>` 前缀");
+    assert_eq!(
+        crate::editor::rebuild_source(&doc.blocks[0], &buf),
+        src,
+        "未改动时写回必须无损往返"
+    );
+    // 改正文后写回仍是同一个提示框，标记行和每行 `>` 只应出现一次。
+    let edited = crate::editor::rebuild_source(&doc.blocks[0], "**标题**\n正文补充\n第二行");
+    let parsed = crate::ast::parse(&edited);
+    assert_eq!(parsed.len(), 1, "编辑后仍应只解析出一个提示框: {edited:?}");
+    assert!(
+        matches!(&parsed[0], Block::Div { tag, .. } if callout_kind(tag) == Some(CalloutKind::Tip)),
+        "编辑后应保持 Tip 类型: {:?}",
+        parsed[0]
+    );
+    assert_eq!(
+        parsed[0].plain(),
+        "标题 正文补充 第二行",
+        "编辑后的标题与正文都应保留"
+    );
+    assert_eq!(
+        edited.matches("[!TIP]").count(),
+        1,
+        "标记行不应重复: {edited:?}"
+    );
+}
+
+/// 刚插入的空内容提示在编辑态回车换行时不能被当成空块删掉/退化成普通段落。
+#[test]
+fn enter_in_empty_callout_keeps_callout_shell() {
+    use crate::ast::{Block, CalloutKind, callout_kind};
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let mut doc = Document::new("> [!NOTE]\n> ", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    state.last_cursor = 0;
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(
+        matches!(&doc.blocks[0], Block::Div { tag, .. } if callout_kind(tag) == Some(CalloutKind::Note)),
+        "空提示框回车后仍应是原类型的提示框: {:?}",
+        doc.blocks[0]
+    );
+    assert_eq!(doc.blocks.len(), 1);
+}
+
 /// 空行激活时与正文首行同高，光标高度 = 实际行高；回车拆段不会推动上方文字。
 #[test]
 fn enter_keeps_above_text_and_blank_caret_matches_font_size() {
@@ -984,7 +1070,7 @@ fn lone_hyphen_stays_text_until_space_makes_list_item() {
 
     keys.type_str(&mut doc, &mut state, " ");
     assert!(
-        matches!(doc.blocks[0], Block::ListItem { ref item, .. } if item.marker == "-"),
+        matches!(&doc.blocks[0], Block::List { items, .. } if items.first().is_some_and(|item| item.marker == "-")),
         "横杠加空格后应变成无序列表项: {:?}",
         doc.blocks
     );

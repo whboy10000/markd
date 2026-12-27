@@ -194,6 +194,8 @@ pub struct EditorState {
     pub table_tab_nav_off: bool,
     /// 代码块 / 代码组是否自动换行（由 app 从 Config.code_wrap 注入）。
     pub code_wrap: bool,
+    /// 源码模式长行是否自动换行（由 app 从 Config.source_wrap 注入；默认开启）。
+    pub source_wrap: bool,
     /// 正文左边距（pt，由 app 从 Config.editor_margin_left 注入）；`None` 表示默认自适应。
     pub margin_left: Option<f32>,
     /// 正文右边距（pt，由 app 从 Config.editor_margin_right 注入）；`None` 表示默认自适应。

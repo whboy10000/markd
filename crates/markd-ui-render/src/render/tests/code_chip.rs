@@ -41,11 +41,11 @@ fn inlines_of(src: &str) -> Vec<crate::ast::Inline> {
     match b {
         Block::Paragraph { content, .. }
         | Block::Heading { content, .. }
-        | Block::Quote { content, .. }
-        | Block::ListItem {
-            item: crate::ast::ListItem { content, .. },
-            ..
-        } => content.clone(),
+        | Block::Quote { content, .. } => content.clone(),
+        Block::List { items, .. } => items
+            .first()
+            .map(|item| item.content.clone())
+            .unwrap_or_default(),
         other => panic!("用例需要文字块，实际 {other:?}"),
     }
 }
