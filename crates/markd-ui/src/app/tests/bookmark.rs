@@ -60,10 +60,11 @@ fn bookmark_tip_shows_on_open_and_hides_after_timeout() {
     assert!(app.bookmark_tip_until.is_none(), "4.5s 后浮卡应自动消失");
 }
 
-/// 书签浮卡只对「打开的、有内容的文档」弹出：
-/// 首页新建 / 标签栏新建空白标签不弹，打开有内容的文档（含拖入）弹，空文件不弹，切标签不弹。
+/// 书签浮卡只对「打开的、确实带书签的文档」弹出：
+/// 首页新建 / 标签栏新建空白标签不弹，打开普通有内容但无书签的文档不弹，
+/// 有书签的文档（含拖入）才弹，空文件不弹，切标签不弹。
 #[test]
-fn bookmark_tip_only_pops_for_opened_documents_with_content() {
+fn bookmark_tip_only_pops_for_opened_documents_with_bookmarks() {
     let mut app = test_app();
     // 1) 首页新建空白文档：不弹。
     app.home = true;
@@ -84,21 +85,36 @@ fn bookmark_tip_only_pops_for_opened_documents_with_content() {
     assert!(!app.bookmark_tip_pending, "切换标签不应重新弹出书签浮卡");
 
     let pid = std::process::id();
-    let filled = std::env::temp_dir().join(format!("markd-bm-filled-{pid}.md"));
+    let plain = std::env::temp_dir().join(format!("markd-bm-plain-{pid}.md"));
+    let bookmarked = std::env::temp_dir().join(format!("markd-bm-bookmarked-{pid}.md"));
     let empty = std::env::temp_dir().join(format!("markd-bm-empty-{pid}.md"));
-    std::fs::write(&filled, "# 有内容的文档\n\n正文").unwrap();
+    std::fs::write(&plain, "# 有内容的文档\n\n正文").unwrap();
+    std::fs::write(
+        &bookmarked,
+        "# 带书签的文档\n\n正文<a id=\"markd-bookmark-1\"></a>",
+    )
+    .unwrap();
     std::fs::write(&empty, "").unwrap();
 
-    // 4) 打开有内容的文档：弹。
-    app.open_file(filled.clone());
-    assert!(app.bookmark_tip_pending, "打开有内容的文档应弹出书签浮卡");
+    // 4) 打开有内容但没有书签的文档：不弹。
+    app.open_file(plain.clone());
+    assert!(
+        !app.bookmark_tip_pending,
+        "普通文章没有书签时不应弹出书签浮卡"
+    );
+    assert!(!app.home);
 
-    // 5) 打开空文件：不弹。
+    // 5) 打开带书签的文档：弹。
+    app.open_file(bookmarked.clone());
+    assert!(app.bookmark_tip_pending, "打开带书签的文档应弹出书签浮卡");
+
+    // 6) 打开空文件：不弹。
     app.bookmark_tip_pending = false;
     app.open_file(empty.clone());
     assert!(!app.bookmark_tip_pending, "打开空文件不应弹出书签浮卡");
 
-    let _ = std::fs::remove_file(&filled);
+    let _ = std::fs::remove_file(&plain);
+    let _ = std::fs::remove_file(&bookmarked);
     let _ = std::fs::remove_file(&empty);
 }
 

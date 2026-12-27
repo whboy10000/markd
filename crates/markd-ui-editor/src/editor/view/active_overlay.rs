@@ -429,11 +429,13 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 选区在活动块/渲染态块交界处会出现一边能拖一边不能拖、
     // 高宽窄也不一样的断层。
     let band_left = ui.min_rect().left().min(out.galley_pos.x);
-    // 引用块编辑态：TextEdit 在 `add_space(pad_left)` 之后才开始排版，
-    // 外层横向 Ui 的 min_rect 左缘落在引用竖线/内边距处。选区底色若从这里起画，
-    // 被整行选中的那一行会向左超出文字边界、压到引用竖线上，和相邻渲染态引用块
-    // （行带从文字左缘开始）对不齐；这里把选区行带左缘收回到正文起点。
-    let sel_band_left = if matches!(edit_kind, EditKind::Quote { .. }) {
+    // 引用块 / 引用内列表项编辑态：TextEdit 在 `add_space(pad_left)`（以及列表
+    // 标记槽）之后才开始排版，外层横向 Ui 的 min_rect 左缘落在引用竖线/内边距/
+    // 圆点处。选区底色若从这里起画，整行选中时会向左超出文字边界、把圆点和
+    // 引用左侧也涂上蓝色，和相邻渲染态行对不齐；这里把选区行带左缘收回到正文起点。
+    let sel_band_left = if matches!(edit_kind, EditKind::Quote { .. })
+        || matches!(edit_kind, EditKind::List { quote, .. } if *quote > 0)
+    {
         out.galley_pos.x
     } else {
         band_left

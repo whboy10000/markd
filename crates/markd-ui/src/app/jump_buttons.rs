@@ -1,7 +1,7 @@
 //! 主编辑区右下角「回到开头」与右上角「前往结尾」的悬浮跳转按钮。
 //!
 //! 1:1 复刻参考页 `back-to-top-preview.html`（纯 egui 自绘，无 DOM/JS）：
-//! - 46×46、圆角 15、145° 三色渐变面 + 顶部径向高光 + 悬停扫光 + 点击涟漪 + 亮边阴影；
+//! - 38×38、圆角 12、145° 三色渐变面 + 顶部径向高光 + 悬停扫光 + 点击涟漪 + 亮边阴影；
 //! - 右下 / 右上 150pt 感应区触发，`cubic-bezier(.34,1.56,.64,1)` 弹性出现 / 收起；
 //! - 悬停上浮放大、箭头位移、提示气泡从右侧滑入（点击时切「正在回到开头 / 正在前往结尾」）；
 //! - 点击后涟漪扩散 + 箭头跳动 0.58s，滚动交给编辑器的平滑滚动动画；
@@ -16,12 +16,14 @@ use crate::theme::Theme;
 
 // ------------------------------------------------------------------ 尺寸（pt）
 
-/// 按钮本体边长（参考页 `width:46px; height:46px`）。测试与布局也用它。
-pub(super) const JUMP_BUTTON_SIZE: f32 = 46.0;
-/// 按钮圆角（`border-radius:15px`）。
-const RADIUS: f32 = 15.0;
-/// 按钮右缘距编辑区卡片右缘：尽量贴近右上 / 右下角（仅留 4pt 呼吸间隙）。
-const EDGE_RIGHT: f32 = 4.0;
+/// 按钮本体边长。比参考页的 46 收小一圈，悬浮在正文上更轻，不压住滚动条。
+pub(super) const JUMP_BUTTON_SIZE: f32 = 38.0;
+/// 按钮圆角（按 38pt 按钮等比收小）。
+const RADIUS: f32 = 12.0;
+/// 按钮右缘距编辑区卡片右缘：编辑区右侧还有悬浮滚动条，
+/// 这里留出约 12pt 空隙（8pt 卡片内边距 + 8.3pt 滚动条 + 呼吸缝），
+/// 让两个按钮都不再覆盖滚动条，鼠标可以正常点住滚动条上下拖动。
+const EDGE_RIGHT: f32 = 28.0;
 /// 右下按钮下缘距编辑区卡片下缘：尽量贴近右下角。
 const EDGE_BOTTOM: f32 = 4.0;
 /// 右上按钮上缘距编辑区卡片上缘：尽量贴近右上角。
@@ -31,8 +33,8 @@ const HOT_ZONE: f32 = 150.0;
 /// 编辑区 CentralPanel Frame 的右 / 上 / 下内边距（见 `update.rs` 的 `inner_margin`），
 /// 把 `ui.max_rect()` 换算成视觉上的编辑区卡片（参考页 `.reader`）。
 const CARD_PAD: f32 = 8.0;
-/// 图标尺寸（`.bt-icon{width:21px;height:21px}`，viewBox 24）。
-const ICON_SIZE: f32 = 21.0;
+/// 图标尺寸（由参考页 21/46 等比缩到 38pt 按钮）。
+const ICON_SIZE: f32 = 17.5;
 /// 图标描边：viewBox 内 `stroke-width:2.1` 按 21/24 缩放。
 const ICON_STROKE: f32 = 2.1 * ICON_SIZE / 24.0;
 /// 感应区光晕尺寸（`.reader.near-start::after{width:118px;height:118px;border-radius:32px}`）。
@@ -832,13 +834,16 @@ fn paint_zone_glow(
     let raw = match kind {
         Kind::ToStart => egui::Rect::from_min_size(
             egui::pos2(
-                reader.right() - 10.0 - GLOW_SIZE,
+                reader.right() - (EDGE_RIGHT + 6.0) - GLOW_SIZE,
                 reader.bottom() - 8.0 - GLOW_SIZE,
             ),
             egui::vec2(GLOW_SIZE, GLOW_SIZE),
         ),
         Kind::ToEnd => egui::Rect::from_min_size(
-            egui::pos2(reader.right() - 10.0 - GLOW_SIZE, reader.top() + 8.0),
+            egui::pos2(
+                reader.right() - (EDGE_RIGHT + 6.0) - GLOW_SIZE,
+                reader.top() + 8.0,
+            ),
             egui::vec2(GLOW_SIZE, GLOW_SIZE),
         ),
     };
@@ -881,11 +886,13 @@ fn paint_face_shadow(
     pal: &JumpPalette,
 ) {
     let hg = hover_glow.clamp(0.0, 1.0);
+    let size_k = JUMP_BUTTON_SIZE / 46.0;
     let c = base.center() + xf.offset;
     let size = base.size() * xf.scale;
-    let off_y = lerp(14.0, 19.0, hg) * xf.scale;
-    let spread = lerp(11.0, 12.0, hg) * xf.scale;
-    let blur = lerp(28.0, 36.0, hg) * xf.scale;
+    let off_y = lerp(14.0, 19.0, hg) * size_k * xf.scale;
+    let spread_base = lerp(11.0, 12.0, hg) * size_k;
+    let spread = spread_base * xf.scale;
+    let blur = lerp(28.0, 36.0, hg) * size_k * xf.scale;
     let col = lerp_color(
         egui::Color32::from_rgba_unmultiplied(79, 70, 229, 173), // .68
         egui::Color32::from_rgba_unmultiplied(99, 102, 241, 199), // .78
@@ -893,7 +900,7 @@ fn paint_face_shadow(
     );
     let col = with_opacity(col, opacity);
     let rect = egui::Rect::from_center_size(c + egui::vec2(0.0, off_y), size).shrink(spread);
-    let radius = ((RADIUS - spread / xf.scale.max(0.01)).max(0.0) * xf.scale)
+    let radius = ((RADIUS - spread_base).max(0.0) * xf.scale)
         .round()
         .clamp(0.0, 255.0) as u8;
     if rect.width() > 1.0 && rect.height() > 1.0 {

@@ -79,6 +79,103 @@ pub(in crate::editor) fn handle_post_keys(
         return EditorEvent::None;
     }
 
+    // 连续输入 `---` 时先按普通文本显示三根横杠；用户按回车后才提交为分割线，
+    // 并在下方新起一个空段落继续输入（兼容 Markdown 的 `---` 分隔线语法）。
+    if enter
+        && !shift
+        && state.sel.is_none()
+        && !pre_buf.contains('\n')
+        && state.last_cursor >= pre_buf.chars().count()
+        && crate::ast::is_rule_source(pre_buf.as_str())
+        && matches!(
+            doc.blocks.get(active),
+            Some(Block::Paragraph { .. }) | Some(Block::Blank { .. })
+        )
+    {
+        let rule_src = pre_buf.trim().to_string();
+        doc.record();
+        doc.edit_block(active, &rule_src);
+        doc.insert_block_after(active, "");
+        state.note_block_inserted(active + 1);
+        state.enter_blanks.insert(active + 1);
+        state.active = active + 1;
+        state.blank_marker = Some(active + 1);
+        state.focus_req = Some(active + 1);
+        state.caret_req = Some((active + 1, 0));
+        state.last_cursor = 0;
+        state.sel = None;
+        state.last_sel = None;
+        state.cross_sel = None;
+        state.table_sel = None;
+        if let Some(fid) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(fid));
+        }
+        ctx.request_repaint();
+        return EditorEvent::Changed;
+    }
+
+    // 分割线块是只读选中态：点击/双击只选中高亮，不进入源码编辑；
+    // 选中后按退格删除整条分割线并落到相邻块，其它字符按键不改写源码。    // 分割线块是只读选中态：点击/双击只选中高亮，不进入源码编辑；
+    // 选中后按退格删除整条分割线并落到相邻块，其它字符按键不改写源码。
+    if matches!(doc.blocks.get(active), Some(Block::Rule { .. })) {
+        state.focus_req = None;
+        if backspace {
+            doc.record();
+            let new_active = if doc.blocks.len() > 1 {
+                doc.remove_block(active);
+                state.note_block_removed(active);
+                active.min(doc.blocks.len().saturating_sub(1))
+            } else {
+                // 整篇只有一条分割线：退格后还原成空段落，保留可继续输入的位置。
+                doc.edit_block(active, "");
+                active
+            };
+            state.active = new_active;
+            state.cross_sel = None;
+            state.table_sel = None;
+            state.sel = None;
+            state.last_sel = None;
+            state.last_cursor = 0;
+            let editable_next = matches!(
+                doc.blocks.get(new_active),
+                Some(Block::Paragraph { .. })
+                    | Some(Block::Heading { .. })
+                    | Some(Block::Quote { .. })
+                    | Some(Block::ListItem { .. })
+                    | Some(Block::Code { .. })
+                    | Some(Block::CodeGroup { .. })
+                    | Some(Block::Table { .. })
+                    | Some(Block::LiveTable { .. })
+                    | Some(Block::Diagram { .. })
+                    | Some(Block::Footnote { .. })
+                    | Some(Block::Blank { .. })
+                    | Some(Block::Div { .. })
+                    | Some(Block::Toc { .. })
+            );
+            state.focus_req = editable_next.then_some(new_active);
+            if editable_next {
+                state.caret_req = Some((new_active, 0));
+            }
+            ctx.request_repaint();
+            return EditorEvent::Changed;
+        }
+        if let Some(i) = new_active
+            && i != active
+        {
+            state.active = i;
+            state.focus_req = (!matches!(
+                doc.blocks.get(i),
+                Some(Block::Math { .. })
+                    | Some(Block::Rule { .. })
+                    | Some(Block::FrontMatter { .. })
+            ))
+            .then_some(i);
+            state.last_cursor = 0;
+            ctx.request_repaint();
+        }
+        return EditorEvent::None;
+    }
+
     // 数学 / 化学公式块是只读选中态：回车、退格、Tab 等结构性按键不能
     // 改写公式源码；点击其它块时仍在这里把 new_active 切过去并聚焦。
     if matches!(doc.blocks.get(active), Some(Block::Math { .. })) {
@@ -88,8 +185,7 @@ pub(in crate::editor) fn handle_post_keys(
             && i != active
         {
             state.active = i;
-            state.focus_req =
-                (!matches!(doc.blocks.get(i), Some(Block::Math { .. }))).then_some(i);
+            state.focus_req = (!matches!(doc.blocks.get(i), Some(Block::Math { .. }))).then_some(i);
             state.last_cursor = 0;
             ctx.request_repaint();
         }
@@ -338,7 +434,17 @@ pub(in crate::editor) fn handle_post_keys(
                 edit_kind.rebuild(&active_buf)
             }
         });
-        doc.edit_block(active, &src);
+        // 输入尚未提交的分割线语法（如 `---`）：先保留成普通段落文本，
+        // 等回车提交，避免敲第三根横杠就被解析成 Rule 而退出编辑态。
+        let defer_rule = table_edit_src.is_none()
+            && !src.contains('\n')
+            && crate::ast::is_rule_source(&src)
+            && !matches!(doc.blocks.get(active), Some(Block::Rule { .. }));
+        if defer_rule {
+            doc.edit_block_as_paragraph(active, &src);
+        } else {
+            doc.edit_block(active, &src);
+        }
         return EditorEvent::Changed;
     }
 
@@ -346,8 +452,14 @@ pub(in crate::editor) fn handle_post_keys(
     if let Some(i) = new_active {
         if i != active {
             state.active = i;
-            // 公式块不可直接编辑源码，点击只选中并展示快捷操作，不请求文本焦点。
-            state.focus_req = (!matches!(doc.blocks.get(i), Some(Block::Math { .. }))).then_some(i);
+            // 公式 / 分割线块不可直接编辑源码，点击只选中并展示快捷操作/高亮，不请求文本焦点。
+            state.focus_req = (!matches!(
+                doc.blocks.get(i),
+                Some(Block::Math { .. })
+                    | Some(Block::Rule { .. })
+                    | Some(Block::FrontMatter { .. })
+            ))
+            .then_some(i);
             state.last_cursor = 0;
             ctx.request_repaint();
         }

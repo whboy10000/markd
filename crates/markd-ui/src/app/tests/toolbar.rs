@@ -3949,6 +3949,30 @@ fn toolbar_view_margin_button_opens_popup_and_applies_presets() {
     assert_eq!(app.editor.margin_left, Some(36.0));
     assert_eq!(app.editor.margin_right, Some(36.0));
 
+    // 左边距行：数值胶囊宽 68、与右侧「+」按钮间距 6、按钮宽 28，
+    // 所以「+」中心在数值文字中心右侧 34 + 6 + 14 = 54px。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let left_value = find_text(&shapes, "36 px").expect("左边距应显示 36 px");
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        left_value + egui::vec2(54.0, 0.0),
+    );
+    assert_eq!(app.config.editor_margin_left, Some(40.0), "点「+」左边距应 +4");
+    assert_eq!(app.config.editor_margin_right, Some(36.0));
+    assert_eq!(app.editor.margin_left, Some(40.0));
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let left_value = find_text(&shapes, "40 px").expect("左边距应更新为 40 px");
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        left_value - egui::vec2(54.0, 0.0),
+    );
+    assert_eq!(app.config.editor_margin_left, Some(36.0), "点「−」左边距应 −4");
+
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let reset = find_text(&shapes, "恢复默认").expect("应有恢复默认");
     click(&ctx, &mut app, &mut frame, reset);

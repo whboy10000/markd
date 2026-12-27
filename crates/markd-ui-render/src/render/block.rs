@@ -1157,6 +1157,7 @@ pub fn render_block(
                                             Some(TextBlockStyle::List {
                                                 line_height: super::quote_line_height(ui, theme),
                                                 strike: None,
+                                                selection_from_text: true,
                                             }),
                                         )
                                     },
@@ -1261,6 +1262,9 @@ pub fn render_block(
                             Some(TextBlockStyle::List {
                                 line_height: plan.line_height,
                                 strike: done.then_some(list_done_text_color(theme)),
+                                // 引用里的列表项：选区从圆点后的正文起画，
+                                // 普通列表仍保留「整行带铺色」的既有体验。
+                                selection_from_text: quote > 0,
                             }),
                         )
                     })
@@ -1929,14 +1933,110 @@ pub fn render_block(
             }
             Block::Rule { .. } => {
                 let w = ui.available_width();
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::click());
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(r.min.x, r.center().y),
-                        Pos2::new(r.max.x, r.center().y),
-                    ],
-                    Stroke::new(1.0, theme.border),
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::click());
+                let painter = ui.painter().clone();
+                let dark = theme.kind.is_dark();
+                let selected = super::active_rule(env.ctx) == Some(idx);
+                let hovered = resp.hovered();
+                let c0 = theme.brand_purple();
+                let c1 = theme.brand_purple2();
+
+                // 选中 / 悬停：整块铺一层很淡的品牌紫圆角底，让用户一眼看出
+                // 这条分割线已被选中（此时按退格即可删除，不会进入源码模式）。
+                if selected || hovered {
+                    let (tint, border_a) = if selected {
+                        (if dark { 0.22 } else { 0.13 }, if dark { 88 } else { 58 })
+                    } else {
+                        (if dark { 0.10 } else { 0.05 }, 0)
+                    };
+                    let band = theme.bg.lerp_to_gamma(c0, tint);
+                    let radius = egui::CornerRadius::same(10);
+                    painter.rect_filled(r, radius, band);
+                    if border_a > 0 {
+                        painter.rect_stroke(
+                            r,
+                            radius,
+                            Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(c0.r(), c0.g(), c0.b(), border_a),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+
+                // 主线：两端渐隐、中间由主题紫过渡到紫罗兰（与目录顶部装饰条、
+                // 书签同色系），比原先的纯灰细线更贴合 Markd 的品牌语言。
+                let base_a = if selected {
+                    if dark { 212.0 } else { 176.0 }
+                } else if hovered {
+                    if dark { 172.0 } else { 140.0 }
+                } else if dark {
+                    118.0
+                } else {
+                    96.0
+                };
+                let y = r.center().y;
+                let half = if selected { 0.9 } else { 0.7 };
+                let x0 = r.left() + 4.0;
+                let x1 = r.right() - 4.0;
+                if x1 > x0 + 8.0 {
+                    let fade = ((x1 - x0) * 0.26).clamp(10.0, 150.0);
+                    let pts = [
+                        (x0, c0, 0.0_f32),
+                        (x0 + fade, c0, 1.0),
+                        (x1 - fade, c1, 1.0),
+                        (x1, c1, 0.0),
+                    ];
+                    let mut mesh = egui::Mesh::default();
+                    for (i, (x, c, k)) in pts.into_iter().enumerate() {
+                        let a = (base_a * k).round() as u8;
+                        let col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+                        let base = mesh.vertices.len() as u32;
+                        mesh.colored_vertex(Pos2::new(x, y - half), col);
+                        mesh.colored_vertex(Pos2::new(x, y + half), col);
+                        if i > 0 {
+                            let prev_top = base - 2;
+                            let prev_bottom = base - 1;
+                            mesh.add_triangle(prev_top, base, base + 1);
+                            mesh.add_triangle(prev_top, base + 1, prev_bottom);
+                        }
+                    }
+                    painter.add(egui::Shape::mesh(mesh));
+                }
+
+                // 中央小胶囊：作为分割线的视觉锚点，选中时略加宽提亮。
+                let pill_w = if selected {
+                    52.0
+                } else if hovered {
+                    42.0
+                } else {
+                    36.0
+                };
+                let pill_h = if selected { 3.0 } else { 2.4 };
+                let pill_a: f32 = if selected {
+                    242.0
+                } else if hovered {
+                    208.0
+                } else {
+                    176.0
+                };
+                let pill =
+                    Rect::from_center_size(Pos2::new(r.center().x, y), Vec2::new(pill_w, pill_h));
+                let pill_color = c0.lerp_to_gamma(c1, 0.45);
+                painter.rect_filled(
+                    pill,
+                    egui::CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(
+                        pill_color.r(),
+                        pill_color.g(),
+                        pill_color.b(),
+                        pill_a.round() as u8,
+                    ),
                 );
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 resp
             }
             Block::Math { tex, source } => {

@@ -434,7 +434,9 @@ fn quit_command_is_blocked_while_terminal_has_focus() {
 /// 输入的 "Python" 直接写进代码，搜索框永远搜不了（用户报的 bug）。
 #[test]
 fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -563,7 +565,9 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
 /// 分支吃掉，文字又进了代码正文。
 #[test]
 fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
-    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace = super::harness::TRACE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -812,5 +816,105 @@ fn dragging_table_separator_in_rendered_table_updates_source_without_cross_selec
         app.editor.cross_sel.is_none(),
         "拖列宽不应留下跨块选区：{:?}",
         app.editor.cross_sel
+    );
+}
+
+/// 分割线是原子块：单击/双击只选中并高亮，不摊开 `---` 源码模式；
+/// 选中后按退格直接删除整条分割线，并落到相邻块。
+#[test]
+fn rule_click_double_click_selects_and_backspace_deletes_without_source_mode() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("above\n\n---\n\nbelow", None);
+    let rule_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Rule { .. }))
+        .expect("测试文档应解析出一条分割线");
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app
+        .editor
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == rule_idx)
+        .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
+        .expect("应记录到分割线块矩形");
+    let p = rect.center();
+    // 双击：按下/松开两次，验证不会进入源码编辑态。
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, rule_idx, "双击分割线后应选中该分割线块");
+    assert!(
+        matches!(
+            app.doc.blocks.get(rule_idx),
+            Some(crate::ast::Block::Rule { .. })
+        ),
+        "双击不应改动/替换分割线块"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("---")
+        )),
+        "双击分割线不应摊开 `---` 源码"
+    );
+    let has_selected_band = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => {
+            (r.rect.center() - rect.center()).length() < 1.5
+                && r.corner_radius.nw == 10
+                && r.fill != app.theme.bg
+        }
+        _ => false,
+    });
+    assert!(
+        has_selected_band,
+        "选中的分割线应画出淡主题紫圆角选中底，证明它不是源码编辑态"
+    );
+
+    // 退格删除整条分割线。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        !app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::Rule { .. })),
+        "选中分割线后按退格应删除该块，实际源码: {:?}",
+        app.doc.source()
+    );
+    assert!(
+        !app.doc.source().contains("---"),
+        "删除后不应残留分割线源码"
     );
 }

@@ -160,10 +160,16 @@ impl MarkdApp {
         }
         if self.bookmark_tip_pending {
             self.bookmark_tip_pending = false;
-            let now = ctx.input(|i| i.time);
-            self.bookmark_tip_until = Some(now + 4.5);
             // 只在弹出这一帧扫描一次书签；之后动画期间直接读缓存，避免每帧扫全文。
             let all = anchor::bookmarks(&self.doc.blocks);
+            if all.is_empty() {
+                self.bookmark_tip_count = 0;
+                self.bookmark_tip_items.clear();
+                self.bookmark_tip_until = None;
+                return;
+            }
+            let now = ctx.input(|i| i.time);
+            self.bookmark_tip_until = Some(now + 4.5);
             self.bookmark_tip_count = all.len();
             self.bookmark_tip_items = all.into_iter().take(3).collect();
             ctx.request_repaint_after(std::time::Duration::from_millis(4500));

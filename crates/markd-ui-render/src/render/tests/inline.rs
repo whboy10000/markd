@@ -1,8 +1,11 @@
 use super::*;
 
-/// 行内公式原生形状必须画在占位字符的基线上，而不是行顶/行底。
+/// 行内公式墨迹的垂直中心必须与所在行正文文字的垂直中心对齐。
+///
+/// 之前按公式内部基线对齐文字基线，带上下标的行内公式整体偏低；现在改为
+/// 以公式真实墨迹中心对齐同行正文字形（字体框中心），并保留水平占位偏移。
 #[test]
-fn inline_math_image_aligns_to_text_baseline() {
+fn inline_math_image_centers_on_text_line() {
     let theme = Theme::get(ThemeKind::Light);
     let ctx = egui::Context::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |_root| {});
@@ -12,9 +15,10 @@ fn inline_math_image_aligns_to_text_baseline() {
         .math_shapes("x^2 + y^2", 16.0, MathDisplay::Inline)
         .expect("公式原生渲染失败");
     let marker = '\u{E000}';
+    // 与真实排版一致：行内同时有正文字形和公式占位字形。
     let galley = ctx.fonts_mut(|f| {
         f.layout_no_wrap(
-            marker.to_string(),
+            format!("a{marker}"),
             egui::FontId::proportional(16.0),
             egui::Color32::WHITE,
         )
@@ -48,12 +52,19 @@ fn inline_math_image_aligns_to_text_baseline() {
         })
         .fold(egui::Rect::NOTHING, |acc, r| acc.union(r));
     assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
-    // 公式内部基线（距顶部 baseline）必须落在文字基线上。
-    let text_baseline = origin.y + galley.rows[0].glyphs[0].pos.y;
+    // 公式墨迹中心必须落在同行正文字形的字体框中心上。
+    let row = &galley.rows[0];
+    let text_glyph = row
+        .glyphs
+        .iter()
+        .find(|g| g.chr == 'a')
+        .expect("应找到正文字形");
+    let text_center = origin.y + row.pos.y + text_glyph.pos.y - text_glyph.font_ascent
+        + text_glyph.font_height * 0.5;
     assert!(
-        (bounds.top() - (text_baseline - baseline)).abs() < 0.5,
-        "公式基线未对齐文字基线：top={}, baseline={text_baseline}",
-        bounds.top()
+        (bounds.center().y - text_center).abs() < 0.5,
+        "公式墨迹中心未对齐文字中心：math_center={}, text_center={text_center}",
+        bounds.center().y
     );
 }
 

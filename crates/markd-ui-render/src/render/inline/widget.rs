@@ -449,9 +449,12 @@ pub enum TextBlockStyle<'a> {
     Heading(&'a crate::theme::HeadingStyle),
     Paragraph(&'a crate::theme::ParagraphStyle),
     /// 列表项正文：与参考页 `.paper` 一致的固定行高，可选完成态删除线。
+    /// `selection_from_text` 为真时选区底色从正文左缘起画（引用内列表项 /
+    /// 引用正文），不把左侧引用竖线、内边距与列表圆点一起涂蓝。
     List {
         line_height: f32,
         strike: Option<Color32>,
+        selection_from_text: bool,
     },
 }
 
@@ -551,6 +554,7 @@ pub fn text_response(
             TextBlockStyle::List {
                 line_height,
                 strike,
+                ..
             } => apply_list_layout(&mut job, line_height, strike),
         }
     }
@@ -719,12 +723,21 @@ pub fn text_response(
     let mut sel_shapes: Vec<egui::Shape> = Vec::new();
     let text_len = galley.text().chars().count();
     if let Some((s0, e0)) = cross_sel_chars(env.cross_sel, idx, text_len) {
+        // 引用内列表项 / 引用正文：选区底色从正文左缘起画，不覆盖左侧引用竖线、
+        // 内边距和圆点；命中/拖选热区仍用完整行带 `band_left`，不影响从圆点那片起拖。
+        let sel_band_left = match heading {
+            Some(TextBlockStyle::List {
+                selection_from_text: true,
+                ..
+            }) => text_origin.x,
+            _ => band_left,
+        };
         sel_shapes = selection_shapes(
             &galley,
             text_origin,
             (s0, e0),
             theme.selection,
-            Some((band_left, band_right)),
+            Some((sel_band_left, band_right)),
         );
     }
     // 批注：新版黄色高亮 + 2px 底边，位置批注画黄色聊天气泡徽标；悬停弹 318px

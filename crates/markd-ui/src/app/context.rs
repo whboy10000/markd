@@ -1271,38 +1271,32 @@ impl MarkdApp {
             .unwrap_or(ImageSyntax::Markdown)
         };
 
-        let theme = self.theme.clone();
-        let dark = theme.kind.is_dark();
-        let accent = theme.brand_purple();
-        let accent2 = theme.brand_purple2();
+        let dark = self.theme.kind.is_dark();
+        // 与工具栏 / 块加号弹窗共用同一套品牌调色板：浅色白卡、深色蓝黑卡，
+        // 强调色统一走主题紫，不再用偏灰的侧栏底色 `theme.panel`。
+        let tp = super::paint::ToolbarPalette::from_dark(dark);
+        let accent = tp.primary;
+        let accent2 = tp.primary2;
         let soft = Color32::from_rgba_unmultiplied(
             accent.r(),
             accent.g(),
             accent.b(),
-            if dark { 42 } else { 22 },
-        );
-        let soft_hover = Color32::from_rgba_unmultiplied(
-            accent.r(),
-            accent.g(),
-            accent.b(),
-            if dark { 74 } else { 40 },
+            if dark { 34 } else { 18 },
         );
         let danger = if dark {
             Color32::from_rgb(248, 113, 113)
         } else {
             Color32::from_rgb(220, 38, 38)
         };
-        let danger_hover = Color32::from_rgba_unmultiplied(
-            danger.r(),
-            danger.g(),
-            danger.b(),
-            if dark { 42 } else { 24 },
-        );
         let shadow = egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
+            offset: [0, 14],
+            blur: 38,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 46 }),
+            color: if dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 155)
+            } else {
+                Color32::from_rgba_unmultiplied(28, 36, 78, 62)
+            },
         };
         let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let open_id = Id::unique(("image_ctx_sub_open", tab_key));
@@ -1323,8 +1317,8 @@ impl MarkdApp {
         } else {
             image_menu_file_name(&url)
         };
-        let mut title_short: String = title.chars().take(18).collect();
-        if title.chars().count() > 18 {
+        let mut title_short: String = title.chars().take(14).collect();
+        if title.chars().count() > 14 {
             title_short.push('…');
         }
         let kind = if remote {
@@ -1355,27 +1349,46 @@ impl MarkdApp {
             .fixed_pos(target.pos)
             .constrain(true)
             .show(ctx, |ui| {
-                egui::Frame::menu(ui.style())
-                    .fill(theme.panel)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(12.0)
-                    .inner_margin(6.0)
+                egui::Frame::new()
+                    .fill(tp.card)
+                    .stroke(Stroke::new(1.0, tp.card_border))
+                    .corner_radius(16.0)
+                    .inner_margin(8.0)
                     .shadow(shadow)
                     .show(ui, |ui| {
-                        ui.set_width(244.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                        ui.set_width(264.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
 
-                        // 顶部预览：缩略图 + 文件名 + 来源/尺寸信息。
+                        // 顶部预览卡：淡主题紫底 + 大圆角缩略图 + 粗体文件名 + 状态点信息。
                         let (head, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 52.0),
+                            egui::vec2(ui.available_width(), 64.0),
                             Sense::hover(),
                         );
-                        let thumb_rect = egui::Rect::from_min_size(
-                            Pos2::new(head.left() + 6.0, head.center().y - 20.0),
-                            Vec2::new(44.0, 40.0),
+                        let head_fill = if dark {
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26)
+                        } else {
+                            super::paint::lerp_color(tp.card, accent, 0.055)
+                        };
+                        let head_border = Color32::from_rgba_unmultiplied(
+                            accent.r(),
+                            accent.g(),
+                            accent.b(),
+                            if dark { 44 } else { 26 },
                         );
                         ui.painter()
-                            .rect_filled(thumb_rect, egui::CornerRadius::same(8), soft);
+                            .rect_filled(head, egui::CornerRadius::same(12), head_fill);
+                        ui.painter().rect_stroke(
+                            head,
+                            egui::CornerRadius::same(12),
+                            Stroke::new(1.0, head_border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let thumb_rect = egui::Rect::from_min_size(
+                            Pos2::new(head.left() + 10.0, head.center().y - 22.0),
+                            Vec2::new(44.0, 44.0),
+                        );
+                        ui.painter()
+                            .rect_filled(thumb_rect, egui::CornerRadius::same(10), soft);
                         if let Some(tex) = &thumb {
                             let ts = tex.size_vec2();
                             let scale = (thumb_rect.width() / ts.x.max(1.0))
@@ -1395,7 +1408,7 @@ impl MarkdApp {
                                 ui.painter(),
                                 egui::Rect::from_center_size(
                                     thumb_rect.center(),
-                                    Vec2::splat(20.0),
+                                    Vec2::splat(21.0),
                                 ),
                                 ImageMenuGlyph::CopyImage,
                                 accent2,
@@ -1403,27 +1416,46 @@ impl MarkdApp {
                         }
                         ui.painter().rect_stroke(
                             thumb_rect,
-                            egui::CornerRadius::same(8),
-                            Stroke::new(1.0, theme.border),
+                            egui::CornerRadius::same(10),
+                            Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(
+                                    accent.r(),
+                                    accent.g(),
+                                    accent.b(),
+                                    if dark { 58 } else { 38 },
+                                ),
+                            ),
                             egui::StrokeKind::Inside,
                         );
-                        let tx = thumb_rect.right() + 10.0;
-                        ui.painter().text(
-                            Pos2::new(tx, head.top() + 17.0),
-                            Align2::LEFT_CENTER,
+                        let tx = thumb_rect.right() + 11.0;
+                        let title_galley = ui.painter().layout_no_wrap(
                             title_short,
-                            FontId::proportional(12.5),
-                            theme.text,
+                            FontId::new(13.2, egui::FontFamily::Name("markd-bold".into())),
+                            tp.ink,
                         );
-                        ui.painter().text(
-                            Pos2::new(tx, head.top() + 35.0),
-                            Align2::LEFT_CENTER,
+                        ui.painter().galley(
+                            Pos2::new(tx, head.center().y - 18.0),
+                            title_galley,
+                            tp.ink,
+                        );
+                        let sub_galley = ui.painter().layout_no_wrap(
                             subtitle,
-                            FontId::proportional(10.5),
-                            theme.dim,
+                            FontId::new(10.5, egui::FontFamily::Proportional),
+                            tp.muted,
                         );
+                        let sub_top = head.center().y + 4.0;
+                        let status_dot = Pos2::new(tx + 3.0, sub_top + sub_galley.size().y * 0.5);
+                        let status_color = if local_path.is_some() || remote {
+                            accent
+                        } else {
+                            danger
+                        };
+                        ui.painter().circle_filled(status_dot, 2.4, status_color);
+                        ui.painter()
+                            .galley(Pos2::new(tx + 10.0, sub_top), sub_galley, tp.muted);
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
                         let paint_row = |ui: &mut egui::Ui,
                                          glyph: ImageMenuGlyph,
@@ -1432,58 +1464,73 @@ impl MarkdApp {
                                          arrow: bool|
                          -> egui::Response {
                             let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 30.0),
+                                egui::vec2(ui.available_width(), 32.0),
                                 Sense::click(),
                             );
                             let hovered = resp.hovered();
-                            if hovered {
+                            let row_id = ui.scope_id().with(("image_menu_row", label));
+                            let hover_t =
+                                ui.ctx().animate_bool_with_time(row_id, hovered, 0.10) as f32;
+                            let tone = if danger_row { danger } else { accent };
+                            let hover_alpha = if danger_row {
+                                if dark { 58.0 } else { 26.0 }
+                            } else if dark {
+                                64.0
+                            } else {
+                                26.0
+                            };
+                            if hover_t > 0.01 {
                                 ui.painter().rect_filled(
                                     rect,
-                                    egui::CornerRadius::same(7),
-                                    if danger_row { danger_hover } else { soft_hover },
-                                );
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_size(
-                                        Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
-                                        egui::vec2(2.0, 16.0),
+                                    egui::CornerRadius::same(9),
+                                    Color32::from_rgba_unmultiplied(
+                                        tone.r(),
+                                        tone.g(),
+                                        tone.b(),
+                                        (hover_alpha * hover_t).round() as u8,
                                     ),
-                                    egui::CornerRadius::same(1),
-                                    if danger_row { danger } else { accent },
+                                );
+                            }
+                            let icon_c = Pos2::new(rect.left() + 20.0, rect.center().y);
+                            if hover_t > 0.01 {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_center_size(icon_c, Vec2::splat(22.0)),
+                                    egui::CornerRadius::same(7),
+                                    Color32::from_rgba_unmultiplied(
+                                        tone.r(),
+                                        tone.g(),
+                                        tone.b(),
+                                        ((if dark { 42.0 } else { 20.0 }) * hover_t).round() as u8,
+                                    ),
                                 );
                             }
                             let tc = if danger_row {
                                 danger
-                            } else if hovered {
-                                accent2
                             } else {
-                                theme.text
+                                super::paint::lerp_color(tp.ink, accent, hover_t)
                             };
                             let ic = if danger_row {
                                 danger
-                            } else if hovered {
-                                accent
                             } else {
-                                theme.dim
+                                super::paint::lerp_color(tp.ink_soft, accent, hover_t)
                             };
                             paint_image_menu_glyph(
                                 ui.painter(),
-                                egui::Rect::from_center_size(
-                                    Pos2::new(rect.left() + 20.0, rect.center().y),
-                                    Vec2::splat(15.0),
-                                ),
+                                egui::Rect::from_center_size(icon_c, Vec2::splat(15.0)),
                                 glyph,
                                 ic,
                             );
                             ui.painter().text(
-                                Pos2::new(rect.left() + 37.0, rect.center().y),
+                                Pos2::new(rect.left() + 39.0, rect.center().y),
                                 Align2::LEFT_CENTER,
                                 label,
                                 FontId::proportional(13.0),
                                 tc,
                             );
                             if arrow {
-                                let c = Pos2::new(rect.right() - 14.0, rect.center().y);
-                                let sc = if hovered { accent2 } else { theme.dim };
+                                let slide = 1.2 * hover_t;
+                                let c = Pos2::new(rect.right() - 14.0 + slide, rect.center().y);
+                                let sc = super::paint::lerp_color(tp.muted, accent, hover_t);
                                 ui.painter().line_segment(
                                     [c + Vec2::new(-1.6, -3.2), c + Vec2::new(1.6, 0.0)],
                                     Stroke::new(1.4, sc),
@@ -1502,23 +1549,42 @@ impl MarkdApp {
                         // 链接失效时菜单顶部先给一条醒目的红色警示，并说明原因（HTTP 404 等）。
                         if let Some(crate::render::ImageLinkHealth::Failed(reason)) = &link_health {
                             let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 34.0),
+                                egui::vec2(ui.available_width(), 36.0),
                                 Sense::hover(),
                             );
                             ui.painter().rect_filled(
                                 rect,
-                                egui::CornerRadius::same(7),
-                                danger_hover,
+                                egui::CornerRadius::same(10),
+                                Color32::from_rgba_unmultiplied(
+                                    danger.r(),
+                                    danger.g(),
+                                    danger.b(),
+                                    if dark { 38 } else { 22 },
+                                ),
+                            );
+                            ui.painter().rect_stroke(
+                                rect,
+                                egui::CornerRadius::same(10),
+                                Stroke::new(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        danger.r(),
+                                        danger.g(),
+                                        danger.b(),
+                                        if dark { 78 } else { 46 },
+                                    ),
+                                ),
+                                egui::StrokeKind::Inside,
                             );
                             let mut short: String = reason.chars().take(22).collect();
                             if reason.chars().count() > 22 {
                                 short.push('…');
                             }
                             ui.painter().text(
-                                Pos2::new(rect.left() + 10.0, rect.center().y),
+                                Pos2::new(rect.left() + 12.0, rect.center().y),
                                 Align2::LEFT_CENTER,
                                 format!("⚠ 图片链接已失效 · {short}"),
-                                FontId::proportional(12.5),
+                                FontId::proportional(12.0),
                                 danger,
                             );
                             resp.on_hover_text(format!("链接检测失败：{reason}\n{url}"));
@@ -1604,7 +1670,7 @@ impl MarkdApp {
                             chosen = Some(ImageMenuAction::Delete);
                         }
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
                         if paint_row(ui, ImageMenuGlyph::Cut, "剪切", false, false).clicked() {
                             chosen = Some(ImageMenuAction::Cut);
@@ -1618,7 +1684,7 @@ impl MarkdApp {
                             chosen = Some(ImageMenuAction::CopyImage);
                         }
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
                         if paint_row(ui, ImageMenuGlyph::SaveAs, "将图像另存为…", false, false)
                             .clicked()
@@ -1752,9 +1818,9 @@ impl MarkdApp {
         let mut sub_rect = egui::Rect::NOTHING;
         if let Some(sub) = open_sub {
             let (anchor_y, sub_w) = match sub {
-                ImageSubmenu::Scale => (row_scale_top - 6.0, 176.0),
-                ImageSubmenu::Syntax => (row_convert_top - 6.0, 176.0),
-                ImageSubmenu::Align => (row_align_top - 6.0, 176.0),
+                ImageSubmenu::Scale => (row_scale_top - 8.0, 184.0),
+                ImageSubmenu::Syntax => (row_convert_top - 8.0, 184.0),
+                ImageSubmenu::Align => (row_align_top - 8.0, 184.0),
             };
             // 子菜单紧贴主菜单右缘（叠 1px，不留缝），避免指针横移时穿过空白帧；
             // 右侧空间不够时自动翻到左侧。
@@ -1776,38 +1842,47 @@ impl MarkdApp {
                 .fixed_pos(Pos2::new(sub_x, anchor_y))
                 .constrain(true)
                 .show(ctx, |ui| {
-                    egui::Frame::menu(ui.style())
-                        .fill(theme.panel)
-                        .stroke(Stroke::new(1.0, theme.border))
-                        .corner_radius(10.0)
-                        .inner_margin(6.0)
+                    egui::Frame::new()
+                        .fill(tp.card)
+                        .stroke(Stroke::new(1.0, tp.card_border))
+                        .corner_radius(14.0)
+                        .inner_margin(8.0)
                         .shadow(shadow)
                         .show(ui, |ui| {
                             ui.set_width(sub_w);
-                            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
                             let paint_sub_row = |ui: &mut egui::Ui,
                                                  label: &str,
                                                  checked: bool,
                                                  hint: Option<&str>|
                              -> egui::Response {
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 29.0),
+                                    egui::vec2(ui.available_width(), 31.0),
                                     Sense::click(),
                                 );
                                 let hovered = resp.hovered();
-                                if hovered {
+                                let row_id = ui.scope_id().with(("image_sub_row", label));
+                                let hover_t =
+                                    ui.ctx().animate_bool_with_time(row_id, hovered, 0.10) as f32;
+                                if hover_t > 0.01 {
                                     ui.painter().rect_filled(
                                         rect,
-                                        egui::CornerRadius::same(6),
-                                        soft_hover,
+                                        egui::CornerRadius::same(8),
+                                        Color32::from_rgba_unmultiplied(
+                                            accent.r(),
+                                            accent.g(),
+                                            accent.b(),
+                                            ((if dark { 64.0 } else { 26.0 }) * hover_t).round()
+                                                as u8,
+                                        ),
                                     );
                                 }
-                                let tc = if hovered { accent2 } else { theme.text };
+                                let tc = super::paint::lerp_color(tp.ink, accent, hover_t);
                                 ui.painter().text(
                                     Pos2::new(rect.left() + 10.0, rect.center().y),
                                     Align2::LEFT_CENTER,
                                     label,
-                                    FontId::proportional(12.5),
+                                    FontId::proportional(12.8),
                                     tc,
                                 );
                                 if let Some(h) = hint {
@@ -1816,18 +1891,18 @@ impl MarkdApp {
                                         Align2::RIGHT_CENTER,
                                         h,
                                         FontId::proportional(10.5),
-                                        theme.dim,
+                                        tp.muted,
                                     );
                                 }
                                 if checked {
-                                    let c = Pos2::new(rect.right() - 11.0, rect.center().y);
+                                    let c = Pos2::new(rect.right() - 12.0, rect.center().y);
                                     ui.painter().line_segment(
                                         [c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)],
-                                        Stroke::new(1.6, accent),
+                                        Stroke::new(1.7, accent),
                                     );
                                     ui.painter().line_segment(
                                         [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)],
-                                        Stroke::new(1.6, accent),
+                                        Stroke::new(1.7, accent),
                                     );
                                 }
                                 if hovered {
@@ -3145,6 +3220,18 @@ fn menu_icon_button_row(
     theme: &Theme,
 ) -> bool {
     menu_row(ui, icon, label, shortcut, checked, true, false, theme).clicked()
+}
+
+/// 图片右键菜单分隔线：比通用菜单更轻，左右内缩并由主题调色板控制颜色。
+fn image_menu_separator(ui: &mut egui::Ui, tp: &super::paint::ToolbarPalette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left() + 10.0, rect.center().y),
+            Pos2::new(rect.right() - 10.0, rect.center().y),
+        ],
+        Stroke::new(1.0, tp.line),
+    );
 }
 
 fn menu_separator(ui: &mut egui::Ui, theme: &Theme) {

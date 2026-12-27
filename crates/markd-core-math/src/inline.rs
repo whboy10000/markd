@@ -3,7 +3,8 @@
 //!
 //! 设计口径与渲染层一致：
 //! - 占位宽度按真实墨迹包围盒预留，左右各留 1px 呼吸位；
-//! - 短公式保持正文行高、按基线对齐，多行/高公式才撑高行高并垂直居中；
+//! - 短公式保持正文行高，墨迹中心与所在行正文文字的垂直中心对齐；
+//!   多行/高公式才撑高行高并在行内垂直居中；
 //! - 形状变换走 [`crate::engine::transform_shapes`]，在绘制期吸附物理像素。
 
 use egui::text::LayoutJob;
@@ -31,8 +32,8 @@ pub struct InlineMathRun {
     pub ink_dx: f32,
     /// 应用的缩放比例。
     pub scale: f32,
-    /// 这一行的行高是否为这条公式特意撑高过：撑高过就在行内垂直居中，
-    /// 否则按文字基线对齐（普通短公式必须贴基线，才不会看起来浮起来）。
+    /// 这一行的行高是否为这条公式特意撑高过：撑高过就在行内垂直居中；
+    /// 否则公式墨迹中心对齐所在行正文文字的垂直中心，避免公式整体偏低。
     pub tall: bool,
 }
 
@@ -84,7 +85,7 @@ impl<'a> MathBuild<'a> {
 
     /// 把一条行内公式排进 `job`：透明占位字符 + 记录到 `runs`。
     pub fn push(&mut self, tex: &str, job: &mut LayoutJob, theme: &Theme, size: f32) {
-        // 行内公式用正文字号渲染，与文字基线对齐。
+        // 行内公式用正文字号渲染，绘制时与所在行正文文字垂直居中。
         let Some(math) = self.cache.shapes(tex, size, MathDisplay::Inline) else {
             return;
         };
@@ -153,10 +154,11 @@ impl<'a> MathBuild<'a> {
 ///
 /// 两种竖向摆法：
 ///
-/// - 普通短公式（`tall == false`）：用 `run.baseline` 反推图片顶部，让公式内部
-///   基线与周围文字的基线重合，读起来才像「在句子里」；
+/// - 普通短公式（`tall == false`）：按公式真实墨迹的垂直中心对齐所在行正文
+///   文字的垂直中心（字体框中心：基线 − 上升高度 + 行高/2）。行内公式常带
+///   上下标，深度与高度不对称，按基线对齐会让整个公式看起来偏低；
 /// - 撑高了行高的多行公式（行列式、分段函数）：在整行里垂直居中。它的行高是
-///   专门为它腾出来的，贴基线会把下半截甩到下一行上去。
+///   专门为它腾出来的。
 ///
 /// 水平方向按 `ink_dx` 摆：占位段就是按真实墨迹宽度留的，墨迹左缘落在段内。
 pub fn math_image_shapes(
@@ -179,8 +181,22 @@ pub fn math_image_shapes(
             let top = if run.tall {
                 row_top + (band - run.size.y) * 0.5
             } else {
-                // 占位字符的基线 = 行顶 + 字形 y 偏移；公式顶部 = 基线 − 基线高。
-                row_top + glyph.pos.y - run.baseline
+                // 正文文字中心取同行的真实正文字形（跳过公式占位等私用区字形），
+                // 用字体框中心：基线 − 上升高度 + 行高/2。
+                let text_glyph = row
+                    .glyphs
+                    .iter()
+                    .find(|g| !(MATH_MARKER_BASE..=MATH_MARKER_BASE + 0xFF).contains(&(g.chr as u32)))
+                    .unwrap_or(glyph);
+                let text_center = row_top + text_glyph.pos.y - text_glyph.font_ascent
+                    + text_glyph.font_height * 0.5;
+                // 公式以真实墨迹的垂直中心对齐文字中心；没有有效墨迹时退回逻辑框中心。
+                let ink_center = if math.ink.is_positive() {
+                    (math.ink.min.y + math.ink.max.y) * 0.5 * run.scale
+                } else {
+                    run.size.y * 0.5
+                };
+                text_center - ink_center
             };
             let top_left = Pos2::new(x, top);
             for s in transform_shapes(&math.shapes, top_left, run.scale, tint, ppp) {

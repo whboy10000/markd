@@ -223,12 +223,9 @@ impl MarkdApp {
         });
         let i = self.tabs.len() - 1;
         self.load_tab(i);
-        // 不拼接全文判空：扫描到第一个非空块就停，大文档省掉一次整篇拷贝。
-        self.bookmark_tip_pending = self
-            .doc
-            .blocks
-            .iter()
-            .any(|b| !b.source().trim().is_empty());
+        // 只有打开的文档本身带书签时才弹右上角书签浮卡；没有书签的普通文章
+        // 不再空白占用 4.5 秒。`bookmark_count` 只扫含 `<a` 的块，大文档也很快。
+        self.bookmark_tip_pending = crate::anchor::bookmark_count(&self.doc.blocks) > 0;
         self.refresh_stats();
         self.refresh_tree();
         self.config.last_file = Some(path.to_string_lossy().to_string());

@@ -120,6 +120,9 @@ pub fn show_editor(
     // 只把「当前活动块是公式」传给渲染层，不进入源码编辑态。
     let active_formula = matches!(doc.blocks.get(active), Some(Block::Math { .. }));
     render::code_ui::set_formula_pinned(ctx, active_formula.then_some(active));
+    // 分割线块同样是只读选中态：点击只高亮整块，不进入源码编辑；退格删除。
+    let active_rule = matches!(doc.blocks.get(active), Some(Block::Rule { .. }));
+    render::set_active_rule(ctx, active_rule.then_some(active));
     // 表格单元格 Tab / Enter 导航：在 TextEdit 处理按键之前消费掉，
     // 否则多行 TextEdit 会把 Tab 当缩进插入、把 Enter 当换行插入。
     let table_active = matches!(
@@ -966,7 +969,10 @@ pub fn show_editor(
                             && !matches!(block, Block::FrontMatter { .. })
                             // 数学 / 化学公式不可直接改源码：点击只选中块并显示
                             // 右上角快捷操作，编辑走「编辑」按钮打开的公式工作室。
-                            && !matches!(block, Block::Math { .. });
+                            && !matches!(block, Block::Math { .. })
+                            // 分割线是原子块：点击/双击只选中并高亮，不摊开 `---`
+                            // 源码；选中后按退格直接删除整块。
+                            && !matches!(block, Block::Rule { .. });
 
                         // 代码块/图表/表格/图片等不经过 text_response，没有自己的文字
                         // 选区高亮。它们多半画在不透明面板里（panel_frame 自带底色），
@@ -1370,8 +1376,8 @@ pub fn show_editor(
                     {
                         let view_clip = ui.clip_rect();
                         let body_left = view_clip.left() + gutter_w + pad;
-                        // 中心点相对旧位置（-11）左移：位于六点手柄与悬停竖线
-                        // （content_left-12..-9）之间，圆点核心左右各留约 2px 间隔。
+                        // 圆点圆心保持不动（content_left - 16.6）：左侧与六点复制引用柄
+                        // 视觉盒（右缘约 -25.5）留出约 3.4px 光晕间隔，右侧靠近悬停竖线。
                         let cx = (body_left - 16.6).max(view_clip.left() + 5.0);
                         // 文档末尾的空行在编辑态会把光标与当前行高亮提前放到
                         // 「落字后的整行」垂直中心（见 active_text.rs 的

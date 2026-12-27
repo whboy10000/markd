@@ -229,6 +229,91 @@ fn hovering_block_shows_grip_rail_and_tip_not_covering_text() {
     assert!(id.starts_with("blk-"));
 }
 
+/// 鼠标从正文滑到左侧行号栏（尤其是手柄与正文之间的空白带）时，
+/// 手柄与导轨必须保持，不能因为指针不在块矩形内而闪一下消失。
+#[test]
+fn hovering_left_gutter_keeps_grip_visible() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段文字\n\n第二段文字", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.0,
+        vec![],
+    );
+    let r0 = block_rect(&state, 0);
+    let y = r0.center().y;
+    // 先在正文上建立悬停。
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.1,
+        vec![egui::Event::PointerMoved(egui::pos2(r0.left() + 8.0, y))],
+    );
+    assert_eq!(state.block_drag.hover, Some(0), "正文内应悬停第一块");
+    let grip = state.block_drag.hover_grip.expect("应有手柄");
+    // 手柄与正文左缘之间的空白带（旧逻辑会在这里判成离开）。
+    let gap_x = (grip.right() + r0.left()) * 0.5;
+    assert!(gap_x > grip.right() && gap_x < r0.left());
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.2,
+        vec![egui::Event::PointerMoved(egui::pos2(gap_x, y))],
+    );
+    assert_eq!(
+        state.block_drag.hover,
+        Some(0),
+        "滑到手柄与正文之间的空白带时悬停不应消失"
+    );
+    assert!(state.block_drag.hover_grip.is_some(), "空白带仍应保留手柄几何");
+    // 再继续向左滑到行号栏内部，并停留超过 0.12s 的丢失阈值，仍应保持。
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.35,
+        vec![egui::Event::PointerMoved(egui::pos2(r0.left() - 8.0, y))],
+    );
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        1.0,
+        vec![],
+    );
+    assert_eq!(
+        state.block_drag.hover,
+        Some(0),
+        "鼠标停在左侧行号栏时手柄不应消失"
+    );
+    assert!(state.block_drag.hover_grip.is_some());
+    assert!(state.block_drag.hover_rail.is_some());
+}
+
 /// 左侧有足够留白（例如打开侧栏/宽版心）时，气泡按网页版样式落在手柄左侧。
 #[test]
 fn tip_sits_left_of_grip_when_margin_has_room() {
@@ -886,5 +971,68 @@ fn clicking_plus_opens_block_plus_menu_without_starting_drag() {
     assert!(
         state.block_drag.plus_guard.is_none(),
         "松手后应释放加号保护"
+    );
+}
+
+/// 回归：鼠标在同一块内上下移动时左侧「+ / 六点」保持不动（固定在块垂直中心）；
+/// 移到下一块时不是瞬间跳过去，而是从旧块中心平滑滑到新块中心。
+#[test]
+fn plus_and_grip_stay_fixed_and_slide_smoothly_between_block_centers() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段\n\n第二段\n\n第三段", None);
+    let mut state = EditorState::default();
+    state.active = 4;
+    let ctx = egui::Context::default();
+    // 预热一帧，拿到稳定块矩形。
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    let r0 = block_rect(&state, 0);
+    let r4 = block_rect(&state, 4);
+
+    // 鼠标在块 0 内先靠上、再靠下：手柄目标与视觉矩形都必须始终锁在块中心。
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.10,
+        vec![egui::Event::PointerMoved(egui::pos2(r0.center().x, r0.top() + 2.0))],
+    );
+    let first = state.block_drag.grip_anim.rect.expect("悬停后应有手柄视觉矩形");
+    assert!(state.block_drag.hover_grip.is_some());
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.20,
+        vec![egui::Event::PointerMoved(egui::pos2(r0.center().x, r0.bottom() - 2.0))],
+    );
+    let second = state.block_drag.grip_anim.rect.expect("仍在块 0 内");
+    assert!(
+        (second.center().y - first.center().y).abs() < 0.5,
+        "块内移动鼠标手柄不应上下跳：first={first:?}, second={second:?}"
+    );
+
+    // 切到下一块：位移补间应处在旧块中心与新块中心之间，而不是瞬间跳位。
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.30,
+        vec![egui::Event::PointerMoved(r4.center())],
+    );
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.41,
+        vec![],
+    );
+    let mid = state.block_drag.grip_anim.rect.expect("过渡中应仍有视觉矩形");
+    let from_y = r0.center().y;
+    let to_y = r4.center().y;
+    assert!(
+        mid.center().y > from_y + 0.5 && mid.center().y < to_y - 0.5,
+        "跨块切换应平滑过渡：from={from_y}, mid={}, to={to_y}",
+        mid.center().y
+    );
+    // 过渡结束后落在新块中心。
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.70,
+        vec![],
+    );
+    let done = state.block_drag.grip_anim.rect.expect("过渡结束仍应有视觉矩形");
+    assert!(
+        (done.center().y - to_y).abs() < 1.0,
+        "过渡结束应停在新块中心：done={}, to={to_y}",
+        done.center().y
     );
 }

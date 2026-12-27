@@ -948,7 +948,36 @@ impl Document {
         });
     }
 
-    /// 在 `idx` 之后插入新块；只解析这段新源码，不重解析全文。
+    /// 把单个块按普通段落文本写回（不交给块级解析）。
+    ///
+    /// 用于编辑区「先输 `---` 显示三根横杠，回车才变成分割线」的延迟转换：
+    /// 写回阶段若走正常 `edit_block`，`ast::parse("---")` 会当场把块换成 Rule，
+    /// 光标与编辑态被掐断。这里保留为 Paragraph 并把源码原样记进文档。
+    pub fn edit_block_as_paragraph(&mut self, idx: usize, new_src: &str) {
+        let Some(b) = self.blocks.get_mut(idx) else {
+            return;
+        };
+        let old = b.source().to_string();
+        if old == new_src {
+            return;
+        }
+        *b = Block::Paragraph {
+            content: ast::parse_inline(new_src),
+            source: new_src.to_string().into(),
+        };
+        self.touch(Change::Splice {
+            at: idx,
+            old_len: 1,
+            new_len: 1,
+        });
+        self.push_op(EditOp::Splice {
+            at: idx,
+            old: vec![old],
+            new: vec![new_src.to_string()],
+        });
+    }
+
+    /// 在 `idx` 之后插入新块；只解析这段新源码，不重解析全文。    /// 在 `idx` 之后插入新块；只解析这段新源码，不重解析全文。
     pub fn insert_block_after(&mut self, idx: usize, source: &str) {
         let at = if idx < self.blocks.len() {
             idx + 1

@@ -2758,6 +2758,12 @@ fn heading(line: &str) -> Option<(u8, &str)> {
 ///
 /// 这里改成一次字节遍历：绝大多数行是纯 ASCII，走快路径零分配；只有出现
 /// 非 ASCII 字节（如 U+3000 全角空格）才回退到原来的 char 实现，语义完全一致。
+/// 单行源码是否就是分割线语法（`---` / `***` / `___` / `<hr>` 等）。
+/// 编辑区用它在用户敲完 `---` 但尚未回车时暂存为普通文本，回车后再提交成块。
+pub fn is_rule_source(src: &str) -> bool {
+    is_rule(src.trim_end())
+}
+
 fn is_rule(line: &str) -> bool {
     // 内嵌 HTML 的 `<hr>`：整行就是一枚标签时等价于 `---`。
     // 先用长度短路——`is_rule` 对每一行都要调，段落行普遍比这枚标签长。
@@ -2929,10 +2935,12 @@ fn list_marker(line: &str) -> Option<(usize, String, Option<bool>, &str)> {
             let marker = rest[..end].to_string();
             return Some((indent, marker, None, rest[end..].trim_start_matches(' ')));
         }
-        if b.len() > 1 && b[1] != b' ' {
+        // 孤立一个 `-` / `*` / `+` 仍是普通文本：只有标记后跟空格（或任务项 /
+        // 预设样式后缀）才认成列表，避免用户刚敲下横杠就冒出列表圆点。
+        if b.len() < 2 || b[1] != b' ' {
             return None;
         }
-        let after = if b.len() > 1 { &rest[2..] } else { "" };
+        let after = &rest[2..];
         // 任务项：`- [ ]` / `- [x]`，可再接 `:<style>`；空项行尾允许无空格。
         if after.len() >= 3
             && after.as_bytes()[0] == b'['

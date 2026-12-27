@@ -1364,6 +1364,84 @@ fn quote_multiline_selection_band_starts_at_text_edge() {
     }
 }
 
+/// 引用内的列表项被选中时：选区底色左缘必须从圆点后的正文起点开始，
+/// 不能覆盖圆点、引用内边距与引用竖线；活动编辑块与相邻渲染态块要互相对齐。
+#[test]
+fn quote_list_selection_band_starts_after_bullet() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(
+        "> - 记录一条经验：凡是使用过一次的参数，都要写进备注里，不要靠记忆\n> - 第二条引用内列表正文，用来验证相邻渲染态行的选区对齐\n> - 第三条引用内列表正文，也要从圆点后的文字左缘开始铺色",
+        None,
+    );
+    assert_eq!(doc.blocks.len(), 3, "三行引用列表应各成一个 Block::ListItem");
+    for b in &doc.blocks {
+        assert!(
+            matches!(b, Block::ListItem { item, .. } if item.quote == 1),
+            "应为 quote=1 的列表项：{b:?}"
+        );
+    }
+    let mut state = EditorState::default();
+    state.active = 1; // 中间行处于活动编辑态，上下两行是渲染态
+    let ctx = egui::Context::default();
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let total: usize = doc.blocks.iter().map(|b| b.plain().chars().count()).sum();
+    assert!(total > 20);
+    state.cross_sel = Some((0, 0, 2, doc.blocks[2].plain().chars().count()));
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let mut rects: Vec<egui::Rect> = Vec::new();
+    for clipped in &shapes {
+        collect_selection_rect(&clipped.shape, theme.selection, &mut rects);
+    }
+    assert!(rects.len() >= 3, "三行引用列表都应有选区矩形，实际 {rects:?}");
+    let block_rect = |idx: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {idx} 的实测矩形"))
+    };
+    // 渲染态引用列表块记录的是正文矩形，它的左缘就是圆点后的正文起点。
+    let text_left = block_rect(0).0;
+    assert!(
+        text_left - block_rect(1).0 > 20.0,
+        "活动块矩形应覆盖引用左侧/圆点槽，才能验证选区确实收回到正文：active={:?} text_left={text_left}",
+        block_rect(1)
+    );
+    for idx in 0..3 {
+        let (_, t, _, b) = block_rect(idx);
+        let row: Vec<egui::Rect> = rects
+            .iter()
+            .copied()
+            .filter(|r| r.center().y >= t && r.center().y <= b)
+            .collect();
+        assert!(!row.is_empty(), "块 {idx} 所在行没有选区矩形：{rects:?}");
+        let min_x = row.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
+        assert!(
+            (min_x - text_left).abs() < 1.0,
+            "引用列表块 {idx} 选区左缘应贴圆点后的正文左缘 {text_left}，不能盖住圆点/引用左侧；实际 {min_x}，全部矩形 {row:?}"
+        );
+    }
+}
+
 fn collect_selection_rect(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {
     match shape {
         egui::Shape::Rect(r) if r.fill == color => out.push(r.rect),

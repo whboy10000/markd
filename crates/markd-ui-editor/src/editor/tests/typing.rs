@@ -966,3 +966,60 @@ fn blank_line_caret_is_visible_and_blinks() {
         theme.blank_edit_height()
     );
 }
+
+/// 主编辑区输入单个 `-` 不立刻变成列表项；只有补上空格 `- ` 才显示列表标记。
+#[test]
+fn lone_hyphen_stays_text_until_space_makes_list_item() {
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    let mut keys = Keys::new(&mut doc, &mut state, 0, 0);
+    keys.type_str(&mut doc, &mut state, "-");
+    assert!(
+        matches!(doc.blocks[0], Block::Paragraph { .. }),
+        "只输入一个横杠应是普通段落，不应变成列表: {:?}",
+        doc.blocks
+    );
+    assert_eq!(doc.blocks[0].source(), "-", "应原样显示一个横杠");
+    assert_eq!(state.active, 0, "仍停留在当前编辑块");
+
+    keys.type_str(&mut doc, &mut state, " ");
+    assert!(
+        matches!(doc.blocks[0], Block::ListItem { ref item, .. } if item.marker == "-"),
+        "横杠加空格后应变成无序列表项: {:?}",
+        doc.blocks
+    );
+    assert_eq!(doc.source(), "- ", "列表标记应与输入一致");
+}
+
+/// 连续输入 `---` 先保留三根横杠文本；按回车后才提交为分割线，并在下方新起空段落。
+#[test]
+fn triple_hyphen_renders_as_text_until_enter_commits_rule() {
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    let mut keys = Keys::new(&mut doc, &mut state, 0, 0);
+    for ch in ["-", "-", "-"] {
+        keys.type_str(&mut doc, &mut state, ch);
+    }
+    assert!(
+        matches!(doc.blocks[0], Block::Paragraph { .. }),
+        "输入 `---` 但未回车时应保持普通文本段落: {:?}",
+        doc.blocks
+    );
+    assert_eq!(doc.blocks[0].source(), "---", "应原样显示三根横杠");
+    assert_eq!(state.active, 0, "光标仍在输入中的块");
+
+    keys.key(&mut doc, &mut state, egui::Key::Enter);
+    assert!(
+        matches!(doc.blocks[0], Block::Rule { .. }),
+        "在 `---` 后按回车应提交成 Markdown 分割线: {:?}",
+        doc.blocks
+    );
+    assert_eq!(doc.blocks.len(), 2, "分割线下方应新起一个空段落继续输入");
+    assert_eq!(state.active, 1, "光标应落到分割线下方的空段落");
+    assert_eq!(
+        doc.blocks[1].source().trim(),
+        "",
+        "下方新段落应为空，便于继续输入: {:?}",
+        doc.blocks[1]
+    );
+}

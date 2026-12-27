@@ -363,12 +363,13 @@ fn inline_underline() {
 }
 
 /// 空的列表标记（回车新建的空项）仍要解析为列表项，
-/// 这样再次回车才能正确退出列表。
+/// 这样再次回车才能正确退出列表；但孤立一个 `-` / `*` / `+`
+/// 还没敲空格时仍是普通文本，只有 `- ` 才显示列表标记。
 #[test]
 fn empty_task_item_parses_as_list() {
     for src in [
         "- [ ]", "- [ ] ", "- [x]", "- [X]", // 任务项
-        "-", "*", "+", // 无序项
+        "- ", "* ", "+ ", // 带空格的空无序项
         "1.", "1)", "12.", // 有序项
     ] {
         let blocks = parse(src);
@@ -376,6 +377,20 @@ fn empty_task_item_parses_as_list() {
             matches!(blocks.first(), Some(Block::ListItem { .. })),
             "{src:?} 应解析为列表项: {blocks:?}"
         );
+    }
+    for src in ["-", "*", "+", "--", "---"] {
+        let blocks = parse(src);
+        if src == "---" {
+            assert!(
+                matches!(blocks.first(), Some(Block::Rule { .. })),
+                "{src:?} 应解析为分割线: {blocks:?}"
+            );
+        } else {
+            assert!(
+                matches!(blocks.first(), Some(Block::Paragraph { .. })),
+                "{src:?} 不应解析为列表项或分割线: {blocks:?}"
+            );
+        }
     }
     // 源码无损往返：规范化前后都保持原样
     let blocks = parse("- [ ]");

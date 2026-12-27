@@ -68,6 +68,23 @@ pub use markd_ui_shared::{
     selection_shapes, underline_shapes, word_bounds_graphemes,
 };
 
+/// 当前被点击选中的分割线块下标：由编辑器每帧写入，渲染层据此画圆角选中底。
+const ACTIVE_RULE_ID: &str = "markd_active_rule_block_frame";
+
+/// 写入本帧处于选中态的分割线块下标（`None` 表示没有选中分割线）。
+pub fn set_active_rule(ctx: &egui::Context, idx: Option<usize>) {
+    let value = idx.unwrap_or(usize::MAX);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(ACTIVE_RULE_ID), value));
+}
+
+/// 读取本帧被选中的分割线块下标。
+pub(crate) fn active_rule(ctx: &egui::Context) -> Option<usize> {
+    ctx.data(|d| {
+        d.get_temp::<usize>(egui::Id::unique(ACTIVE_RULE_ID))
+            .filter(|&v| v != usize::MAX)
+    })
+}
+
 /// 引用块内边距（对齐参考网页 `blockquote{padding:13px 18px}`）。
 pub const QUOTE_PAD_X: f32 = 18.0;
 pub const QUOTE_PAD_Y: f32 = 13.0;

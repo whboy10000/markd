@@ -16,7 +16,6 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, Stroke
 const GRAB_THRESHOLD: f32 = 5.0;
 const HOVER_LOST_SECS: f64 = 0.12;
 const TIP_FADE_SECS: f64 = 0.14;
-const HOVER_FADE_SECS: f64 = 0.16;
 /// 左侧渐变导轨在块与块之间滑动的时间（与大纲/网页的丝滑缓动一致）。
 const RAIL_MOVE_SECS: f64 = 0.22;
 /// 导轨整体出现 / 消失的透明度过渡时间。
@@ -35,6 +34,9 @@ pub struct BlockDragState {
     pub hover_mouse_y: f32,
     pub hover_grip: Option<Rect>,
     pub hover_rail: Option<Rect>,
+    /// 左侧「+ / 六点手柄」的视觉动画：跨块切换时从旧块中心平滑滑到新块中心，
+    /// 不再瞬间跳位或重新淡入。
+    pub grip_anim: RailAnimState,
     /// 左侧渐变导轨的平滑动画（只负责视觉：跨块切换时从旧矩形滑到新矩形，
     /// 不再先消失再淡入，避免逐行点击时「闪一下」）。
     pub rail_anim: RailAnimState,
@@ -339,6 +341,7 @@ pub(super) fn handle(
             st.plus_guard = None;
             clear_hover(st);
             st.rail_anim.reset();
+            st.grip_anim.reset();
             st.doc_rev = doc.rev;
         } else {
             // 文档被外部改动（输入 / 撤销 / 切文档）时取消进行中的拖拽；
@@ -384,11 +387,10 @@ pub(super) fn handle(
                                 return Some(*i);
                             }
                         }
-                        block_rects.iter().find_map(|(i, r)| {
-                            is_draggable_block(doc.blocks.get(*i))
-                                .then_some(*i)
-                                .filter(|_| r.contains(p))
-                        })
+                        // 除了正文块矩形本身，左侧行号栏到正文左缘之间的竖向走廊
+                        // 也算「仍在该块上」：鼠标横向滑到行号栏、或从正文滑到手柄
+                        // 途中的空白带时不能判成离开，否则加号与六点手柄会闪一下消失。
+                        hover_candidate_at(p, viewport, content_left, &block_rects, &doc.blocks)
                     })
                 } else {
                     None
@@ -430,8 +432,7 @@ pub(super) fn handle(
                 // 根据当前块矩形重新计算手柄 / 导轨位置（随滚动与块高即时贴合）。
                 if let Some(hb) = st.hover {
                     let rect = block_rects.iter().find(|(i, _)| *i == hb).map(|(_, r)| *r);
-                    let geom = rect
-                        .and_then(|r| hover_geometry(r, viewport, content_left, st.hover_mouse_y));
+                    let geom = rect.and_then(|r| hover_geometry(r, viewport, content_left));
                     match geom {
                         Some((grip, rail)) => {
                             st.hover_grip = Some(grip);
@@ -687,6 +688,45 @@ pub(super) fn handle(
     DragOutcome { changed }
 }
 
+/// 指针当前应对应哪个块的悬停手柄。
+///
+/// 1. 指针落在块矩形内：直接命中该块；
+/// 2. 指针在左侧行号栏 / 正文左缘外侧的竖向走廊（`viewport.left()..content_left`）：
+///    按纵坐标找最近的可拖拽块（块间缝隙放宽 16px，避免跨过段间距时闪断）。
+///    鼠标在行号栏上下滑动时手柄会平滑跟随对应块，而不会因为「不在块矩形内」消失。
+fn hover_candidate_at(
+    p: Pos2,
+    viewport: Rect,
+    content_left: f32,
+    block_rects: &[(usize, Rect)],
+    blocks: &[Block],
+) -> Option<usize> {
+    if let Some((i, _)) = block_rects.iter().find(|(i, r)| {
+        is_draggable_block(blocks.get(*i)) && r.contains(p)
+    }) {
+        return Some(*i);
+    }
+    if p.x < viewport.left() || p.x >= content_left {
+        return None;
+    }
+    const GUTTER_GAP: f32 = 16.0;
+    block_rects
+        .iter()
+        .filter(|(i, _)| is_draggable_block(blocks.get(*i)))
+        .filter_map(|(i, r)| {
+            let dy = if p.y < r.top() {
+                r.top() - p.y
+            } else if p.y > r.bottom() {
+                p.y - r.bottom()
+            } else {
+                0.0
+            };
+            (dy <= GUTTER_GAP).then_some((*i, dy))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
 fn is_draggable_block(b: Option<&Block>) -> bool {
     !matches!(
         b,
@@ -724,34 +764,26 @@ fn drop_target(
     }
 }
 
-fn hover_geometry(
-    block: Rect,
-    viewport: Rect,
-    content_left: f32,
-    mouse_y: f32,
-) -> Option<(Rect, Option<Rect>)> {
+fn hover_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<(Rect, Option<Rect>)> {
     let view_top = viewport.top() + 8.0;
     let view_bottom = viewport.bottom() - 8.0;
     if block.bottom() < view_top || block.top() > view_bottom {
         return None;
     }
-    let grip_left = content_left - GRIP_LEFT_OFFSET;
-    if grip_left < viewport.left() - 0.5 {
+    // 默认左边距不够放下整组控件时贴到视口左缘（仍须留在正文左侧），
+    // 不能因为窗口稍窄就让手柄整体消失。
+    let grip_left = (content_left - GRIP_LEFT_OFFSET).max(viewport.left());
+    if content_left - grip_left < GRIP_RECT_W + 2.0 {
         return None;
     }
-    let h = block.height();
-    let mut top = if h < 12.0 {
-        block.top() - 15.0
-    } else if h <= 48.0 {
-        block.top() + ((h - 30.0) * 0.5).clamp(0.0, 5.0)
-    } else {
-        (mouse_y - 16.0).clamp(block.top() + 6.0, block.bottom() - 34.0)
-    };
-    top = top.clamp(view_top, (view_bottom - 34.0).max(view_top));
-    top = top.max(block.top().min(6.0).max(view_top));
+    // 竖向固定在块的垂直中心（块很高时也不会跟着鼠标上下走动）；块中心
+    // 滚出视口时贴到视口内缘，保证控件仍然可见。只有悬停块切换时才由动画
+    // `grip_anim` 平滑过渡到新块中心。
+    let top =
+        (block.center().y - GRIP_H * 0.5).clamp(view_top, (view_bottom - GRIP_H).max(view_top));
     let grip = Rect::from_min_size(
         Pos2::new(grip_left.round(), top.round()),
-        Vec2::new(GRIP_RECT_W, 32.0),
+        Vec2::new(GRIP_RECT_W, GRIP_H),
     );
     let rail_top = (block.top() + 2.0).max(view_top);
     let rail_bottom = (block.bottom() - 2.0).min(view_bottom);
@@ -766,14 +798,31 @@ fn hover_geometry(
     Some((grip, rail))
 }
 
-/// 左缘控件区相对正文左缘的偏移：比旧版（38px）整体左移 4px，
-/// 给「加号 / 六点拖拽柄 / 空行光标标记点 / 悬停竖向导轨」之间留出间隔。
-const GRIP_LEFT_OFFSET: f32 = 42.0;
-/// 左缘悬停区总宽：左侧 10px 为「+」，右侧 15px 为六点拖拽手柄。
-const GRIP_RECT_W: f32 = 25.0;
-/// 「+」快捷菜单按钮的点击宽度；拖动柄中心落在右侧 15px 内，
+/// 左缘手柄点击区高度（也是视觉盒的垂直参考高度）。
+const GRIP_H: f32 = 32.0;
+
+/// 左缘控件区相对正文左缘的偏移：让「加号 / 六点复制引用柄 / 空行光标标记点 /
+/// 悬停竖向导轨」依次排开并各留约 2–3px 间隔。光标标记点保持原位不动
+/// （圆心固定在 `content_left - 16.6`），因此控件区整体左移到从 -55 开始。
+const GRIP_LEFT_OFFSET: f32 = 55.0;
+/// 左缘悬停区总宽：从 -55 到 -24，左侧 13.5px 为「+」，右侧 17.5px 为六点手柄。
+const GRIP_RECT_W: f32 = 31.0;
+/// 「+」快捷菜单按钮的点击宽度；拖动柄中心（总宽中点）必须落在右侧手柄区，
 /// 悬停在总控件区中心时仍会命中拖拽区并弹出提示。
-const PLUS_HIT_W: f32 = 10.0;
+const PLUS_HIT_W: f32 = 13.5;
+/// 「+」悬停视觉盒宽度（比旧版 12px 略宽，和六点手柄之间留出约 2.5px）。
+const PLUS_PAINT_W: f32 = 13.5;
+/// 六点手柄悬停视觉盒宽度（比旧版 11px 略宽；右边与光标标记点光晕留约 3px）。
+const GRIP_PAINT_W: f32 = 12.5;
+
+/// 悬停时两个按钮的视觉盒子：加号贴在点击区中心，六点手柄同样居中；
+/// 配合上面的宽度，两个视觉盒之间以及与右侧光标圆点之间都不重叠。
+fn grip_visual_rects(grip: Rect) -> (Rect, Rect) {
+    let plus = Rect::from_center_size(plus_hit_rect(grip).center(), Vec2::new(PLUS_PAINT_W, 26.0));
+    let handle =
+        Rect::from_center_size(grip_hit_rect(grip).center(), Vec2::new(GRIP_PAINT_W, 24.0));
+    (plus, handle)
+}
 
 fn plus_hit_rect(grip: Rect) -> Rect {
     Rect::from_min_size(grip.left_top(), Vec2::new(PLUS_HIT_W, grip.height()))
@@ -789,7 +838,7 @@ fn grip_hit_rect(grip: Rect) -> Rect {
 fn drag_rail_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<Rect> {
     let view_top = viewport.top() + 8.0;
     let view_bottom = viewport.bottom() - 8.0;
-    if content_left - GRIP_LEFT_OFFSET < viewport.left() - 0.5 {
+    if content_left - (content_left - GRIP_LEFT_OFFSET).max(viewport.left()) < GRIP_RECT_W + 2.0 {
         return None;
     }
     let top = (block.top() + 2.0).max(view_top);
@@ -1131,23 +1180,29 @@ fn paint_grip(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
     let r = Rect::from_center_size(rect.center(), rect.size() * scale);
     let a = t;
     if hovered {
-        soft_shadow(painter, r, 9, alpha(pal.primary, 0.42 * a), 4.0, 10.0);
+        // 浅主题：白底上一层很淡的靛紫（约 10% 主色），边框也走浅紫；
+        // 深主题：蓝黑卡上叠一点主题紫，避免旧版 91% 主色那样发深发闷。
+        let shadow_a = if pal.dark { 0.30 } else { 0.18 };
+        soft_shadow(painter, r, 9, alpha(pal.primary, shadow_a * a), 3.0, 10.0);
         painter.rect_filled(
             r,
             CornerRadius::same(9),
-            alpha(mix(pal.primary, pal.card, 0.09), 0.96 * a),
+            alpha(mix(pal.primary, pal.card, 0.90), 0.96 * a),
         );
         painter.rect_stroke(
             r,
             CornerRadius::same(9),
-            Stroke::new(1.0, alpha(mix(pal.primary, pal.card, 0.24), a)),
+            Stroke::new(
+                1.0,
+                alpha(mix(pal.primary, pal.card, 0.72), if pal.dark { 0.55 } else { 0.70 } * a),
+            ),
             StrokeKind::Inside,
         );
     }
     let dot_color = alpha(if hovered { pal.primary } else { pal.muted }, a);
     // 2 列 × 3 行六点：列距 4.2px、行距 5.2px，点半径 1.35px；
     // 视觉盒子收窄到 11px 后保持原六点大小，避免和右侧标记点/导轨挤在一起。
-    let s = (r.width() / 11.0).clamp(0.85, 1.0);
+    let s = (r.width() / 11.0).clamp(0.85, 1.12);
     let c = r.center();
     for (dx, dy) in [
         (-2.1, -5.2),
@@ -1170,22 +1225,26 @@ fn paint_plus(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
     let r = Rect::from_center_size(rect.center(), rect.size() * scale);
     let a = t;
     if hovered {
-        soft_shadow(painter, r, 9, alpha(pal.primary, 0.34 * a), 3.0, 9.0);
+        let shadow_a = if pal.dark { 0.26 } else { 0.16 };
+        soft_shadow(painter, r, 9, alpha(pal.primary, shadow_a * a), 3.0, 9.0);
         painter.rect_filled(
             r,
             CornerRadius::same(7),
-            alpha(mix(pal.primary, pal.card, 0.10), 0.96 * a),
+            alpha(mix(pal.primary, pal.card, 0.91), 0.96 * a),
         );
         painter.rect_stroke(
             r,
             CornerRadius::same(7),
-            Stroke::new(1.0, alpha(mix(pal.primary, pal.card, 0.26), a)),
+            Stroke::new(
+                1.0,
+                alpha(mix(pal.primary, pal.card, 0.74), if pal.dark { 0.52 } else { 0.68 } * a),
+            ),
             StrokeKind::Inside,
         );
     }
     let col = alpha(if hovered { pal.primary } else { pal.muted }, a);
     let c = r.center();
-    let arm = 4.2 * (r.width() / 12.0).clamp(0.85, 1.0);
+    let arm = 4.2 * (r.width() / 12.0).clamp(0.85, 1.12);
     let stroke = Stroke::new(1.55, col);
     painter.line_segment([c + Vec2::new(-arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
     painter.line_segment([c + Vec2::new(0.0, -arm), c + Vec2::new(0.0, arm)], stroke);
@@ -1638,6 +1697,7 @@ fn paint_overlays(
     // 悬停导轨：跨块切换时从旧位置平滑滑到新位置（透明度连续，不再闪现）。
     if st.drag.is_some() {
         st.rail_anim.reset();
+        st.grip_anim.reset();
     } else {
         let animating = st.rail_anim.advance(st.hover_rail, now);
         if let Some(rail) = st.rail_anim.rect {
@@ -1668,23 +1728,28 @@ fn paint_overlays(
         }
     }
 
-    // 悬停左缘控件：左侧「+」快捷按钮 + 右侧六点拖拽手柄
-    if st.drag.is_none()
-        && let Some(grip) = st.hover_grip
-    {
-        let t = ease(((now - st.hover_shown_at) / HOVER_FADE_SECS).clamp(0.0, 1.0));
-        let plus_rect = plus_hit_rect(grip);
-        let grip_rect = grip_hit_rect(grip);
-        let plus_hovered = pointer.is_some_and(|p| plus_rect.expand(1.0).contains(p));
-        let grip_hovered = pointer.is_some_and(|p| grip_rect.expand(1.0).contains(p));
-        // 视觉盒子比点击区更紧凑：加号 12×26、六点手柄 11×24，
-        // 与空行标记点、竖向导轨之间各留约 2px，不会贴在一起。
-        let plus_paint = Rect::from_center_size(plus_rect.center(), Vec2::new(12.0, 26.0));
-        let grip_paint = Rect::from_center_size(grip_rect.center(), Vec2::new(11.0, 24.0));
-        paint_plus(&p_all, plus_paint, t, plus_hovered, &pal);
-        paint_grip(&p_all, grip_paint, t, grip_hovered, &pal);
-        if t < 1.0 {
+    // 悬停左缘控件：左侧「+」快捷按钮 + 右侧六点拖拽手柄。
+    // 视觉位置由 `grip_anim` 驱动：悬停块切换时从旧块中心平滑滑到新块中心，
+    // 块内移动鼠标（块很高也不变）时目标矩形不动，因此两个按钮保持静止。
+    if st.drag.is_none() {
+        let animating = st.grip_anim.advance(st.hover_grip, now);
+        if animating {
             ctx.request_repaint();
+        }
+        if let Some(grip) = st.grip_anim.rect
+            && st.grip_anim.alpha > 0.01
+        {
+            let t = st.grip_anim.alpha.clamp(0.0, 1.0);
+            let hit_grip = st.hover_grip.unwrap_or(grip);
+            let plus_rect = plus_hit_rect(hit_grip);
+            let grip_rect = grip_hit_rect(hit_grip);
+            let plus_hovered = pointer.is_some_and(|p| plus_rect.expand(1.0).contains(p));
+            let grip_hovered = pointer.is_some_and(|p| grip_rect.expand(1.0).contains(p));
+            // 视觉盒子：加号 13.5×26、六点手柄 12.5×24；两者之间约 2.5px，
+            // 六点手柄与右侧光标圆点光晕之间约 3.4px，彼此不再贴在一起。
+            let (plus_paint, grip_paint) = grip_visual_rects(grip);
+            paint_plus(&p_all, plus_paint, t, plus_hovered, &pal);
+            paint_grip(&p_all, grip_paint, t, grip_hovered, &pal);
         }
     }
 
@@ -1713,5 +1778,64 @@ fn paint_overlays(
                 let _ = rect;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// 左缘三件套的横向间距：加号、六点复制引用柄、空行光标标记点互不重叠。
+    #[test]
+    fn plus_grip_and_blank_dot_keep_clear_gaps() {
+        let content_left = 200.0;
+        let grip = Rect::from_min_size(
+            Pos2::new(content_left - GRIP_LEFT_OFFSET, 40.0),
+            Vec2::new(GRIP_RECT_W, GRIP_H),
+        );
+        let (plus, handle) = grip_visual_rects(grip);
+        // 光标标记点圆心固定在 body_left - 16.6（保持不动），光晕半径 5.5。
+        let dot_halo_left = content_left - 16.6 - 5.5;
+        let plus_gap = handle.left() - plus.right();
+        let dot_gap = dot_halo_left - handle.right();
+        assert!(
+            plus_gap >= 2.0,
+            "加号与六点手柄应留出间隔：gap={plus_gap:.2}"
+        );
+        assert!(
+            dot_gap >= 2.0,
+            "六点手柄不应压到光标圆点光晕：gap={dot_gap:.2}"
+        );
+        // 加号与六点手柄都比上一版（12 / 11）略宽。
+        assert!(plus.width() > 12.0 && handle.width() > 11.0);
+        assert!(plus.left() < content_left - 53.0, "加号应继续左移");
+    }
+}
+
+#[cfg(test)]
+mod hover_center_tests {
+    use super::*;
+
+    /// 高块内移动鼠标时手柄必须固定在块左侧垂直中心，不再跟随鼠标上下跳。
+    #[test]
+    fn tall_block_grip_stays_at_block_vertical_center() {
+        let viewport = Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(800.0, 700.0));
+        let block = Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(560.0, 420.0));
+        let content_left = 120.0;
+        let (top_grip, _) = hover_geometry(block, viewport, content_left).expect("应有手柄");
+        assert!(
+            (top_grip.center().y - block.center().y).abs() < 1.0,
+            "手柄中心应对齐块中心：grip={}, block={}",
+            top_grip.center().y,
+            block.center().y
+        );
+        // hover_geometry 本身已不接收鼠标 y，同块任意鼠标位置自然得到同一矩形；
+        // 再确认短块也使用块中心而不是贴块顶。
+        let short = Rect::from_min_size(Pos2::new(120.0, 300.0), Vec2::new(560.0, 24.0));
+        let (short_grip, _) = hover_geometry(short, viewport, content_left).expect("应有手柄");
+        assert!(
+            (short_grip.center().y - short.center().y).abs() < 1.0,
+            "短块手柄也应对齐块中心"
+        );
     }
 }
