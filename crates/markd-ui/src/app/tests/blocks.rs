@@ -434,6 +434,7 @@ fn quit_command_is_blocked_while_terminal_has_focus() {
 /// 输入的 "Python" 直接写进代码，搜索框永远搜不了（用户报的 bug）。
 #[test]
 fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
+    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -562,6 +563,7 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
 /// 分支吃掉，文字又进了代码正文。
 #[test]
 fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
+    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();

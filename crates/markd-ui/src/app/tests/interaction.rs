@@ -77,18 +77,30 @@ fn bold_without_cross_sel_uses_active_block() {
     assert_eq!(app.doc.source(), "正文**一段**");
 }
 
-/// 行内代码按钮：跨块拖选一段文字后点「行内代码」，应只包裹选中文字，
-/// 光标所在的活动块不受影响（与加粗共用 wrap 逻辑）。
+/// 行内代码按钮：跨块拖选一段文字后点「行内代码」，先打开样式弹窗，
+/// 确认样式后应只把选中文字包成 `<code>` 芯片，光标所在活动块不受影响。
 #[test]
 fn inline_code_applies_to_cross_sel() {
     let ctx = egui::Context::default();
     let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("光标行\n\n第二行选中文字结尾", None);
+    app.home = false;
     app.editor.active = 0;
     app.editor.cross_sel = Some((2, 3, 2, 7)); // 选中块2的「选中文字」
     app.execute(Command::Code, &ctx);
+    assert!(
+        app.inline_code_popup.is_active(),
+        "普通文字上的行内代码命令应打开样式弹窗"
+    );
+    app.inline_code_popup.pending_enter = true;
+    run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.doc.blocks[0].source(), "光标行", "光标行不应被改动");
-    assert_eq!(app.doc.blocks[2].source(), "第二行`选中文字`结尾");
+    let wrapped = app.doc.blocks[2].source();
+    assert!(
+        wrapped.starts_with("第二行<code") && wrapped.ends_with("</code>结尾"),
+        "应只把选中文字包成行内代码芯片，实际 {wrapped}"
+    );
 }
 
 /// 手动链路验证：拖选跨块 → Cmd+C 复制剪贴板 → 退格合并 → Cmd+Z 撤销。
@@ -497,6 +509,7 @@ fn real_app_blank_secondary_click_opens_context_menu() {
 /// 空白处命不中，active/focus 都不变，看起来就是「代码块不能输入」。
 #[test]
 fn clicking_rendered_empty_code_block_enters_edit() {
+    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -577,6 +590,7 @@ fn clicking_rendered_empty_code_block_enters_edit() {
 /// 也要能继续输入（不能因为「点击区只是文字宽度」而点不中）。
 #[test]
 fn moving_away_and_reclicking_empty_code_block_keeps_editing() {
+    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1610,11 +1624,21 @@ fn inline_code_after_dragging_paragraph_while_code_block_active() {
     for _ in 0..4 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
+    assert!(
+        app.inline_code_popup.is_active(),
+        "点击行内代码按钮应打开样式弹窗"
+    );
+    app.inline_code_popup.pending_enter = true;
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
 
-    assert_eq!(
-        app.doc.blocks[0].source(),
-        "``这是把`行内代码`和普通段落关联起来的文字``",
-        "选中文字自身含反引号时应升级为双反引号包裹，不能静默跳过"
+    let wrapped = app.doc.blocks[0].source();
+    assert!(
+        wrapped.starts_with("<code") && wrapped.ends_with("</code>"),
+        "选中文字自身含反引号时应用样式芯片包裹，不能静默跳过，实际 {wrapped}"
+    );
+    assert!(
+        wrapped.contains("这是把`行内代码`和普通段落关联起来的文字"),
+        "整段选中文字应被保留，实际 {wrapped}"
     );
     assert_eq!(
         app.doc.blocks[2].source(),

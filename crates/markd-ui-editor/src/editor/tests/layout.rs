@@ -690,9 +690,10 @@ fn source_mode_line_numbers_not_clipped() {
     );
 }
 
-/// 代码块编辑态与渲染态的按钮行位置必须一致：
-/// 点击进入编辑后，"复制"按钮相对盒子顶部的偏移不得变化
-/// （否则按钮看起来"跳到盒子右上方外"、整块跳动）。
+/// 代码块编辑态与渲染态的盒子顶部必须对齐：
+/// 点击进入编辑后代码块不能整体跳动（原先 TextEdit 与 Label 行高差会导致 ~5px 位移）。
+/// 旧版这里还断言常驻「复制」文字按钮的偏移；操作盒改为 hover 悬浮后，
+/// 按钮位置由 `markd-ui-render` 的 code_wrap / `markd-ui` 的 code_workbench 测试覆盖。
 /// 注意：文档前面放一个段落，代码块保持渲染态，才能对比两态。
 #[test]
 fn code_block_edit_toolbar_stays_inside_box() {
@@ -703,11 +704,11 @@ fn code_block_edit_toolbar_stays_inside_box() {
     let mut state = EditorState::default();
     let ctx = egui::Context::default();
 
-    // 抓取信息：(盒子矩形, "复制"文本锚点位置)
+    // 抓取代码块盒子矩形
     let mut run = |doc: &mut Document,
                    state: &mut EditorState,
                    events: Vec<egui::Event>|
-     -> Option<(egui::Rect, egui::Pos2)> {
+     -> Option<egui::Rect> {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -717,7 +718,6 @@ fn code_block_edit_toolbar_stays_inside_box() {
             ..Default::default()
         };
         let mut box_rect: Option<egui::Rect> = None;
-        let mut copy_pos: Option<egui::Pos2> = None;
         let mut out = ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 let c = ui.ctx().clone();
@@ -754,23 +754,14 @@ fn code_block_edit_toolbar_stays_inside_box() {
                         box_rect = Some(r.rect);
                     }
                 }
-                egui::Shape::Text(t) if t.galley.text() == "复制" => {
-                    copy_pos = Some(t.pos);
-                }
                 _ => {}
             }
         }
-        box_rect.zip(copy_pos)
+        box_rect
     };
 
-    let rel = |r: &Option<(egui::Rect, egui::Pos2)>| -> f32 {
-        let (box_r, copy) = r.as_ref().expect("应渲染出代码块盒子与复制按钮");
-        copy.y - box_r.top()
-    };
-
-    // 渲染态：按钮相对盒子顶部的偏移（active=0 指向段落，代码块渲染）
+    // 渲染态盒子顶部（active=0 指向段落，代码块渲染）
     let before = run(&mut doc, &mut state, vec![]);
-    let off_before = rel(&before);
 
     // 点击代码块（在段落下方）进入编辑态
     let click = egui::pos2(400.0, 90.0);
@@ -798,32 +789,15 @@ fn code_block_edit_toolbar_stays_inside_box() {
         }],
     );
     let after = run(&mut doc, &mut state, vec![]);
-    let off_after = rel(&after);
-    assert!(
-        (off_before - off_after).abs() < 2.0,
-        "进入编辑后按钮偏移变了：渲染态 {off_before:.1}px → 编辑态 {off_after:.1}px，按钮跳动了"
-    );
     // 盒子顶部不得明显移动（TextEdit 与 Label 的响应矩形有 ~2px 的固有差，
     // 肉眼不可见；之前是行高不一致导致的 5px，已修复）
-    let (b1, _) = before.as_ref().expect("渲染态盒子");
-    let (b2, _) = after.as_ref().expect("编辑态盒子");
+    let b1 = before.as_ref().expect("渲染态盒子");
+    let b2 = after.as_ref().expect("编辑态盒子");
     assert!(
         (b1.top() - b2.top()).abs() < 3.0,
         "盒子顶部移动了：渲染态 {:.1} → 编辑态 {:.1}",
         b1.top(),
         b2.top()
-    );
-    // 编辑态按钮必须在盒子内部（右缘不超过盒子右缘）
-    let (b2, copy2) = after.as_ref().expect("编辑态盒子");
-    assert!(
-        copy2.y > b2.top() && copy2.y < b2.bottom() && copy2.x < b2.right(),
-        "编辑态按钮 ({:.1},{:.1}) 跑到盒子外 [{:.1},{:.1} {}x{}]",
-        copy2.x,
-        copy2.y,
-        b2.min.x,
-        b2.min.y,
-        b2.width(),
-        b2.height()
     );
 }
 

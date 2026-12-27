@@ -7,6 +7,7 @@ use crate::app::dialogs::comment::CommentTarget;
 /// 点一次语言项（语言改掉、弹层收起）。这是用户报告的「需要点两次」bug 的原始场景。
 #[test]
 fn real_app_code_lang_combo_one_click() {
+    let _trace = super::harness::TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1845,15 +1846,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 19 个盒子（新增「块引用」在超链接与锚点之间），1280 宽下仍应居中。
+    // 插入页 18 个盒子（「块引用」在超链接与锚点之间；「HTML 内嵌」入口已移除），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        19,
-        "插入页应有 19 个盒子，实际 {}",
+        18,
+        "插入页应有 18 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -4531,7 +4532,7 @@ fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
         })
         .collect();
     rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
-    assert_eq!(rects.len(), 19, "插入页含块引用共 19 个工具盒");
+    assert_eq!(rects.len(), 18, "插入页含块引用共 18 个工具盒");
     // 顺序：图片(0) / 超链接(1) / 块引用(2) / 锚点(3) …
     let p = rects[2].center();
     let _ = run_real_frame_ext(

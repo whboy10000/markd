@@ -1,5 +1,10 @@
 use super::*;
 
+/// 代码块悬浮操作盒的测试 trace（`CODE_ACT_TRACE` / `CODE_LANG_TRACE`）是全局 Mutex，
+/// 测试会先 clear 再按线程 ID 读取记录；并行执行时互相 clear 会导致随机失败与锁中毒。
+/// 所有访问这两个 trace 的测试必须持有这把锁。
+pub(super) static TRACE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 标题栏 + 工具条占据窗口顶部；正文从这条线以下开始。
 pub(super) const TOP_BARS_HEIGHT: f32 = TITLEBAR_HEIGHT + TOOLBAR_HEIGHT;
 

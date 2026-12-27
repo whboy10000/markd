@@ -889,15 +889,32 @@ fn front_matter_edit_shows_permanent_header() {
             _ => None,
         })
         .collect();
-    for label in ["文档元数据", "编辑"] {
-        assert!(
-            texts.iter().any(|t| t == label),
-            "元数据卡片应常驻「{label}」：{texts:?}"
-        );
-    }
     assert!(
-        !texts.iter().any(|t| t == "yaml"),
-        "不再画旧代码块 yaml 功能栏"
+        texts.iter().any(|t| t == "文档元数据"),
+        "元数据卡片应常驻「文档元数据」：{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "编辑" || t == "yaml"),
+        "右上角编辑入口只保留图标，不再画「编辑」文字或旧代码块 yaml 功能栏：{texts:?}"
+    );
+    let btn = crate::render::YFM_TOOL_BTN;
+    let icon_boxes: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - btn).abs() < 0.5
+                    && (r.rect.height() - btn).abs() < 0.5 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        icon_boxes.len() >= 4,
+        "元数据卡片头部应常驻 4 个图标盒子（编辑/复制/折叠/删除），实际 {}",
+        icon_boxes.len()
     );
 }
 
