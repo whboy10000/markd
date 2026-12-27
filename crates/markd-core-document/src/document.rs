@@ -173,7 +173,7 @@ fn stat_of_shared(b: &Block) -> BlockStat {
 /// `plain()` 要遍历行内树，1000 万字串行约 275ms，并行后约 40ms。
 fn build_stats(blocks: &[Block]) -> Vec<BlockStat> {
     // 快开文档的块行内树为空，走源码直读计数，避免 866 万次 String 分配。
-    let shared = blocks.first().is_some_and(|b| b.needs_inline());
+    let shared = blocks.iter().any(|b| b.needs_inline());
     let stat = move |b: &Block| {
         if shared {
             stat_of_shared(b)
@@ -300,6 +300,30 @@ fn base36(mut n: u64, width: usize) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// 把序号直接写进已有字符串：至少 `min_width` 位 base36，序号更大时自动向左增长。
+/// 不分配临时 `Vec` / `String`，大文档一次生成几十万个块 ID 时省掉大量小对象。
+fn push_base36(out: &mut String, mut n: u64, min_width: usize) {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut buf = [0u8; 20];
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = DIGITS[(n % 36) as usize];
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    let min_width = min_width.max(1);
+    while buf.len() - start < min_width {
+        start -= 1;
+        buf[start] = b'0';
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[start..]) {
+        out.push_str(s);
+    }
+}
+
 /// `blk-` + 4 位随机前缀 + 递增序号（base36），形如 `blk-5f2i12`。
 /// 前缀在进程启动时由时钟 / pid / 栈地址混合一次生成，序号保证进程内唯一。
 fn block_id_seed() -> &'static str {
@@ -320,11 +344,31 @@ fn block_id_seed() -> &'static str {
 
 pub fn make_block_id() -> String {
     let serial = BLOCK_ID_SERIAL.fetch_add(1, Ordering::Relaxed);
-    format!("blk-{}{}", block_id_seed(), base36(serial, 2))
+    let seed = block_id_seed();
+    let mut out = String::with_capacity(10 + seed.len());
+    out.push_str("blk-");
+    out.push_str(seed);
+    push_base36(&mut out, serial, 2);
+    out
 }
 
 fn make_block_ids(n: usize) -> Vec<String> {
-    (0..n).map(|_| make_block_id()).collect()
+    if n == 0 {
+        return Vec::new();
+    }
+    // 一次预占整段序号：避免逐块原子自增 + format!/base36 临时分配的固定开销。
+    let start = BLOCK_ID_SERIAL.fetch_add(n as u64, Ordering::Relaxed);
+    let seed = block_id_seed();
+    let cap = 10 + seed.len();
+    let mut out = Vec::with_capacity(n);
+    for serial in start..start + n as u64 {
+        let mut id = String::with_capacity(cap);
+        id.push_str("blk-");
+        id.push_str(seed);
+        push_base36(&mut id, serial, 2);
+        out.push(id);
+    }
+    out
 }
 
 /// 一段块源码被替换后，把旧块 ID 按「源码完全一致」优先继承给新块；
@@ -1723,6 +1767,21 @@ mod tests {
         assert!(!d.redo(), "已有新编辑，重做链应断开");
         assert_eq!(d.source(), "A\n\nB2");
     }
+    #[test]
+    fn block_ids_unique_past_small_serial_rollover() {
+        use std::collections::HashSet;
+        // 批量生成超过两位 base36 的序号也不能截断回绕（大文档块 ID 必须唯一）。
+        let ids = make_block_ids(5000);
+        assert_eq!(ids.len(), 5000);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 5000);
+        assert!(ids.iter().all(|id| id.starts_with("blk-")));
+        assert!(ids.iter().all(|id| {
+            id.chars()
+                .skip(4)
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        }));
+    }
+
     #[test]
     fn block_ids_unique_follow_edits_moves_and_undo() {
         use std::collections::HashSet;

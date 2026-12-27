@@ -1017,6 +1017,10 @@ pub struct MarkdApp {
     bookmark_dialog: BookmarkDialog,
     /// 下一帧打开文章时置顶右上角「我的书签」提示卡（用一次就清）。
     bookmark_tip_pending: bool,
+    /// 提示卡展示期间缓存的书签总数（只在弹出那一帧算一次，不能每帧扫全文）。
+    bookmark_tip_count: usize,
+    /// 提示卡里最多展示 3 条最近书签的摘要。
+    bookmark_tip_items: Vec<crate::anchor::Bookmark>,
     /// 右上角「我的书签」提示卡的自动隐藏时刻（egui 时间，秒）。
     bookmark_tip_until: Option<f64>,
     /// 插入视频弹窗。

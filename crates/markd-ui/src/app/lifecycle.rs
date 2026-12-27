@@ -265,6 +265,8 @@ impl MarkdApp {
             anchor_dialog: AnchorDialog::default(),
             bookmark_dialog: BookmarkDialog::default(),
             bookmark_tip_pending: false,
+            bookmark_tip_count: 0,
+            bookmark_tip_items: Vec::new(),
             bookmark_tip_until: None,
             video_dialog: VideoDialog::default(),
             attachment_dialog: AttachmentDialog::default(),

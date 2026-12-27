@@ -42,33 +42,55 @@ pub struct BookmarkTagSpan {
 pub fn bookmark_tag_spans(src: &str) -> Vec<BookmarkTagSpan> {
     let mut out = Vec::new();
     let mut i = 0usize;
+    let mut char_pos = 0usize;
     while i < src.len() {
-        if src[i..].starts_with("<a") {
-            if let Some(gt) = src[i..].find('>') {
-                let open_end = i + gt + 1;
-                let open = &src[i..open_end];
-                if let Some(id) = explicit_ids(open).into_iter().find(|id| is_bookmark_id(id)) {
-                    if let Some(close) = src[open_end..].find("</a>") {
-                        let end = open_end + close + 4;
-                        let char_start = src[..i].chars().count();
-                        let char_end = src[..end].chars().count();
-                        out.push(BookmarkTagSpan {
-                            id,
-                            char_start,
-                            char_end,
-                        });
-                        i = end;
-                        continue;
-                    }
-                }
-            }
-        }
-        let Some(ch) = src[i..].chars().next() else {
+        // 先用字节查找跳到下一个可能的 `<a`，避免每个字符都切片判断；
+        // 跳过的片段一次性折算字符数，整条扫描仍是严格的 O(n)。
+        let Some(rel) = src[i..].find("<a") else {
             break;
         };
-        i += ch.len_utf8();
+        let at = i + rel;
+        char_pos += src[i..at].chars().count();
+        i = at;
+        let mut matched = false;
+        if let Some(gt) = src[i..].find('>') {
+            let open_end = i + gt + 1;
+            let open = &src[i..open_end];
+            if let Some(id) = explicit_ids(open).into_iter().find(|id| is_bookmark_id(id))
+                && let Some(close) = src[open_end..].find("</a>")
+            {
+                let end = open_end + close + 4;
+                let char_start = char_pos;
+                let char_end = char_start + src[i..end].chars().count();
+                out.push(BookmarkTagSpan {
+                    id,
+                    char_start,
+                    char_end,
+                });
+                char_pos = char_end;
+                i = end;
+                matched = true;
+            }
+        }
+        if !matched {
+            let Some(ch) = src[i..].chars().next() else {
+                break;
+            };
+            i += ch.len_utf8();
+            char_pos += 1;
+        }
     }
     out
+}
+
+/// 只统计当前文档里的书签数量（顶部提示卡用），不拼接全文、不构建行文本。
+/// 书签标签是行内 HTML，一定完整落在某个块源码内部。
+pub fn bookmark_count(blocks: &[Block]) -> usize {
+    blocks
+        .iter()
+        .filter(|b| b.source().contains("<a"))
+        .map(|b| bookmark_tag_spans(b.source()).len())
+        .sum()
 }
 
 /// 文档里一个书签的展示信息：位置与所在行摘要，供弹窗 / 顶部提示使用。
@@ -88,14 +110,27 @@ pub struct Bookmark {
 
 /// 收集整篇文档里的书签，按出现顺序返回。
 pub fn bookmarks(blocks: &[Block]) -> Vec<Bookmark> {
-    let mut src = String::new();
+    // 无书签的文档占绝大多数：连全文都不拼，直接返回空表。
+    if !blocks.iter().any(|b| b.source().contains("<a")) {
+        return Vec::new();
+    }
+    let total_bytes: usize = blocks.iter().map(|b| b.source().len()).sum();
+    let mut src = String::with_capacity(total_bytes + blocks.len());
     let mut block_starts: Vec<usize> = Vec::with_capacity(blocks.len());
+    let mut char_count = 0usize;
     for (bi, b) in blocks.iter().enumerate() {
         if bi > 0 {
             src.push('\n');
+            char_count += 1;
         }
-        block_starts.push(src.chars().count());
-        src.push_str(b.source());
+        let s = b.source();
+        block_starts.push(char_count);
+        char_count += s.chars().count();
+        src.push_str(s);
+    }
+    let spans = bookmark_tag_spans(&src);
+    if spans.is_empty() {
+        return Vec::new();
     }
     let chars: Vec<char> = src.chars().collect();
     let mut line_starts = vec![0usize];
@@ -105,7 +140,7 @@ pub fn bookmarks(blocks: &[Block]) -> Vec<Bookmark> {
         }
     }
     let mut out = Vec::new();
-    for span in bookmark_tag_spans(&src) {
+    for span in spans {
         let line_idx = line_starts
             .partition_point(|&s| s <= span.char_start)
             .saturating_sub(1);

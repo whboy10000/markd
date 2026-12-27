@@ -147,7 +147,6 @@ impl MarkdApp {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.display().to_string());
-        self.embed_index_dirty = true;
         self.loading_doc = Some(DocumentLoading::start(path));
         self.status = format!("正在加载 {name}…");
     }
@@ -171,9 +170,12 @@ impl MarkdApp {
             }
         }
         let target = job.target();
-        // 进度条平滑追赶真实进度：不会一帧猛跳，也不会在解析等待时卡死不动。
+        // 进度条平滑追赶真实进度：不会一帧猛跳，也不会在解析等待时卡死不动；
+        // 后台已经完成时加速收尾，只在满格停留一小会儿让用户看清「加载完了」。
         let diff = target - job.shown;
-        job.shown = if diff > 0.0 {
+        job.shown = if job.ready.is_some() {
+            (job.shown + diff * 0.55 + 0.02).min(target)
+        } else if diff > 0.0 {
             (job.shown + diff * 0.32 + 0.0015).min(target)
         } else {
             target
@@ -182,7 +184,7 @@ impl MarkdApp {
             && job.shown >= 0.995
             && job
                 .ready_at
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(140));
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(90));
         if !finished {
             ctx.request_repaint_after(Duration::from_millis(16));
             return;
@@ -221,7 +223,12 @@ impl MarkdApp {
         });
         let i = self.tabs.len() - 1;
         self.load_tab(i);
-        self.bookmark_tip_pending = !self.doc.source().trim().is_empty();
+        // 不拼接全文判空：扫描到第一个非空块就停，大文档省掉一次整篇拷贝。
+        self.bookmark_tip_pending = self
+            .doc
+            .blocks
+            .iter()
+            .any(|b| !b.source().trim().is_empty());
         self.refresh_stats();
         self.refresh_tree();
         self.config.last_file = Some(path.to_string_lossy().to_string());

@@ -170,6 +170,9 @@ impl MarkdApp {
             .map(|p| p.to_string_lossy().to_string());
         // 换了一篇文档：上一页的选区快捷栏与锚点都不能带过来。
         self.reset_selection_bar();
+        // 块引用索引跟着当前文档惰性复位：没有 `![[...]]` 引用的大文档
+        // 打开 / 切换时绝不扫描全文建索引，首帧才能保持毫秒级。
+        self.reset_embed_index_for_active_doc();
     }
 
     /// 标签标题：已保存的用文件名，未保存的用「未命名-N」。
@@ -222,7 +225,6 @@ impl MarkdApp {
         if i >= self.tabs.len() {
             return;
         }
-        self.embed_index_dirty = true;
         self.home = false;
         // 从主界面点回当前标签、或切到别的标签：先收起快捷栏，
         // 载入的新页签若带有旧选区，也等用户重新选区后才再次出现。
@@ -253,7 +255,6 @@ impl MarkdApp {
         if i >= self.tabs.len() {
             return;
         }
-        self.embed_index_dirty = true;
         let was_active = i == self.active;
         let label = self.tab_label(i);
         let dirty = self.tab_dirty(i);
@@ -266,6 +267,7 @@ impl MarkdApp {
             self.active = 0;
             self.home = true;
             self.reset_selection_bar();
+            self.reset_embed_index_for_active_doc();
             self.status = "已关闭全部标签".to_string();
             return;
         }
@@ -289,7 +291,6 @@ impl MarkdApp {
     /// 打开文件：已经开着的标签直接切过去；超大文档先走后台加载 + 进度条，
     /// 其余文件保持原来的同步打开。
     pub(super) fn open_file(&mut self, path: PathBuf) {
-        self.embed_index_dirty = true;
         if let Some(i) = self
             .tabs
             .iter()
@@ -330,7 +331,6 @@ impl MarkdApp {
 
     /// 新建标签页：先在内存里建空白文档，Ctrl/Cmd+S 时才问保存路径。
     pub(super) fn new_document(&mut self) {
-        self.embed_index_dirty = true;
         self.untitled_seq += 1;
         self.stash_active();
         let editor = EditorState {
@@ -2858,6 +2858,16 @@ impl MarkdApp {
             .collect();
         sig.push((u64::MAX, 0, self.root.clone()));
         sig
+    }
+
+    /// 当前文档切换后复位索引：先把签名记成当前状态避免每帧重试，
+    /// 只有文档里真的出现块引用（或块引用弹窗开着）才在下一帧重建。
+    pub(super) fn reset_embed_index_for_active_doc(&mut self) {
+        self.embed_index = std::sync::Arc::new(crate::embed::EmbedIndex::default());
+        self.embed_index_sig = self.embed_signature();
+        let has_refs = self.doc.blocks.iter().any(|b| b.source().contains("![["));
+        self.embed_index_dirty = has_refs || self.embed_dialog.open;
+        self.embed_index_at = std::time::Instant::now();
     }
 
     /// 重建全库块引用索引（当前文档 + 其它已打开标签 + 工作区 Markdown 文件）。

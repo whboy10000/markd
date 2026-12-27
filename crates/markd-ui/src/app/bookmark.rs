@@ -162,6 +162,10 @@ impl MarkdApp {
             self.bookmark_tip_pending = false;
             let now = ctx.input(|i| i.time);
             self.bookmark_tip_until = Some(now + 4.5);
+            // 只在弹出这一帧扫描一次书签；之后动画期间直接读缓存，避免每帧扫全文。
+            let all = anchor::bookmarks(&self.doc.blocks);
+            self.bookmark_tip_count = all.len();
+            self.bookmark_tip_items = all.into_iter().take(3).collect();
             ctx.request_repaint_after(std::time::Duration::from_millis(4500));
         }
         let Some(until) = self.bookmark_tip_until else {
@@ -178,8 +182,8 @@ impl MarkdApp {
 
         let theme = self.theme.clone();
         let pal = BmPalette::from_theme(&theme);
-        let bookmarks = anchor::bookmarks(&self.doc.blocks);
-        let count = bookmarks.len();
+        let bookmarks = self.bookmark_tip_items.clone();
+        let count = self.bookmark_tip_count;
         let width = 288.0_f32;
         let x = (edit_rect.right() - width - 22.0).max(edit_rect.left() + 12.0);
         let y = edit_rect.top() + 16.0;

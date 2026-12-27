@@ -133,6 +133,8 @@ pub(super) fn test_app() -> MarkdApp {
         anchor_dialog: Default::default(),
         bookmark_dialog: Default::default(),
         bookmark_tip_pending: false,
+        bookmark_tip_count: 0,
+        bookmark_tip_items: Vec::new(),
         bookmark_tip_until: None,
         video_dialog: Default::default(),
         attachment_dialog: Default::default(),

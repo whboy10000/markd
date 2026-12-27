@@ -417,7 +417,11 @@ pub fn build_index(mut docs: Vec<EmbedDocEntry>) -> EmbedIndex {
     let mut backlinks: HashMap<String, Vec<EmbedBacklink>> = HashMap::new();
     for doc in &docs {
         for (idx, block) in doc.blocks.iter().enumerate() {
-            if let Some(r) = parse_embed_syntax(block.source()) {
+            let src = block.source();
+            if !src.contains("![[") {
+                continue;
+            }
+            if let Some(r) = parse_embed_syntax(src) {
                 let preview = clip_chars(
                     &format!("{} · {}", doc.name, block_source_preview(block, idx)),
                     28,
@@ -434,16 +438,29 @@ pub fn build_index(mut docs: Vec<EmbedDocEntry>) -> EmbedIndex {
         }
     }
     // 记录每个条目的源块下标（标题按文字找；其它块按隐藏 ID 找）。
+    // 每篇文档先建一次「隐藏 ID → 下标」「标题文字 → 首个下标」哈希表，
+    // 避免逐条目线性扫描 block_ids / blocks 造成 O(n²)。
     for doc in docs {
         let di = index.docs.len();
+        let mut id_pos: HashMap<&str, usize> = HashMap::with_capacity(doc.block_ids.len());
+        for (i, id) in doc.block_ids.iter().enumerate() {
+            id_pos.entry(id.as_str()).or_insert(i);
+        }
+        let mut heading_pos: HashMap<String, usize> = HashMap::new();
+        for (i, b) in doc.blocks.iter().enumerate() {
+            if let Block::Heading { .. } = b {
+                let title = b.plain();
+                let title = title.trim();
+                if !title.is_empty() && !heading_pos.contains_key(title) {
+                    heading_pos.insert(title.to_string(), i);
+                }
+            }
+        }
         for item in &doc.items {
             let block_idx = if let Some(id) = item.id.strip_prefix('^') {
-                doc.block_ids.iter().position(|x| x == id).unwrap_or(0)
+                id_pos.get(id).copied().unwrap_or(0)
             } else {
-                doc.blocks
-                    .iter()
-                    .position(|b| matches!(b, Block::Heading { .. }) && b.plain().trim() == item.id)
-                    .unwrap_or(0)
+                heading_pos.get(item.id.trim()).copied().unwrap_or(0)
             };
             index
                 .locations
