@@ -220,7 +220,6 @@ fn toc_rows_click_jump_and_hover_animates_to_purple() {
 /// 三级标题默认折叠；点击父级右侧箭头后展开，且展开点击不触发跳转。
 #[test]
 fn toc_third_level_is_collapsible_from_parent_chevron() {
-    let theme = Theme::get(ThemeKind::Light);
     let ctx = egui::Context::default();
     let outline = sample_outline();
     let (_, shapes, card, _) = toc_frame(&ctx, &outline, 0.0, vec![]);

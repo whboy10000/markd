@@ -581,12 +581,23 @@ fn open_code_block_click_anywhere_reveals_lang_button() {
             _ => None,
         })
         .expect("应找到块外段落文字");
-    click_point(&ctx, &mut app, &mut frame, para_pt);
+    // 点段落文字偏左的位置：远离代码块右上角操作盒 / 右下角语言按钮的悬停热区，
+    // 避免跨平台字体宽度差异把点击点落进热区而误判为「按钮未隐藏」。
+    click_point(
+        &ctx,
+        &mut app,
+        &mut frame,
+        egui::pos2(para_pt.x - 12.0, para_pt.y),
+    );
+    assert_eq!(
+        app.editor.active, 0,
+        "点击块外段落后应退出代码块编辑态（para_pt={para_pt:?}）"
+    );
     for _ in 0..4 {
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
         assert!(
             text_pos(&shapes, "Rust").is_none(),
-            "点击代码块外部后语言按钮应隐藏"
+            "点击代码块外部后语言按钮应隐藏（para_pt={para_pt:?}）"
         );
     }
 }

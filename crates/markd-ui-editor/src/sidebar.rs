@@ -2805,7 +2805,7 @@ mod tests {
         let (depths, _) = outline_depths_and_parents(&outline);
         let heights = outline_row_heights(
             &ctx,
-            egui::Id::new("test_heights"),
+            egui::Id::unique("test_heights"),
             &outline,
             &depths,
             200.0,
@@ -2826,7 +2826,7 @@ mod tests {
         let ctx = font_ctx();
         let outline = vec![item(1, "标题", 0)];
         let (depths, _) = outline_depths_and_parents(&outline);
-        let id = egui::Id::new("test_heights_cache");
+        let id = egui::Id::unique("test_heights_cache");
         let a = outline_row_heights(&ctx, id, &outline, &depths, 200.0, false);
         let b = outline_row_heights(&ctx, id, &outline, &depths, 200.0, false);
         assert_eq!(a, b, "同宽度应命中缓存");

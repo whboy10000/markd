@@ -5060,6 +5060,7 @@ fn viewport_builder() -> egui::ViewportBuilder {
 }
 
 /// 设置窗口自定义标题栏高度（仅 macOS 使用；对齐系统红绿灯所在的标准行高）。
+#[cfg(target_os = "macos")]
 const TITLEBAR_H: f32 = 30.0;
 
 /// 底部操作条高度与按钮高度：紧凑居中，给内容区让出更多纵向空间。
