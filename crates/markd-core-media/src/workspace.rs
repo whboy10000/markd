@@ -1556,7 +1556,8 @@ mod tests {
 
     #[test]
     fn explorer_tree_lists_all_files_but_skips_hidden() {
-        let root = std::env::temp_dir().join(format!("markd-explorer-tree-{}", std::process::id()));
+        // 不能用 markd- 前缀：同 crate 的 clear_cache 测试会并发删除 /tmp 下全部 markd-*。
+        let root = std::env::temp_dir().join(format!("mdtest-explorer-tree-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("notes")).unwrap();
         fs::write(root.join("a.md"), "# A").unwrap();
@@ -1582,7 +1583,7 @@ mod tests {
     #[test]
     fn explorer_tree_marks_lnk_folder_shortcut() {
         let root = std::env::temp_dir().join(format!(
-            "markd-lnk-shortcut-{}-{}",
+            "mdtest-lnk-shortcut-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1613,7 +1614,7 @@ mod tests {
     fn explorer_tree_marks_symlink_folder_as_shortcut_dir() {
         use std::os::unix::fs::symlink;
         let root = std::env::temp_dir().join(format!(
-            "markd-symlink-shortcut-{}-{}",
+            "mdtest-symlink-shortcut-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1634,7 +1635,7 @@ mod tests {
     #[test]
     fn clear_dir_contents_removes_files_and_dirs() {
         let dir = std::env::temp_dir().join(format!(
-            "markd-cache-clear-test-{}-{}",
+            "mdtest-cache-clear-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1651,6 +1652,8 @@ mod tests {
 
     /// 退出清理必须覆盖所有 markd- 前缀的临时目录，尤其是视频封面和附件卡片——
     /// 之前白名单漏掉这两个前缀，导致 /tmp 下积累了几百个残留目录。
+    /// 注意：本测试会删除 /tmp 下全部 markd-*，同 crate 的其他测试临时目录
+    /// 必须用别的前缀（如 mdtest-），否则并行执行时会被误删导致随机 NotFound。
     #[test]
     fn clear_cache_removes_all_markd_temp_prefixes() {
         let stamp = std::time::SystemTime::now()
@@ -1900,7 +1903,7 @@ mod tests {
     #[test]
     fn local_image_from_shared_doc_resolves_next_to_doc() {
         let dir = std::env::temp_dir().join(format!(
-            "markd-shared-img-{}",
+            "mdtest-shared-img-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
