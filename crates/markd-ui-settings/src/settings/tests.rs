@@ -250,7 +250,17 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
 
 /// 在 `name` 那块文字上点一下：移动 + 按下 + 松开。
 fn click_at(shapes: &[egui::epaint::ClippedShape], name: &str) -> Vec<egui::Event> {
-    let p = find_pos(shapes, name).expect(name) + egui::vec2(6.0, 5.0);
+    // 点文字中心而不是左上角落点偏移：不同字体下字高/宽度不同，
+    // 固定 +6,+5 在任一轴上都可能落到按钮外。
+    let p = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect(name);
     vec![
         egui::Event::PointerMoved(p),
         egui::Event::PointerButton {
@@ -784,12 +794,15 @@ fn advanced_inline_code_style_and_radius_write_config() {
         texts(&opened)
     );
     h.frame(&mut s, &mut cfg, click_at(&opened, "描边"));
-    let after_style = h.idle(&mut s, &mut cfg, 2);
+    // 下拉有关闭淡出动画（0.2s），要多跑几帧等它彻底消失，否则残留浮层会盖住圆角行。
+    let _ = h.idle(&mut s, &mut cfg, 16);
     assert_eq!(cfg.inline_code_prefs.default_style, "outline");
     assert_eq!(cfg.inline_code_prefs.last, "outline");
 
-    // 点圆角行里的「胶囊」：应切到自定义并保留预设种子上的新圆角。
-    h.frame(&mut s, &mut cfg, click_at(&after_style, "胶囊"));
+    // 圆角行靠近滚动区下缘，先往下滚一点让它完整露出再点「胶囊」。
+    h.frame(&mut s, &mut cfg, scroll_down(egui::pos2(600.0, 300.0), 100.0));
+    let scrolled = h.idle(&mut s, &mut cfg, 2);
+    h.frame(&mut s, &mut cfg, click_at(&scrolled, "胶囊"));
     let _ = h.idle(&mut s, &mut cfg, 2);
     assert_eq!(cfg.inline_code_prefs.default_style, "custom");
     assert_eq!(cfg.inline_code_prefs.last, "__custom__");
