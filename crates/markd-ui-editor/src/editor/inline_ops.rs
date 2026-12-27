@@ -303,6 +303,13 @@ fn wrap_impl(
     };
     state.last_cursor = caret.min(out.chars().count());
     state.caret_req = Some((idx, state.last_cursor));
+    // 颜色 / 高亮等 `<span>` 包裹后光标被程序放到开标签边界：先压住边界露出，
+    // 否则下一帧立刻跳成部分源码模式，整段文字位移；用户主动点击/按键后再恢复。
+    if open.starts_with("<span")
+        || (open.is_empty() && replace_marker.is_some_and(|m| m == "color:" || m == "background:"))
+    {
+        state.suppress_span_reveal = true;
+    }
 }
 
 /// 在当前光标所在的行首插入一个书签标记。书签在 Markdown 里写成
@@ -959,6 +966,11 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
     if let Some(c) = first_caret {
         state.last_cursor = c;
         state.caret_req = Some((t, c));
+    }
+    // 跨块选区（含引用块内拖选）套 `<span>` 颜色/高亮后，光标同样被程序放在
+    // 开标签边界：压住边界露出，等用户主动点击/按键再恢复，避免刚套完色就跳版。
+    if open.starts_with("<span") || open.is_empty() {
+        state.suppress_span_reveal = true;
     }
 }
 

@@ -286,7 +286,8 @@ impl MarkdApp {
         };
     }
 
-    /// 打开文件：已经开着的标签直接切过去，否则新建一个标签。
+    /// 打开文件：已经开着的标签直接切过去；超大文档先走后台加载 + 进度条，
+    /// 其余文件保持原来的同步打开。
     pub(super) fn open_file(&mut self, path: PathBuf) {
         self.embed_index_dirty = true;
         if let Some(i) = self
@@ -304,41 +305,24 @@ impl MarkdApp {
             }
             return;
         }
+        // 1000 万字级文档：交给后台线程解析，主线程只画进度条。
+        if super::document_loading::should_show_load_progress(&path) {
+            self.start_document_load(path);
+            return;
+        }
         match workspace::read(&path) {
             Ok(text) => {
-                self.home = false;
-                self.push_recent(&path);
-                self.stash_active();
                 let doc = Document::open(text, Some(path.clone()));
-                let mut editor = EditorState {
-                    focus_req: Some(0),
-                    ..Default::default()
-                };
-                // 还原上次保存的折叠状态。
-                editor.folded = editor::load_folds(&path, &doc);
                 let outline = doc.outline();
-                let uid = self.next_tab_uid();
-                self.tabs.push(Tab {
-                    uid,
-                    path: Some(path.clone()),
-                    seq: 0,
-                    state: Some(TabState {
+                let folded = editor::load_folds(&path, &doc);
+                self.install_loaded_document(
+                    path,
+                    super::document_loading::LoadedDocument {
                         doc,
-                        editor,
                         outline,
-                        stats: Default::default(),
-                    }),
-                });
-                let i = self.tabs.len() - 1;
-                self.load_tab(i);
-                // 有文章内容的文档打开/拖入时，下一帧在编辑区右上角弹出「我的书签」浮卡
-                // （4.5s 自动消失）；空文件不弹。
-                self.bookmark_tip_pending = !self.doc.source().trim().is_empty();
-                self.refresh_stats();
-                self.refresh_tree();
-                self.config.last_file = Some(path.to_string_lossy().to_string());
-                self.apply_outline_mode(super::lifecycle::OutlineScene::OpenDocument);
-                self.config.save();
+                        folded,
+                    },
+                );
             }
             Err(e) => self.status = format!("打开失败: {}", e),
         }

@@ -522,9 +522,9 @@ pub struct WikiRange {
 fn walk_wiki(inlines: &[Inline], pos: &mut usize, ordinal: &mut usize, out: &mut Vec<WikiRange>) {
     for inl in inlines {
         match inl {
-            Inline::Text(t)
-            | Inline::Code(t)
-            | Inline::CodeChip { text: t, .. } => *pos += t.chars().count(),
+            Inline::Text(t) | Inline::Code(t) | Inline::CodeChip { text: t, .. } => {
+                *pos += t.chars().count()
+            }
             Inline::Math(t) => *pos += math_pretty(t).chars().count(),
             Inline::Strong(v)
             | Inline::Emph(v)
@@ -632,6 +632,15 @@ pub fn tag_bg_shapes(
     hover_pos: Option<Pos2>,
 ) -> Vec<egui::Shape> {
     let text = galley.job.text.as_str();
+    // 没有胶囊标签 section 时直接返回：避免每帧对整段超长文本做全文
+    // `chars().count()`（普通段落的高频路径）。
+    let any_tag = galley.job.sections.iter().any(|sec| {
+        let bg = sec.format.strikethrough.color;
+        sec.format.strikethrough.width <= 0.0 && bg != Color32::TRANSPARENT
+    });
+    if !any_tag {
+        return Vec::new();
+    }
     let mut ranges: Vec<(usize, usize, Color32, Color32)> = Vec::new(); // (start,end,bg,ink)
     let mut pos = 0usize;
     for sec in &galley.job.sections {

@@ -378,6 +378,16 @@ pub struct Config {
     /// 折叠时保留的预览行数（默认 10，范围 1–50）。
     #[serde(default = "default_code_fold_preview_lines")]
     pub code_fold_preview_lines: usize,
+    /// 行内代码的字体 id（候选见 `markd-core-font::fonts::CODE_FONTS`）。
+    /// 未知 id 由字体层回落到 [`DEFAULT_CODE_FONT`]，不报错。
+    #[serde(default = "default_code_font")]
+    pub code_font_inline: String,
+    /// 代码块的字体 id。
+    #[serde(default = "default_code_font")]
+    pub code_font_block: String,
+    /// 代码组的字体 id。
+    #[serde(default = "default_code_font")]
+    pub code_font_group: String,
     #[serde(default)]
     pub auto_number_heading: bool,
     #[serde(default)]
@@ -537,6 +547,14 @@ fn default_code_shadow_size() -> f32 {
 }
 fn default_code_fold_preview_lines() -> usize {
     10
+}
+/// 代码字体（行内代码 / 代码块 / 代码组）的默认字体 id。
+///
+/// 候选清单与解析在 `markd-core-font::fonts::CODE_FONTS`；这里只存字符串，
+/// 避免配置层反向依赖字体层。
+pub const DEFAULT_CODE_FONT: &str = "jetbrains-mono";
+fn default_code_font() -> String {
+    DEFAULT_CODE_FONT.to_string()
 }
 /// 折叠预览行数收敛到 1–50；非有限/越界值回到默认 10。
 pub fn clamp_code_fold_preview_lines(v: usize) -> usize {
@@ -709,6 +727,9 @@ impl Default for Config {
             code_shadow_size: default_code_shadow_size(),
             code_fold_preview: true,
             code_fold_preview_lines: default_code_fold_preview_lines(),
+            code_font_inline: default_code_font(),
+            code_font_block: default_code_font(),
+            code_font_group: default_code_font(),
             auto_number_heading: false,
             confirm_on_exit: false,
             heading_styles: default_heading_styles(),
@@ -852,14 +873,15 @@ impl Config {
         self
     }
 
-    /// 旧版 H1–H6 默认英文字体也是「阿里巴巴普惠体」，现在默认改为
-    /// Times New Roman（缺失时由字体族回退 Arial → 系统通用英文字体）。
-    /// 只有整项仍是旧默认值的标题才升级，用户自己改过字体/字号/对齐等的保持不动。
+    /// 旧版 H1–H6 默认英文字体是 Times New Roman，现在默认统一为
+    /// 阿里巴巴普惠体（中英文一致，缺失时回退当前平台系统默认字体）。
+    /// 只有整项仍是旧默认值的标题才升级，用户自己改过字体/字号/对齐等的保持不动；
+    /// 更早版本的普惠体英文默认也会保持/升级到当前默认。
     fn migrate_legacy_heading_fonts(mut self) -> Self {
         let fresh = default_heading_styles();
         for i in 0..6 {
             let mut legacy = fresh[i].clone();
-            legacy.latin = "阿里巴巴普惠体".to_string();
+            legacy.latin = "Times New Roman".to_string();
             let mut legacy_lh85 = None;
             if i >= 4 {
                 let mut old = legacy.clone();
@@ -1405,10 +1427,10 @@ mod tests {
     #[test]
     fn legacy_heading_latin_font_migrates_but_custom_values_stay() {
         let fresh = default_heading_styles();
-        // 上一版所有级别默认英文都是普惠体；即使 H5/H6 行高还停留在旧 1.85 也应迁移。
+        // 上一版所有级别默认英文是 Times New Roman；即使 H5/H6 行高还停留在旧 1.85 也应迁移。
         let mut old = Config::default();
         for st in &mut old.heading_styles {
-            st.latin = "阿里巴巴普惠体".to_string();
+            st.latin = "Times New Roman".to_string();
         }
         old.heading_styles[4].lh = 1.85;
         old.heading_styles[5].lh = 1.85;
@@ -1416,18 +1438,18 @@ mod tests {
             .migrate_legacy_heading_line_heights()
             .migrate_legacy_heading_fonts();
         for (i, st) in migrated.heading_styles.iter().enumerate() {
-            assert_eq!(st.latin, "Times New Roman", "H{} 应迁移到默认英文", i + 1);
+            assert_eq!(st.latin, "阿里巴巴普惠体", "H{} 应迁移到默认英文", i + 1);
             assert_eq!(st.cjk, "阿里巴巴普惠体", "H{} 默认中文不变", i + 1);
         }
 
-        // 用户手动改过某级英文（如换回普惠体以外的字体）或中文，整项不动。
+        // 用户手动改过某级英文（如 Times New Roman 以外的字体）或中文，整项不动。
         let mut custom = Config::default();
-        custom.heading_styles[0].latin = "阿里巴巴普惠体".to_string();
+        custom.heading_styles[0].latin = "Times New Roman".to_string();
         custom.heading_styles[0].size = 30.0;
-        custom.heading_styles[1].latin = "阿里巴巴普惠体".to_string();
+        custom.heading_styles[1].latin = "Times New Roman".to_string();
         custom.heading_styles[1].cjk = "宋体".to_string();
         let kept = custom.migrate_legacy_heading_fonts();
-        assert_eq!(kept.heading_styles[0].latin, "阿里巴巴普惠体");
+        assert_eq!(kept.heading_styles[0].latin, "Times New Roman");
         assert_eq!(kept.heading_styles[1].cjk, "宋体");
         assert_eq!(kept.heading_styles[2].latin, fresh[2].latin);
     }

@@ -1142,16 +1142,22 @@ pub fn render_block(
                                     |ui| {
                                         ui.set_width(avail);
                                         ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                        // 引用正文的基础字重是常规体；`**加粗**` 才由
+                                        // 行内 Strong 切换成 markd-bold，否则整段引用
+                                        // 本来就是粗体，选中文字点「加粗」看不出任何变化。
                                         text_response(
                                             ui,
                                             content,
                                             theme,
                                             theme.body,
                                             theme.quote,
-                                            true,
+                                            false,
                                             env,
                                             idx,
-                                            None,
+                                            Some(TextBlockStyle::List {
+                                                line_height: super::quote_line_height(ui, theme),
+                                                strike: None,
+                                            }),
                                         )
                                     },
                                 )
@@ -1941,34 +1947,95 @@ pub fn render_block(
                     // 保证多行源码照样渲染成公式而非裸文本。
                     .or_else(|| (!tex.trim().is_empty()).then(|| tex.trim().to_string()));
                 if let Some(latex) = latex {
-                    let r = panel_frame(theme).show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            let max_w = env.max_width;
-                            if markd_core_math::is_chem_latex(&latex)
-                                && markd_core_math::paint_display_chem(ui, &latex, theme, max_w)
-                                    .is_some()
-                            {
+                    // 块级数学 / 化学公式：与代码块共用卡片外壳（圆角渐变 + 阴影 + 内层白卡），
+                    // 右上角悬浮「编辑 / 复制 / 删除 / 折叠 / 设置」，不显示语言按钮。
+                    let folded = env.folded.contains(&idx);
+                    let chem = markd_core_math::is_chem_latex(&latex);
+                    let (_, number) = markd_core_math::split_tag(&latex);
+                    let openness = env.ctx.animate_value_with_time(
+                        egui::Id::unique(("formula_fold", idx)),
+                        if folded { 0.0 } else { 1.0 },
+                        0.18,
+                    );
+                    let prefs = markd_ui_code::code_ui::code_prefs(env.ctx);
+                    let shell = markd_ui_code::frames::code_panel_shell(
+                        ui,
+                        theme,
+                        ui.make_persistent_id(("formula_shell_hover", idx)),
+                        prefs.shadow_scale,
+                        |ui| {
+                            if folded || openness <= 0.0 {
+                                let kind_name = if chem { "化学公式" } else { "公式" };
+                                let _ = markd_ui_code::panel::code_fold_summary(
+                                    ui,
+                                    theme,
+                                    idx,
+                                    kind_name,
+                                    &latex,
+                                    false,
+                                    1,
+                                    &prefs,
+                                    env.actions,
+                                );
                                 return;
                             }
-                            if markd_core_math::paint_display_math(
+                            let _ = markd_ui_code::frames::code_inner_card(
                                 ui,
-                                &latex,
-                                env.images.math_cache(),
                                 theme,
-                                max_w,
-                            )
-                            .is_none()
-                            {
-                                // 渲染失败时至少把 LaTeX 原文显示出来，方便排查。
-                                let mut f = theme.mono_fmt();
-                                f.color = theme.heading;
-                                let mut job = LayoutJob::default();
-                                job.append(&latex, 0.0, f);
-                                wrapped_label(ui, job, max_w, Sense::hover());
-                            }
-                        })
-                    });
-                    return r.response.interact(Sense::click());
+                                egui::Margin {
+                                    left: 18,
+                                    right: 18,
+                                    top: 14,
+                                    bottom: 14,
+                                },
+                                |ui| {
+                                    // 公式与编号共用卡片内容区全宽：编号贴最右，公式保持居中。
+                                    let max_w = ui.available_width().max(1.0);
+                                    ui.set_min_height(54.0);
+                                    ui.vertical_centered(|ui| {
+                                        if chem
+                                            && markd_core_math::paint_display_chem(
+                                                ui, &latex, theme, max_w,
+                                            )
+                                            .is_some()
+                                        {
+                                            return;
+                                        }
+                                        if markd_core_math::paint_display_math(
+                                            ui,
+                                            &latex,
+                                            env.images.math_cache(),
+                                            theme,
+                                            max_w,
+                                        )
+                                        .is_none()
+                                        {
+                                            // 渲染失败时至少把 LaTeX 原文显示出来，方便排查。
+                                            let mut f = theme.mono_fmt();
+                                            f.color = theme.heading;
+                                            let mut job = LayoutJob::default();
+                                            job.append(&latex, 0.0, f);
+                                            wrapped_label(ui, job, max_w, Sense::hover());
+                                        }
+                                    });
+                                },
+                            );
+                        },
+                    );
+                    let shell_rect = shell.response.rect;
+                    let resp = shell.response.interact(Sense::click());
+                    // 悬浮操作盒最后注册，保证点按钮优先于激活正文块。
+                    markd_ui_code::code_ui::formula_block_overlay(
+                        ui,
+                        theme,
+                        idx,
+                        &latex,
+                        folded,
+                        number.as_deref(),
+                        shell_rect,
+                        env.actions,
+                    );
+                    return resp;
                 }
                 let r = panel_frame(theme).show(ui, |ui| {
                     ui.vertical_centered(|ui| {

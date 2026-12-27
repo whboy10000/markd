@@ -437,7 +437,7 @@ pub fn build_layout_with_math(
 }
 
 /// `<span ...>` 开标签在 `i` 处的字符长度（大小写不敏感；最多向后找 160 个字符的 `>`）。
-fn span_open_tag_at(chars: &[char], i: usize) -> Option<usize> {
+pub(super) fn span_open_tag_at(chars: &[char], i: usize) -> Option<usize> {
     if chars.get(i) != Some(&'<') || i + 5 >= chars.len() {
         return None;
     }
@@ -457,7 +457,7 @@ fn span_open_tag_at(chars: &[char], i: usize) -> Option<usize> {
 }
 
 /// `</span>` 闭标签在 `i` 处的字符长度（大小写不敏感）。
-fn span_close_tag_at(chars: &[char], i: usize) -> Option<usize> {
+pub(super) fn span_close_tag_at(chars: &[char], i: usize) -> Option<usize> {
     let want = ['<', '/', 's', 'p', 'a', 'n', '>'];
     if i + want.len() > chars.len() {
         return None;
@@ -486,6 +486,10 @@ fn pair_tags(chars: &[char], open: &str, close: &str) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     let mut j = 0usize;
     while j < chars.len() {
+        if chars[j] != '<' {
+            j += 1;
+            continue;
+        }
         if j + open.len() <= chars.len() && chars[j..j + open.len()] == open[..] {
             stack.push(j);
             j += open.len();
@@ -530,7 +534,17 @@ pub fn inline_job(
     cursor: Option<usize>,
     sel: Option<(usize, usize)>,
 ) -> LayoutJob {
-    inline_job_impl(text, theme, size, color, wrap_width, cursor, sel, false)
+    inline_job_impl(
+        text,
+        theme,
+        size,
+        color,
+        wrap_width,
+        cursor,
+        sel,
+        false,
+        HtmlSpanReveal::Never,
+    )
 }
 
 /// 表格单元格编辑态专用的行内排版：在 [`inline_job`] 的基础上额外隐藏
@@ -546,7 +560,51 @@ pub fn inline_job_for_table(
     cursor: Option<usize>,
     sel: Option<(usize, usize)>,
 ) -> LayoutJob {
-    inline_job_impl(text, theme, size, color, wrap_width, cursor, sel, true)
+    inline_job_impl(
+        text,
+        theme,
+        size,
+        color,
+        wrap_width,
+        cursor,
+        sel,
+        true,
+        HtmlSpanReveal::AtOpenBoundary,
+    )
+}
+
+/// 引用块编辑态专用排版：成对的 `<span style="color/background">` 默认隐藏并
+/// 直接套用前景 / 背景色；只在光标落到开标签之后、正文首字之前的插入点时才
+/// 进入「部分源码模式」露出一对标签，正文内部点击一律保持富文本，避免版式跳动。
+pub fn inline_job_for_quote(
+    text: &str,
+    theme: &Theme,
+    size: f32,
+    color: Color32,
+    wrap_width: f32,
+    cursor: Option<usize>,
+    sel: Option<(usize, usize)>,
+) -> LayoutJob {
+    inline_job_impl(
+        text,
+        theme,
+        size,
+        color,
+        wrap_width,
+        cursor,
+        sel,
+        true,
+        HtmlSpanReveal::AtOpenBoundary,
+    )
+}
+
+/// `<span>` 标签在编辑态的露出策略。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HtmlSpanReveal {
+    /// 不隐藏标签（普通段落编辑态原样显示源码）。
+    Never,
+    /// 光标落到开标签之后、正文首字之前时露出一对标签（表格单元格 / 引用块）。
+    AtOpenBoundary,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -561,6 +619,7 @@ fn inline_job_impl(
     // inline_code_bg_shapes 画在文字下层，选区天然盖在上面，这里不再使用。
     _sel: Option<(usize, usize)>,
     hide_html_spans: bool,
+    span_reveal: HtmlSpanReveal,
 ) -> LayoutJob {
     let marker = TextFormat {
         font_id: FontId::new(0.1, FontFamily::Proportional),
@@ -573,6 +632,24 @@ fn inline_job_impl(
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     job.wrap.break_anywhere = true;
+
+    // 快路径：没有任何行内标记起始字符的纯文本（长文档里的普通自然段、
+    // 整段粘贴的大文本）直接一次 append。走下面的通用扫描时每个字符都会
+    // 构造一次 TextFormat 并经过十余个标记判定，百万字单块要 250ms+/帧。
+    if !text.is_empty()
+        && !text
+            .bytes()
+            .any(|b| matches!(b, b'<' | b'`' | b'*' | b'~' | b'=' | b'#' | b'['))
+    {
+        let f = TextFormat {
+            font_id: FontId::new(size, FontFamily::Proportional),
+            color,
+            valign: egui::Align::BOTTOM,
+            ..Default::default()
+        };
+        job.append(text, 0.0, f);
+        return job;
+    }
 
     let chars: Vec<char> = text.chars().collect();
 
@@ -694,15 +771,17 @@ fn inline_job_impl(
         let mut closes: Vec<usize> = Vec::new();
         let mut j = 0usize;
         while j < chars.len() {
-            if let Some((n, _)) = underline_tag_at(&chars, j) {
-                opens.push((j, n));
-                j += n;
-                continue;
-            }
-            if tag_at(&chars, j, "</u>") {
-                closes.push(j);
-                j += 4;
-                continue;
+            if chars[j] == '<' {
+                if let Some((n, _)) = underline_tag_at(&chars, j) {
+                    opens.push((j, n));
+                    j += n;
+                    continue;
+                }
+                if tag_at(&chars, j, "</u>") {
+                    closes.push(j);
+                    j += 4;
+                    continue;
+                }
             }
             j += 1;
         }
@@ -852,10 +931,17 @@ fn inline_job_impl(
                 reveal_sub.push(b);
             }
         }
-        for pair in &span_pairs {
-            if c == pair.open + pair.open_len {
-                reveal_span_open.push(pair.open);
-                reveal_span_close.push(pair.close);
+        if span_reveal != HtmlSpanReveal::Never {
+            for pair in &span_pairs {
+                let open_end = pair.open + pair.open_len;
+                let reveal = match span_reveal {
+                    HtmlSpanReveal::Never => false,
+                    HtmlSpanReveal::AtOpenBoundary => c == open_end,
+                };
+                if reveal {
+                    reveal_span_open.push(pair.open);
+                    reveal_span_close.push(pair.close);
+                }
             }
         }
     }
@@ -931,7 +1017,11 @@ fn inline_job_impl(
     let mut span_stack: Vec<(Option<Color32>, Option<Color32>)> = Vec::new();
 
     // 预扫描井号标签（`#内容{颜色}`），编辑态与渲染态一样始终显示为胶囊。
-    let wiki_spans = crate::ast::wiki_spans(&chars);
+    let wiki_spans = if text.as_bytes().contains(&b'#') {
+        crate::ast::wiki_spans(&chars)
+    } else {
+        Vec::new()
+    };
     let mut wiki_at = vec![usize::MAX; chars.len()];
     for (idx, sp) in wiki_spans.iter().enumerate() {
         if let Some(slot) = wiki_at.get_mut(sp.open) {
@@ -953,10 +1043,18 @@ fn inline_job_impl(
         job.append(c.encode_utf8(&mut buf), 0.0, f.clone());
     }
 
-    // 判断下标 i 处是否是完整标签（如 "<strong>"）
+    // 判断下标 i 处是否是完整标签（如 "<strong>"）：逐字符比较，
+    // 不能每次调用都 `tag.chars().collect()`——超长文本的预扫描会按字符
+    // 调用它，百万字会额外产生百万次小分配。
     fn tag_at(chars: &[char], i: usize, tag: &str) -> bool {
-        let t: Vec<char> = tag.chars().collect();
-        i + t.len() <= chars.len() && chars[i..i + t.len()] == t[..]
+        let mut k = i;
+        for tc in tag.chars() {
+            if chars.get(k) != Some(&tc) {
+                return false;
+            }
+            k += 1;
+        }
+        true
     }
 
     while i < chars.len() {
@@ -1008,10 +1106,10 @@ fn inline_job_impl(
             continue;
         }
 
-        // `<span style="color:…">` / `<span style="background:…">`（表格编辑态）：
-        // 与加粗 / 斜体同一口径——标签隐藏并套用前景 / 背景色，只有光标落到
-        // 开标签之后、正文首字之前的那一个插入点时才露出一对标签；标签本身
-        // 按外层样式显示，避免看着像彩色正文的一部分。
+        // `<span style="color:…">` / `<span style="background:…">`（表格/引用编辑态）：
+        // 与加粗 / 斜体同一口径——标签隐藏并套用前景 / 背景色；表格在开标签边界
+        // 露出、引用在光标进入正文内部时露出（部分源码模式）。标签本身按外层
+        // 样式显示，避免看着像彩色正文的一部分。
         if c == '<'
             && !code
             && hide_html_spans
@@ -1378,8 +1476,18 @@ fn inline_job_impl(
         }
 
         let fmt = fmt_now(code, italic, bold, strike, highlight, underline);
-        push(&mut job, c, &fmt);
-        i += 1;
+        // 普通字符按连续 run 一次 append，避免逐字构造 TextFormat / 调 append。
+        let mut end = i + 1;
+        while end < chars.len() && !matches!(chars[end], '<' | '`' | '*' | '~' | '=' | '#' | '[') {
+            end += 1;
+        }
+        if end == i + 1 {
+            push(&mut job, c, &fmt);
+        } else {
+            let run: String = chars[i..end].iter().collect();
+            job.append(&run, 0.0, fmt);
+        }
+        i = end;
     }
     reserve_inline_code_padding(&mut job);
     job

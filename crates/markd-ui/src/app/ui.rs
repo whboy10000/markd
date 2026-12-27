@@ -1865,8 +1865,8 @@ impl MarkdApp {
                                     if toolbar_box(
                                         ui,
                                         "ref_block_formula",
-                                        "代码块公式",
-                                        "代码块公式 · LaTeX 可视化编辑与实时预览",
+                                        "数学公式",
+                                        "数学公式 · LaTeX 可视化编辑与实时预览",
                                     )
                                     .clicked()
                                     {

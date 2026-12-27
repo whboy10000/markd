@@ -91,6 +91,13 @@ struct CodePopState {
     copy_until: HashMap<usize, f64>,
     /// 设置轻弹窗打开时刻（秒），用于 1:1 复刻网页的缩放 / 上移 / 淡入动画。
     set_open_at: Option<f64>,
+    /// 公式设置浮层里正在编辑编号的块下标。
+    formula_num_for: Option<usize>,
+    /// 编号输入框草稿 / 最近一次已写入源码的编号。
+    formula_num_text: String,
+    formula_num_committed: String,
+    /// 打开「显示编号」后把焦点自动交给编号输入框。
+    formula_num_focus: bool,
     /// 代码组语言按钮（激活标签）右键弹出的分组操作菜单。
     group_menu: Option<GroupMenuState>,
 }
@@ -129,6 +136,10 @@ impl Default for CodePopState {
             lang_active: -1,
             copy_until: HashMap::new(),
             set_open_at: None,
+            formula_num_for: None,
+            formula_num_text: String::new(),
+            formula_num_committed: String::new(),
+            formula_num_focus: false,
             group_menu: None,
         }
     }
@@ -205,6 +216,10 @@ fn close_lang(st: &mut CodePopState) {
 fn close_set(st: &mut CodePopState) {
     st.set_for = None;
     st.set_open_at = None;
+    st.formula_num_for = None;
+    st.formula_num_text.clear();
+    st.formula_num_committed.clear();
+    st.formula_num_focus = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +322,7 @@ enum Ic {
     Check,
     Trash,
     Fold,
+    Edit,
     Gear,
     Search,
     Clock,
@@ -461,6 +477,21 @@ fn paint_ic(p: &egui::Painter, rect: Rect, ic: Ic, color: Color32) {
                 st,
             ));
             seg((7.0, 18.0), (17.0, 18.0));
+        }
+        Ic::Edit => {
+            // 铅笔：斜向笔杆 + 笔尖 + 底部短横线。
+            p.add(egui::Shape::line(
+                vec![
+                    pt(4.0, 20.0),
+                    pt(5.2, 15.2),
+                    pt(15.8, 4.6),
+                    pt(19.4, 8.2),
+                    pt(8.8, 18.8),
+                    pt(4.0, 20.0),
+                ],
+                st,
+            ));
+            seg((14.0, 6.4), (17.6, 10.0));
         }
         Ic::Gear => {
             p.circle_stroke(pt(12.0, 12.0), 3.1 * s, st);
@@ -1369,6 +1400,544 @@ pub fn code_group_overlay(
         Some((items, active)),
         actions,
     )
+}
+
+/// 公式块悬浮操作盒几何：与代码块同款胶囊，额外多一个「编辑」按钮，
+/// 右下角不再有语言按钮。
+struct FormulaFloatGeom {
+    act_box: Rect,
+    edit_r: Rect,
+    copy_r: Rect,
+    del_r: Rect,
+    sep_x: f32,
+    fold_r: Rect,
+    set_r: Rect,
+    act_hot: Rect,
+}
+
+fn formula_float_geom(p: &egui::Painter, shell_rect: Rect) -> FormulaFloatGeom {
+    let edit_w = G_ACT_ICON + G_ACT_GAP + text_w(p, "编辑", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    let copy_w = G_ACT_ICON + G_ACT_GAP + text_w(p, "复制", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    let del_w = G_ACT_ICON + G_ACT_GAP + text_w(p, "删除", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    let fold_w = G_ACT_ICON + G_ACT_GAP + text_w(p, "折叠", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    let inner_w = edit_w
+        + 1.0
+        + copy_w
+        + 1.0
+        + del_w
+        + 1.0
+        + FLOAT_SEP_GAP
+        + 1.0
+        + fold_w
+        + 1.0
+        + FLOAT_SET_W;
+    let act_w = inner_w + FLOAT_ACT_PAD_X * 2.0;
+    let inner_right = shell_rect.right() - CODE_SHELL_PAD;
+    let inner_top = shell_rect.top() + CODE_SHELL_PAD;
+    let act_box = Rect::from_min_size(
+        Pos2::new(inner_right - act_w, inner_top),
+        Vec2::new(act_w, CORNER_LANG_H),
+    );
+    let btn_y = act_box.top() + (CORNER_LANG_H - FLOAT_ACT_H) * 0.5;
+    let mut x = act_box.left() + FLOAT_ACT_PAD_X;
+    let edit_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(edit_w, FLOAT_ACT_H));
+    x = edit_r.right() + 1.0;
+    let copy_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(copy_w, FLOAT_ACT_H));
+    x = copy_r.right() + 1.0;
+    let del_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(del_w, FLOAT_ACT_H));
+    x = del_r.right() + 1.0;
+    let sep_x = x + FLOAT_SEP_GAP * 0.5;
+    x += FLOAT_SEP_GAP + 1.0;
+    let fold_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(fold_w, FLOAT_ACT_H));
+    x = fold_r.right() + 1.0;
+    let set_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(FLOAT_SET_W, FLOAT_ACT_H));
+    let act_hot = Rect::from_min_max(
+        Pos2::new(
+            (act_box.left() - 26.0).max(shell_rect.left() - 4.0),
+            (shell_rect.top() - 2.0).max(act_box.top() - 14.0),
+        ),
+        Pos2::new(
+            shell_rect.right() + 4.0,
+            (act_box.bottom() + 14.0).min(shell_rect.bottom() + 4.0),
+        ),
+    );
+    FormulaFloatGeom {
+        act_box,
+        edit_r,
+        copy_r,
+        del_r,
+        sep_x,
+        fold_r,
+        set_r,
+        act_hot,
+    }
+}
+
+/// 当前处于「点击选中」状态的公式块下标（由编辑器每帧写入 `ctx` 临时数据）。
+/// 公式块不可直接编辑源码，点击它只会选中并展示右上角快捷操作盒；
+/// 这里用上下文临时状态把选中块下标传给渲染层，避免改动 `RenderEnv` 的全部构造点。
+const FORMULA_PINNED_ID: &str = "markd_formula_pinned_block";
+
+/// 设置当前被点击选中的公式块；`None` 表示没有选中的公式块。
+pub fn set_formula_pinned(ctx: &egui::Context, idx: Option<usize>) {
+    let value = idx.unwrap_or(usize::MAX);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FORMULA_PINNED_ID), value));
+}
+
+/// 读取当前被点击选中的公式块下标。
+pub fn formula_pinned(ctx: &egui::Context) -> Option<usize> {
+    ctx.data(|d| {
+        d.get_temp::<usize>(egui::Id::unique(FORMULA_PINNED_ID))
+            .filter(|&v| v != usize::MAX)
+    })
+}
+
+/// 块级数学 / 化学公式的右上角悬浮操作盒：编辑 / 复制 / 删除 / 折叠 / 设置。
+/// 公式没有语言属性，因此不渲染右下角语言按钮；设置弹层保留「显示编号」开关与自定义编号输入。
+#[allow(clippy::too_many_arguments)]
+pub fn formula_block_overlay(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    idx: usize,
+    latex: &str,
+    folded: bool,
+    number: Option<&str>,
+    shell_rect: Rect,
+    actions: &mut Vec<Action>,
+) {
+    let numbered = number.is_some();
+    let ctx = ui.ctx().clone();
+    if shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
+        return;
+    }
+    let dark = theme.kind.is_dark();
+    let cp = pal(dark);
+    let now = ctx.input(|i| i.time);
+    let mut st = pop_state(&ctx);
+    let painter = ui.painter().clone();
+    let geom = formula_float_geom(&painter, shell_rect);
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let in_act = pointer.is_some_and(|p| geom.act_hot.contains(p));
+    let set_open = st.set_for == Some(idx);
+    // 悬浮热区、设置浮层打开、或该公式块处于「点击选中」状态时都显示操作盒。
+    // 点击后选中态保持在本块上，直到用户点击其它块或空白处。
+    let pinned = formula_pinned(&ctx) == Some(idx);
+    let act_show = in_act || set_open || pinned;
+    trace_act_box(geom.act_box, act_show);
+    let act_reveal = ctx.animate_bool_with_time(
+        ui.make_persistent_id(("fb", idx, "act_float_r")),
+        act_show,
+        0.18,
+    );
+    let copy_done = st.copy_until.get(&idx).is_some_and(|t| *t > now);
+    if copy_done {
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+    let mut header_clicked = false;
+
+    if act_show || act_reveal > 0.01 {
+        let dy = (1.0 - act_reveal) * -5.0;
+        let act_draw = geom.act_box.translate(Vec2::new(0.0, dy));
+        let mut pf = painter.clone();
+        pf.multiply_opacity(act_reveal);
+        let radius = egui::CornerRadius::same(10);
+        pf.add(
+            egui::epaint::Shadow {
+                offset: [0, 5],
+                blur: 14,
+                spread: 0,
+                color: if dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 130)
+                } else {
+                    Color32::from_rgba_unmultiplied(28, 40, 90, 42)
+                },
+            }
+            .as_shape(act_draw, 10.0),
+        );
+        pf.rect_filled(act_draw, radius, with_alpha(cp.card, 0.94));
+        pf.rect_stroke(
+            act_draw,
+            radius,
+            Stroke::new(1.0, lerp(cp.line, c_alpha(cp.a, 0.24), 0.55)),
+            StrokeKind::Inside,
+        );
+        let hl = if dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 148)
+        };
+        pf.line_segment(
+            [
+                Pos2::new(act_draw.left() + 10.0, act_draw.top() + 1.0),
+                Pos2::new(act_draw.right() - 10.0, act_draw.top() + 1.0),
+            ],
+            Stroke::new(1.0, hl),
+        );
+        let sep_dx = act_draw.left() - geom.act_box.left();
+        let sep_y = act_draw.center().y;
+        pf.line_segment(
+            [
+                Pos2::new(geom.sep_x + sep_dx, sep_y - 8.0),
+                Pos2::new(geom.sep_x + sep_dx, sep_y + 8.0),
+            ],
+            Stroke::new(1.0, with_alpha(cp.line_strong, 0.62)),
+        );
+        let draw_rect = |r: Rect| r.translate(Vec2::new(0.0, dy));
+        let fold_label = if folded { "展开" } else { "折叠" };
+        let copy_label = if copy_done { "已复制" } else { "复制" };
+
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.edit_r,
+            draw_rect(geom.edit_r),
+            ui.make_persistent_id(("fb", idx, "edit")),
+            Some("编辑"),
+            Ic::Edit,
+            false,
+            false,
+            false,
+        ) {
+            header_clicked = true;
+            actions.push(Action::EditFormula(idx));
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.copy_r,
+            draw_rect(geom.copy_r),
+            ui.make_persistent_id(("fb", idx, "copy")),
+            Some(copy_label),
+            if copy_done { Ic::Check } else { Ic::Copy },
+            copy_done,
+            false,
+            false,
+        ) {
+            header_clicked = true;
+            if latex.trim().is_empty() {
+                actions.push(Action::Notify("公式是空的".to_string()));
+            } else {
+                ctx.copy_text(latex.to_string());
+                st.copy_until.insert(idx, now + 1.45);
+                actions.push(Action::Notify("复制成功".to_string()));
+                ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+            }
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.del_r,
+            draw_rect(geom.del_r),
+            ui.make_persistent_id(("fb", idx, "del")),
+            Some("删除"),
+            Ic::Trash,
+            false,
+            true,
+            false,
+        ) {
+            header_clicked = true;
+            actions.push(Action::AskDeleteBlock(idx));
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.fold_r,
+            draw_rect(geom.fold_r),
+            ui.make_persistent_id(("fb", idx, "fold")),
+            Some(fold_label),
+            Ic::Fold,
+            false,
+            false,
+            false,
+        ) {
+            header_clicked = true;
+            actions.push(Action::FoldToggle(idx));
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.set_r,
+            draw_rect(geom.set_r),
+            ui.make_persistent_id(("fb", idx, "set")),
+            None,
+            Ic::Gear,
+            false,
+            false,
+            st.set_for == Some(idx),
+        ) {
+            header_clicked = true;
+            if st.set_for == Some(idx) {
+                formula_number_commit(&mut st, idx, numbered, actions);
+                close_set(&mut st);
+            } else {
+                close_lang(&mut st);
+                st.set_for = Some(idx);
+                st.set_anchor = geom.set_r;
+                st.set_open_at = Some(now);
+                st.formula_num_for = Some(idx);
+                st.formula_num_text = normalize_formula_number(number.unwrap_or("1"));
+                st.formula_num_committed = st.formula_num_text.clone();
+                st.formula_num_focus = false;
+            }
+        }
+        if act_show {
+            hover_tip(ui, geom.edit_r, "打开公式工作室编辑当前公式");
+            hover_tip(ui, geom.copy_r, "复制 LaTeX 源码");
+            hover_tip(ui, geom.del_r, "删除公式块");
+            hover_tip(
+                ui,
+                geom.fold_r,
+                if folded {
+                    "展开公式"
+                } else {
+                    "折叠公式"
+                },
+            );
+            hover_tip(ui, geom.set_r, "公式设置");
+        }
+    } else if st.set_for == Some(idx) {
+        st.set_anchor = geom.set_r;
+    }
+
+    if let Some(anchor) = (st.set_for == Some(idx)).then_some(st.set_anchor)
+        && show_formula_set_popover(&ctx, theme, idx, folded, number, anchor, &mut st, actions)
+    {
+        close_set(&mut st);
+    }
+    let _ = header_clicked;
+    save_pop(&ctx, &st);
+}
+
+fn normalize_formula_number(text: &str) -> String {
+    let t = text.trim();
+    if t.is_empty() {
+        "1".to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// 把浮层里的编号草稿写入源码；内容没有变化时不发动作，也不产生额外撤销记录。
+fn formula_number_commit(
+    st: &mut CodePopState,
+    idx: usize,
+    numbered: bool,
+    actions: &mut Vec<Action>,
+) {
+    if !numbered || st.formula_num_for != Some(idx) {
+        return;
+    }
+    let next = normalize_formula_number(&st.formula_num_text);
+    st.formula_num_text = next.clone();
+    if st.formula_num_committed != next {
+        st.formula_num_committed = next.clone();
+        actions.push(Action::FormulaSetNumber(idx, Some(next)));
+    }
+}
+
+/// 公式设置轻弹层：显示编号开关 + 自定义编号输入框，样式与代码设置浮层同源。
+#[allow(clippy::too_many_arguments)]
+fn show_formula_set_popover(
+    ctx: &egui::Context,
+    theme: &Theme,
+    idx: usize,
+    folded: bool,
+    number: Option<&str>,
+    anchor: Rect,
+    st: &mut CodePopState,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let numbered = number.is_some();
+    let cp = pal(theme.kind.is_dark());
+    let screen = ctx.content_rect();
+    const W: f32 = 264.0;
+    const H: f32 = 202.0;
+    let (pos, _) = pop_pos(anchor, W, H, true, screen);
+    let mut close = false;
+    let mut clicked_toggle = false;
+    let mut commit_on_enter = false;
+    let mut draft = st.formula_num_text.clone();
+    let focus_pending = st.formula_num_focus && numbered;
+    let mut input_resp: Option<egui::Response> = None;
+    let area = egui::Area::new(egui::Id::unique("markd_formula_set_pop"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            pop_frame(&cp).show(ui, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(W, H), Sense::hover());
+                let p = ui.painter().clone();
+                let ox = rect.left();
+                let oy = rect.top();
+                p.text(
+                    Pos2::new(ox + 16.0, oy + 20.0),
+                    egui::Align2::LEFT_CENTER,
+                    "公式设置",
+                    bold(12.5),
+                    cp.ink,
+                );
+                p.text(
+                    Pos2::new(ox + 16.0, oy + 38.0),
+                    egui::Align2::LEFT_CENTER,
+                    if folded {
+                        "公式当前已折叠"
+                    } else {
+                        "块级公式 · 无需语言设置"
+                    },
+                    prop(10.5),
+                    cp.muted,
+                );
+                p.line_segment(
+                    [
+                        Pos2::new(ox + 14.0, oy + 54.0),
+                        Pos2::new(ox + W - 14.0, oy + 54.0),
+                    ],
+                    Stroke::new(1.0, cp.line),
+                );
+                // 行 1：显示编号开关
+                let row =
+                    Rect::from_min_size(Pos2::new(ox + 12.0, oy + 62.0), Vec2::new(W - 24.0, 54.0));
+                p.rect_filled(row, egui::CornerRadius::same(10), cp.surface);
+                p.rect_stroke(
+                    row,
+                    egui::CornerRadius::same(10),
+                    Stroke::new(1.0, cp.line),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    Pos2::new(row.left() + 12.0, row.top() + 18.0),
+                    egui::Align2::LEFT_CENTER,
+                    "显示编号",
+                    bold(11.5),
+                    cp.ink,
+                );
+                p.text(
+                    Pos2::new(row.left() + 12.0, row.top() + 36.0),
+                    egui::Align2::LEFT_CENTER,
+                    "在块最右侧居中显示编号",
+                    prop(10.0),
+                    cp.muted,
+                );
+                let sw_r = Rect::from_min_size(
+                    Pos2::new(row.right() - 12.0 - 36.0, row.center().y - 10.5),
+                    Vec2::new(36.0, 21.0),
+                );
+                let resp = cb_switch(
+                    ctx,
+                    ui,
+                    &p,
+                    &cp,
+                    sw_r,
+                    ui.make_persistent_id(("fb", idx, "num_switch")),
+                    numbered,
+                );
+                clicked_toggle = resp.clicked();
+                // 行 2：自定义编号内容
+                let row2 = Rect::from_min_size(
+                    Pos2::new(ox + 12.0, oy + 122.0),
+                    Vec2::new(W - 24.0, 46.0),
+                );
+                p.rect_filled(row2, egui::CornerRadius::same(10), cp.surface);
+                p.rect_stroke(
+                    row2,
+                    egui::CornerRadius::same(10),
+                    Stroke::new(1.0, cp.line),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    Pos2::new(row2.left() + 12.0, row2.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "编号内容",
+                    bold(11.5),
+                    if numbered { cp.ink } else { cp.muted },
+                );
+                let input_r = Rect::from_min_size(
+                    Pos2::new(row2.right() - 10.0 - 118.0, row2.center().y - 15.0),
+                    Vec2::new(118.0, 30.0),
+                );
+                p.rect_filled(
+                    input_r,
+                    egui::CornerRadius::same(8),
+                    if numbered { cp.pill } else { cp.surface },
+                );
+                p.rect_stroke(
+                    input_r,
+                    egui::CornerRadius::same(8),
+                    Stroke::new(1.0, if numbered { cp.pill_line } else { cp.line }),
+                    StrokeKind::Inside,
+                );
+                if numbered {
+                    let resp = ui.put(
+                        input_r,
+                        egui::TextEdit::singleline(&mut draft)
+                            .id(ui.make_persistent_id(("fb", idx, "num_input")))
+                            .frame(egui::Frame::NONE)
+                            .desired_width(118.0)
+                            .margin(egui::Margin::symmetric(9, 5))
+                            .font(FontId::proportional(11.5))
+                            .text_color(cp.ink)
+                            .hint_text(
+                                egui::RichText::new("1")
+                                    .color(cp.muted)
+                                    .font(FontId::proportional(11.5)),
+                            ),
+                    );
+                    commit_on_enter = resp.lost_focus()
+                        && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                    input_resp = Some(resp);
+                } else {
+                    p.text(
+                        Pos2::new(input_r.left() + 9.0, input_r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        normalize_formula_number(&draft),
+                        FontId::proportional(11.5),
+                        cp.muted,
+                    );
+                }
+                p.text(
+                    Pos2::new(ox + 16.0, oy + 184.0),
+                    egui::Align2::LEFT_CENTER,
+                    "回车保存 · 编号自动写入公式源码",
+                    prop(10.0),
+                    cp.muted,
+                );
+            });
+        });
+    if st.formula_num_for == Some(idx) {
+        st.formula_num_text = draft;
+    }
+    if focus_pending && let Some(resp) = input_resp.as_ref() {
+        resp.request_focus();
+        if resp.has_focus() {
+            st.formula_num_focus = false;
+        } else {
+            ctx.request_repaint();
+        }
+    }
+    if clicked_toggle {
+        if numbered {
+            actions.push(Action::FormulaSetNumber(idx, None));
+            st.formula_num_committed.clear();
+        } else {
+            let next = normalize_formula_number(&st.formula_num_text);
+            st.formula_num_text = next.clone();
+            st.formula_num_committed = next.clone();
+            st.formula_num_focus = true;
+            actions.push(Action::FormulaSetNumber(idx, Some(next)));
+        }
+    } else if commit_on_enter {
+        formula_number_commit(st, idx, numbered, actions);
+        close = true;
+    }
+    if outside_click(ctx, area.response.rect, anchor) {
+        formula_number_commit(st, idx, numbered, actions);
+        close = true;
+    }
+    close
 }
 
 #[allow(clippy::too_many_arguments)]

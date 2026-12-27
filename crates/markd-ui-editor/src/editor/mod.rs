@@ -222,6 +222,14 @@ pub struct EditorState {
     /// 从编辑态段落往下/上拖到别的块时，跨块选区以这个按下点为锚点，
     /// 否则锚点会变成"拖出去时已经跑到行尾的光标"，起始那一段就选不上。
     pub press_hit: Option<PressHit>,
+    /// 拖选开始时冻结的文本光标（缓冲区下标）：让已进入部分源码模式露出的
+    /// `<span …>` 标签在拖动期间保持展开、不因光标离开而收起导致布局跳动；
+    /// 松手即清。
+    pub drag_reveal_cursor: Option<usize>,
+    /// 刚给选区套完 `<span>` 颜色/高亮时置位：此时 caret_req 把光标落在开标签
+    /// 边界，但那是程序移动而非用户点击，若立刻按「部分源码模式」露出标签，
+    /// 整段文字会当场跳版。等到用户再次点击编辑区或按键后才恢复边界露出。
+    pub suppress_span_reveal: bool,
     /// 测试专用：最近一帧各块的真实矩形 (块下标, (left, top, right, bottom))。
     /// 「拖拽网格」用它当归属块判定基准，避免用文字带近似出假阳性。
     #[cfg(any(test, feature = "test-support"))]

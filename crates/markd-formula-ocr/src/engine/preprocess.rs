@@ -55,9 +55,7 @@ pub fn prepare_rgba(rgba: &RgbaImage) -> Result<PreparedImage, OcrError> {
     let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
     for (dst, src) in rgb.pixels_mut().zip(rgba.pixels()) {
         let a = src[3] as u32;
-        let blend = |c: u8| -> u8 {
-            ((c as u32 * a + 255 * (255 - a)) / 255) as u8
-        };
+        let blend = |c: u8| -> u8 { ((c as u32 * a + 255 * (255 - a)) / 255) as u8 };
         *dst = image::Rgb([blend(src[0]), blend(src[1]), blend(src[2])]);
     }
     let resized = DynamicImage::ImageRgb8(rgb).resize_exact(

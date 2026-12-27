@@ -116,6 +116,10 @@ pub fn show_editor(
     render::set_table_bar_visible(ctx, !state.table_bar_hidden);
     let active = state.active.min(doc.blocks.len().saturating_sub(1));
     state.active = active;
+    // 数学 / 化学公式块点击后保持静态渲染并固定显示右上角快捷操作盒：
+    // 只把「当前活动块是公式」传给渲染层，不进入源码编辑态。
+    let active_formula = matches!(doc.blocks.get(active), Some(Block::Math { .. }));
+    render::code_ui::set_formula_pinned(ctx, active_formula.then_some(active));
     // 表格单元格 Tab / Enter 导航：在 TextEdit 处理按键之前消费掉，
     // 否则多行 TextEdit 会把 Tab 当缩进插入、把 Enter 当换行插入。
     let table_active = matches!(
@@ -386,6 +390,7 @@ pub fn show_editor(
     if !ctx.input(|i| i.pointer.primary_down()) {
         state.press_hit = None;
         state.table_drag_from = None;
+        state.drag_reveal_cursor = None;
     }
     // 跨块选区与表格单元格选区互斥：一旦有跨块选区（含从表格拖出去得到的整块选区），
     // 单元格选区就让位，避免两套高亮同时亮着、复制口径不一致。
@@ -407,6 +412,21 @@ pub fn show_editor(
         state.cross_sel = None;
         // 表格单元格选区同理：在格子里重新按下就清掉上一轮，拖动会重新建立。
         state.table_sel = None;
+    }
+    if press_in_editor && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+        state.suppress_span_reveal = false;
+    }
+    if ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key { pressed: true, .. }
+                    | egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+            )
+        })
+    }) {
+        state.suppress_span_reveal = false;
     }
     // 渲染层才有表格每格的矩形，本帧的单元格选区挂到 ctx，由它给选中的格子叠底色
     // （块循环之前写入，同帧生效）。
@@ -943,7 +963,10 @@ pub fn show_editor(
                             && !fold_titles_only
                             && !live_table_block
                             && !state.folded.contains(&idx)
-                            && !matches!(block, Block::FrontMatter { .. });
+                            && !matches!(block, Block::FrontMatter { .. })
+                            // 数学 / 化学公式不可直接改源码：点击只选中块并显示
+                            // 右上角快捷操作，编辑走「编辑」按钮打开的公式工作室。
+                            && !matches!(block, Block::Math { .. });
 
                         // 代码块/图表/表格/图片等不经过 text_response，没有自己的文字
                         // 选区高亮。它们多半画在不透明面板里（panel_frame 自带底色），
@@ -1347,7 +1370,9 @@ pub fn show_editor(
                     {
                         let view_clip = ui.clip_rect();
                         let body_left = view_clip.left() + gutter_w + pad;
-                        let cx = (body_left - 11.0).max(view_clip.left() + 5.0);
+                        // 中心点相对旧位置（-11）左移：位于六点手柄与悬停竖线
+                        // （content_left-12..-9）之间，圆点核心左右各留约 2px 间隔。
+                        let cx = (body_left - 16.6).max(view_clip.left() + 5.0);
                         // 文档末尾的空行在编辑态会把光标与当前行高亮提前放到
                         // 「落字后的整行」垂直中心（见 active_text.rs 的
                         // blank_trailing / forced_caret_center），而块自身的

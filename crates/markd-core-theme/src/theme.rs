@@ -165,10 +165,10 @@ impl HeadingStyle {
 pub fn default_heading_styles() -> [HeadingStyle; 6] {
     let mk = |size: f32, lh: f32| HeadingStyle {
         size,
-        // 标题默认：中文普惠体、英文 Times New Roman；缺失时由字体组合族
-        // 按 宋体 / Arial → 各平台通用系统字体 的顺序逐级回退。
+        // 标题默认：中英文统一使用阿里巴巴普惠体；用户未安装时由字体组合族
+        // 直接回退到当前平台（macOS / Windows / Linux）的系统默认字体。
         cjk: "阿里巴巴普惠体".to_string(),
-        latin: "Times New Roman".to_string(),
+        latin: "阿里巴巴普惠体".to_string(),
         bold: true,
         underline: false,
         align: HeadingAlign::Left,
@@ -1140,15 +1140,15 @@ mod override_tests {
         );
     }
 
-    /// 一至六级标题默认中文用普惠体、英文用 Times New Roman。
+    /// 一至六级标题默认中英文都用普惠体。
     #[test]
-    fn heading_defaults_use_puhuiti_and_times_new_roman() {
+    fn heading_defaults_use_puhuiti_for_cjk_and_latin() {
         for (i, st) in default_heading_styles().iter().enumerate() {
             assert_eq!(st.cjk, "阿里巴巴普惠体", "H{} 默认中文字体", i + 1);
-            assert_eq!(st.latin, "Times New Roman", "H{} 默认英文字体", i + 1);
+            assert_eq!(st.latin, "阿里巴巴普惠体", "H{} 默认英文字体", i + 1);
             assert_eq!(
                 heading_family_name(&st.cjk, &st.latin, st.bold),
-                "markd-hb-ali-times",
+                "markd-hb-ali-ali",
                 "H{} 默认字族名",
                 i + 1
             );

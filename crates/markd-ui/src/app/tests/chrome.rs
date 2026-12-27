@@ -3114,3 +3114,88 @@ fn outline_section_move_remaps_folded_code_and_table_state() {
         "折叠的大纲父项应按标题块重新映射而非整棵展开"
     );
 }
+
+
+/// 超大文档（达到 1000 万字 / 10 MB 阈值）走后台加载：打开后先亮出主题化的
+/// 「正在打开文档」进度卡片，进度条推进完才挂标签页进入编辑态。
+#[test]
+fn large_file_open_shows_progress_overlay_then_opens_tab() {
+    use crate::app::document_loading::is_large_document_len;
+    assert!(!is_large_document_len(9_999_999));
+    assert!(is_large_document_len(10_000_000));
+
+    let path = std::env::temp_dir().join(format!(
+        "markd-large-progress-{}.md",
+        std::process::id()
+    ));
+    // 用少量长段落撑到阈值：块数不多，测试能快速完成解析与首帧排版。
+    let unit = format!("{}\n\n", "a".repeat(1999));
+    let mut src = String::with_capacity(10_200_000);
+    while src.len() < 10_200_000 {
+        src.push_str(&unit);
+    }
+    std::fs::write(&path, &src).expect("大文件应可写");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = true;
+    app.open_file(path.clone());
+    assert!(
+        app.loading_doc.is_some(),
+        "达到阈值的文档应先启动后台加载，而不是同步读盘阻塞界面"
+    );
+    assert!(app.doc.path.is_none(), "加载完成前不应提前挂入标签页");
+
+    // Area 的首帧是 sizing pass（不绘制），第二帧才真正画出卡片。
+    run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let has_card = texts.iter().any(|t| t.contains("正在打开文档"));
+    assert!(
+        has_card,
+        "加载中应绘制「正在打开文档」进度卡片；loading={} texts={:?}",
+        app.loading_doc.is_some(),
+        texts
+    );
+    let has_progress_text = shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text().ends_with('%')
+        )
+    });
+    assert!(has_progress_text, "进度卡片应显示百分比进度");
+
+    // 后续只轮询后台任务（不逐帧渲染大文档），等进度平滑走完后一次性验证挂载结果。
+    let start = std::time::Instant::now();
+    while app.loading_doc.is_some() && start.elapsed() < std::time::Duration::from_secs(40) {
+        app.poll_document_load(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    assert!(
+        app.loading_doc.is_none(),
+        "大文件应在超时前完成后台加载并收起进度浮层"
+    );
+    assert_eq!(
+        app.doc.path.as_deref(),
+        Some(path.as_path()),
+        "加载完成后应打开对应标签页"
+    );
+    assert!(!app.doc.blocks.is_empty(), "加载完成后应挂入解析好的文档块");
+    assert!(!app.home, "加载完成后应离开首页进入编辑态");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("正在打开文档")
+        )),
+        "打开完成后进度卡片应消失"
+    );
+    let _ = std::fs::remove_file(&path);
+}

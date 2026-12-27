@@ -35,7 +35,8 @@ fn environment(ort_lib: Option<&Path>) -> Result<&'static Environment, OcrError>
         return Ok(env);
     }
     let builder = if let Some(path) = ort_lib {
-        ort::init_from(path).map_err(|e| OcrError::Runtime(format!("加载 ONNX Runtime 失败：{e}")))?
+        ort::init_from(path)
+            .map_err(|e| OcrError::Runtime(format!("加载 ONNX Runtime 失败：{e}")))?
     } else {
         ort::init()
     };
@@ -90,14 +91,20 @@ impl Recognizer {
             .iter()
             .filter(|o| o.name().starts_with("present."))
             .count();
-        if decoder_past_inputs.len() != NUM_LAYERS * 4 || decoder_past_output_count != NUM_LAYERS * 4 {
+        if decoder_past_inputs.len() != NUM_LAYERS * 4
+            || decoder_past_output_count != NUM_LAYERS * 4
+        {
             return Err(OcrError::Model(format!(
                 "解码器 KV cache 接口不符合预期：inputs={} outputs={}",
                 decoder_past_inputs.len(),
                 decoder_past_output_count
             )));
         }
-        let encoder_input_names: Vec<String> = encoder.inputs().iter().map(|i| i.name().to_string()).collect();
+        let encoder_input_names: Vec<String> = encoder
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
         if !encoder_input_names.iter().any(|n| n == "pixel_values") {
             return Err(OcrError::Model(format!(
                 "编码器缺少 pixel_values 输入：{encoder_input_names:?}"
@@ -121,15 +128,18 @@ impl Recognizer {
                 tensor_nchw.len()
             )));
         }
-        let pixel = Tensor::from_array(([1_i64, 3, INPUT_SIZE as i64, INPUT_SIZE as i64], tensor_nchw.to_vec()))
-            .map_err(|e| OcrError::Runtime(format!("构造 pixel_values 张量失败：{e}")))?;
+        let pixel = Tensor::from_array((
+            [1_i64, 3, INPUT_SIZE as i64, INPUT_SIZE as i64],
+            tensor_nchw.to_vec(),
+        ))
+        .map_err(|e| OcrError::Runtime(format!("构造 pixel_values 张量失败：{e}")))?;
         let outputs = self
             .encoder
             .run(ort::inputs!["pixel_values" => pixel])
             .map_err(|e| OcrError::Runtime(format!("编码器推理失败：{e}")))?;
-        let encoder_hidden = outputs
-            .get(&self.encoder_hidden_name)
-            .ok_or_else(|| OcrError::Model(format!("编码器缺少输出 {}", self.encoder_hidden_name)))?;
+        let encoder_hidden = outputs.get(&self.encoder_hidden_name).ok_or_else(|| {
+            OcrError::Model(format!("编码器缺少输出 {}", self.encoder_hidden_name))
+        })?;
         let (shape, hidden_data) = encoder_hidden
             .try_extract_tensor::<f32>()
             .map_err(|e| OcrError::Runtime(format!("读取编码器输出失败：{e}")))?;
@@ -210,20 +220,21 @@ impl Recognizer {
             // 是为了满足 ONNX 输出签名而生成的空占位张量（shape 0×8×1×32），
             // 真正有效的 encoder KV 只在首轮（false 分支）产出。因此后续步只更新
             // decoder KV，encoder KV 必须一直沿用首轮的缓存。
-            let mut old_past: HashMap<String, DynValue> = std::mem::take(&mut past).into_iter().collect();
+            let mut old_past: HashMap<String, DynValue> =
+                std::mem::take(&mut past).into_iter().collect();
             let mut next_past = Vec::with_capacity(NUM_LAYERS * 4);
             for input_name in &self.decoder_past_inputs {
                 let is_decoder = input_name.contains(".decoder.");
                 if step == 0 || is_decoder {
                     let output_name = input_name.replacen("past_key_values.", "present.", 1);
-                    let value = present.remove(&output_name).ok_or_else(|| {
-                        OcrError::Model(format!("解码器缺少输出 {output_name}"))
-                    })?;
+                    let value = present
+                        .remove(&output_name)
+                        .ok_or_else(|| OcrError::Model(format!("解码器缺少输出 {output_name}")))?;
                     next_past.push((input_name.clone(), value));
                 } else {
-                    let value = old_past.remove(input_name).ok_or_else(|| {
-                        OcrError::Model(format!("缺少上一轮缓存 {input_name}"))
-                    })?;
+                    let value = old_past
+                        .remove(input_name)
+                        .ok_or_else(|| OcrError::Model(format!("缺少上一轮缓存 {input_name}")))?;
                     next_past.push((input_name.clone(), value));
                 }
             }
@@ -233,9 +244,13 @@ impl Recognizer {
             }
         }
         if generated.is_empty() {
-            return Err(OcrError::Recognition("未能识别出公式，请换一张更清晰的图片".into()));
+            return Err(OcrError::Recognition(
+                "未能识别出公式，请换一张更清晰的图片".into(),
+            ));
         }
-        Ok(super::postprocess::clean_latex(&self.tokenizer.decode(&generated)))
+        Ok(super::postprocess::clean_latex(
+            &self.tokenizer.decode(&generated),
+        ))
     }
 }
 
@@ -252,10 +267,11 @@ mod tests {
     #[test]
     #[ignore = "需要真实模型（MARKD_FORMULA_OCR_TEST_MODEL_DIR，默认 /tmp/p2t）和 ONNX Runtime 动态库，手动运行验证端到端推理"]
     fn real_model_recognizes_simple_formula() {
-        let dir = std::env::var("MARKD_FORMULA_OCR_TEST_MODEL_DIR")
-            .unwrap_or_else(|_| "/tmp/p2t".into());
+        let dir =
+            std::env::var("MARKD_FORMULA_OCR_TEST_MODEL_DIR").unwrap_or_else(|_| "/tmp/p2t".into());
         let ort_lib = std::env::var("MARKD_FORMULA_OCR_ORT_LIB").ok();
-        let mut rec = Recognizer::from_dir(Path::new(&dir), ort_lib.as_deref().map(Path::new)).unwrap();
+        let mut rec =
+            Recognizer::from_dir(Path::new(&dir), ort_lib.as_deref().map(Path::new)).unwrap();
         let prepared = super::super::preprocess::prepare_image_bytes(include_bytes!(
             "../../assets/samples/sample_emc2.png"
         ))

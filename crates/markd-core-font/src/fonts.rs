@@ -2,31 +2,227 @@
 
 //! 字体加载：
 //! - 正文：阿里巴巴普惠体 3.0 → 苹方 → 思源黑体 → 微软雅黑 → 系统中文字体；
-//! - 代码（代码块 / 代码组 / 行内代码）：内置 JetBrains Mono（英文/拉丁）→
+//! - 代码（代码块 / 代码组 / 行内代码）：JetBrains Mono（英文/拉丁）→
 //!   普惠体 3.0（中文）→ Fira Code → Consolas → Menlo → 等宽兜底。
 //!
 //! 查找顺序：`~/.markd/fonts/` → 用户字体目录 → 系统字体目录；
 //! 没在系统里安装的字体也可以把 ttf/otf 丢进 `~/.markd/fonts/` 生效。
-//! JetBrains Mono 例外：它随包内置（OFL 许可见 assets/fonts/OFL.txt），
-//! 不依赖用户是否安装，保证三处代码场景的英文字体一致。
 //!
-//! 阿里巴巴普惠体 3.0 **不随包分发**（官方授权只覆盖下载/安装/使用，打进安装包
-//! 需要书面许可），改由 [`crate::font_download`] 首次需要时从 CDN 拉到
-//! `~/.markd/fonts/`。下载完成后重新调用 [`install`] 即可把它扫进来——
-//! [`definitions`] 每次都重新扫盘，不缓存文件清单。
+//! **安装包里不含任何字体文件**：普惠体、JetBrains Mono 与字体库里的开源字体
+//! 全部由 [`crate::font_download`] 按需下载到 `~/.markd/fonts/`，校验通过后
+//! 重新调用 [`install`] 扫进来——[`definitions`] 每次都重新扫盘，不缓存文件清单。
+//! JetBrains Mono 缺失时代码字体链回退到 Fira Code / Consolas / Menlo。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// 随包内置的 JetBrains Mono：代码块 / 代码组 / 行内代码的英文字体。
-/// 静态字重，Regular 与 Bold 分别加载；wght 轴对它们无效。
-const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
-const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
+/// 供「代码转图片」栅格化时加载的代码字体：JetBrains Mono Regular + Bold。
+///
+/// 从本地缓存目录读取（按需下载的产物），没装就返回空——调用方退回系统字体，
+/// 导出 PNG 里的代码会用系统等宽体，观感与编辑区略有差异但不会失败。
+pub fn code_font_bytes() -> Vec<Vec<u8>> {
+    let dir = crate::font_download::cache_dir();
+    // JetBrains Mono 的 Regular + Bold 都要（语法高亮关键字用 Bold），
+    // 再补上其余等宽候选，供「代码转图片」按所选字体栅格化。
+    let mut names: Vec<&'static str> = crate::font_download::JETBRAINS_MONO
+        .iter()
+        .map(|f| f.file_name)
+        .collect();
+    for f in CODE_FONTS {
+        if let Some(n) = f.file_name
+            && !names.contains(&n)
+        {
+            names.push(n);
+        }
+    }
+    names
+        .into_iter()
+        .filter_map(|n| std::fs::read(dir.join(n)).ok())
+        .collect()
+}
 
-/// 供「代码转图片」栅格化时加载的内置代码字体：Regular + Bold。
-/// 导出 PNG 用同一套 JetBrains Mono，保证和编辑区里的代码观感一致。
-pub fn code_font_data() -> [&'static [u8]; 2] {
-    [JETBRAINS_MONO_REGULAR, JETBRAINS_MONO_BOLD]
+/// 代码字体候选（设置 → 高级 → 行内代码 / 代码块 / 代码组 的下拉项）。
+///
+/// 只列等宽字体：代码场景用非等宽字体会让缩进与对齐失效。
+/// `id` 是写进 `Config` 的稳定值，改名要同步 `markd-core-media` 的 `DEFAULT_CODE_FONT`。
+pub struct CodeFont {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// 系统字体文件名关键字（归一化后包含即命中）。
+    pub keys: &'static [&'static str],
+    /// 按需下载到 `~/.markd/fonts/` 的精确文件名；优先于 `keys`。
+    pub file_name: Option<&'static str>,
+}
+
+pub const CODE_FONTS: &[CodeFont] = &[
+    CodeFont {
+        id: "jetbrains-mono",
+        label: "JetBrains Mono",
+        keys: &["jetbrainsmono"],
+        file_name: Some("JetBrainsMono-Regular.ttf"),
+    },
+    CodeFont {
+        id: "fira-code",
+        label: "Fira Code",
+        keys: &["firacode"],
+        file_name: Some("FiraCode-Regular.ttf"),
+    },
+    CodeFont {
+        id: "sf-mono",
+        label: "SF Mono",
+        keys: &["sfmono"],
+        file_name: None,
+    },
+    CodeFont {
+        id: "menlo",
+        label: "Menlo",
+        keys: &["menlo"],
+        file_name: None,
+    },
+    CodeFont {
+        id: "consolas",
+        label: "Consolas",
+        keys: &["consola"],
+        file_name: None,
+    },
+    CodeFont {
+        id: "courier-new",
+        label: "Courier New",
+        keys: &["couriernew"],
+        file_name: None,
+    },
+    CodeFont {
+        id: "dejavu-sans-mono",
+        label: "DejaVu Sans Mono",
+        keys: &["dejavusansmono"],
+        file_name: None,
+    },
+];
+
+/// 默认代码字体 id，必须与 `markd_core_media::workspace::DEFAULT_CODE_FONT` 一致。
+pub const DEFAULT_CODE_FONT: &str = "jetbrains-mono";
+
+/// 三处代码场景各自选用的字体 id。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeFontSelection {
+    pub inline: String,
+    pub block: String,
+    pub group: String,
+}
+
+impl Default for CodeFontSelection {
+    fn default() -> Self {
+        Self {
+            inline: DEFAULT_CODE_FONT.to_string(),
+            block: DEFAULT_CODE_FONT.to_string(),
+            group: DEFAULT_CODE_FONT.to_string(),
+        }
+    }
+}
+
+impl CodeFontSelection {
+    /// 未知 / 空 id 一律回落到默认，不报错——配置文件可能是旧版本或被手改过。
+    pub fn normalized(self) -> Self {
+        Self {
+            inline: normalize_code_font_id(&self.inline),
+            block: normalize_code_font_id(&self.block),
+            group: normalize_code_font_id(&self.group),
+        }
+    }
+}
+
+static CODE_FONT_SELECTION: std::sync::Mutex<CodeFontSelection> =
+    std::sync::Mutex::new(CodeFontSelection {
+        inline: String::new(),
+        block: String::new(),
+        group: String::new(),
+    });
+
+/// 记录三处代码场景的字体选择；[`install`] / [`definitions`] 会按它注册字族。
+///
+/// 配置变更后由 app 层调用，再 [`install`] 一次即可生效。
+pub fn set_code_fonts(sel: CodeFontSelection) {
+    let mut guard = CODE_FONT_SELECTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // 空串（全局静态的初值）视为默认，避免第一次读到空 id。
+    *guard = sel.normalized();
+}
+
+/// 当前的三处代码字体选择。
+pub fn code_fonts() -> CodeFontSelection {
+    let guard = CODE_FONT_SELECTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    CodeFontSelection {
+        inline: normalize_code_font_id(&guard.inline),
+        block: normalize_code_font_id(&guard.block),
+        group: normalize_code_font_id(&guard.group),
+    }
+}
+
+fn normalize_code_font_id(id: &str) -> String {
+    if CODE_FONTS.iter().any(|f| f.id == id) {
+        id.to_string()
+    } else {
+        DEFAULT_CODE_FONT.to_string()
+    }
+}
+
+/// 代码字体候选的可用性缓存。`None` = 还没扫过盘。
+static CODE_FONT_AVAILABLE: std::sync::Mutex<Option<Vec<(&'static str, bool)>>> =
+    std::sync::Mutex::new(None);
+
+/// 某个代码字体候选在本机是否可用（结果缓存，[`install`] 时清缓存）。
+///
+/// 只比对文件名，不读字体内容——设置页每帧都可能问一次。
+pub fn code_font_available(id: &str) -> bool {
+    let mut guard = CODE_FONT_AVAILABLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        let files = all_font_files();
+        *guard = Some(
+            CODE_FONTS
+                .iter()
+                .map(|f| (f.id, locate_code_font(&files, f).is_some()))
+                .collect(),
+        );
+    }
+    guard
+        .as_ref()
+        .and_then(|v| v.iter().find(|(k, _)| *k == id))
+        .map(|(_, ok)| *ok)
+        .unwrap_or(false)
+}
+
+fn reset_code_font_available_cache() {
+    *CODE_FONT_AVAILABLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// 在给定文件清单里定位一个代码字体候选的路径（不读内容）。
+fn locate_code_font(files: &[(usize, PathBuf)], font: &CodeFont) -> Option<PathBuf> {
+    if let Some(name) = font.file_name
+        && let Some((_, p)) = files
+            .iter()
+            .find(|(_, p)| p.file_name().and_then(|n| n.to_str()) == Some(name))
+    {
+        return Some(p.clone());
+    }
+    if font.keys.is_empty() {
+        return None;
+    }
+    let mut hits: Vec<&(usize, PathBuf)> = files
+        .iter()
+        .filter(|(_, p)| {
+            let n = norm_name(p);
+            font.keys.iter().any(|k| n.contains(k))
+        })
+        .collect();
+    hits.sort_by_key(|(d, p)| (*d, weight_score(&norm_name(p)), norm_name(p)));
+    hits.first().map(|(_, p)| p.clone())
 }
 
 /// 思维导图可选字体的字族名与系统字体文件名关键字。
@@ -411,13 +607,19 @@ fn register(fonts: &mut egui::FontDefinitions, key: &str, bytes: Vec<u8>) {
         .insert(key.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
 }
 
-/// 构造完整字体定义。抽成纯函数便于测试字体族顺序，不依赖 egui Context。
-fn definitions() -> egui::FontDefinitions {
-    definitions_from_files(&all_font_files())
+/// 构造完整字体定义：扫一遍本机字体目录（含 `~/.markd/fonts/` 里的按需下载产物）。
+///
+/// 抽成纯函数便于测试字体族顺序，不依赖 egui Context；也可以直接拿来构造
+/// `FontDefinitions` 交给别的渲染器（例如 resvg 的字体库）。
+pub fn definitions() -> egui::FontDefinitions {
+    definitions_from_files(&all_font_files(), &code_fonts())
 }
 
 /// 以给定字体文件清单构造字体定义；测试可传入临时文件模拟「装了 / 没装某字体」。
-fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
+fn definitions_from_files(
+    files: &[(usize, PathBuf)],
+    sel: &CodeFontSelection,
+) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let proportional = egui::FontFamily::Proportional;
     let monospace = egui::FontFamily::Monospace;
@@ -466,14 +668,21 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
         body_keys.push("cjk_fallback".to_string());
     }
 
-    // ---------------- 代码字体：内置 JetBrains Mono → Fira Code → Consolas → Menlo ----------------
-    // 内置而非依赖系统安装：保证任何平台上代码块/代码组/行内代码的英文都是同一套字体。
-    register(
-        &mut fonts,
-        "markd_jetbrains_mono",
-        JETBRAINS_MONO_REGULAR.to_vec(),
-    );
-    let mut mono_keys: Vec<String> = vec!["markd_jetbrains_mono".to_string()];
+    // ---------------- 代码字体：JetBrains Mono → Fira Code → Consolas → Menlo ----------------
+    // JetBrains Mono 由 `font_download` 按需下载到 `~/.markd/fonts/`，不在安装包里；
+    // 按精确文件名定位，没装就跳过，代码字体链回退到后面的等宽体。
+    let mut mono_keys: Vec<String> = Vec::new();
+    for (key, file_name) in [
+        ("markd_jetbrains_mono", "JetBrainsMono-Regular.ttf"),
+        ("markd_jetbrains_mono_bold", "JetBrainsMono-Bold.ttf"),
+    ] {
+        if let Some(bytes) = find_exact_file(files, file_name) {
+            register(&mut fonts, key, bytes);
+        }
+    }
+    if fonts.font_data.contains_key("markd_jetbrains_mono") {
+        mono_keys.push("markd_jetbrains_mono".to_string());
+    }
     for (key, keys) in [
         ("markd_fira_code", &["firacode"][..]),
         ("markd_consolas", &["consola"][..]),
@@ -651,6 +860,56 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
         .get(&bold_family)
         .cloned()
         .unwrap_or_else(|| prop_list.clone());
+    // 默认标题字体（中英文都选「阿里巴巴普惠体」）缺失时，直接落到当前平台的系统默认字体：
+    // - macOS：Helvetica Neue（系统西文默认）→ 苹方（系统中文默认）；
+    // - Windows：Segoe UI（系统西文默认）→ 微软雅黑（系统中文默认）；
+    // - Linux：DejaVu Sans / Liberation Sans → Noto Sans CJK / Noto Sans SC。
+    // 这里只列出本机实际注册成功的字体键，缺失的项会自动被后续通用链兜底。
+    let platform_latin_default_keys: &[&str] = {
+        #[cfg(target_os = "macos")]
+        {
+            &["markd_heading_helv", "markd_heading_arial"]
+        }
+        #[cfg(target_os = "windows")]
+        {
+            &["markd_fallback_segoe", "markd_heading_arial"]
+        }
+        #[cfg(target_os = "linux")]
+        {
+            &[
+                "markd_fallback_dejavu",
+                "markd_fallback_liberation",
+                "markd_heading_arial",
+            ]
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            &["markd_heading_arial", "markd_fallback_dejavu"]
+        }
+    };
+    let platform_cjk_default_keys: &[&str] = {
+        #[cfg(target_os = "macos")]
+        {
+            &["markd_pingfang", "cjk_fallback"]
+        }
+        #[cfg(target_os = "windows")]
+        {
+            &["markd_yahei", "cjk_fallback"]
+        }
+        #[cfg(target_os = "linux")]
+        {
+            &["markd_noto_sans_sc", "cjk_fallback"]
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            &[
+                "markd_noto_sans_sc",
+                "markd_pingfang",
+                "markd_yahei",
+                "cjk_fallback",
+            ]
+        }
+    };
     // 各平台行业最通用的系统字体（只取本机实际存在的）：
     // - 英文：Arial → Helvetica Neue → Segoe UI → DejaVu Sans → Liberation Sans；
     // - 中文：苹方 → 思源黑体 / Noto Sans CJK → 微软雅黑 → 系统中文兜底。
@@ -707,6 +966,21 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
                 } else {
                     &ali_regular_key
                 };
+                // 默认组合「普惠体中文 + 普惠体英文」且本机未安装普惠体：
+                // 不绕道宋体/Arial，直接采用当前平台的系统默认字体。
+                let use_platform_default = cjk == "ali" && latin == "ali" && ali_key.is_none();
+                if use_platform_default {
+                    for key in platform_latin_default_keys {
+                        if fonts.font_data.contains_key(*key) {
+                            push_unique(&mut list, key);
+                        }
+                    }
+                    for key in platform_cjk_default_keys {
+                        if fonts.font_data.contains_key(*key) {
+                            push_unique(&mut list, key);
+                        }
+                    }
+                }
                 if latin == "mono" {
                     // 等宽英文在前，中文按「所选中文字体 → 宋体 → 通用系统中文字体」补齐。
                     for key in &mono_keys {
@@ -729,33 +1003,37 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
                     }
                     // 2) 英文字体回退：Times New Roman 之后紧跟 Arial；
                     //    随后落到各平台最常见的系统英文字体。
-                    for key in &common_latin_keys {
+                    if !use_platform_default {
+                        for key in &common_latin_keys {
+                            push_unique(&mut list, key);
+                        }
+                    }
+                }
+                if !use_platform_default {
+                    // 3) 所选中文字体。
+                    match cjk {
+                        "ali" => {
+                            if let Some(key) = ali_key {
+                                push_unique(&mut list, key);
+                            }
+                        }
+                        "pf" | "song" | "kai" | "shserif" | "shs" | "nsc" => {
+                            if let Some(key) = cjk_heading_key.get(cjk) {
+                                push_unique(&mut list, key);
+                            }
+                        }
+                        _ => {}
+                    }
+                    // 4) 普惠体缺失（或所选其他中文字体缺失）时先退回宋体，
+                    //    再落到各平台最常见的系统中文黑体（苹方 / Noto / 微软雅黑 / 系统兜底）。
+                    if cjk == "ali"
+                        && let Some(key) = &song_key
+                    {
                         push_unique(&mut list, key);
                     }
-                }
-                // 3) 所选中文字体。
-                match cjk {
-                    "ali" => {
-                        if let Some(key) = ali_key {
-                            push_unique(&mut list, key);
-                        }
+                    for key in &common_cjk_keys {
+                        push_unique(&mut list, key);
                     }
-                    "pf" | "song" | "kai" | "shserif" | "shs" | "nsc" => {
-                        if let Some(key) = cjk_heading_key.get(cjk) {
-                            push_unique(&mut list, key);
-                        }
-                    }
-                    _ => {}
-                }
-                // 4) 普惠体缺失（或所选其他中文字体缺失）时先退回宋体，
-                //    再落到各平台最常见的系统中文黑体（苹方 / Noto / 微软雅黑 / 系统兜底）。
-                if cjk == "ali"
-                    && let Some(key) = &song_key
-                {
-                    push_unique(&mut list, key);
-                }
-                for key in &common_cjk_keys {
-                    push_unique(&mut list, key);
                 }
                 // 5) 正文字体链与 egui 内置字体作为最终兜底，保证任何机器都不缺字。
                 let fallback = if bold { &bold_fallback } else { &prop_list };
@@ -780,12 +1058,11 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
 
     // 代码粗体：语法高亮的关键字用 JetBrains Mono Bold；中文关键字回退到普惠体 Bold。
     // 同样不能用 wght 轴——JetBrains Mono 与普惠体都是静态字重。
-    register(
-        &mut fonts,
-        "markd_jetbrains_mono_bold",
-        JETBRAINS_MONO_BOLD.to_vec(),
-    );
-    let mut code_bold_list = vec!["markd_jetbrains_mono_bold".to_string()];
+    // Bold 文件已在上面的代码字体段按需注册；没装就只留回退链。
+    let mut code_bold_list: Vec<String> = Vec::new();
+    if fonts.font_data.contains_key("markd_jetbrains_mono_bold") {
+        code_bold_list.push("markd_jetbrains_mono_bold".to_string());
+    }
     if fonts.font_data.contains_key("markd_puhuiti_bold") {
         code_bold_list.push("markd_puhuiti_bold".to_string());
     }
@@ -807,6 +1084,48 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
     fonts
         .families
         .insert(code_bold_family.clone(), code_bold_list);
+
+    // ---------------- 三处代码场景各自的字族 ----------------
+    // 行内代码 / 代码块 / 代码组可以各选一套等宽字体：所选字体排最前，
+    // 后面接默认代码链（JetBrains Mono → Fira Code → … → 中文兜底），
+    // 所以选了本机没装的字体也不会缺字，只是看不出变化。
+    // 粗体关键字仍走 `markd-code-bold`：字体库只下 Regular，egui 也不会合成粗体。
+    for (scope, id) in [
+        ("inline", sel.inline.as_str()),
+        ("block", sel.block.as_str()),
+        ("group", sel.group.as_str()),
+    ] {
+        let mut list: Vec<String> = Vec::new();
+        if let Some(font) = CODE_FONTS.iter().find(|f| f.id == id)
+            && let Some(path) = locate_code_font(files, font)
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            // 同一份字体可能被三处同时选中，注册一次复用同一个键。
+            let key = format!("markd_codefont_{}", font.id.replace('-', "_"));
+            if !fonts.font_data.contains_key(&key) {
+                register(&mut fonts, &key, bytes);
+            }
+            list.push(key);
+        }
+        for key in &code_keys {
+            if !list.iter().any(|k| k == key) {
+                list.push(key.clone());
+            }
+        }
+        if let Some(ek) = emoji_key.as_ref() {
+            match list
+                .iter()
+                .position(|k| k == "NotoEmoji-Regular" || k == "emoji-icon-font")
+            {
+                Some(pos) => list.insert(pos, ek.clone()),
+                None => list.push(ek.clone()),
+            }
+        }
+        fonts.families.insert(
+            egui::FontFamily::Name(format!("markd-code-{scope}").into()),
+            list,
+        );
+    }
 
     // ---------------- 思维导图可选字体：免费商用字体优先 ----------------
     // 系统里没装也注册空壳字族，回退到正文字体，避免切换字体时出现缺字。
@@ -850,6 +1169,7 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
 /// 「系统字体」族（架构图字体下拉里的 `sys:*`）会被清掉，需要用户重新选一次。
 pub fn install(ctx: &egui::Context) {
     reset_puhuiti_available_cache();
+    reset_code_font_available_cache();
     ctx.set_fonts(definitions());
 }
 
@@ -881,38 +1201,42 @@ fn reset_puhuiti_available_cache() {
 mod tests {
     use super::*;
 
-    /// 内置字体必须是真 TTF（文件头 0x00010000），不能是 LFS 指针或空文件。
-    #[test]
-    fn bundled_jetbrains_mono_is_a_real_ttf() {
-        for bytes in [JETBRAINS_MONO_REGULAR, JETBRAINS_MONO_BOLD] {
-            assert!(bytes.len() > 100_000, "内置字体文件太小，疑似占位文件");
-            assert_eq!(&bytes[..4], b"\x00\x01\x00\x00", "内置字体不是 TTF 文件头");
-        }
+    /// 在临时目录里造几个假字体文件，返回 `definitions_from_files` 需要的清单。
+    /// 内容是垃圾字节——注册只看文件名，不解析；测试也不把定义装进 Context。
+    fn fake_font_files(dir: &Path, names: &[&str]) -> Vec<(usize, PathBuf)> {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        names
+            .iter()
+            .map(|n| {
+                let path = dir.join(n);
+                std::fs::write(&path, b"fake-font").unwrap();
+                (0usize, path)
+            })
+            .collect()
     }
 
-    /// 代码字体族：英文 JetBrains Mono 在最前，中文普惠体 3.0 紧跟其后。
+    /// 装好 JetBrains Mono 时，代码字体族把它放在最前。
     /// 行内代码、代码块、代码组都走 FontFamily::Monospace，一处覆盖三处。
     #[test]
-    fn code_font_family_puts_jetbrains_mono_first() {
-        let defs = definitions();
+    fn code_font_family_puts_jetbrains_mono_first_when_installed() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd_code_fonts_jb_{}_{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t")
+        ));
+        let files = fake_font_files(
+            &dir,
+            &["JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf"],
+        );
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
         let mono = defs.families.get(&egui::FontFamily::Monospace).unwrap();
         assert_eq!(
             mono.first().map(String::as_str),
             Some("markd_jetbrains_mono")
         );
         assert!(defs.font_data.contains_key("markd_jetbrains_mono"));
-
-        // 系统里装了普惠体 3.0 时，它必须紧随 JetBrains Mono，
-        // 这样代码块里的中文注释才会落到普惠体而不是更后面的等宽字体。
-        if defs.font_data.contains_key("markd_puhuiti") {
-            assert_eq!(mono.get(1).map(String::as_str), Some("markd_puhuiti"));
-        }
-    }
-
-    /// 代码粗体用独立的 JetBrains Mono Bold 字族（静态字重，wght 轴无效）。
-    #[test]
-    fn code_bold_family_uses_bundled_jetbrains_mono_bold() {
-        let defs = definitions();
+        // 粗体用独立字族（静态字重，wght 轴无效）。
         let bold = defs
             .families
             .get(&egui::FontFamily::Name("markd-code-bold".into()))
@@ -922,6 +1246,103 @@ mod tests {
             Some("markd_jetbrains_mono_bold")
         );
         assert!(defs.font_data.contains_key("markd_jetbrains_mono_bold"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 三处代码场景各选一套字体时，各自的具名字族把所选字体排最前。
+    #[test]
+    fn code_scope_families_put_chosen_font_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd_code_scope_{}_{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t")
+        ));
+        let files = fake_font_files(
+            &dir,
+            &[
+                "JetBrainsMono-Regular.ttf",
+                "FiraCode-Regular.ttf",
+                "Menlo.ttc",
+            ],
+        );
+        let sel = CodeFontSelection {
+            inline: "fira-code".to_string(),
+            block: "menlo".to_string(),
+            group: "jetbrains-mono".to_string(),
+        };
+        let defs = definitions_from_files(&files, &sel);
+        let family = |n: &str| {
+            defs.families
+                .get(&egui::FontFamily::Name(n.to_string().into()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            family("markd-code-inline").first().map(String::as_str),
+            Some("markd_codefont_fira_code")
+        );
+        assert_eq!(
+            family("markd-code-block").first().map(String::as_str),
+            Some("markd_codefont_menlo")
+        );
+        assert_eq!(
+            family("markd-code-group").first().map(String::as_str),
+            Some("markd_codefont_jetbrains_mono")
+        );
+        // 三处选同一字体只注册一份：inline 选 fira、group 选 jetbrains，
+        // 各自一份；这里额外确认所选字体确实进了 font_data。
+        assert!(defs.font_data.contains_key("markd_codefont_fira_code"));
+        assert!(defs.font_data.contains_key("markd_codefont_menlo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 选了本机没装的字体时回退到默认代码链：字族不能空，也不能残留不存在的字体键。
+    #[test]
+    fn code_scope_families_fall_back_when_chosen_font_missing() {
+        let sel = CodeFontSelection {
+            inline: "menlo".to_string(),
+            block: "consolas".to_string(),
+            group: "courier-new".to_string(),
+        };
+        let defs = definitions_from_files(&[], &sel);
+        for name in ["markd-code-inline", "markd-code-block", "markd-code-group"] {
+            let list = defs
+                .families
+                .get(&egui::FontFamily::Name(name.to_string().into()))
+                .cloned()
+                .unwrap_or_default();
+            assert!(!list.is_empty(), "{name} 字族不能为空");
+            assert!(
+                !list.iter().any(|k| k.starts_with("markd_codefont_")),
+                "{name} 不应包含未安装的字体键：{list:?}"
+            );
+        }
+    }
+
+    /// 配置里存了未知 / 空 id 时回落到默认，不 panic。
+    #[test]
+    fn unknown_code_font_id_falls_back_to_default() {
+        assert_eq!(normalize_code_font_id("not-a-font"), DEFAULT_CODE_FONT);
+        assert_eq!(normalize_code_font_id(""), DEFAULT_CODE_FONT);
+        assert_eq!(normalize_code_font_id("fira-code"), "fira-code");
+    }
+
+    /// JetBrains Mono 按需下载、没装时不得注册，代码链回退到系统等宽体，
+    /// 且粗体族里也不能残留一个不存在的字体键（那会让语法高亮关键字缺字）。
+    #[test]
+    fn code_font_family_falls_back_without_jetbrains_mono() {
+        let defs = definitions_from_files(&[], &CodeFontSelection::default());
+        assert!(!defs.font_data.contains_key("markd_jetbrains_mono"));
+        assert!(!defs.font_data.contains_key("markd_jetbrains_mono_bold"));
+
+        let mono = defs.families.get(&egui::FontFamily::Monospace).unwrap();
+        assert!(!mono.iter().any(|k| k == "markd_jetbrains_mono"));
+
+        let bold = defs
+            .families
+            .get(&egui::FontFamily::Name("markd-code-bold".into()))
+            .unwrap();
+        assert!(!bold.iter().any(|k| k == "markd_jetbrains_mono_bold"));
     }
 
     /// 架构图字体「未安装」标注：有兜底链的字体恒为可用，不误导用户。
@@ -986,7 +1407,7 @@ mod tests {
                 "HelveticaNeue.ttc",
             ],
         );
-        let defs = definitions_from_files(&files);
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
         let list = family(&defs, "markd-hb-ali-times");
         assert!(!list.iter().any(|k| k == "markd_heading_times"));
         assert!(!list.iter().any(|k| k == "markd_puhuiti_bold"));
@@ -1009,7 +1430,7 @@ mod tests {
                 "HelveticaNeue.ttc",
             ],
         );
-        let defs = definitions_from_files(&files);
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
         let list = family(&defs, "markd-hb-ali-times");
         let times = pos(&list, "markd_heading_times");
         let arial = pos(&list, "markd_heading_arial");
@@ -1028,7 +1449,7 @@ mod tests {
 
         // 3) 连宋体/Arial 也没有：落到各平台最常见的系统字体，最后还有 egui 内置兜底。
         let (dir, files) = fake_files("only_common", &["PingFang.ttc", "HelveticaNeue.ttc"]);
-        let defs = definitions_from_files(&files);
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
         let list = family(&defs, "markd-hb-ali-times");
         let helv = pos(&list, "markd_heading_helv");
         let pingfang = pos(&list, "markd_pingfang");
@@ -1040,6 +1461,118 @@ mod tests {
                 .any(|k| k == "Ubuntu-Light" || k == "egui-icons" || k == "markd_emoji_color"),
             "最后应保留最终兜底字体项：{list:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 默认标题组合（中英文都是普惠体）：未安装普惠体时必须直接落到当前平台的系统默认字体，
+    /// 不应先绕道宋体（macOS/Linux）或 Times New Roman。
+    #[test]
+    fn default_heading_family_falls_back_to_platform_system_fonts() {
+        fn fake_files(tag: &str, names: &[&str]) -> (PathBuf, Vec<(usize, PathBuf)>) {
+            let dir = std::env::temp_dir().join(format!(
+                "markd_default_heading_{}_{}_{}",
+                tag,
+                std::process::id(),
+                std::thread::current().name().unwrap_or("t")
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let files = names
+                .iter()
+                .map(|n| {
+                    let path = dir.join(n);
+                    std::fs::write(&path, b"fake-font").unwrap();
+                    (0usize, path)
+                })
+                .collect();
+            (dir, files)
+        }
+        fn list(defs: &egui::FontDefinitions, name: &str) -> Vec<String> {
+            defs.families
+                .get(&egui::FontFamily::Name(name.into()))
+                .cloned()
+                .unwrap_or_else(|| panic!("缺少标题字族 {name}"))
+        }
+        fn pos(list: &[String], key: &str) -> usize {
+            list.iter()
+                .position(|k| k == key)
+                .unwrap_or_else(|| panic!("字族里缺少回退项 {key}：{list:?}"))
+        }
+
+        // 机器上有宋体/Arial 等干扰项，同时装有平台默认字体；未安装普惠体。
+        let (dir, files) = fake_files(
+            "platform",
+            &[
+                "Songti.ttc",
+                "Arial.ttf",
+                "AlibabaPuHuiTi-2-55-Regular.ttf",
+                "PingFang.ttc",
+                "HelveticaNeue.ttc",
+                "msyh.ttc",
+                "segoeui.ttf",
+                "NotoSansCJK-Regular.ttc",
+                "DejaVuSans.ttf",
+            ],
+        );
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
+        let bold = list(&defs, "markd-hb-ali-ali");
+        let regular = list(&defs, "markd-hr-ali-ali");
+        assert!(!bold.iter().any(|k| k == "markd_puhuiti_bold"));
+        assert!(!regular.iter().any(|k| k == "markd_puhuiti"));
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                bold[0], "markd_heading_helv",
+                "macOS 应先落系统西文字体：{bold:?}"
+            );
+            assert!(pos(&bold, "markd_heading_helv") < pos(&bold, "markd_pingfang"));
+            assert!(
+                !bold.iter().any(|k| k == "markd_heading_song"),
+                "不应绕道宋体：{bold:?}"
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                bold[0], "markd_fallback_segoe",
+                "Windows 应先落 Segoe UI：{bold:?}"
+            );
+            assert!(pos(&bold, "markd_fallback_segoe") < pos(&bold, "markd_yahei"));
+            assert!(
+                !bold.iter().any(|k| k == "markd_heading_song"),
+                "不应绕道宋体：{bold:?}"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                bold[0], "markd_fallback_dejavu",
+                "Linux 应先落 DejaVu Sans：{bold:?}"
+            );
+            assert!(pos(&bold, "markd_fallback_dejavu") < pos(&bold, "markd_noto_sans_sc"));
+            assert!(
+                !bold.iter().any(|k| k == "markd_heading_song"),
+                "不应绕道宋体：{bold:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+
+        // 安装普惠体后，默认标题字族仍以普惠体开头。
+        let (dir, files) = fake_files(
+            "with_ali",
+            &[
+                "AlibabaPuHuiTi-3-55-Regular.ttf",
+                "AlibabaPuHuiTi-3-85-Bold.ttf",
+                "PingFang.ttc",
+                "HelveticaNeue.ttc",
+            ],
+        );
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
+        let bold = list(&defs, "markd-hb-ali-ali");
+        assert_eq!(bold[0], "markd_puhuiti_bold");
+        let regular = list(&defs, "markd-hr-ali-ali");
+        assert_eq!(regular[0], "markd_puhuiti");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1062,7 +1595,7 @@ mod tests {
                 (0usize, path)
             })
             .collect();
-        let defs = definitions_from_files(&files);
+        let defs = definitions_from_files(&files, &CodeFontSelection::default());
         assert!(!defs.font_data.contains_key("markd_puhuiti"));
 
         let mut checked = 0;

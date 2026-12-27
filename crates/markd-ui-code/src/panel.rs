@@ -22,7 +22,7 @@ use crate::code_ui::{
 };
 use crate::frames::{CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_panel_shell};
 use crate::mask_view::{self, MaskHit, MaskSpan};
-use crate::syntax::code_job_bg;
+use crate::syntax::{CodeScope, code_job_bg_for};
 
 /// 代码块 / 代码组渲染需要的通用渲染环境字段。
 ///
@@ -83,6 +83,7 @@ fn code_body(
     block: usize,
     tab: usize,
     spans: &[MaskSpan],
+    scope: CodeScope,
 ) -> CodeBody {
     if wrap {
         let (resp, galley) = ui
@@ -90,7 +91,7 @@ fn code_body(
                 ui.set_opacity(openness);
                 layout_label(
                     ui,
-                    code_job_bg(ui.ctx(), code, lang, theme),
+                    code_job_bg_for(ui.ctx(), code, lang, theme, scope),
                     max_width,
                     Sense::hover(),
                 )
@@ -114,9 +115,9 @@ fn code_body(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_opacity(openness);
-                    // `code_job_bg` 固定 `break_anywhere = true`，非换行必须覆盖掉，
+                    // `code_job_bg_for` 固定 `break_anywhere = true`，非换行必须覆盖掉，
                     // 否则长行仍会在任意字符处折断。
-                    let mut job = code_job_bg(ui.ctx(), code, lang, theme);
+                    let mut job = code_job_bg_for(ui.ctx(), code, lang, theme, scope);
                     job.wrap.max_width = f32::INFINITY;
                     job.wrap.break_anywhere = false;
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
@@ -165,9 +166,10 @@ fn code_partial_preview(
     max_width: f32,
     wrap: bool,
     spans: &[MaskSpan],
+    scope: CodeScope,
 ) -> egui::Response {
     let avail = max_width.min(ui.available_width()).max(40.0);
-    let mut job = code_job_bg(ui.ctx(), code, lang, theme);
+    let mut job = code_job_bg_for(ui.ctx(), code, lang, theme, scope);
     if wrap {
         job.wrap.max_width = avail;
         job.wrap.break_anywhere = true;
@@ -208,7 +210,7 @@ fn with_a(c: egui::Color32, a: f32) -> egui::Color32 {
 /// - 完整折叠（关闭预览或行数太少）：`已折叠` + `语言 · T 行 · 首行摘要` + 柔和紫底「展开」。
 /// 整条卡片可点击展开；返回卡片矩形。
 #[allow(clippy::too_many_arguments)]
-fn code_fold_summary(
+pub fn code_fold_summary(
     ui: &mut egui::Ui,
     theme: &Theme,
     idx: usize,
@@ -530,6 +532,12 @@ fn render_code_inner(
     let prefs = code_prefs(env.ctx);
     let marks = prefs.marks.get(&idx).cloned().unwrap_or_default();
     let tab_idx = group.map(|(_, active)| active).unwrap_or(0);
+    // 代码组与代码块各用一套代码字族（设置 → 高级里可分别选）。
+    let scope = if group.is_some() {
+        CodeScope::Group
+    } else {
+        CodeScope::Block
+    };
     let mask_spans = mask_view::spans_for(code, &prefs);
     // YAML Front Matter 固定折行、不提供换行开关；普通代码块跟随全局偏好。
     let wrap = env.code_wrap || !lang_editable;
@@ -661,6 +669,7 @@ fn render_code_inner(
                                                     body_w,
                                                     wrap,
                                                     &mask_spans,
+                                                    scope,
                                                 );
                                             });
                                         });
@@ -759,6 +768,7 @@ fn render_code_inner(
                                             idx,
                                             tab_idx,
                                             &mask_spans,
+                                            scope,
                                         );
                                         bar_top = body.bar_top;
                                         code_body_out = Some(body);

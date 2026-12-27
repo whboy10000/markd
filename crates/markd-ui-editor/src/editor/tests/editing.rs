@@ -1370,3 +1370,15 @@ fn quote_supports_all_inline_formats() {
         );
     }
 }
+
+/// 引用块内拖选（走跨块选区路径 cross_sel）后加粗：应按所见文字包裹 `**`，
+/// 引用前缀 `> ` 与其余文字保持不变。
+#[test]
+fn quote_bold_via_cross_sel_wraps_selected_text() {
+    let mut doc = Document::new("> 这是一段引用文字", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.cross_sel = Some((0, 0, 0, 2));
+    wrap(&mut doc, &mut state, "**", "**", true);
+    assert_eq!(doc.source(), "> **这是**一段引用文字");
+}

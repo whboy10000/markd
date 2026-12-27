@@ -3,8 +3,8 @@
 //! Markdown AST 解析、锚点 slug 与 HTML 内联样式解析。
 
 pub mod anchor;
-pub mod code_mask;
 pub mod ast;
+pub mod code_mask;
 pub mod html_style;
 pub mod inline_code;
 pub mod yfm;

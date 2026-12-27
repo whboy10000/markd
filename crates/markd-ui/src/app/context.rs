@@ -521,53 +521,176 @@ impl MarkdApp {
             OpenLevel(u8),
         }
         let mut chosen: Option<Choice> = None;
+        let palette = editor_menu_palette(&theme);
+        let outline_count = self.outline.len();
         let area = egui::Area::new(egui::Id::unique("outline_ctx_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(theme.panel)
-                    .stroke(egui::Stroke::new(1.0, theme.border))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .fill(palette.bg)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::same(6))
+                    .shadow(palette.shadow)
                     .show(ui, |ui| {
-                        ui.set_width(148.0);
+                        ui.set_width(204.0);
                         ui.style_mut().interaction.selectable_labels = false;
-                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
-                        let row = |ui: &mut egui::Ui, text: &str, enabled: bool| -> bool {
-                            let color = if enabled {
-                                theme.text
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
+
+                        // 顶部摘要：与编辑区 / 表格右键菜单同一套紫色卡片语言，
+                        // 让大纲菜单不再是突兀的灰色系统弹窗。
+                        let (head, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 42.0),
+                            egui::Sense::hover(),
+                        );
+                        let tile = egui::Rect::from_min_size(
+                            egui::pos2(head.left() + 3.0, head.center().y - 15.0),
+                            egui::vec2(30.0, 30.0),
+                        );
+                        ui.painter()
+                            .rect_filled(tile, egui::CornerRadius::same(9), palette.soft);
+                        ui.painter().rect_stroke(
+                            tile,
+                            egui::CornerRadius::same(9),
+                            egui::Stroke::new(1.0, palette.soft_hover),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_outline_menu_header_glyph(
+                            ui.painter(),
+                            tile.shrink(8.5),
+                            palette.accent2,
+                        );
+                        let text_x = tile.right() + 10.0;
+                        ui.painter().text(
+                            egui::pos2(text_x, head.center().y - 7.5),
+                            egui::Align2::LEFT_CENTER,
+                            "文档大纲",
+                            egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into())),
+                            theme.text,
+                        );
+                        ui.painter().text(
+                            egui::pos2(text_x, head.center().y + 8.0),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{outline_count} 个标题 · 快速折叠与展开"),
+                            egui::FontId::proportional(10.0),
+                            palette.dim,
+                        );
+
+                        menu_separator(ui, &theme);
+
+                        let row = |ui: &mut egui::Ui,
+                                   glyph: OutlineRowGlyph,
+                                   text: &str,
+                                   enabled: bool|
+                         -> bool {
+                            let rid = ui.make_persistent_id(("outline_ctx_row", text));
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 29.0),
+                                egui::Sense::click(),
+                            );
+                            let hovered = enabled && resp.hovered();
+                            let hover_p =
+                                ui.ctx()
+                                    .animate_bool_with_time(rid.with("hover"), hovered, 0.16);
+                            if hover_p > 0.01 {
+                                let hc = palette.soft_hover;
+                                let a = (hc.a() as f32 * hover_p).round() as u8;
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(7),
+                                    Color32::from_rgba_unmultiplied(hc.r(), hc.g(), hc.b(), a),
+                                );
+                                let ac = palette.accent;
+                                let a = (ac.a() as f32 * hover_p).round() as u8;
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(rect.left() + 2.5, rect.center().y - 7.5),
+                                        egui::vec2(2.5, 15.0),
+                                    ),
+                                    egui::CornerRadius::same(2),
+                                    Color32::from_rgba_unmultiplied(ac.r(), ac.g(), ac.b(), a),
+                                );
+                            }
+                            let text_color = if !enabled {
+                                palette.dim.gamma_multiply(0.5)
+                            } else if hover_p > 0.5 {
+                                palette.accent2
                             } else {
-                                theme.dim.gamma_multiply(0.6)
+                                theme.text
                             };
-                            ui.add_enabled(
-                                enabled,
-                                egui::Button::new(RichText::new(text).size(14.0).color(color))
-                                    .frame(false)
-                                    .min_size(egui::vec2(140.0, 26.0)),
-                            )
-                            .clicked()
+                            let icon_color = if !enabled {
+                                palette.dim.gamma_multiply(0.45)
+                            } else if hover_p > 0.5 {
+                                palette.accent2
+                            } else {
+                                palette.dim
+                            };
+                            paint_outline_menu_row_glyph(
+                                ui.painter(),
+                                egui::Rect::from_center_size(
+                                    egui::pos2(rect.left() + 17.0, rect.center().y),
+                                    egui::vec2(15.0, 14.0),
+                                ),
+                                glyph,
+                                icon_color,
+                            );
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 33.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                text,
+                                egui::FontId::proportional(13.0),
+                                text_color,
+                            );
+                            if hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            enabled && resp.clicked()
                         };
-                        if row(ui, "展开所有小节", can_expand) {
+
+                        if row(ui, OutlineRowGlyph::ExpandAll, "展开所有小节", can_expand) {
                             chosen = Some(Choice::ExpandAll);
                         }
-                        if row(ui, "折叠所有小节", can_collapse) {
+                        if row(
+                            ui,
+                            OutlineRowGlyph::CollapseAll,
+                            "折叠所有小节",
+                            can_collapse,
+                        ) {
                             chosen = Some(Choice::CollapseAll);
                         }
-                        ui.add_space(3.0);
-                        ui.separator();
-                        ui.add_space(1.0);
-                        if row(ui, "折叠一级标题", can_fold_level(1)) {
+                        menu_separator(ui, &theme);
+                        if row(
+                            ui,
+                            OutlineRowGlyph::Fold(1),
+                            "折叠一级标题",
+                            can_fold_level(1),
+                        ) {
                             chosen = Some(Choice::FoldLevel(1));
                         }
-                        if row(ui, "折叠二级标题", can_fold_level(2)) {
+                        if row(
+                            ui,
+                            OutlineRowGlyph::Fold(2),
+                            "折叠二级标题",
+                            can_fold_level(2),
+                        ) {
                             chosen = Some(Choice::FoldLevel(2));
                         }
-                        if row(ui, "打开二级标题", can_open_level(2)) {
+                        if row(
+                            ui,
+                            OutlineRowGlyph::Open(2),
+                            "打开二级标题",
+                            can_open_level(2),
+                        ) {
                             chosen = Some(Choice::OpenLevel(2));
                         }
-                        if row(ui, "打开一级标题", can_open_level(1)) {
+                        if row(
+                            ui,
+                            OutlineRowGlyph::Open(1),
+                            "打开一级标题",
+                            can_open_level(1),
+                        ) {
                             chosen = Some(Choice::OpenLevel(1));
                         }
                     });
@@ -2783,6 +2906,63 @@ fn menu_style(theme: &Theme) -> egui::style::StyleModifier {
         s.spacing.item_spacing = egui::vec2(2.0, 1.0);
         s.spacing.menu_margin = egui::Margin::same(6);
     })
+}
+
+/// 大纲右键菜单顶部图标：三行列表/大纲符号。
+fn paint_outline_menu_header_glyph(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let s = egui::Stroke::new(1.45, color);
+    for (i, frac) in [0.22_f32, 0.5, 0.78].iter().enumerate() {
+        let y = rect.top() + rect.height() * frac;
+        painter.circle_filled(egui::pos2(rect.left() + 1.2, y), 1.0, color);
+        let end_x = rect.right() - if i == 0 { 0.0 } else { 1.5 + i as f32 };
+        painter.line_segment([egui::pos2(rect.left() + 4.4, y), egui::pos2(end_x, y)], s);
+    }
+}
+
+enum OutlineRowGlyph {
+    ExpandAll,
+    CollapseAll,
+    Fold(u8),
+    Open(u8),
+}
+
+/// 大纲右键菜单行图标：全展开 / 全折叠用双箭头，分级操作用 H1 / H2 圆角徽标。
+fn paint_outline_menu_row_glyph(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    glyph: OutlineRowGlyph,
+    color: Color32,
+) {
+    let c = rect.center();
+    match glyph {
+        OutlineRowGlyph::ExpandAll | OutlineRowGlyph::CollapseAll => {
+            let up = matches!(glyph, OutlineRowGlyph::CollapseAll);
+            let dir = if up { -1.0 } else { 1.0 };
+            let s = egui::Stroke::new(1.55, color);
+            for dy in [-3.0_f32, 2.0] {
+                let tip_y = c.y + (dy + 2.2) * dir;
+                let tail_y = c.y + (dy - 2.2) * dir;
+                painter.line_segment([egui::pos2(c.x - 4.8, tail_y), egui::pos2(c.x, tip_y)], s);
+                painter.line_segment([egui::pos2(c.x, tip_y), egui::pos2(c.x + 4.8, tail_y)], s);
+            }
+        }
+        OutlineRowGlyph::Fold(level) | OutlineRowGlyph::Open(level) => {
+            let badge = egui::Rect::from_center_size(c, egui::vec2(17.0, 14.0));
+            painter.rect_stroke(
+                badge,
+                egui::CornerRadius::same(4),
+                egui::Stroke::new(1.05, color),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                format!("H{level}"),
+                egui::FontId::new(8.5, egui::FontFamily::Name("markd-bold".into())),
+                color,
+            );
+        }
+    }
 }
 
 /// 右键菜单顶部摘要：紫色圆角图标块 + 标题 / 副标题，与表格、书签菜单同一套卡片语言。

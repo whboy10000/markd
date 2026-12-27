@@ -1201,14 +1201,47 @@ pub fn inline_cell_source(inlines: &[Inline]) -> String {
     inline_plain_with(inlines, "<br>", true)
 }
 
+/// 把行内代码正文还原成带反引号定界符的 Markdown 源码：正文自身含反引号时
+/// 自动加长定界符（与写入端的 `inline_code_markers` 同一口径），首尾是反引号
+/// 时在定界符内侧补空格，解析器会按 n>1 的规则把这对空格剥掉，保证往返不丢字。
+fn inline_code_source(text: &str) -> String {
+    if text.is_empty() {
+        return "``".to_string();
+    }
+    let mut max_run = 0usize;
+    let mut run = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let delim = "`".repeat((max_run + 1).max(1));
+    if text.starts_with('`') || text.ends_with('`') {
+        format!("{delim} {text} {delim}")
+    } else {
+        format!("{delim}{text}{delim}")
+    }
+}
+
 fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
     let mut s = String::new();
     for i in inlines {
         match i {
-            Inline::Text(t)
-            | Inline::Code(t)
-            | Inline::CodeChip { text: t, .. }
-            | Inline::Math(t) => s.push_str(t),
+            Inline::Text(t) | Inline::CodeChip { text: t, .. } | Inline::Math(t) => s.push_str(t),
+            // 行内代码必须把反引号带回编辑缓冲：标题 / 列表项 / 表格单元格在编辑态
+            // 靠 inline_job 解析反引号来画代码芯片，也靠它判断「光标是否落在代码
+            // 正文首字之前」进入部分源码模式；只留正文会让点进列表里的行内代码后
+            // 芯片消失、反引号永远露不出来。
+            Inline::Code(t) => {
+                if keep_span {
+                    s.push_str(&inline_code_source(t));
+                } else {
+                    s.push_str(t);
+                }
+            }
             Inline::Wiki(t) => {
                 s.push('#');
                 s.push_str(wiki_content(t));
@@ -3353,7 +3386,7 @@ pub fn parse_auto(src: &str) -> Vec<Block> {
     } else {
         // 大文档：源码由所有块共享，块不再各拷一份；行内树渲染时按需补。
         let shared = std::sync::Arc::new(SharedText::from_string(src.to_string()));
-        parse_parallel_inner(shared.as_str(), Some(&shared))
+        parse_parallel_inner(shared.as_str(), Some(&shared), None)
     }
 }
 
@@ -3430,7 +3463,7 @@ pub fn parse_auto_owned(text: String) -> Vec<Block> {
         return parse(&text);
     }
     let shared = std::sync::Arc::new(SharedText::from_string(text));
-    parse_parallel_inner(shared.as_str(), Some(&shared))
+    parse_parallel_inner(shared.as_str(), Some(&shared), None)
 }
 
 /// 从 mmap 文件建块：文本不复制，块源码共享同一段映射。
@@ -3439,7 +3472,23 @@ pub fn parse_mmap(shared: std::sync::Arc<SharedText>) -> Vec<Block> {
     if src.len() < 4 * 1024 * 1024 {
         return parse(src);
     }
-    parse_parallel_inner(src, Some(&shared))
+    parse_parallel_inner(src, Some(&shared), None)
+}
+
+/// 与 [`parse_mmap`] 相同，但按进度回调（0.0..=1.0）汇报解析进展。
+/// 大文件打开时的加载进度条用它在界面线程外平滑推进。
+pub fn parse_mmap_with_progress(
+    shared: std::sync::Arc<SharedText>,
+    progress: &(dyn Fn(f32) + Send + Sync),
+) -> Vec<Block> {
+    let src = shared.as_str();
+    if src.len() < 4 * 1024 * 1024 {
+        progress(0.25);
+        let blocks = parse(src);
+        progress(1.0);
+        return blocks;
+    }
+    parse_parallel_inner(src, Some(&shared), Some(progress))
 }
 
 /// 把大文档切成若干片并行解析，结果按原顺序拼接。
@@ -3448,19 +3497,37 @@ pub fn parse_mmap(shared: std::sync::Arc<SharedText>) -> Vec<Block> {
 /// 后一片从下一行开始。各片的 `source()` 用 `\n` 拼回去正好是原文，
 /// 这是 Hybrid View 无损往返的前提，由 `parallel_parse_matches_serial` 守护。
 pub fn parse_parallel(src: &str) -> Vec<Block> {
-    parse_parallel_inner(src, None)
+    parse_parallel_inner(src, None, None)
 }
 
 /// `parse_parallel` 的实现体，`shared` 非空时块源码走零拷贝共享模式。
-fn parse_parallel_inner(src: &str, shared: Option<&std::sync::Arc<SharedText>>) -> Vec<Block> {
+/// `progress` 非空时把解析完成比例（0.0..=1.0）以单调递增的方式回调出去。
+fn parse_parallel_inner(
+    src: &str,
+    shared: Option<&std::sync::Arc<SharedText>>,
+    progress: Option<&(dyn Fn(f32) + Send + Sync)>,
+) -> Vec<Block> {
+    let report = |f: f32| {
+        if let Some(cb) = progress {
+            cb(f.clamp(0.0, 1.0));
+        }
+    };
+    report(0.0);
     let lines: Vec<&str> = src.split('\n').collect();
     let threads = inline_threads();
     if threads < 2 || lines.len() < 4096 {
-        return parse_with_inner(src, inline_threads(), true, shared);
+        report(0.12);
+        let out = parse_with_inner(src, inline_threads(), true, shared);
+        report(1.0);
+        return out;
     }
     let pts = safe_split_points(&lines);
+    report(0.08);
     if pts.is_empty() {
-        return parse_with_inner(src, threads, true, shared);
+        report(0.12);
+        let out = parse_with_inner(src, threads, true, shared);
+        report(1.0);
+        return out;
     }
     // 尽量均分：第 k 个切片点取 pts[k * len / threads]。
     let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
@@ -3474,18 +3541,28 @@ fn parse_parallel_inner(src: &str, shared: Option<&std::sync::Arc<SharedText>>) 
     }
     ranges.push((start, lines.len()));
     if ranges.len() < 2 {
-        return parse_with_inner(src, threads, true, shared);
+        report(0.12);
+        let out = parse_with_inner(src, threads, true, shared);
+        report(1.0);
+        return out;
     }
 
     let ranges_ref = &ranges;
     let lines_ref = &lines;
-    let mut chunks: Vec<Vec<Block>> = vec![Vec::new(); ranges.len()];
+    let chunk_count = ranges.len();
+    let mut chunks: Vec<Vec<Block>> = vec![Vec::new(); chunk_count];
+    let completed = std::sync::atomic::AtomicUsize::new(0);
+    let completed_ref = &completed;
     std::thread::scope(|s| {
         for (idx, dst) in chunks.iter_mut().enumerate() {
             s.spawn(move || {
                 // front matter 只在整篇开头认一次，后续切片按普通行处理。
                 let (s0, e0) = ranges_ref[idx];
                 *dst = parse_with_lines(&lines_ref[s0..e0], 1, idx == 0, shared);
+                let done = completed_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if let Some(cb) = progress {
+                    cb((0.08 + 0.90 * (done as f32 / chunk_count as f32)).clamp(0.0, 1.0));
+                }
             });
         }
     });
@@ -3494,6 +3571,7 @@ fn parse_parallel_inner(src: &str, shared: Option<&std::sync::Arc<SharedText>>) 
     for c in chunks {
         out.extend(c);
     }
+    report(1.0);
     out
 }
 

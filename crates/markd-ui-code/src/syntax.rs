@@ -319,6 +319,38 @@ pub fn vscode_default_foreground(kind: ThemeKind) -> Color32 {
     Color32::from_rgb(c.r, c.g, c.b)
 }
 
+/// 代码场景：决定用哪一套代码字族。
+///
+/// 字族名由 `markd-core-font` 注册（`markd-code-inline` / `-block` / `-group`），
+/// 各自把用户所选字体排在最前、后面接默认代码链。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CodeScope {
+    /// 行内代码（反引号芯片）。
+    Inline,
+    /// 代码块。
+    Block,
+    /// 代码组。
+    Group,
+}
+
+impl CodeScope {
+    /// `markd-core-font` 注册的具名字族名。
+    pub fn family_name(self) -> &'static str {
+        match self {
+            CodeScope::Inline => "markd-code-inline",
+            CodeScope::Block => "markd-code-block",
+            CodeScope::Group => "markd-code-group",
+        }
+    }
+}
+
+/// 代码正文的基准文字格式：字号/行高/颜色取自主题，字族换成该场景的具名字族。
+fn base_code_fmt(theme: &Theme, scope: CodeScope) -> egui::text::TextFormat {
+    let mut fmt = theme.code_fmt();
+    fmt.font_id.family = FontFamily::Name(scope.family_name().to_string().into());
+    fmt
+}
+
 fn format_for_style(style: Style, base: &egui::text::TextFormat) -> egui::text::TextFormat {
     let mut fmt = base.clone();
     fmt.color = Color32::from_rgb(style.foreground.r, style.foreground.g, style.foreground.b);
@@ -337,10 +369,15 @@ fn format_for_style(style: Style, base: &egui::text::TextFormat) -> egui::text::
 }
 
 pub fn code_job(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
-    let mut job = code_job_impl(code, lang, theme);
+    code_job_for(code, lang, theme, CodeScope::Block)
+}
+
+/// 指定代码场景的 [`code_job`]。
+pub fn code_job_for(code: &str, lang: &str, theme: &Theme, scope: CodeScope) -> LayoutJob {
+    let mut job = code_job_impl(code, lang, theme, scope);
     // 空代码块仍保留一行可点击的高度；非空代码块绝不补尾随空行。
     if code.is_empty() {
-        job.append(" ", 0.0, theme.code_fmt());
+        job.append(" ", 0.0, base_code_fmt(theme, scope));
     }
     job
 }
@@ -348,7 +385,33 @@ pub fn code_job(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
 /// 编辑态用的高亮排版：与展示态共用同一份排版，文本与缓冲区逐字符一致，
 /// TextEdit 的光标/选中下标不会错位。
 pub fn code_job_edit(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
-    code_job_impl(code, lang, theme)
+    code_job_edit_for(code, lang, theme, CodeScope::Block)
+}
+
+/// 指定代码场景的 [`code_job_edit`]。
+pub fn code_job_edit_for(code: &str, lang: &str, theme: &Theme, scope: CodeScope) -> LayoutJob {
+    code_job_impl(code, lang, theme, scope)
+}
+
+/// 编辑态用的高亮排版，但超大代码块不阻塞当帧：
+/// 与非编辑态的 [`code_job_bg_for`] 一样，超过门槛先返回纯文本占位
+/// （文本与缓冲区逐字节一致，光标/选区下标不会错），后台线程高亮完成
+/// 后写回缓存并请求重绘；小代码块仍然同步高亮。
+///
+/// 空代码块不能走 `code_job_bg_for`——它会补一个尾随空格作为占位高度，
+/// 编辑态缓冲区必须与 TextEdit 文本完全一致，所以空串回退同步实现。
+pub fn code_job_edit_bg_for(
+    ctx: &egui::Context,
+    code: &str,
+    lang: &str,
+    theme: &Theme,
+    scope: CodeScope,
+) -> LayoutJob {
+    if code.is_empty() {
+        code_job_edit_for(code, lang, theme, scope)
+    } else {
+        code_job_bg_for(ctx, code, lang, theme, scope)
+    }
 }
 
 /// 大代码块走后台线程高亮的门槛（满足任一即异步）。
@@ -376,6 +439,8 @@ struct CodeJobKey {
     dark: bool,
     font_bits: u32,
     line_bits: u32,
+    /// 字族随场景变，缓存键必须带上，否则代码块与代码组会串字体。
+    scope: CodeScope,
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -413,7 +478,7 @@ fn code_job_cache() -> &'static Mutex<CodeJobCache> {
     })
 }
 
-fn code_job_key(code: &str, lang: &str, theme: &Theme) -> CodeJobKey {
+fn code_job_key(code: &str, lang: &str, theme: &Theme, scope: CodeScope) -> CodeJobKey {
     CodeJobKey {
         code_hash: fnv1a(code.as_bytes()),
         code_len: code.len(),
@@ -421,6 +486,7 @@ fn code_job_key(code: &str, lang: &str, theme: &Theme) -> CodeJobKey {
         dark: matches!(theme.kind, ThemeKind::Dark),
         font_bits: theme.code_font_size().to_bits(),
         line_bits: theme.code_line_height().to_bits(),
+        scope,
     }
 }
 
@@ -449,8 +515,8 @@ fn insert_job_entry(cache: &mut CodeJobCache, key: CodeJobKey, job: LayoutJob, p
     );
 }
 
-pub(super) fn code_job_impl(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
-    let key = code_job_key(code, lang, theme);
+pub(super) fn code_job_impl(code: &str, lang: &str, theme: &Theme, scope: CodeScope) -> LayoutJob {
+    let key = code_job_key(code, lang, theme, scope);
     if let Ok(mut cache) = code_job_cache().lock() {
         cache.tick = cache.tick.wrapping_add(1);
         let now = cache.tick;
@@ -462,7 +528,7 @@ pub(super) fn code_job_impl(code: &str, lang: &str, theme: &Theme) -> LayoutJob 
             }
         }
     }
-    let job = build_code_job_incremental(code, lang, theme);
+    let job = build_code_job_incremental(code, lang, theme, scope);
     if let Ok(mut cache) = code_job_cache().lock() {
         insert_job_entry(&mut cache, key, job.clone(), false);
     }
@@ -476,10 +542,21 @@ pub(super) fn code_job_impl(code: &str, lang: &str, theme: &Theme) -> LayoutJob 
 /// - 大代码块先返回纯文本占位 LayoutJob，同时交给全局唯一的高亮线程，
 ///   旧任务会被新任务覆盖（始终只处理最新状态），完成后写回缓存并请求重绘。
 pub fn code_job_bg(ctx: &egui::Context, code: &str, lang: &str, theme: &Theme) -> LayoutJob {
+    code_job_bg_for(ctx, code, lang, theme, CodeScope::Block)
+}
+
+/// 指定代码场景的 [`code_job_bg`]。
+pub fn code_job_bg_for(
+    ctx: &egui::Context,
+    code: &str,
+    lang: &str,
+    theme: &Theme,
+    scope: CodeScope,
+) -> LayoutJob {
     if code.is_empty() {
-        return code_job(code, lang, theme);
+        return code_job_for(code, lang, theme, scope);
     }
-    let key = code_job_key(code, lang, theme);
+    let key = code_job_key(code, lang, theme, scope);
     if let Ok(mut cache) = code_job_cache().lock() {
         cache.tick = cache.tick.wrapping_add(1);
         let now = cache.tick;
@@ -492,14 +569,14 @@ pub fn code_job_bg(ctx: &egui::Context, code: &str, lang: &str, theme: &Theme) -
     let heavy = code.len() >= BACKGROUND_MIN_BYTES
         || code.bytes().filter(|&b| b == b'\n').count() >= BACKGROUND_MIN_LINES;
     if !heavy {
-        let job = build_code_job_incremental(code, lang, theme);
+        let job = build_code_job_incremental(code, lang, theme, scope);
         if let Ok(mut cache) = code_job_cache().lock() {
             insert_job_entry(&mut cache, key, job.clone(), false);
         }
         return job;
     }
 
-    let placeholder = plain_code_job(code, theme);
+    let placeholder = plain_code_job(code, theme, scope);
     if let Ok(mut cache) = code_job_cache().lock() {
         insert_job_entry(&mut cache, key, placeholder.clone(), true);
     }
@@ -509,16 +586,17 @@ pub fn code_job_bg(ctx: &egui::Context, code: &str, lang: &str, theme: &Theme) -
         lang: lang.to_string(),
         theme: theme.clone(),
         ctx: ctx.clone(),
+        scope,
     });
     placeholder
 }
 
 /// 未高亮时的纯文本 LayoutJob：与完整高亮使用相同的文本、字号与换行策略，
 /// 因此先铺它不会改变代码块高度或滚动条长度。
-fn plain_code_job(code: &str, theme: &Theme) -> LayoutJob {
+fn plain_code_job(code: &str, theme: &Theme, scope: CodeScope) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.break_anywhere = true;
-    job.append(code, 0.0, theme.code_fmt());
+    job.append(code, 0.0, base_code_fmt(theme, scope));
     job
 }
 
@@ -528,6 +606,7 @@ struct BackgroundRequest {
     lang: String,
     theme: Theme,
     ctx: egui::Context,
+    scope: CodeScope,
 }
 
 /// 单线程高亮调度器：只保留最新一份待处理任务。
@@ -575,7 +654,7 @@ fn background_worker(sched: &'static HighlightScheduler) {
                 slot = next;
             }
         };
-        let job = build_code_job_incremental(&req.code, &req.lang, &req.theme);
+        let job = build_code_job_incremental(&req.code, &req.lang, &req.theme, req.scope);
         if let Ok(mut cache) = code_job_cache().lock() {
             cache.tick = cache.tick.wrapping_add(1);
             let now = cache.tick;
@@ -597,6 +676,8 @@ fn background_worker(sched: &'static HighlightScheduler) {
 struct IncrementalKey {
     syntax_idx: usize,
     dark: bool,
+    /// 复用的前缀排版里带着字族，场景不同绝不能共用。
+    scope: CodeScope,
     font_bits: u32,
     line_bits: u32,
 }
@@ -639,13 +720,18 @@ fn first_changed_line(prev: &str, next: &str) -> usize {
 }
 
 /// 带检查点恢复的增量高亮构建。若缓存里没有可比对的前缀，等价于全量构建。
-fn build_code_job_incremental(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
+fn build_code_job_incremental(
+    code: &str,
+    lang: &str,
+    theme: &Theme,
+    scope: CodeScope,
+) -> LayoutJob {
     let assets = assets();
     let syntax_idx = syntax_index(assets, lang);
     let syntax = &assets.syntaxes.syntaxes()[syntax_idx];
     let syntect_theme = assets.theme(theme.kind);
     let highlighter = SyntectHighlighter::new(syntect_theme);
-    let base = theme.code_fmt();
+    let base = base_code_fmt(theme, scope);
     let fallback =
         format_for_style(
             Style {
@@ -673,6 +759,7 @@ fn build_code_job_incremental(code: &str, lang: &str, theme: &Theme) -> LayoutJo
     let ikey = IncrementalKey {
         syntax_idx,
         dark: matches!(theme.kind, ThemeKind::Dark),
+        scope,
         font_bits: theme.code_font_size().to_bits(),
         line_bits: theme.code_line_height().to_bits(),
     };
@@ -840,13 +927,23 @@ fn fold_ranges(text: &str) -> Vec<(usize, usize)> {
 
 /// 在 `code_job_edit` 基础上折叠超长 data URI 行。文本不变，只改渲染格式。
 pub fn code_job_edit_folded(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
-    let job = code_job_edit(code, lang, theme);
+    code_job_edit_folded_for(code, lang, theme, CodeScope::Block)
+}
+
+/// 指定代码场景的 [`code_job_edit_folded`]。
+pub fn code_job_edit_folded_for(
+    code: &str,
+    lang: &str,
+    theme: &Theme,
+    scope: CodeScope,
+) -> LayoutJob {
+    let job = code_job_edit_for(code, lang, theme, scope);
     let ranges = fold_ranges(&job.text);
     if ranges.is_empty() {
         return job;
     }
 
-    let mut folded_fmt = theme.code_fmt();
+    let mut folded_fmt = base_code_fmt(theme, scope);
     folded_fmt.font_id.size = FOLD_FONT_SIZE;
     folded_fmt.extra_letter_spacing = FOLD_LETTER_SPACING;
     folded_fmt.color = theme.dim;
@@ -952,16 +1049,16 @@ mod perf_tests {
         let base = sample_code(620, "alpha");
 
         // 先完整构建一次，写入检查点（每 200 行一个）。
-        let first = build_code_job_incremental(&base, "rust", &theme);
+        let first = build_code_job_incremental(&base, "rust", &theme, CodeScope::Block);
 
         // 在 400 行之后改一个字，触发从最近检查点恢复。
         let edited = base.replace("alpha value 502", "ALPHA value 502");
         assert_ne!(base, edited);
-        let incremental = build_code_job_incremental(&edited, "rust", &theme);
+        let incremental = build_code_job_incremental(&edited, "rust", &theme, CodeScope::Block);
 
         // 清空状态后全量重算，结果必须逐段完全一致。
         INCREMENTAL_CACHE.with(|c| c.borrow_mut().clear());
-        let full = build_code_job_incremental(&edited, "rust", &theme);
+        let full = build_code_job_incremental(&edited, "rust", &theme, CodeScope::Block);
 
         assert_eq!(incremental.text, full.text);
         assert_eq!(incremental.sections.len(), full.sections.len());
@@ -977,7 +1074,7 @@ mod perf_tests {
     fn background_highlight_fills_cache_without_blocking() {
         let theme = Theme::get(ThemeKind::Light);
         let code = sample_code(420, "bg-only-unique-marker");
-        let key = code_job_key(&code, "rust", &theme);
+        let key = code_job_key(&code, "rust", &theme, CodeScope::Block);
         // 让此前遗留的缓存不影响断言。
         if let Ok(mut cache) = code_job_cache().lock() {
             cache.map.remove(&key);

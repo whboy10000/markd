@@ -5,13 +5,24 @@
 //! 语言药丸、行数信息与可选行号 gutter；颜色全部取自当前 [`Theme`] 与语法高亮结果。
 
 use super::codeblock::lang_meta;
-use super::syntax::code_job;
+use super::syntax::{CodeScope, code_job_for};
 use crate::theme::{Theme, ThemeKind};
 use egui::{Color32, FontFamily};
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthChar;
 
-const CODE_FONT: &str = "'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace";
+/// 代码正文的 SVG 字体栈：所选字体排最前，后面是各平台常见等宽体与中文兜底。
+///
+/// `chosen` 是「设置 → 高级 → 代码块字体」选中的字体名；空串表示没选（用默认栈）。
+fn code_font_stack(chosen: &str) -> String {
+    let chosen = chosen.trim();
+    if chosen.is_empty() {
+        return "'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace".to_string();
+    }
+    format!(
+        "'{chosen}', 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace"
+    )
+}
 const UI_FONT: &str = "'PingFang SC', 'Microsoft YaHei', 'Segoe UI', 'Helvetica Neue', Arial, 'Noto Sans CJK SC', sans-serif";
 
 const CANVAS_MARGIN: f32 = 24.0;
@@ -111,7 +122,7 @@ fn build_lines(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
     if code.is_empty() {
         return lines;
     }
-    let job = code_job(code, lang, theme);
+    let job = code_job_for(code, lang, theme, CodeScope::Block);
     for section in &job.sections {
         let Some(slice) = job
             .text
@@ -273,6 +284,7 @@ pub fn code_image_svg(
     lang: &str,
     theme: &Theme,
     show_line_numbers: bool,
+    code_font: &str,
 ) -> (String, f32, f32) {
     let cp = palette(theme);
     let normalized = normalize_source(code);
@@ -413,7 +425,7 @@ pub fn code_image_svg(
     // 代码文本
     let code_x = inner_x + gutter_w + code_pad_left;
     out.push_str("  <g font-family=\"");
-    out.push_str(CODE_FONT);
+    out.push_str(&code_font_stack(code_font));
     out.push_str("\">\n");
     for (i, line) in lines.iter().enumerate() {
         let line_top = inner_y + PAD_Y + i as f32 * line_h;
@@ -462,7 +474,7 @@ mod tests {
     fn svg_contains_theme_surfaces_highlight_and_escapes_code() {
         let theme = Theme::get(ThemeKind::Light);
         let code = "fn main() {\n    let s = \"<a&b>\";\n}";
-        let (svg, w, h) = code_image_svg(code, "rust", &theme, true);
+        let (svg, w, h) = code_image_svg(code, "rust", &theme, true, "");
         assert!(w > 500.0 && h > 120.0);
         assert!(svg.contains("linearGradient id=\"shellGrad\""));
         assert!(svg.contains("linearGradient id=\"innerGrad\""));
@@ -477,7 +489,7 @@ mod tests {
     #[test]
     fn svg_without_line_numbers_omits_gutter_and_handles_empty_code() {
         let theme = Theme::get(ThemeKind::Dark);
-        let (svg, _, _) = code_image_svg("", "", &theme, false);
+        let (svg, _, _) = code_image_svg("", "", &theme, false, "");
         assert!(svg.contains(">Plain&#160;Text<"));
         assert!(svg.contains(">1 行<"));
         assert!(!svg.contains("gutterClip"));

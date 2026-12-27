@@ -201,6 +201,7 @@ pub(super) fn test_app() -> MarkdApp {
         ai_input: String::new(),
         ai_last_sent: String::new(),
         ai_focus: false,
+        loading_doc: None,
         tabs: Vec::new(),
         active: 0,
         untitled_seq: 0,

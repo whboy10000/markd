@@ -423,9 +423,10 @@ pub fn show_in(
             ui.allocate_rect(rect, Sense::hover());
             let p = ui.painter().clone();
 
-            // 紫色柔光：外扩三层半透明圆角底，再叠一层向下投影，让浮层有悬浮感。
+            // 轻量柔光 + 贴底投影：只保留紧贴卡片边缘的淡淡两层，
+            // 不再向外铺大范围紫色光晕和长距离下投影（避免快捷栏发脏、臃肿）。
             if alpha > 0.02 {
-                for (grow, a) in [(6.0, 5.0), (3.5, 10.0), (1.6, 16.0)] {
+                for (grow, a) in [(2.2, 5.0), (1.0, 9.0)] {
                     p.rect_filled(rect.expand(grow), 15.0 + grow, tint(a));
                 }
                 let (sr, sg, sb) = if style.dark {
@@ -433,10 +434,10 @@ pub fn show_in(
                 } else {
                     (74, 48, 152)
                 };
-                for (dy, grow, a) in [(10.0, 2.0, 24u8), (18.0, 5.0, 15u8), (27.0, 9.0, 8u8)] {
+                for (dy, grow, a) in [(2.5, 0.5, 16u8), (5.0, 1.8, 8u8)] {
                     p.rect_filled(
                         rect.translate(vec2(0.0, dy)).expand(grow),
-                        23.0 + grow,
+                        18.0 + grow,
                         Color32::from_rgba_unmultiplied(
                             sr,
                             sg,

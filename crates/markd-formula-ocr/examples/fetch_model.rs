@@ -39,7 +39,8 @@ fn main() {
     println!("模型目录: {}", dir.display());
     let lib = markd_formula_ocr::engine::download::ort_runtime_lib();
     println!("运行时: {:?}", lib);
-    let mut rec = match markd_formula_ocr::engine::infer::Recognizer::from_dir(&dir, lib.as_deref()) {
+    let mut rec = match markd_formula_ocr::engine::infer::Recognizer::from_dir(&dir, lib.as_deref())
+    {
         Ok(r) => r,
         Err(e) => {
             eprintln!("加载失败: {e}");
@@ -48,7 +49,8 @@ fn main() {
     };
     markd_formula_ocr::engine::infer::warm_up(&mut rec);
     let png = include_bytes!("../assets/samples/sample_emc2.png");
-    let prep = markd_formula_ocr::engine::preprocess::prepare_image_bytes(png).expect("preprocess sample");
+    let prep =
+        markd_formula_ocr::engine::preprocess::prepare_image_bytes(png).expect("preprocess sample");
     let t0 = Instant::now();
     match rec.recognize(&prep.tensor) {
         Ok(latex) => println!(

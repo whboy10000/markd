@@ -398,10 +398,25 @@ const MAX_OPS_PER_GROUP: usize = 4096;
 impl Document {
     /// 从路径直接打开：mmap 文件，不把整篇读进内存，也不复制。
     pub fn open_path(path: &std::path::Path) -> std::io::Result<Self> {
+        Self::open_path_with_progress(path, |_| {})
+    }
+
+    /// 带进度回调的 [`Document::open_path`]：回调值 0.0..=1.0，覆盖 mmap 校验、
+    /// 分块解析与统计构建。大文件在后台线程调用，界面线程只读取进度画进度条。
+    pub fn open_path_with_progress(
+        path: &std::path::Path,
+        progress: impl Fn(f32) + Send + Sync,
+    ) -> std::io::Result<Self> {
+        progress(0.0);
         let shared = std::sync::Arc::new(ast::SharedText::from_path(path)?);
-        let blocks = ast::parse_mmap(shared);
+        progress(0.08);
+        let blocks = ast::parse_mmap_with_progress(shared, &|f| {
+            progress(0.08 + 0.78 * f.clamp(0.0, 1.0));
+        });
+        progress(0.88);
         let bstats = build_stats(&blocks);
         let btotal = sum_stats(&bstats);
+        progress(1.0);
         Ok(Self {
             path: Some(path.to_path_buf()),
             block_ids: make_block_ids(blocks.len()),

@@ -96,7 +96,7 @@ where
             };
             te.font(egui::FontId::new(
                 theme.code_font_size(),
-                egui::FontFamily::Monospace,
+                egui::FontFamily::Name("markd-code-block".into()),
             ))
             .text_color(theme.text)
             .layouter(code_layouter)
@@ -124,7 +124,7 @@ where
             };
             te.font(egui::FontId::new(
                 theme.code_font_size(),
-                egui::FontFamily::Monospace,
+                egui::FontFamily::Name("markd-code-group".into()),
             ))
             .text_color(theme.text)
             .layouter(code_layouter)

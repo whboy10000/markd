@@ -16,8 +16,8 @@ pub struct Tokenizer {
 
 impl Tokenizer {
     pub fn from_json_str(json: &str) -> Result<Self, OcrError> {
-        let root: Value =
-            serde_json::from_str(json).map_err(|e| OcrError::Model(format!("tokenizer.json 解析失败：{e}")))?;
+        let root: Value = serde_json::from_str(json)
+            .map_err(|e| OcrError::Model(format!("tokenizer.json 解析失败：{e}")))?;
         let vocab_obj = root
             .get("model")
             .and_then(|m| m.get("vocab"))

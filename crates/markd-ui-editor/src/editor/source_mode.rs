@@ -455,7 +455,7 @@ pub(super) fn show_source_mode(
                     egui::Pos2::new(vpl + gutter_w, ui.cursor().top() + y),
                     egui::Pos2::new(vpr, ui.cursor().top() + y + h),
                 ),
-                0.0,
+                6.0,
                 theme.line_highlight(),
             );
         }

@@ -79,6 +79,23 @@ pub(in crate::editor) fn handle_post_keys(
         return EditorEvent::None;
     }
 
+    // 数学 / 化学公式块是只读选中态：回车、退格、Tab 等结构性按键不能
+    // 改写公式源码；点击其它块时仍在这里把 new_active 切过去并聚焦。
+    if matches!(doc.blocks.get(active), Some(Block::Math { .. })) {
+        // 公式块没有可聚焦的 TextEdit，不要留下指向它的旧聚焦请求。
+        state.focus_req = None;
+        if let Some(i) = new_active
+            && i != active
+        {
+            state.active = i;
+            state.focus_req =
+                (!matches!(doc.blocks.get(i), Some(Block::Math { .. }))).then_some(i);
+            state.last_cursor = 0;
+            ctx.request_repaint();
+        }
+        return EditorEvent::None;
+    }
+
     // ---------------- 代码块 Tab / Shift+Tab 缩进 ----------------
     // Tab 向右补 4 个空格，Shift+Tab 向左退 4 个空格；有选区时作用于选区覆盖的
     // 每一行，并把选区跟着原文字平移，连续按缩进不会丢失选中范围。
@@ -329,7 +346,8 @@ pub(in crate::editor) fn handle_post_keys(
     if let Some(i) = new_active {
         if i != active {
             state.active = i;
-            state.focus_req = Some(i);
+            // 公式块不可直接编辑源码，点击只选中并展示快捷操作，不请求文本焦点。
+            state.focus_req = (!matches!(doc.blocks.get(i), Some(Block::Math { .. }))).then_some(i);
             state.last_cursor = 0;
             ctx.request_repaint();
         }

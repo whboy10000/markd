@@ -3,8 +3,8 @@
 //! * [`engine`]：模型下载、图片预处理、ONNX 推理与 LaTeX 后处理；
 //! * [`FormulaOcrState`] 与 [`show`]：弹窗状态与界面绘制（宿主应用每帧调用 [`show`]）。
 
-pub mod engine;
 mod dialog;
+pub mod engine;
 mod state;
 
 pub use dialog::show;

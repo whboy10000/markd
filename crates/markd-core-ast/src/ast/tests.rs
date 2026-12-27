@@ -638,6 +638,29 @@ fn inline_span_keeps_tag_and_content() {
     );
 }
 
+/// 标题 / 列表项 / 表格单元格的编辑缓冲必须带反引号：编辑态要据此画行内
+/// 代码芯片，并在光标落到代码正文首字之前时露出反引号（部分源码模式）。
+#[test]
+fn cell_source_keeps_inline_code_markers() {
+    for (src, cell) in [
+        ("前`code`后", "前`code`后"),
+        ("``a`b``", "``a`b``"),
+        ("`` `a` ``", "`` `a` ``"),
+    ] {
+        let v = parse_inline(src);
+        assert_eq!(
+            inline_cell_source(&v),
+            cell,
+            "单元格/列表编辑缓冲应保留行内代码反引号: {src:?}"
+        );
+        assert_eq!(
+            parse_inline(&inline_cell_source(&v)),
+            v,
+            "往返后行内树不应变化: {src:?}"
+        );
+    }
+}
+
 /// 嵌套 span 按最内层配对：字体颜色会在已着色的字上再套一层，
 /// 若按第一个 `</span>` 收尾，内层标签就会露进所见文本。
 #[test]

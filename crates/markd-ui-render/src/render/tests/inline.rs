@@ -1547,3 +1547,63 @@ fn link_underline_hugs_baseline_and_uses_brand_palette() {
     assert!((rect.left() - label_x0).abs() < 0.6);
     assert!((rect.right() - label_x1).abs() < 0.6);
 }
+
+/// 引用块编辑态：span 标签默认隐藏并显示富文本颜色；只有光标落在「正文首字
+/// 之前」那个插入点才进入部分源码模式露出一对标签，点击正文内部保持富文本、
+/// 不触发布局跳动。
+#[test]
+fn quote_inline_job_reveals_span_tags_only_before_first_char() {
+    let theme = Theme::get(ThemeKind::Light);
+    let src = "<span style=\"color:#47d45b\">红字</span>";
+    let open_len = "<span style=\"color:#47d45b\">".chars().count();
+    let tag_visible = |job: &egui::text::LayoutJob| {
+        job.sections.iter().any(|s| {
+            let text = &job.text[s.byte_range.start.0..s.byte_range.end.0];
+            (text.contains("<span") || text.contains("</span>")) && s.format.font_id.size >= 15.0
+        })
+    };
+    // 正文内部：保持富文本，不露源码（避免点击彩色文字时版式跳动）。
+    let inside = inline_job_for_quote(
+        src,
+        &theme,
+        16.0,
+        theme.text,
+        400.0,
+        Some(open_len + 1),
+        None,
+    );
+    assert!(
+        !tag_visible(&inside),
+        "光标在正文内部时 span 标签应隐藏：{inside:?}"
+    );
+    let body = inside
+        .sections
+        .iter()
+        .find(|s| &inside.text[s.byte_range.start.0..s.byte_range.end.0] == "红字")
+        .expect("正文段");
+    assert_eq!(
+        body.format.color,
+        egui::Color32::from_rgb(0x47, 0xd4, 0x5b),
+        "隐藏标签时正文应保持 span 指定的前景色"
+    );
+    // 边界：光标落在开标签之后、正文首字之前 → 部分源码模式，一对标签都露出。
+    let at_boundary =
+        inline_job_for_quote(src, &theme, 16.0, theme.text, 400.0, Some(open_len), None);
+    assert!(
+        tag_visible(&at_boundary),
+        "光标停在正文首字之前时应露出 span 标签源码：{at_boundary:?}"
+    );
+    let body = at_boundary
+        .sections
+        .iter()
+        .find(|s| &at_boundary.text[s.byte_range.start.0..s.byte_range.end.0] == "红字")
+        .expect("正文段");
+    assert_eq!(
+        body.format.color,
+        egui::Color32::from_rgb(0x47, 0xd4, 0x5b),
+        "露出标签后正文仍应保持 span 指定的前景色"
+    );
+    // 没有光标（例如刚套完颜色、程序抑制露出）时同样只显示富文本。
+    let none = inline_job_for_quote(src, &theme, 16.0, theme.text, 400.0, None, None);
+    assert!(!tag_visible(&none), "无光标时应保持标签隐藏：{none:?}");
+}

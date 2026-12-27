@@ -682,5 +682,13 @@ mod tests {
             chem_markdown_block("\\ce{2H2 + O2 -> 2H2O}", Some("1")),
             "$$\n\\ce{2H2 + O2 -> 2H2O} \\tag{1}\n$$"
         );
+        assert_eq!(
+            formula_markdown_block("E = mc^2", Some("2.1")),
+            "$$\nE = mc^2 \\tag{2.1}\n$$"
+        );
+        assert_eq!(
+            chem_markdown_block("\\ce{2H2 + O2 -> 2H2O}", Some("3-a")),
+            "$$\n\\ce{2H2 + O2 -> 2H2O} \\tag{3-a}\n$$"
+        );
     }
 }

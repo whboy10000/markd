@@ -247,14 +247,36 @@ fn resolve_custom(_theme: &Theme, c: &InlineCodeCustom) -> CodeVisual {
     }
 }
 
+/// 行内代码的常规字族（`markd-core-font` 按「设置 → 高级 → 行内代码」注册）。
+const INLINE_FAMILY: &str = "markd-code-inline";
+/// 行内代码的粗体字族：字体库只下 Regular，egui 也不合成粗体，
+/// 所以粗体统一回退到 JetBrains Mono Bold。
+const INLINE_BOLD_FAMILY: &str = "markd-code-bold";
+
+/// 判断一个 section 是不是行内代码片：等宽字族 + 垂直居中 + 透明背景。
+///
+/// 不能再靠文字色判断（芯片预设/自定义会换字色），也不能只认 `Monospace`——
+/// 行内代码现在用 [`INLINE_FAMILY`] 具名字族。
+fn is_inline_code_section(f: &TextFormat) -> bool {
+    let mono = match &f.font_id.family {
+        FontFamily::Monospace => true,
+        FontFamily::Name(n) => {
+            let n = n.as_ref();
+            n == INLINE_FAMILY || n == INLINE_BOLD_FAMILY
+        }
+        FontFamily::Proportional => false,
+    };
+    mono && f.valign == egui::Align::Center && f.background == Color32::TRANSPARENT
+}
+
 /// 给文本格式填上芯片样式对应的字色与字重。`px` 是最终像素字号
 /// （行内 0.88em，弹窗预览直接给 11px）。
 pub fn chip_text_format_px(theme: &Theme, px: f32, style: &InlineCodeStyle) -> TextFormat {
     let v = resolve_code_visual(theme, style);
     let family = if v.bold {
-        FontFamily::Name("markd-code-bold".into())
+        FontFamily::Name(INLINE_BOLD_FAMILY.into())
     } else {
-        FontFamily::Monospace
+        FontFamily::Name(INLINE_FAMILY.into())
     };
     TextFormat {
         font_id: FontId::new(px, family),
@@ -283,11 +305,7 @@ pub fn reserve_inline_code_padding(job: &mut LayoutJob) {
     let n = job.sections.len();
     for i in 0..n {
         let f = &job.sections[i].format;
-        let is_code = f.valign == egui::Align::Center
-            && (f.font_id.family == FontFamily::Monospace
-                || matches!(&f.font_id.family, FontFamily::Name(n) if n.as_ref() == "markd-code-bold"))
-            && f.background == Color32::TRANSPARENT;
-        if !is_code {
+        if !is_inline_code_section(f) {
             continue;
         }
         let pad = f.expand_bg;
@@ -562,7 +580,7 @@ pub fn decode_preview_entities(s: &str) -> String {
 /// 由 [`inline_code_bg_shapes`] 在文字下层单独绘制。
 pub fn inline_code_format(theme: &Theme, size: f32) -> TextFormat {
     TextFormat {
-        font_id: FontId::new(size * 0.88, FontFamily::Monospace),
+        font_id: FontId::new(size * 0.88, FontFamily::Name(INLINE_FAMILY.into())),
         color: theme.inline_code_fg(),
         background: Color32::TRANSPARENT,
         expand_bg: 0.0,
@@ -576,14 +594,22 @@ pub fn inline_code_format(theme: &Theme, size: f32) -> TextFormat {
 /// （不能再靠文字色判断——芯片预设/自定义会换字色）。
 pub fn inline_code_ranges(galley: &egui::Galley) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
+    // 大部分段落没有行内代码：先按 section 格式快速判空，避免每帧对超长
+    // 纯文本做一次全文 `chars().count()`。
+    if !galley
+        .job
+        .sections
+        .iter()
+        .any(|sec| is_inline_code_section(&sec.format))
+    {
+        return out;
+    }
     let mut pos = 0usize;
     for sec in &galley.job.sections {
         let bytes = sec.byte_range.start.0..sec.byte_range.end.0;
         let n = galley.job.text[bytes].chars().count();
         let f = &sec.format;
-        let mono = f.font_id.family == FontFamily::Monospace
-            || matches!(&f.font_id.family, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
-        if mono && f.valign == egui::Align::Center && f.background == Color32::TRANSPARENT {
+        if is_inline_code_section(f) {
             out.push((pos, pos + n));
         }
         pos += n;

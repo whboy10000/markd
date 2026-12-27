@@ -29,6 +29,7 @@ mod code_guess;
 mod code_image;
 mod context;
 mod dialogs;
+mod document_loading;
 mod emoji_picker;
 mod feedback;
 mod files;
@@ -1152,6 +1153,8 @@ pub struct MarkdApp {
     ai_last_sent: String,
     /// 打开面板后的第一帧把焦点交给输入框。
     ai_focus: bool,
+    /// 超大文档的后台加载任务（进度条浮层的数据源）；None 表示空闲。
+    loading_doc: Option<document_loading::DocumentLoading>,
     /// 所有打开的标签页；为空时只显示首页。
     tabs: Vec<Tab>,
     /// 活动标签下标（tabs 非空时有效）。

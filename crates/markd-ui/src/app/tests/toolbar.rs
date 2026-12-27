@@ -868,7 +868,7 @@ fn toolbar_insert_items_are_separate_boxes() {
         "公式",
         "代码",
         "行内公式",
-        "代码块公式",
+        "数学公式",
         "化学公式",
         "行内代码",
         "代码块",
@@ -995,9 +995,9 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     }
     assert!(
         toolbox_text(&shapes, "行内公式")
-            && toolbox_text(&shapes, "代码块公式")
+            && toolbox_text(&shapes, "数学公式")
             && toolbox_text(&shapes, "化学公式"),
-        "公式已拆成行内公式 / 代码块公式 / 化学公式三个独立盒子"
+        "公式已拆成行内公式 / 数学公式 / 化学公式三个独立盒子"
     );
     assert!(!toolbox_text(&shapes, "代码"), "不该再有汇总的「代码」盒子");
 
@@ -1888,7 +1888,7 @@ fn toolbar_button_boxes_are_centered() {
     assert_eq!(
         advanced_rects.len(),
         12,
-        "高级页应有 12 个盒子（代码 3 + 行内公式 + 代码块公式 + 化学公式 + 公式识别 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
+        "高级页应有 12 个盒子（代码 3 + 行内公式 + 数学公式 + 化学公式 + 公式识别 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
         advanced_rects.len()
     );
     let advanced_left = advanced_rects
@@ -2100,10 +2100,7 @@ fn toolbar_advanced_formula_ocr_button_opens_dialog() {
     ] {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
     }
-    assert!(
-        app.formula_ocr.is_open(),
-        "点击公式识别应打开公式识别弹窗"
-    );
+    assert!(app.formula_ocr.is_open(), "点击公式识别应打开公式识别弹窗");
     assert_ne!(
         app.status, "正在开发中，请稍后",
         "公式识别已接入，不应再提示开发中"

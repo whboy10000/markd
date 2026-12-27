@@ -129,6 +129,10 @@ pub enum Action {
     EditArchitecture(usize),
     /// 打开 Mermaid 工作室编辑态，编辑这个 mermaid 块。
     EditMermaid(usize),
+    /// 打开公式工作室编辑态，编辑这个块级数学 / 化学公式块。
+    EditFormula(usize),
+    /// 设置公式块编号：`None` 隐藏编号；`Some(text)` 在块最右侧显示 `(text)`。
+    FormulaSetNumber(usize, Option<String>),
     /// 请求删除整张表格：app 层弹确认窗，确定后才删除。
     AskDeleteTable(usize),
     /// 打开表格标题弹窗：块下标（添加 / 编辑 / 移除可选表格标题）。

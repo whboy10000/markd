@@ -40,6 +40,7 @@ impl MarkdApp {
         // 后台预热 syntect 语法 dump 与 VS Code 主题，首帧代码块高亮不再等一次性初始化。
         markd_ui_code::warm_up_async();
         let mut config = Config::load();
+        sync_code_fonts(&cc.egui_ctx, &config);
         if first_run {
             config.show_sidebar = false;
             config.show_outline = false;
@@ -120,9 +121,19 @@ impl MarkdApp {
         if outline_cfg_changed {
             config.save();
         }
+        // 1000 万字级启动文件：不在构造期同步读盘/解析，先建空壳窗口，等首帧把
+        // 进度条浮层亮出来，再由后台线程加载完成后挂标签页。
+        let deferred_initial = initial
+            .clone()
+            .filter(|p| super::document_loading::should_show_load_progress(p));
+        let initial = if deferred_initial.is_some() {
+            None
+        } else {
+            initial
+        };
         let start_file = initial.clone();
         // 首次启动直接给一个空白文档，不再停在首页欢迎页。
-        let open_blank = first_run && start_file.is_none();
+        let open_blank = first_run && start_file.is_none() && deferred_initial.is_none();
         let (doc, root) = if let Some(p) = initial {
             let t = std::time::Instant::now();
             let text = workspace::read(&p).unwrap_or_else(|_| WELCOME.to_string());
@@ -132,6 +143,13 @@ impl MarkdApp {
             let d = Document::open(text, Some(p));
             crate::trace_open!("parse_ms", t.elapsed());
             (d, r)
+        } else if let Some(p) = deferred_initial.as_ref() {
+            let r = p
+                .parent()
+                .map(|x| x.to_path_buf())
+                .or_else(|| std::env::current_dir().ok())
+                .filter(|p| p.parent().is_some());
+            (Document::new("", None), r)
         } else {
             let configured = config
                 .workspace
@@ -295,7 +313,9 @@ impl MarkdApp {
             fullscreen: false,
             fullscreen_pending: false,
             settings: Default::default(),
-            home: start_home,
+            // 启动大文件在后台加载期间先停在首页底图（进度浮层盖在最上层），
+            // 加载完成切回编辑态，避免空文档标签区与浮层叠在一起。
+            home: start_home || deferred_initial.is_some(),
             home_ftp: home_ftp::FtpUiState::default(),
             home_guangyapan: home_guangyapan::GuangyaUiState::default(),
             workspace_ctx_menu: None,
@@ -319,6 +339,7 @@ impl MarkdApp {
             ai_input: String::new(),
             ai_last_sent: String::new(),
             ai_focus: false,
+            loading_doc: None,
             // 启动时带了文件就把该文件做成第一个标签，否则只显示首页、没有标签。
             tabs: start_file
                 .map(|p| Tab {
@@ -348,6 +369,9 @@ impl MarkdApp {
         if open_blank {
             app.new_document();
             app.status.clear();
+        }
+        if let Some(p) = deferred_initial {
+            app.start_document_load(p);
         }
         // 启动后台预热一次公式识别引擎（只读本地缓存，不联网；模型缺失时等打开弹窗再下载）。
         app.formula_ocr.prewarm(&cc.egui_ctx);
@@ -437,6 +461,7 @@ impl MarkdApp {
     /// 把配置里的外观项应用到主题/缩放/编辑器。
     pub(super) fn apply_config(&mut self, ctx: &egui::Context) {
         self.rebuild_theme();
+        sync_code_fonts(ctx, &self.config);
         ctx.set_zoom_factor(self.config.ui_scale.clamp(0.8, 1.6));
         self.editor.tab_size = self.config.tab_size.max(1);
         self.editor.auto_pair = self.config.auto_pair;
@@ -671,5 +696,22 @@ impl MarkdApp {
         } else if cancel {
             self.exit_dialog = false;
         }
+    }
+}
+
+/// 把配置里的三处代码字体选择同步给字体层。
+///
+/// 只在选择真的变了时才重新注册——`install` 要重扫全部字体目录并整份读入，
+/// 每次配置改动都跑一遍会很慢。
+pub(super) fn sync_code_fonts(ctx: &egui::Context, config: &Config) {
+    let want = markd_core_font::fonts::CodeFontSelection {
+        inline: config.code_font_inline.clone(),
+        block: config.code_font_block.clone(),
+        group: config.code_font_group.clone(),
+    }
+    .normalized();
+    if want != markd_core_font::fonts::code_fonts() {
+        markd_core_font::fonts::set_code_fonts(want);
+        markd_core_font::fonts::install(ctx);
     }
 }

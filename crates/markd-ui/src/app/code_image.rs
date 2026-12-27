@@ -1,12 +1,12 @@
-//! 代码块「代码转图片」：把代码块画成带主题样式的 SVG，再用内置代码字体栅格化成 PNG。
+//! 代码块「代码转图片」：把代码块画成带主题样式的 SVG，再用代码字体栅格化成 PNG。
 //!
 //! SVG 生成在 `markd-ui-code::code_image_svg`；这里负责补上字体库（系统字体兜底中文 +
-//! 随包内置的 JetBrains Mono Regular/Bold）、2x 栅格化、保存对话框与结果提示。
+//! 按需下载到本地缓存的 JetBrains Mono Regular/Bold）、2x 栅格化、保存对话框与结果提示。
 
 use super::*;
 use std::sync::{Arc, OnceLock};
 
-/// 代码导出专用字体库：系统字体用于中文/界面文字兜底，再叠加内置 JetBrains Mono。
+/// 代码导出专用字体库：系统字体用于中文/界面文字兜底，再叠加本地缓存里的 JetBrains Mono。
 /// 只初始化一次，避免每次导出都扫描系统字体目录。
 fn code_export_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
     static FONTDB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
@@ -14,8 +14,9 @@ fn code_export_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = resvg::usvg::fontdb::Database::new();
             db.load_system_fonts();
-            for data in markd_core_font::fonts::code_font_data() {
-                db.load_font_data(data.to_vec());
+            // JetBrains Mono 没下载时返回空，导出图里的代码退回系统等宽体。
+            for data in markd_core_font::fonts::code_font_bytes() {
+                db.load_font_data(data);
             }
             Arc::new(db)
         })
@@ -46,8 +47,10 @@ pub(super) fn code_image_png(
     lang: &str,
     theme: &Theme,
     show_line_numbers: bool,
+    code_font: &str,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    let (svg, _, _) = crate::render::code_image_svg(code, lang, theme, show_line_numbers);
+    let (svg, _, _) =
+        crate::render::code_image_svg(code, lang, theme, show_line_numbers, code_font);
     let (w, h, rgba) = rasterize_code_svg(&svg, 2.0)?;
     let png = crate::render::encode_png(w, h, &rgba)?;
     Some((w, h, png))
@@ -90,11 +93,18 @@ impl MarkdApp {
                 auto_detect: self.config.code_mask_auto,
             },
         );
+        // 导出图跟随「设置 → 高级 → 代码块字体」。
+        let code_font = markd_core_font::fonts::CODE_FONTS
+            .iter()
+            .find(|f| f.id == self.config.code_font_block.as_str())
+            .map(|f| f.label)
+            .unwrap_or("JetBrains Mono");
         let Some((_w, _h, png)) = code_image_png(
             &masked_code,
             lang,
             &self.theme,
             self.config.code_show_line_numbers,
+            code_font,
         ) else {
             self.notify(ctx, "代码转图片失败：无法生成图片".to_string());
             return;
@@ -139,7 +149,8 @@ mod tests {
         let code = "fn main() {\n    let s = \"你好，Markd\";\n    println!(\"{s}\");\n}";
         for kind in [ThemeKind::Light, ThemeKind::Dark] {
             let theme = Theme::get(kind);
-            let (w, h, png) = code_image_png(code, "rust", &theme, true).expect("应生成 PNG");
+            let (w, h, png) =
+                code_image_png(code, "rust", &theme, true, "JetBrains Mono").expect("应生成 PNG");
             assert!(w > 1000 && h > 240, "2x 导出尺寸应足够清晰: {w}x{h}");
             assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
             assert!(png.len() > 4_000, "PNG 不应是空白图");

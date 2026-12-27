@@ -814,3 +814,460 @@ fn selbar_hidden_when_selecting_image_blocks() {
         "改选回正文后快捷栏应恢复显示"
     );
 }
+
+/// 引用块内拖选一段文字后点快捷栏「加粗」：选区被包成 `**…**`，
+/// 且只有加粗片段切到 markd-bold 字族（引用正文基础字重是常规体，不能整段预先加粗，
+/// 否则点加粗在视觉上看不出任何变化）。
+#[test]
+fn quote_bold_from_selbar_actually_turns_selected_text_bold() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("> 引用文字测试", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("引用文字测试") && t.pos.y > EDITOR_TOP =>
+            {
+                for sec in &t.galley.job.sections {
+                    assert!(
+                        !is_bold_family(&sec.format.font_id.family),
+                        "引用正文基础字重不应是粗体: {:?}",
+                        t.galley.job
+                    );
+                }
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染引用文字");
+    let start = pos + egui::vec2(2.0, size.y * 0.5);
+    let end = pos + egui::vec2(size.x * 0.55, size.y * 0.5);
+    drag_select(&ctx, &mut app, &mut frame, start, end);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let bar = app
+        .selbar
+        .last_bar_rect
+        .expect("拖选后应显示选中文字快捷栏");
+    let bold_center = egui::pos2(bar.left() + 6.0 + 20.0, bar.top() + 5.0 + 21.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(bold_center)],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    click_at(&ctx, &mut app, &mut frame, bold_center);
+    assert_eq!(
+        app.doc.source(),
+        "> **引用文**字测试",
+        "加粗应只包裹选中的引用文字"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut bold_text = String::new();
+    let mut regular_text = String::new();
+    for cs in &shapes {
+        if let egui::Shape::Text(t) = &cs.shape
+            && t.galley.text().contains("引用文")
+            && t.pos.y > EDITOR_TOP
+        {
+            for sec in &t.galley.job.sections {
+                let r = sec.byte_range.start.0..sec.byte_range.end.0;
+                let seg = &t.galley.job.text[r];
+                if is_bold_family(&sec.format.font_id.family) {
+                    bold_text.push_str(seg);
+                } else {
+                    regular_text.push_str(seg);
+                }
+            }
+        }
+    }
+    assert_eq!(bold_text, "引用文", "被选中的引用文字应切到粗体字族");
+    assert!(
+        regular_text.contains("字测试"),
+        "未选中的引用文字保持常规字重: {regular_text:?}"
+    );
+}
+
+fn is_bold_family(family: &egui::FontFamily) -> bool {
+    matches!(family, egui::FontFamily::Name(n) if n.as_ref() == "markd-bold")
+}
+
+/// 引用块编辑态点快捷栏「高亮」选色：写入 `<span style="background:#…">` 后，
+/// 引用编辑态必须把 span 标签隐藏并真正铺出高亮底色（之前普通 inline_job
+/// 会把标签当源码露出、不铺底色，看起来像点高亮没有任何反应）。
+#[test]
+fn quote_highlight_palette_renders_background_in_edit_state() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("> 引用文字测试", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("引用文字测试") && t.pos.y > EDITOR_TOP =>
+            {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染引用文字");
+    let start = pos + egui::vec2(2.0, size.y * 0.5);
+    let end = pos + egui::vec2(size.x * 0.55, size.y * 0.5);
+    drag_select(&ctx, &mut app, &mut frame, start, end);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.apply_highlight_rgb([255, 235, 130]);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        "> <span style=\"background:#ffeb82\">引用文</span>字测试",
+        "高亮颜色应包住选中的引用文字"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let yellow = egui::Color32::from_rgb(255, 235, 130);
+    let mut highlighted = String::new();
+    let mut visible_source = String::new();
+    for cs in &shapes {
+        if let egui::Shape::Text(t) = &cs.shape
+            && t.galley.text().contains("引用文")
+            && t.pos.y > EDITOR_TOP
+        {
+            for sec in &t.galley.job.sections {
+                let r = sec.byte_range.start.0..sec.byte_range.end.0;
+                let seg = &t.galley.job.text[r];
+                let visible = sec.format.font_id.size >= 1.0 && sec.format.color.a() > 0;
+                if !visible {
+                    continue;
+                }
+                visible_source.push_str(seg);
+                if sec.format.background == yellow {
+                    highlighted.push_str(seg);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        highlighted, "引用文",
+        "选中文字应铺上高亮底色，实际可见文本: {visible_source:?}"
+    );
+    assert_eq!(
+        visible_source, "引用文字测试",
+        "span 标签必须隐藏，不能当源码露在引用正文里"
+    );
+}
+
+/// 回归：列表项里的行内代码在编辑态也要保留行内代码芯片，并把光标落到代码
+/// 正文首字之前时露出反引号（部分源码模式）；此前列表编辑缓冲把反引号剥掉，
+/// 点击首字看不到源码。
+#[test]
+fn list_inline_code_reveals_ticks_before_first_char() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("- 前缀`代码块`后缀", None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let visible_list_text = |shapes: &[egui::epaint::ClippedShape]| {
+        let mut out = String::new();
+        for cs in shapes {
+            if let egui::Shape::Text(t) = &cs.shape
+                && t.galley.text().contains("代码块")
+                && t.pos.y > EDITOR_TOP
+            {
+                for sec in &t.galley.job.sections {
+                    let r = sec.byte_range.start.0..sec.byte_range.end.0;
+                    if sec.format.font_id.size >= 1.0 && sec.format.color.a() > 0 {
+                        out.push_str(&t.galley.job.text[r]);
+                    }
+                }
+                break;
+            }
+        }
+        out
+    };
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let before = visible_list_text(&shapes);
+    assert_eq!(
+        before, "前缀代码块后缀",
+        "进入列表编辑态后行内代码仍应按芯片显示、反引号隐藏"
+    );
+    // 点击「代码块」首字左侧的插入点：进入部分源码模式，一对反引号露出。
+    let (pos, g) = editor_galley(&shapes, "代码块", EDITOR_TOP);
+    let code_start = char_index_of(g, "代码块");
+    let first_char = g.pos_from_cursor(egui::text::CCursor::new(code_start));
+    let click_pos = egui::pos2(
+        pos.x + first_char.left() + 1.0,
+        pos.y + first_char.center().y,
+    );
+    click_at(&ctx, &mut app, &mut frame, click_pos);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let after = visible_list_text(&shapes);
+    assert_eq!(
+        after, "前缀`代码块`后缀",
+        "光标落在代码首字之前时应露出成对反引号"
+    );
+    // 再点进代码正文内部：反引号收起，保持芯片渲染、不跳版。
+    let (pos, g) = editor_galley(&shapes, "代码块", EDITOR_TOP);
+    let inside_idx = char_index_of(g, "代码块") + 2;
+    let inside = g.pos_from_cursor(egui::text::CCursor::new(inside_idx));
+    click_at(
+        &ctx,
+        &mut app,
+        &mut frame,
+        egui::pos2(pos.x + inside.center().x, pos.y + inside.center().y),
+    );
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        visible_list_text(&shapes),
+        "前缀代码块后缀",
+        "点击代码正文内部应恢复芯片渲染、反引号隐藏"
+    );
+}
+
+/// 回归：引用块内带颜色的文字，点击正文内部必须保持富文本渲染（span 标签
+/// 隐藏、版式不跳）；只有点击正文首字之前的插入点才进入部分源码模式露出标签。
+#[test]
+fn quote_color_click_inside_body_keeps_span_tags_hidden() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "> jd<span style=\"color:#47d45b\">sdjsjddjdj</span>";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let visible_quote = |shapes: &[egui::epaint::ClippedShape]| {
+        let mut out = String::new();
+        for cs in shapes {
+            if let egui::Shape::Text(t) = &cs.shape
+                && t.galley.text().contains("sdjsj")
+                && t.pos.y > EDITOR_TOP
+            {
+                for sec in &t.galley.job.sections {
+                    let r = sec.byte_range.start.0..sec.byte_range.end.0;
+                    if sec.format.font_id.size >= 1.0 && sec.format.color.a() > 0 {
+                        out.push_str(&t.galley.job.text[r]);
+                    }
+                }
+                break;
+            }
+        }
+        out
+    };
+    // 点进彩色正文中间：保持富文本，标签不露出。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, g) = editor_galley(&shapes, "sdjsj", EDITOR_TOP);
+    let body_idx = char_index_of(g, "sdjsj") + 2;
+    let inside_pos = pos
+        + g.pos_from_cursor(egui::text::CCursor::new(body_idx))
+            .center()
+            .to_vec2();
+    click_at(&ctx, &mut app, &mut frame, inside_pos);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let visible = visible_quote(&shapes);
+    assert!(
+        !visible.contains("<span") && !visible.contains("</span>"),
+        "点击彩色正文内部不应露出 span 标签: {visible:?}"
+    );
+    assert_eq!(visible, "jdsdjsjddjdj", "正文应保持完整富文本显示");
+    // 再点正文首字之前的边界插入点：此时才露出成对标签（部分源码模式）。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, g) = editor_galley(&shapes, "sdjsj", EDITOR_TOP);
+    let open_end = char_index_of(g, "sdjsj");
+    let boundary_pos = pos
+        + g.pos_from_cursor(egui::text::CCursor::new(open_end))
+            .left_center()
+            .to_vec2()
+        + egui::vec2(0.5, 0.0);
+    click_at(&ctx, &mut app, &mut frame, boundary_pos);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let visible = visible_quote(&shapes);
+    assert!(
+        visible.contains("<span") && visible.contains("</span>"),
+        "点击正文首字之前的边界插入点应露出 span 标签: {visible:?}"
+    );
+}
+
+/// 回归：引用块里给文字加字体颜色后，光标落到正文首字之前的插入点进入部分
+/// 源码模式（露出 `<span …>` / `</span>`），在开标签上拖选（即使按在 `<` 的
+/// 右半边）再按退格，必须精确删掉整段 HTML 标签源码，不能把选区错映射到正文、
+/// 把正文删掉。
+
+/// 回归：行内公式进入编辑态（部分源码模式）后，`$E = mc^2$` 的源码原样露出，
+/// 左侧 `$` 必须和公式内容一起参与拖选/删除。此前 `$` 被 `glyph_flags` 当成
+/// 隐藏标记、按 plain 坐标换算，拖选蓝底从 `E` 才开始，左侧 `$` 选不中。
+#[test]
+fn inline_math_left_dollar_is_selectable_and_deletable() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "$E = mc^2$";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, g) = editor_galley(&shapes, "$E = mc^2$", EDITOR_TOP);
+    let len = src.chars().count();
+    let y = pos.y + g.size().y * 0.5;
+    // 起点落在最左侧 `$` 的字符格内（右半边也算），终点拖到公式末尾之后。
+    let start = egui::pos2(
+        g.pos_from_cursor(egui::text::CCursor::new(0)).left() + pos.x + 1.0,
+        y,
+    );
+    let end = egui::pos2(
+        g.pos_from_cursor(egui::text::CCursor::new(len)).left() + pos.x + 1.0,
+        y,
+    );
+    drag_select_fine(&ctx, &mut app, &mut frame, start, end);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.editor.cross_sel, None,
+        "可见行内公式源码的拖选应交给原生缓冲区选区，不能按 plain 坐标丢掉 `$`"
+    );
+    assert_eq!(
+        app.editor.sel,
+        Some((0, len)),
+        "选区必须完整覆盖 `$E = mc^2$`（含最左侧 `$`），实际 {:?}",
+        app.editor.sel
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    for _ in 0..3 {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        "",
+        "退格应删除包含左侧 `$` 的整段行内公式源码，实际 {:?}",
+        app.doc.source()
+    );
+}
+
+#[test]
+fn quote_visible_span_tag_can_be_selected_and_deleted() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "> jd<span style=\"color:#47d45b\">sdjsjddjdj</span>";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 把光标放到彩色正文首字之前的插入点，进入部分源码模式：成对 span 标签露出。
+    // （点击正文保持富文本、点首字前才露出由 quote_inline_job 单测与边界光标口径
+    // 共同保证；这里直接落光标，避免紧接着的拖选被 egui 当成双击选词。）
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (_, g) = editor_galley(&shapes, "sdjsj", EDITOR_TOP);
+    let open_end = char_index_of(g, "sdjsj");
+    app.editor.caret_req = Some((0, open_end));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 拖选整个 `<span …>` 开标签：起点故意落在 `<` 的右半边，验证尖括号也会被纳入。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, g) = editor_galley(&shapes, "<span", EDITOR_TOP);
+    let idx0 = char_index_of(g, "<span");
+    let idx1 = char_index_of(g, ">sdjsj") + 1;
+    let y = pos.y + g.size().y * 0.5;
+    let start = egui::pos2(
+        g.pos_from_cursor(egui::text::CCursor::new(idx0)).left() + pos.x + 1.0,
+        y,
+    );
+    let end = pos
+        + g.pos_from_cursor(egui::text::CCursor::new(idx1))
+            .center()
+            .to_vec2();
+    drag_select_fine(&ctx, &mut app, &mut frame, start, end);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let open_len = "<span style=\"color:#47d45b\">".chars().count();
+    assert_eq!(
+        app.editor.cross_sel, None,
+        "可见 HTML span 标签的拖选应交给原生缓冲区选区，不能按 plain 坐标错映射"
+    );
+    assert_eq!(
+        app.editor.sel,
+        Some((idx0, idx0 + open_len)),
+        "原生选区必须完整覆盖开标签（含最左边的 `<`）"
+    );
+    // 退格删除：只删掉选中的开标签源码，正文与闭标签原样保留。
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    for _ in 0..3 {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        "> jdsdjsjddjdj</span>",
+        "应精确删除选中的 HTML 开标签源码，不能误删正文"
+    );
+}

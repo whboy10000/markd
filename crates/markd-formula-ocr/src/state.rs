@@ -19,7 +19,10 @@ pub(crate) const SAMPLES: &[(&str, &[u8])] = &[
         "一元二次方程求根公式",
         include_bytes!("../assets/samples/sample_quadratic.png"),
     ),
-    ("质能方程", include_bytes!("../assets/samples/sample_emc2.png")),
+    (
+        "质能方程",
+        include_bytes!("../assets/samples/sample_emc2.png"),
+    ),
 ];
 
 /// 「插入文档」时的公式形态。
@@ -299,33 +302,31 @@ impl FormulaOcrState {
                     request_id,
                     message,
                     cancelled,
-                } => {
-                    match request_id {
-                        Some(id) => {
-                            if self.pending_request == Some(id) {
-                                self.pending_request = None;
-                                self.recognizing = false;
-                                self.message = Some((
-                                    format!("识别失败：{message}。请重试或手动输入"),
-                                    true,
-                                    ctx.input(|i| i.time),
-                                ));
-                            }
-                        }
-                        None => {
-                            self.cancelling = false;
-                            if cancelled {
-                                self.preparing = false;
-                                self.cancelled = true;
-                                self.error = None;
-                            } else {
-                                self.preparing = false;
-                                self.cancelled = false;
-                                self.error = Some(message);
-                            }
+                } => match request_id {
+                    Some(id) => {
+                        if self.pending_request == Some(id) {
+                            self.pending_request = None;
+                            self.recognizing = false;
+                            self.message = Some((
+                                format!("识别失败：{message}。请重试或手动输入"),
+                                true,
+                                ctx.input(|i| i.time),
+                            ));
                         }
                     }
-                }
+                    None => {
+                        self.cancelling = false;
+                        if cancelled {
+                            self.preparing = false;
+                            self.cancelled = true;
+                            self.error = None;
+                        } else {
+                            self.preparing = false;
+                            self.cancelled = false;
+                            self.error = Some(message);
+                        }
+                    }
+                },
                 EngineEvent::ModelDeleted { freed } => {
                     self.ready = false;
                     self.preparing = false;
@@ -350,11 +351,7 @@ impl FormulaOcrState {
         let prepared = match preprocess::prepare_rgba(&rgba) {
             Ok(p) => p,
             Err(e) => {
-                self.message = Some((
-                    format!("无法处理图片：{e}"),
-                    true,
-                    ctx.input(|i| i.time),
-                ));
+                self.message = Some((format!("无法处理图片：{e}"), true, ctx.input(|i| i.time)));
                 return;
             }
         };
@@ -414,11 +411,7 @@ impl FormulaOcrState {
                 self.load_bytes(ctx, &bytes, &name);
             }
             Err(e) => {
-                self.message = Some((
-                    format!("读取图片失败：{e}"),
-                    true,
-                    ctx.input(|i| i.time),
-                ));
+                self.message = Some((format!("读取图片失败：{e}"), true, ctx.input(|i| i.time)));
             }
         }
     }
@@ -579,7 +572,10 @@ pub(crate) fn clipboard_image() -> Option<RgbaImage> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif") {
+            if matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+            ) {
                 if let Ok(bytes) = std::fs::read(&path) {
                     if let Ok(rgba) = preprocess::decode_image(&bytes) {
                         return Some(rgba);

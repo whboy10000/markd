@@ -1171,10 +1171,10 @@ fn mermaid_templates_cover_all_types() {
     }
 }
 
-/// 高级页公式拆成三个独立按钮：行内公式 / 代码块公式 / 化学公式（图标取自参考页）。
+/// 高级页公式拆成三个独立按钮：行内公式 / 数学公式 / 化学公式（图标取自参考页）。
 #[test]
 fn toolbar_formula_three_buttons_split_and_insert_inline() {
-    let labels = ["行内公式", "代码块公式", "化学公式"];
+    let labels = ["行内公式", "数学公式", "化学公式"];
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1254,7 +1254,7 @@ fn toolbar_formula_three_buttons_split_and_insert_inline() {
     }
     assert!(
         centers.windows(2).all(|w| w[0].x < w[1].x),
-        "三个公式按钮应按 行内公式 → 代码块公式 → 化学公式 从左到右排列：{centers:?}"
+        "三个公式按钮应按 行内公式 → 数学公式 → 化学公式 从左到右排列：{centers:?}"
     );
 
     // 点「行内公式」打开行内公式弹窗，而不是立即插入：确认弹窗内容后再点「插入公式」。
@@ -1286,7 +1286,7 @@ fn toolbar_formula_three_buttons_split_and_insert_inline() {
     assert!(!app.formula_studio.is_open(), "插入后弹窗应关闭");
 }
 
-/// 高级页「代码块公式」打开公式工作室：6 个学段 + 模板 + 编辑区 + 预览 + 编号开关。
+/// 高级页「数学公式」打开公式工作室：6 个学段 + 模板 + 编辑区 + 预览 + 编号开关。
 #[test]
 fn toolbar_block_formula_studio_opens_and_inserts_block_formula() {
     let ctx = egui::Context::default();
@@ -1326,7 +1326,7 @@ fn toolbar_block_formula_studio_opens_and_inserts_block_formula() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let formula_btn = map_text(&shapes, "代码块公式").expect("高级页应有「代码块公式」按钮");
+    let formula_btn = map_text(&shapes, "数学公式").expect("高级页应有「数学公式」按钮");
     click(&mut app, &ctx, &mut frame, formula_btn);
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -1337,7 +1337,7 @@ fn toolbar_block_formula_studio_opens_and_inserts_block_formula() {
         "显示编号",
         "插入公式",
     ] {
-        assert!(has_text(&shapes, label), "代码块公式弹窗应显示「{label}」");
+        assert!(has_text(&shapes, label), "数学公式弹窗应显示「{label}」");
     }
     for label in ["小学", "初中", "高中", "大学", "研究生", "博士"] {
         assert!(
@@ -1347,7 +1347,7 @@ fn toolbar_block_formula_studio_opens_and_inserts_block_formula() {
     }
     assert!(
         app.formula_studio.is_open(),
-        "点击代码块公式应打开弹窗而不是直接插入"
+        "点击数学公式应打开弹窗而不是直接插入"
     );
 
     // 切到「初中」再点模板「二次公式」：模板条应换成初中公式并选中该模板。
@@ -2119,6 +2119,202 @@ fn mermaid_frontmatter_theme_applies_to_rendered_diagram() {
     assert!(has_text, "流程图正文仍应绘制");
 }
 
+/// 数学公式块渲染成代码块同款卡片：右上角悬浮「编辑 / 复制 / 删除 / 折叠 / 设置」，
+/// 没有语言按钮；点「编辑」回填并打开公式工作室，确认后原地更新而不是再插入一块。
+#[test]
+fn math_block_overlay_edit_opens_studio_and_updates_in_place() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("$$\nE = mc^2\n$$\n\nparagraph", None);
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let me = std::thread::current().id();
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "Plain Text")),
+        "公式块不应渲染代码语言按钮"
+    );
+    let act = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("公式块应记录右上角悬浮操作盒");
+    // 鼠标移入右上角热区，悬浮操作盒应浮现出「编辑」按钮。
+    let p = act.center();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(p)],
+        );
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let edit_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "编辑" && t.pos.y > EDITOR_TOP => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("公式块悬浮操作盒应显示「编辑」按钮");
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+    click(&ctx, &mut app, &mut frame, edit_pos);
+    assert!(app.formula_studio.is_open(), "点编辑应打开公式工作室");
+    assert_eq!(
+        app.formula_studio.edit_target(),
+        Some(0),
+        "应绑定当前公式块"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let find = |name: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    assert!(
+        find("编辑数学公式").is_some(),
+        "编辑态应显示编辑数学公式标题"
+    );
+    let update_pos = find("更新公式").expect("编辑态主按钮应为更新公式");
+    click(&ctx, &mut app, &mut frame, update_pos);
+    assert!(!app.formula_studio.is_open(), "更新后应关闭工作室");
+    assert_eq!(app.doc.blocks.len(), 3, "原地更新不应新增公式块");
+    assert!(matches!(app.doc.blocks[0], crate::ast::Block::Math { .. }));
+    assert!(
+        app.doc.source().contains("E = mc^2"),
+        "公式内容应保留：{:?}",
+        app.doc.source()
+    );
+}
+
+/// 点击数学 / 化学公式块：保持公式的完整渲染态（不摊开 `$$` 源码进入部分
+/// 渲染模式），同时右上角快捷操作盒常驻显示；悬浮显示仍保持原有行为。
+#[test]
+fn math_block_click_stays_rendered_and_keeps_overlay_actions_visible() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("$$\nE = mc^2\n$$\n\nparagraph", None);
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app
+        .editor
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
+        .expect("应先拿到公式块矩形");
+    let p = rect.center();
+    // 点击公式块正文（避开右上角操作盒）。
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    // 指针移出公式块：快捷操作盒仍应因点击选中而继续显示。
+    for _ in 0..3 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::Pos2::new(4.0, 4.0))],
+        );
+    }
+    assert_eq!(app.editor.active, 0, "点击后公式块成为活动块");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("$$") || t.galley.text().contains("E = mc^2")
+        )),
+        "点击公式块不应进入源码编辑态，公式源码不应被摊开显示"
+    );
+    let has_edit_btn = shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "编辑" && t.pos.y > EDITOR_TOP
+        )
+    });
+    assert!(
+        has_edit_btn,
+        "点击选中公式块后，右上角快捷操作盒应保持显示（编辑按钮可见）"
+    );
+    assert!(
+        app.doc.source().contains("E = mc^2"),
+        "点击公式块不应改动公式源码：{:?}",
+        app.doc.source()
+    );
+
+    // 点击其它块后取消公式块选中态，快捷操作盒不再常驻。
+    let para_rect = app
+        .editor
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 2)
+        .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
+        .expect("应拿到段落块矩形");
+    let q = para_rect.center();
+    for ev in [
+        vec![egui::Event::PointerMoved(q)],
+        vec![pointer_button(q, true)],
+        vec![pointer_button(q, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    // 操作盒 0.18s 淡出动画：多跑几帧等它完全收起。
+    for _ in 0..16 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::Pos2::new(4.0, 4.0))],
+        );
+    }
+    assert_eq!(app.editor.active, 2, "点击段落后活动块应切到段落");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let edit_after = shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "编辑" && t.pos.y > EDITOR_TOP
+        )
+    });
+    assert!(!edit_after, "点击其它块后公式块快捷操作盒应取消常驻");
+}
+
 /// Mermaid 块右上「编辑」打开工作室编辑态；源码可改，「保存修改」原地更新块。
 #[test]
 fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
@@ -2293,4 +2489,154 @@ fn deleting_partial_selection_in_code_group_keeps_group() {
     assert!(src.contains("int  = 1;"), "只应删掉选中的 alpha：{src:?}");
     assert!(src.contains("print('hi')"), "另一个分组应完整保留：{src:?}");
     assert!(src.contains("````code-group"), "外层围栏应保留：{src:?}");
+}
+
+/// 公式设置浮层：编号可以自定义；输入后点击外部会把新编号写回 `\tag{...}`，
+/// 渲染层按块最右侧垂直居中显示。
+#[test]
+fn math_formula_settings_popover_saves_custom_number() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("$$\nE = mc^2 \\tag{7}\n$$\n\nparagraph", None);
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let me = std::thread::current().id();
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let act = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("公式块应记录右上角操作盒");
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+    // 悬浮操作盒最右侧是齿轮设置按钮。
+    let gear = egui::Pos2::new(act.right() - 16.0, act.center().y);
+    click(&ctx, &mut app, &mut frame, gear);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let title = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "公式设置" => Some(t),
+            _ => None,
+        })
+        .expect("应打开公式设置浮层");
+    let pop_left = title.pos.x - 16.0;
+    let pop_top = title.pos.y + title.galley.size().y * 0.5 - 20.0;
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "编号内容")),
+        "设置浮层应显示自定义编号输入项"
+    );
+    // 点击编号输入框，删除旧编号 7 后输入 2.1。
+    let input_p = egui::Pos2::new(pop_left + 183.0, pop_top + 145.0);
+    click(&ctx, &mut app, &mut frame, input_p);
+    let key = |key: egui::Key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![key(egui::Key::Backspace)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("2.1".to_string())],
+    );
+    // 点击浮层外部：失焦提交自定义编号并关闭浮层。
+    click(&ctx, &mut app, &mut frame, egui::Pos2::new(pop_left - 12.0, pop_top + 10.0));
+    let src = app.doc.source();
+    assert!(
+        src.contains("E = mc^2 \\tag{2.1}") && !src.contains("\\tag{7}"),
+        "自定义编号应写回公式源码，实际：{src:?}"
+    );
+}
+
+/// 公式工作室编辑已有带编号公式：输入框回填原编号，改成自定义编号后「更新公式」
+/// 应把新 `\tag{...}` 写回原块。
+#[test]
+fn formula_studio_saves_custom_number() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("$$\nE = mc^2 \\tag{7}\n$$\n\nparagraph", None);
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    app.formula_studio.open_edit(0, "E = mc^2 \\tag{7}");
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let find_text = |shapes: &[egui::epaint::ClippedShape], name: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+    };
+    let (num_label_pos, num_label_size) =
+        find_text(&shapes, "编号").expect("工作室应显示自定义「编号」输入框");
+    // 「编号」标签右对齐贴在输入框左侧 8px；输入框高 28，中心 y 与标签中心一致。
+    let num_left = num_label_pos.x + num_label_size.x + 8.0;
+    let num_cy = num_label_pos.y + num_label_size.y * 0.5;
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        egui::Pos2::new(num_left + 37.0, num_cy),
+    );
+    let key = |key: egui::Key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![key(egui::Key::Backspace)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("2.2".to_string())],
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (update_pos, update_size) =
+        find_text(&shapes, "更新公式").expect("编辑态应有「更新公式」按钮");
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        update_pos + update_size * 0.5,
+    );
+    assert!(
+        app.doc.source().contains("E = mc^2 \\tag{2.2}")
+            && !app.doc.source().contains("\\tag{7}"),
+        "工作室应保存自定义编号，实际：{:?}",
+        app.doc.source()
+    );
 }

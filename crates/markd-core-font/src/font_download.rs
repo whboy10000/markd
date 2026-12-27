@@ -157,6 +157,15 @@ const MAX_DOWNLOAD_BYTES: u64 = 24 << 20;
 /// 全局超时。16 MB 的文件在慢网下也要能下完，不设太短。
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// 单个文件的最大尝试次数。连接被重置、读到一半断流这类抖动重试一次多半就好了。
+const MAX_ATTEMPTS: u32 = 3;
+
+/// 第 2、3 次尝试前的等待（指数退避）。数组长度必须是 `MAX_ATTEMPTS - 1`。
+const RETRY_BACKOFF: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(3),
+];
+
 /// 字体缓存目录：`~/.markd/fonts/`。
 ///
 /// 与 [`crate::fonts`] 的扫描顺序第一项保持一致——下载完无需额外配置，
@@ -196,14 +205,63 @@ pub fn looks_installed(font: &RemoteFont) -> bool {
         .unwrap_or(false)
 }
 
-/// [`PUHUITI_3`] 里还没装好的字体。
-pub fn missing() -> Vec<&'static RemoteFont> {
-    PUHUITI_3.iter().filter(|f| !is_installed(f)).collect()
+/// JetBrains Mono：代码块 / 代码组 / 行内代码的英文字体。
+///
+/// Regular 供正文代码，Bold 供语法高亮关键字（`markd-code-bold` 具名字族）。
+/// 两个都是静态字重，`wght` 轴对它们无效，所以必须分开下。
+pub const JETBRAINS_MONO: &[RemoteFont] = &[
+    RemoteFont {
+        file_name: "JetBrainsMono-Regular.ttf",
+        url: "https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@v2.304/fonts/ttf/JetBrainsMono-Regular.ttf",
+        sha256: "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f",
+        size: 273_900,
+    },
+    RemoteFont {
+        file_name: "JetBrainsMono-Bold.ttf",
+        url: "https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@v2.304/fonts/ttf/JetBrainsMono-Bold.ttf",
+        sha256: "5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb",
+        size: 277_828,
+    },
+];
+
+/// 核心字体：启动时发现缺失就在后台自动下载，不等用户去点。
+///
+/// 都是界面默认就要用的字体（正文中文 / 代码英文），缺了会明显掉观感，
+/// 所以不像 [`CATALOG`] 那样等用户主动触发。
+pub struct CoreFont {
+    /// 字体库页与下载状态里显示的名字。
+    pub display: &'static str,
+    /// 许可协议，展示在字体库页。
+    pub license: &'static str,
+    pub files: &'static [RemoteFont],
 }
 
-/// 普惠体两个字重是否都已就位。
+pub const CORE_FONTS: &[CoreFont] = &[
+    CoreFont {
+        display: "阿里巴巴普惠体 3.0",
+        license: "阿里巴巴普惠体法律声明",
+        files: PUHUITI_3,
+    },
+    CoreFont {
+        display: "JetBrains Mono",
+        license: "SIL OFL 1.1",
+        files: JETBRAINS_MONO,
+    },
+];
+
+/// 核心字体是否已装好（快速判定，供设置页每帧轮询）。
+pub fn core_looks_installed(core: &CoreFont) -> bool {
+    core.files.iter().all(looks_installed)
+}
+
+/// 核心字体占用的磁盘空间（字节）。
+pub fn core_size(core: &CoreFont) -> u64 {
+    core.files.iter().map(|f| f.size).sum()
+}
+
+/// 核心字体是否都已就位。
 pub fn all_installed() -> bool {
-    PUHUITI_3.iter().all(is_installed)
+    CORE_FONTS.iter().all(|c| c.files.iter().all(is_installed))
 }
 
 /// 字体库条目是否已装好（所有文件都在）。
@@ -293,12 +351,25 @@ fn finish(result: &Result<(), String>) {
 
 /// 下载普惠体缺失的字重，成功后重新注册进 egui。
 ///
-/// **阻塞**：必须在后台线程调用。启动时用它静默补齐字体。
+/// **阻塞**：必须在后台线程调用。启动时用它静默补齐核心字体。
 pub fn download_and_install(ctx: &egui::Context, progress: Progress) -> Result<(), String> {
-    if !acquire("阿里巴巴普惠体 3.0") {
+    let Some(first) = CORE_FONTS.first() else {
+        return Ok(());
+    };
+    if !acquire(first.display) {
         return Err("已有下载任务在进行中".to_string());
     }
-    let result = {
+    let mut result = Ok(());
+    for core in CORE_FONTS {
+        // 状态里的 label 要跟着当前这个核心字体走，设置页据此判断哪一行在转圈。
+        set_status(|s| {
+            s.label = Some(core.display);
+            s.file_index = 0;
+            s.done = 0;
+            s.total = 0;
+        });
+        let todo: Vec<&'static RemoteFont> =
+            core.files.iter().filter(|f| !is_installed(f)).collect();
         let mut wrapped = |index: usize, done: u64, total: u64| {
             set_status(|s| {
                 s.file_index = index;
@@ -307,8 +378,11 @@ pub fn download_and_install(ctx: &egui::Context, progress: Progress) -> Result<(
             });
             progress(index, done, total);
         };
-        download_files(&missing(), &mut wrapped)
-    };
+        if let Err(e) = download_files(&todo, &mut wrapped) {
+            result = Err(e);
+            break;
+        }
+    }
     if result.is_ok() {
         // 重新扫盘注册：新落盘的字体进正文链、代码链与全部标题组合字族。
         crate::fonts::install(ctx);
@@ -369,10 +443,42 @@ fn download_one(
     let dest = dir.join(font.file_name);
     let tmp = dir.join(format!("{}.part", font.file_name));
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .build()
-        .into();
+    // 网络抖动（连接被重置、读到一半断流）很常见，尤其是走代理或跨境链路时，
+    // 所以整个「请求 + 写盘 + 校验」重试几轮，而不是一次失败就放弃。
+    let mut last_err = String::new();
+    for attempt in 1..=MAX_ATTEMPTS {
+        if attempt > 1 {
+            std::thread::sleep(RETRY_BACKOFF[(attempt - 2) as usize]);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        match download_once(font, &tmp, index, progress) {
+            Ok(()) => {
+                std::fs::rename(&tmp, &dest).map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    format!("落盘 {} 失败：{e}", font.file_name)
+                })?;
+                return Ok(());
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = e;
+            }
+        }
+    }
+    Err(format!(
+        "{}（已重试 {MAX_ATTEMPTS} 次）。请检查网络或系统代理后到「设置 → 字体库」重试。",
+        last_err
+    ))
+}
+
+/// 单次下载尝试：发请求、写临时文件、校验 SHA-256。失败时临时文件由调用方清掉。
+fn download_once(
+    font: &RemoteFont,
+    tmp: &Path,
+    index: usize,
+    progress: Progress,
+) -> Result<(), String> {
+    let agent = build_agent();
     let mut resp = agent
         .get(font.url)
         .header("User-Agent", "markd/1.0 (font download)")
@@ -398,29 +504,77 @@ fn download_one(
     }
 
     let mut reader = resp.body_mut().as_reader();
-    let result = write_and_hash(&mut reader, &tmp, font.size, |done| {
+    let digest = write_and_hash(&mut reader, tmp, font.size, |done| {
         progress(index, done, font.size);
-    });
+    })
+    .map_err(|e| format!("写入 {} 失败：{e}", font.file_name))?;
 
-    let digest = match result {
-        Ok(d) => d,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("写入 {} 失败：{e}", font.file_name));
-        }
-    };
     if digest != font.sha256 {
-        let _ = std::fs::remove_file(&tmp);
         return Err(format!(
             "{} 校验失败：SHA-256 为 {digest}，期望 {}。文件已丢弃。",
             font.file_name, font.sha256
         ));
     }
-    std::fs::rename(&tmp, &dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("落盘 {} 失败：{e}", font.file_name)
-    })?;
     Ok(())
+}
+
+/// 构造 HTTP 客户端。
+///
+/// ureq 的默认配置只从环境变量（`ALL_PROXY` / `HTTPS_PROXY`）读代理，而 macOS 从
+/// Dock / Finder 启动的 GUI 应用拿不到 shell 环境变量，ureq 也不读「系统设置 → 网络 →
+/// 代理」。国内直连 jsDelivr 经常被重置连接（`Connection reset by peer`），
+/// 所以这里在环境变量没设代理时显式读一次系统代理。
+fn build_agent() -> ureq::Agent {
+    let mut builder = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT));
+    if ureq::Proxy::try_from_env().is_none()
+        && let Some(uri) = system_proxy_uri()
+        && let Ok(proxy) = ureq::Proxy::new(&uri)
+    {
+        builder = builder.proxy(Some(proxy));
+    }
+    builder.build().into()
+}
+
+/// 系统代理 URI（`http://host:port`）。
+///
+/// macOS 走 `scutil --proxy`（系统自带，无额外依赖）；其余平台返回 `None`，
+/// 沿用 ureq 的环境变量行为。只认静态 HTTP/HTTPS 代理：PAC 自动配置需要执行
+/// 脚本、SOCKS 需要额外 feature，这里都不处理。
+#[cfg(target_os = "macos")]
+fn system_proxy_uri() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    parse_scutil_proxy(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// 解析 `scutil --proxy` 的输出，取静态 HTTP/HTTPS 代理。
+///
+/// 纯函数，便于用构造的输出做单测，不依赖本机代理设置。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_scutil_proxy(text: &str) -> Option<String> {
+    let field = |key: &str| -> Option<String> {
+        text.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix(key)?.trim_start();
+            let value = rest.strip_prefix(':')?.trim();
+            (!value.is_empty()).then(|| value.to_string())
+        })
+    };
+    let pick = |enable: &str, host: &str, port: &str| -> Option<String> {
+        if field(enable).as_deref() != Some("1") {
+            return None;
+        }
+        Some(format!("http://{}:{}", field(host)?, field(port)?))
+    };
+    // HTTPS 走 CONNECT，优先用它；没单独配就退回 HTTP 代理。
+    pick("HTTPSEnable", "HTTPSProxy", "HTTPSPort")
+        .or_else(|| pick("HTTPEnable", "HTTPProxy", "HTTPPort"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_proxy_uri() -> Option<String> {
+    None
 }
 
 /// 边写临时文件边算 SHA-256，返回十六进制摘要。
@@ -480,8 +634,9 @@ mod tests {
     use super::*;
 
     fn all_fonts() -> Vec<&'static RemoteFont> {
-        PUHUITI_3
+        CORE_FONTS
             .iter()
+            .flat_map(|c| c.files.iter())
             .chain(CATALOG.iter().flat_map(|e| e.files.iter()))
             .collect()
     }
@@ -599,6 +754,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `scutil --proxy` 解析：优先 HTTPS 代理，没配就退回 HTTP，全没开则不返回。
+    #[test]
+    fn parses_scutil_proxy_output() {
+        let https = "\
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+  }
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7897
+}
+";
+        assert_eq!(
+            parse_scutil_proxy(https).as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+
+        let http_only = "\
+  HTTPEnable : 1
+  HTTPPort : 8080
+  HTTPProxy : 10.0.0.1
+  HTTPSEnable : 0
+";
+        assert_eq!(
+            parse_scutil_proxy(http_only).as_deref(),
+            Some("http://10.0.0.1:8080")
+        );
+
+        // 全没开（或者只开了 SOCKS / PAC）时不返回，交给 ureq 走直连或环境变量。
+        let off = "\
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 1
+  SOCKSPort : 7897
+  ProxyAutoConfigEnable : 1
+";
+        assert_eq!(parse_scutil_proxy(off), None);
+
+        // 字段缺失（没有 Port）也不能 panic 或拼出半个 URI。
+        let broken = "\
+  HTTPSEnable : 1
+  HTTPSProxy : 127.0.0.1
+";
+        assert_eq!(parse_scutil_proxy(broken), None);
+    }
+
     /// 清单里的字体在本机缓存目录不存在时必须判为未安装（不联网、不读盘内容）。
     #[test]
     fn unknown_font_is_not_installed() {
@@ -634,7 +841,6 @@ mod tests {
             assert!(is_installed(font), "{} 校验未通过", font.file_name);
         }
         assert!(all_installed());
-        assert!(missing().is_empty());
         // 重新注册后正文链里必须真的用上了普惠体。
         assert!(crate::fonts::puhuiti_available());
 

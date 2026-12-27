@@ -40,6 +40,8 @@ impl eframe::App for MarkdApp {
             workspace::clear_cache();
         }
         self.terminal.poll();
+        // 超大文档后台加载：推进进度条，完成后把标签页挂进编辑器。
+        self.poll_document_load(&ctx);
         // 消费 macOS 原生菜单栏产生的命令。
         let pending: Vec<Command> = match self.menu_queue.lock() {
             Ok(mut q) => q.drain(..).collect(),
@@ -837,6 +839,47 @@ impl eframe::App for MarkdApp {
                     // Mermaid 块右上「编辑」：打开 Mermaid 工作室编辑态继续改。
                     self.open_mermaid_dialog_for(i);
                 }
+                Action::EditFormula(i) => {
+                    // 块级数学 / 化学公式右上「编辑」：回填内容并打开公式工作室，确认后原地更新。
+                    if let Some(crate::ast::Block::Math { tex, .. }) = self.doc.blocks.get(i) {
+                        self.formula_studio.open_edit(i, tex);
+                    }
+                }
+                Action::FormulaSetNumber(i, number) => {
+                    // 公式块设置 →「显示编号 / 自定义编号」：把编号写入 TeX 的 `\tag{...}`。
+                    if !self.readonly_blocks_edit()
+                        && let Some(crate::ast::Block::Math { tex, .. }) =
+                            self.doc.blocks.get(i).cloned()
+                    {
+                        let (clean, old_tag) = crate::render::split_tag(&tex);
+                        let next_tag = number
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_string);
+                        if next_tag == old_tag {
+                            // 编号内容未变化时不写撤销栈，也不触发重绘。
+                        } else {
+                            let md = if crate::render::is_chem_latex(&tex) {
+                                crate::render::chem_markdown_block(
+                                    &crate::render::unwrap_ce(&clean),
+                                    next_tag.as_deref(),
+                                )
+                            } else {
+                                crate::render::formula_markdown_block(&clean, next_tag.as_deref())
+                            };
+                            if !md.is_empty() {
+                                self.doc.record();
+                                self.doc.edit_block(i, &md);
+                                self.on_changed();
+                                self.status = match next_tag {
+                                    Some(t) => format!("已设置公式编号 ({t})"),
+                                    None => "已隐藏公式编号".to_string(),
+                                };
+                            }
+                        }
+                    }
+                }
                 Action::LiveTableSource(i, src) => {
                     if matches!(
                         self.doc.blocks.get(i),
@@ -1294,22 +1337,49 @@ impl eframe::App for MarkdApp {
                 self.status = "已插入行内公式".to_string();
             }
             super::formula_studio::StudioOutcome::Block(md) => {
+                let target = self.formula_studio.edit_target();
                 self.formula_studio.close();
                 if self.readonly_blocks_edit() {
                     return;
                 }
-                editor::insert_template(&mut self.doc, &mut self.editor, &md);
-                self.on_changed();
-                self.status = "已插入代码块公式".to_string();
+                if let Some(i) = target.filter(|i| {
+                    matches!(
+                        self.doc.blocks.get(*i),
+                        Some(crate::ast::Block::Math { .. })
+                    )
+                }) {
+                    // 编辑已有公式块：原地替换，不新增块。
+                    self.doc.record();
+                    self.doc.edit_block(i, &md);
+                    self.on_changed();
+                    self.status = "已更新数学公式".to_string();
+                } else {
+                    editor::insert_template(&mut self.doc, &mut self.editor, &md);
+                    self.on_changed();
+                    self.status = "已插入数学公式".to_string();
+                }
             }
             super::formula_studio::StudioOutcome::Chem(md) => {
+                let target = self.formula_studio.edit_target();
                 self.formula_studio.close();
                 if self.readonly_blocks_edit() {
                     return;
                 }
-                editor::insert_template(&mut self.doc, &mut self.editor, &md);
-                self.on_changed();
-                self.status = "已插入化学公式".to_string();
+                if let Some(i) = target.filter(|i| {
+                    matches!(
+                        self.doc.blocks.get(*i),
+                        Some(crate::ast::Block::Math { .. })
+                    )
+                }) {
+                    self.doc.record();
+                    self.doc.edit_block(i, &md);
+                    self.on_changed();
+                    self.status = "已更新化学公式".to_string();
+                } else {
+                    editor::insert_template(&mut self.doc, &mut self.editor, &md);
+                    self.on_changed();
+                    self.status = "已插入化学公式".to_string();
+                }
             }
             super::formula_studio::StudioOutcome::None => {}
         }
@@ -1332,8 +1402,12 @@ impl eframe::App for MarkdApp {
                 editor::insert_template(&mut self.doc, &mut self.editor, &template);
                 self.on_changed();
                 self.status = match mode {
-                    markd_formula_ocr::InsertMode::Block => "已插入识别公式（独立公式块）".to_string(),
-                    markd_formula_ocr::InsertMode::Inline => "已插入识别公式（行内公式）".to_string(),
+                    markd_formula_ocr::InsertMode::Block => {
+                        "已插入识别公式（独立公式块）".to_string()
+                    }
+                    markd_formula_ocr::InsertMode::Inline => {
+                        "已插入识别公式（行内公式）".to_string()
+                    }
                 };
             }
             None => {}
@@ -1359,6 +1433,8 @@ impl eframe::App for MarkdApp {
                 self.new_document();
             }
         }
+        // 加载进度浮层放在最上层：盖住全部面板并拦截点击。
+        self.show_document_loading_overlay(&ctx);
     }
 }
 
@@ -1386,6 +1462,8 @@ fn action_edits_document(a: &Action) -> bool {
             | Action::EditGitGraph(..)
             | Action::EditArchitecture(..)
             | Action::EditMermaid(..)
+            | Action::EditFormula(..)
+            | Action::FormulaSetNumber(..)
             | Action::CodeGroupLang(..)
             | Action::CodeGroupAddTab(..)
             | Action::CodeGroupRemoveTab(..)

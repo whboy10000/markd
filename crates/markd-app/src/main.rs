@@ -105,20 +105,21 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             markd_core_font::fonts::install(&cc.egui_ctx);
-            spawn_puhuiti_download(cc.egui_ctx.clone());
+            spawn_core_font_download(cc.egui_ctx.clone());
             Ok(Box::new(markd_ui::app::MarkdApp::new(cc, initial.clone())) as Box<dyn eframe::App>)
         }),
     )
 }
 
-/// 阿里巴巴普惠体 3.0 不随包分发（官方授权只覆盖下载/安装/使用）。
-/// 首次启动时在后台把它拉到 `~/.markd/fonts/`，校验通过后重新注册进 egui。
+/// 核心字体（阿里巴巴普惠体 3.0、JetBrains Mono）都不随包分发。
+/// 首次启动时在后台把缺的拉到 `~/.markd/fonts/`，校验通过后重新注册进 egui。
 ///
-/// 失败不打断启动：正文字体链会回退到苹方 / 思源黑体 / 微软雅黑 / 系统中文兜底，
-/// 用户可以在「设置 → 高级」里看到失败原因并手动重试。
-fn spawn_puhuiti_download(ctx: egui::Context) {
-    // 系统里已经装了就别白下 16 MB。
-    if markd_core_font::fonts::puhuiti_available() {
+/// 失败不打断启动：正文回退到苹方 / 思源黑体 / 微软雅黑 / 系统中文兜底，
+/// 代码回退到 Fira Code / Consolas / Menlo；用户可以在「设置 → 字体库」里
+/// 看到失败原因并手动重试。
+fn spawn_core_font_download(ctx: egui::Context) {
+    // 核心字体都齐了就别白起线程。
+    if markd_core_font::font_download::all_installed() {
         return;
     }
     std::thread::Builder::new()
@@ -127,7 +128,7 @@ fn spawn_puhuiti_download(ctx: egui::Context) {
             // 进度由 `font_download` 写进全局状态，设置页轮询即可，这里不需要回调。
             let mut noop = |_: usize, _: u64, _: u64| {};
             if let Err(e) = markd_core_font::font_download::download_and_install(&ctx, &mut noop) {
-                eprintln!("普惠体下载失败：{e}");
+                eprintln!("核心字体下载失败：{e}");
             }
             ctx.request_repaint();
         })

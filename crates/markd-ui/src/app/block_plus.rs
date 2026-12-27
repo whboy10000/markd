@@ -416,12 +416,14 @@ pub(super) fn show(
                     let lift = 1.0 * hover_t;
                     let draw_tile = tile.translate(Vec2::new(0.0, -lift));
 
+                    // 卡片静默底色与主题协调：浅色用白底轻染主题色（不再是灰块），
+                    // 深色用低透明度白；悬停时再叠加更明显的主题色底、描边与柔光。
                     let idle_bg = if dark {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 12)
                     } else {
-                        Color32::from_rgba_unmultiplied(239, 242, 249, 205)
+                        lerp_color(tp.card, tp.primary, 0.035)
                     };
-                    let hot_bg = lerp_color(tp.card, tp.primary, if dark { 0.16 } else { 0.075 });
+                    let hot_bg = lerp_color(tp.card, tp.primary, if dark { 0.16 } else { 0.11 });
                     let bg_col = lerp_color(idle_bg, hot_bg, hover_t);
                     let ring = lerp_color(tp.line, with_alpha(tp.primary, 0.46), hover_t);
                     if hover_t > 0.01 {

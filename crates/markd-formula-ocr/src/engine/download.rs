@@ -68,7 +68,12 @@ pub const NEEDS_RUNTIME_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_ar
 /// 首次下载需要传输的总字节数（模型 + Intel macOS 运行时）。
 pub fn download_total_bytes() -> u64 {
     let model: u64 = MODEL_FILES.iter().map(|f| f.size).sum();
-    model + if NEEDS_RUNTIME_DOWNLOAD { ORT_WHEEL_SIZE } else { 0 }
+    model
+        + if NEEDS_RUNTIME_DOWNLOAD {
+            ORT_WHEEL_SIZE
+        } else {
+            0
+        }
 }
 
 /// 当前本机缓存的模型与运行时占用字节数。
@@ -109,8 +114,7 @@ pub fn data_root() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join("Library/Application Support/Markd");
+            return PathBuf::from(home).join("Library/Application Support/Markd");
         }
     }
     #[cfg(windows)]
@@ -247,7 +251,8 @@ pub fn ensure_ready<F: FnMut(DownloadProgress)>(
         return Ok(model_dir);
     }
 
-    let total: u64 = missing.iter().map(|f| f.size).sum::<u64>() + if need_runtime { ORT_WHEEL_SIZE } else { 0 };
+    let total: u64 =
+        missing.iter().map(|f| f.size).sum::<u64>() + if need_runtime { ORT_WHEEL_SIZE } else { 0 };
     let mut base = 0_u64;
 
     if need_runtime {
@@ -268,12 +273,7 @@ pub fn ensure_ready<F: FnMut(DownloadProgress)>(
         let tmp = model_dir.join(format!("{}.part", file.name));
         let resolved: Vec<String> = [HF_MIRROR, HF_ORIGIN]
             .iter()
-            .map(|host| {
-                format!(
-                    "{host}/{MODEL_REPO}/resolve/{MODEL_REVISION}/{}",
-                    file.name
-                )
-            })
+            .map(|host| format!("{host}/{MODEL_REPO}/resolve/{MODEL_REVISION}/{}", file.name))
             .collect();
         let urls: Vec<&str> = resolved.iter().map(String::as_str).collect();
         let display = format!("正在下载模型 {}/{} · {}", i + 1, missing.len(), file.name);
@@ -321,7 +321,14 @@ fn download_with_retry<F: FnMut(u64)>(
                 let _ = std::fs::remove_file(tmp);
                 return Err(OcrError::Cancelled);
             }
-            match stream_to_part(url, tmp, expected_size, expected_sha, cancel, &mut on_progress) {
+            match stream_to_part(
+                url,
+                tmp,
+                expected_size,
+                expected_sha,
+                cancel,
+                &mut on_progress,
+            ) {
                 Ok(()) => {
                     std::fs::rename(tmp, dest).map_err(|e| {
                         let _ = std::fs::remove_file(tmp);
@@ -388,8 +395,8 @@ fn stream_to_part<F: FnMut(u64)>(
             )));
         }
     }
-    let mut file = File::create(tmp)
-        .map_err(|e| OcrError::Download(format!("创建临时文件失败：{e}")))?;
+    let mut file =
+        File::create(tmp).map_err(|e| OcrError::Download(format!("创建临时文件失败：{e}")))?;
     let mut hasher = Sha256::new();
     let mut reader = resp.body_mut().as_reader();
     let mut buf = vec![0_u8; 64 * 1024];
@@ -518,10 +525,7 @@ mod tests {
 
     #[test]
     fn model_present_requires_every_file_with_exact_size() {
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ocr-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("markd-ocr-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 空目录：模型不齐

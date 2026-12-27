@@ -545,11 +545,10 @@ fn enter_twice_in_empty_code_block_exits_to_paragraph() {
     );
 }
 
-/// 公式块（`$$...$$`）进入部分编码模式后回车要能在围栏内换行。
-/// 以前它走 `EditKind::Source`，被 `return_key(None)` 吞掉回车，按了没反应；
-/// 多行块也不该被帧末的 Enter 拆块逻辑拆成两段。
+/// 公式块（`$$...$$`）现在是「只读渲染 + 右上角编辑按钮」交互：
+/// 点击 / 激活它不能进入源码编辑，回车、退格等按键也不能改写公式源码。
 #[test]
-fn enter_in_math_block_inserts_newline_inside_fence() {
+fn enter_in_math_block_does_not_edit_source() {
     let mut doc = Document::new("$$\nE = mc^2\n$$", None);
     let mut state = EditorState::default();
     assert!(
@@ -557,30 +556,19 @@ fn enter_in_math_block_inserts_newline_inside_fence() {
         "夹具应是公式块，实际 {:?}",
         doc.blocks[0]
     );
-    // 光标落在公式正文末尾（闭合围栏之前），在这里换行最自然。
+    let before = doc.source();
     let caret = "$$\nE = mc^2".chars().count();
     let mut keys = Keys::new(&mut doc, &mut state, 0, caret);
     keys.key(&mut doc, &mut state, egui::Key::Enter);
+    keys.key(&mut doc, &mut state, egui::Key::Backspace);
 
-    assert_eq!(doc.blocks.len(), 1, "块内换行不该把公式拆成两块");
+    assert_eq!(doc.blocks.len(), 1, "公式块不应被拆块或合并/删除");
     assert!(
         matches!(&doc.blocks[0], Block::Math { .. }),
-        "换行后仍应是公式块：{:?}",
+        "按键后仍应是公式块：{:?}",
         doc.source()
     );
-    assert_eq!(
-        doc.source(),
-        "$$\nE = mc^2\n\n$$",
-        "回车应真的在围栏内插入一个换行"
-    );
-    let Block::Math { tex, .. } = &doc.blocks[0] else {
-        unreachable!("上面已断言仍是公式块")
-    };
-    assert_eq!(
-        tex.trim(),
-        "E = mc^2",
-        "换行不该弄丢公式正文（渲染层用 tex 兜底）：{tex:?}"
-    );
+    assert_eq!(doc.source(), before, "公式块激活态不应被回车/退格改写源码");
 }
 
 /// 内容提示下拉插入的提示框（Div 多行块）在编辑态回车应能在框内换行。

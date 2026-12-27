@@ -735,7 +735,7 @@ fn hover_geometry(
     if block.bottom() < view_top || block.top() > view_bottom {
         return None;
     }
-    let grip_left = content_left - 38.0;
+    let grip_left = content_left - GRIP_LEFT_OFFSET;
     if grip_left < viewport.left() - 0.5 {
         return None;
     }
@@ -751,7 +751,7 @@ fn hover_geometry(
     top = top.max(block.top().min(6.0).max(view_top));
     let grip = Rect::from_min_size(
         Pos2::new(grip_left.round(), top.round()),
-        Vec2::new(28.0, 32.0),
+        Vec2::new(GRIP_RECT_W, 32.0),
     );
     let rail_top = (block.top() + 2.0).max(view_top);
     let rail_bottom = (block.bottom() - 2.0).min(view_bottom);
@@ -766,10 +766,14 @@ fn hover_geometry(
     Some((grip, rail))
 }
 
-/// 左缘 28×32 悬停区里，左侧 12px 是「+」快捷菜单按钮，右侧 16px 是六点拖拽手柄。
-/// 分界放在 12px（而不是正中 14px）：原有点击手柄中心的交互仍落在拖拽区，
-/// 不会因为「+」抢走中心点而误开菜单。
-const PLUS_HIT_W: f32 = 12.0;
+/// 左缘控件区相对正文左缘的偏移：比旧版（38px）整体左移 4px，
+/// 给「加号 / 六点拖拽柄 / 空行光标标记点 / 悬停竖向导轨」之间留出间隔。
+const GRIP_LEFT_OFFSET: f32 = 42.0;
+/// 左缘悬停区总宽：左侧 10px 为「+」，右侧 15px 为六点拖拽手柄。
+const GRIP_RECT_W: f32 = 25.0;
+/// 「+」快捷菜单按钮的点击宽度；拖动柄中心落在右侧 15px 内，
+/// 悬停在总控件区中心时仍会命中拖拽区并弹出提示。
+const PLUS_HIT_W: f32 = 10.0;
 
 fn plus_hit_rect(grip: Rect) -> Rect {
     Rect::from_min_size(grip.left_top(), Vec2::new(PLUS_HIT_W, grip.height()))
@@ -785,7 +789,7 @@ fn grip_hit_rect(grip: Rect) -> Rect {
 fn drag_rail_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<Rect> {
     let view_top = viewport.top() + 8.0;
     let view_bottom = viewport.bottom() - 8.0;
-    if content_left - 38.0 < viewport.left() - 0.5 {
+    if content_left - GRIP_LEFT_OFFSET < viewport.left() - 0.5 {
         return None;
     }
     let top = (block.top() + 2.0).max(view_top);
@@ -1096,7 +1100,7 @@ fn paint_rail(painter: &egui::Painter, rect: Rect, pal: &Palette, opacity: f32, 
         return;
     }
     painter.rect_filled(
-        rect.expand(3.0),
+        rect.expand(2.0),
         CornerRadius::same(4),
         alpha(pal.primary, 0.08 * opacity),
     );
@@ -1141,9 +1145,9 @@ fn paint_grip(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
         );
     }
     let dot_color = alpha(if hovered { pal.primary } else { pal.muted }, a);
-    // 右侧 16px 区域里画 2 列 × 3 行六点：列距 4.2px、行距 5.2px，点半径 1.35px，
-    // 与左侧 12px 的加号按钮并排后仍保持足够留白，不挤压竖向导轨。
-    let s = (r.width() / 14.0).clamp(0.75, 1.15);
+    // 2 列 × 3 行六点：列距 4.2px、行距 5.2px，点半径 1.35px；
+    // 视觉盒子收窄到 11px 后保持原六点大小，避免和右侧标记点/导轨挤在一起。
+    let s = (r.width() / 11.0).clamp(0.85, 1.0);
     let c = r.center();
     for (dx, dy) in [
         (-2.1, -5.2),
@@ -1181,7 +1185,7 @@ fn paint_plus(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
     }
     let col = alpha(if hovered { pal.primary } else { pal.muted }, a);
     let c = r.center();
-    let arm = 4.2 * (r.width() / 12.0).clamp(0.85, 1.15);
+    let arm = 4.2 * (r.width() / 12.0).clamp(0.85, 1.0);
     let stroke = Stroke::new(1.55, col);
     painter.line_segment([c + Vec2::new(-arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
     painter.line_segment([c + Vec2::new(0.0, -arm), c + Vec2::new(0.0, arm)], stroke);
@@ -1673,11 +1677,10 @@ fn paint_overlays(
         let grip_rect = grip_hit_rect(grip);
         let plus_hovered = pointer.is_some_and(|p| plus_rect.expand(1.0).contains(p));
         let grip_hovered = pointer.is_some_and(|p| grip_rect.expand(1.0).contains(p));
-        let size = grip_rect.size();
-        let plus_paint =
-            Rect::from_center_size(plus_rect.center(), Vec2::new(size.x - 2.0, size.y - 4.0));
-        let grip_paint =
-            Rect::from_center_size(grip_rect.center(), Vec2::new(size.x - 2.0, size.y - 4.0));
+        // 视觉盒子比点击区更紧凑：加号 12×26、六点手柄 11×24，
+        // 与空行标记点、竖向导轨之间各留约 2px，不会贴在一起。
+        let plus_paint = Rect::from_center_size(plus_rect.center(), Vec2::new(12.0, 26.0));
+        let grip_paint = Rect::from_center_size(grip_rect.center(), Vec2::new(11.0, 24.0));
         paint_plus(&p_all, plus_paint, t, plus_hovered, &pal);
         paint_grip(&p_all, grip_paint, t, grip_hovered, &pal);
         if t < 1.0 {

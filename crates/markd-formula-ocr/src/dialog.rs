@@ -6,8 +6,8 @@ use egui::epaint::Mesh;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontFamily, FontId, Id, Layout,
-    Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, Vec2, pos2, vec2,
+    Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder,
+    Vec2, pos2, vec2,
 };
 use markd_core_math::{FormulaCache, MathDisplay, split_tag, transform_shapes};
 use markd_core_theme::theme::Theme;
@@ -58,9 +58,8 @@ pub fn show(
     }
 
     if state.ready {
-        let paste_cmd = ctx.input(|i| {
-            i.key_pressed(egui::Key::V) && i.modifiers.command && !i.modifiers.alt
-        });
+        let paste_cmd =
+            ctx.input(|i| i.key_pressed(egui::Key::V) && i.modifiers.command && !i.modifiers.alt);
         if paste_cmd {
             if let Some(rgba) = clipboard_image() {
                 state.load_rgba(ctx, rgba, "剪贴板图片");
@@ -171,7 +170,13 @@ pub fn show(
             );
 
             if state.ready {
-                paint_divider(&painter, header.body_top - 8.0, rect.left() + PAD, rect.right() - PAD, pal.line);
+                paint_divider(
+                    &painter,
+                    header.body_top - 8.0,
+                    rect.left() + PAD,
+                    rect.right() - PAD,
+                    pal.line,
+                );
                 outcome = draw_ready_body(ui, &painter, &pal, state, theme, cache, body_rect, now);
             } else {
                 draw_prepare_page(ui, &painter, &pal, state, rect, body_rect, now);
@@ -331,7 +336,12 @@ impl Pal {
 }
 
 fn rgba(c: Color32, a: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0).round() as u8)
+    Color32::from_rgba_unmultiplied(
+        c.r(),
+        c.g(),
+        c.b(),
+        (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -366,7 +376,10 @@ fn paint_soft_shadow(ui: &Ui, rect: Rect, radius: u8, dark: bool) {
 }
 
 fn paint_divider(painter: &egui::Painter, y: f32, x0: f32, x1: f32, color: Color32) {
-    painter.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, color));
+    painter.line_segment(
+        [pos2(x0, y + 0.5), pos2(x1, y + 0.5)],
+        Stroke::new(1.0, color),
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -392,7 +405,13 @@ fn draw_header(
     let badge = Rect::from_min_size(pos2(card.left() + PAD, top), vec2(38.0, 38.0));
     paint_gradient_round(painter, badge, 12, pal.accent, pal.accent2);
     // 小扫描框 + ∑ 的识别标志。
-    paint_scan_corners(painter, badge.shrink(9.5), rgba(Color32::WHITE, 0.92), 1.6, 4.0);
+    paint_scan_corners(
+        painter,
+        badge.shrink(9.5),
+        rgba(Color32::WHITE, 0.92),
+        1.6,
+        4.0,
+    );
     painter.text(
         badge.center() + vec2(0.0, -0.5),
         Align2::CENTER_CENTER,
@@ -418,16 +437,33 @@ fn draw_header(
     );
 
     // 关闭按钮
-    let close_rect = Rect::from_center_size(pos2(card.right() - PAD - 15.0, top + 19.0), vec2(30.0, 30.0));
+    let close_rect = Rect::from_center_size(
+        pos2(card.right() - PAD - 15.0, top + 19.0),
+        vec2(30.0, 30.0),
+    );
     let close_resp = ui.interact(close_rect, ui.scope_id().with("ocr_close"), Sense::click());
-    let close_hover = ui.ctx().animate_bool_with_time(ui.scope_id().with("ocr_close_h"), close_resp.hovered(), 0.12);
+    let close_hover = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with("ocr_close_h"),
+        close_resp.hovered(),
+        0.12,
+    );
     if close_hover > 0.01 {
-        painter.rect_filled(close_rect, CornerRadius::same(9), rgba(pal.ink, 0.08 * close_hover));
+        painter.rect_filled(
+            close_rect,
+            CornerRadius::same(9),
+            rgba(pal.ink, 0.08 * close_hover),
+        );
     }
     if close_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    paint_x(painter, close_rect.center(), 5.5, mix(pal.dim, pal.ink, close_hover), 1.6);
+    paint_x(
+        painter,
+        close_rect.center(),
+        5.5,
+        mix(pal.dim, pal.ink, close_hover),
+        1.6,
+    );
 
     let mut pill_clicked = false;
     let mut pill_rect_out = None;
@@ -442,7 +478,11 @@ fn draw_header(
             vec2(pill_w, 28.0),
         );
         let resp = ui.interact(pill, ui.scope_id().with("ocr_model_pill"), Sense::click());
-        let hov = ui.ctx().animate_bool_with_time(ui.scope_id().with("ocr_model_pill_h"), resp.hovered() || state.model_menu_open, 0.12);
+        let hov = ui.ctx().animate_bool_with_time(
+            ui.scope_id().with("ocr_model_pill_h"),
+            resp.hovered() || state.model_menu_open,
+            0.12,
+        );
         if hov > 0.01 {
             painter.rect_filled(pill, CornerRadius::same(14), rgba(pal.ink, 0.075 * hov));
         }
@@ -454,7 +494,11 @@ fn draw_header(
         );
         // 状态呼吸点
         let pulse = 0.55 + 0.35 * (((now as f32) * 2.2).sin() * 0.5 + 0.5);
-        painter.circle_filled(pos2(pill.left() + 13.0, pill.center().y), 5.0, rgba(pal.good, 0.18 * pulse + 0.08));
+        painter.circle_filled(
+            pos2(pill.left() + 13.0, pill.center().y),
+            5.0,
+            rgba(pal.good, 0.18 * pulse + 0.08),
+        );
         painter.circle_filled(pos2(pill.left() + 13.0, pill.center().y), 3.0, pal.good);
         painter.text(
             pos2(pill.left() + 23.0, pill.center().y),
@@ -463,7 +507,13 @@ fn draw_header(
             prop(11.5),
             pal.ink_soft,
         );
-        paint_chevron(painter, pos2(pill.right() - 13.0, pill.center().y), 3.5, pal.dim, if state.model_menu_open { -1.0 } else { 1.0 });
+        paint_chevron(
+            painter,
+            pos2(pill.right() - 13.0, pill.center().y),
+            3.5,
+            pal.dim,
+            if state.model_menu_open { -1.0 } else { 1.0 },
+        );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -558,9 +608,14 @@ fn draw_upload_panel(
     let drop_id = ui.scope_id().with("ocr_dropzone");
     let drop_resp = ui.interact(drop_rect, drop_id, Sense::click());
     let hovered_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-    let pointer_in = ui.ctx().pointer_hover_pos().is_some_and(|p| drop_rect.contains(p));
+    let pointer_in = ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|p| drop_rect.contains(p));
     let highlight_target = drop_resp.hovered() || (hovered_files && pointer_in);
-    let hl = ui.ctx().animate_bool_with_time(ui.scope_id().with("ocr_drop_hl"), highlight_target, 0.14);
+    let hl =
+        ui.ctx()
+            .animate_bool_with_time(ui.scope_id().with("ocr_drop_hl"), highlight_target, 0.14);
     if drop_resp.hovered() || highlight_target {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -598,14 +653,54 @@ fn draw_upload_panel(
     let r_paste = Rect::from_min_size(pos2(r_pick.right() + gap, by), vec2(w_paste, bh));
     let r_sample = Rect::from_min_size(pos2(r_paste.right() + gap, by), vec2(w_sample, bh));
 
-    if draw_button(ui, painter, pal, r_pick, BtnKind::Primary, Some(Icon::Image), "选择图片", 12.0, true).clicked() {
+    if draw_button(
+        ui,
+        painter,
+        pal,
+        r_pick,
+        BtnKind::Primary,
+        Some(Icon::Image),
+        "选择图片",
+        12.0,
+        true,
+    )
+    .clicked()
+    {
         state.pick_file(ui.ctx());
     }
-    if draw_button(ui, painter, pal, r_paste, BtnKind::Secondary, Some(Icon::Paste), "粘贴", 12.0, true).clicked() {
+    if draw_button(
+        ui,
+        painter,
+        pal,
+        r_paste,
+        BtnKind::Secondary,
+        Some(Icon::Paste),
+        "粘贴",
+        12.0,
+        true,
+    )
+    .clicked()
+    {
         state.paste_clipboard(ui.ctx());
     }
-    let sample_label = if w_sample < 78.0 { "示例" } else { "示例图片" };
-    if draw_button(ui, painter, pal, r_sample, BtnKind::Subtle, Some(Icon::Sparkles), sample_label, 12.0, true).clicked() {
+    let sample_label = if w_sample < 78.0 {
+        "示例"
+    } else {
+        "示例图片"
+    };
+    if draw_button(
+        ui,
+        painter,
+        pal,
+        r_sample,
+        BtnKind::Subtle,
+        Some(Icon::Sparkles),
+        sample_label,
+        12.0,
+        true,
+    )
+    .clicked()
+    {
         state.load_sample(ui.ctx());
     }
 
@@ -640,7 +735,14 @@ fn draw_dropzone(
         mix(pal.drop_bg, mix(pal.drop_bg, pal.accent, 0.35), hl * 0.55),
     );
     let border = mix(rgba(pal.accent, 0.38), pal.accent, hl);
-    paint_dashed_round_rect(painter, rect, 14.0, Stroke::new(1.4 + hl * 0.5, border), 6.0, 4.0);
+    paint_dashed_round_rect(
+        painter,
+        rect,
+        14.0,
+        Stroke::new(1.4 + hl * 0.5, border),
+        6.0,
+        4.0,
+    );
 
     let Some(source) = state.source.as_ref() else {
         // 空态
@@ -687,7 +789,11 @@ fn draw_dropzone(
 
     // 有图：白色图片卡片
     let card = rect.shrink(1.0);
-    painter.rect_filled(card, CornerRadius::same(13), Color32::from_rgb(255, 255, 255));
+    painter.rect_filled(
+        card,
+        CornerRadius::same(13),
+        Color32::from_rgb(255, 255, 255),
+    );
     let img_area = card.shrink(8.0);
     let (tex, iw, ih, name) = (
         source.texture.id(),
@@ -721,26 +827,59 @@ fn draw_dropzone(
         mesh.add_triangle(0, 2, 3);
         clipped.add(Shape::mesh(mesh));
         clipped.line_segment(
-            [pos2(img_rect.left() + 2.0, scan_y), pos2(img_rect.right() - 2.0, scan_y)],
+            [
+                pos2(img_rect.left() + 2.0, scan_y),
+                pos2(img_rect.right() - 2.0, scan_y),
+            ],
             Stroke::new(1.6, rgba(pal.accent, 0.85)),
         );
     }
 
     // 左上角状态胶囊
     let (chip_text, chip_color, dot_color, spinning) = if state.recognizing {
-        ("识别中", Color32::from_rgba_unmultiplied(17, 22, 38, 215), pal.accent, true)
+        (
+            "识别中",
+            Color32::from_rgba_unmultiplied(17, 22, 38, 215),
+            pal.accent,
+            true,
+        )
     } else if state.message.as_ref().is_some_and(|m| m.1) && state.latex.is_empty() {
-        ("待重试", Color32::from_rgba_unmultiplied(17, 22, 38, 215), pal.amber, false)
+        (
+            "待重试",
+            Color32::from_rgba_unmultiplied(17, 22, 38, 215),
+            pal.amber,
+            false,
+        )
     } else if !state.latex.trim().is_empty() {
-        ("已识别", Color32::from_rgba_unmultiplied(17, 22, 38, 215), pal.good, false)
+        (
+            "已识别",
+            Color32::from_rgba_unmultiplied(17, 22, 38, 215),
+            pal.good,
+            false,
+        )
     } else {
-        ("待识别", Color32::from_rgba_unmultiplied(17, 22, 38, 215), pal.dim, false)
+        (
+            "待识别",
+            Color32::from_rgba_unmultiplied(17, 22, 38, 215),
+            pal.dim,
+            false,
+        )
     };
     let tw = measure_text(ui, chip_text, bold(10.5));
-    let chip = Rect::from_min_size(pos2(card.left() + 9.0, card.top() + 9.0), vec2(tw + 32.0, 22.0));
+    let chip = Rect::from_min_size(
+        pos2(card.left() + 9.0, card.top() + 9.0),
+        vec2(tw + 32.0, 22.0),
+    );
     painter.rect_filled(chip, CornerRadius::same(11), chip_color);
     if spinning {
-        paint_spinner(painter, pos2(chip.left() + 11.0, chip.center().y), 4.5, dot_color, now, 1.6);
+        paint_spinner(
+            painter,
+            pos2(chip.left() + 11.0, chip.center().y),
+            4.5,
+            dot_color,
+            now,
+            1.6,
+        );
     } else {
         painter.circle_filled(pos2(chip.left() + 11.0, chip.center().y), 3.0, dot_color);
     }
@@ -753,13 +892,28 @@ fn draw_dropzone(
     );
 
     // 右上角清除按钮
-    let clear_rect = Rect::from_center_size(pos2(card.right() - 19.0, card.top() + 20.0), vec2(26.0, 26.0));
-    let clear_resp = ui.interact(clear_rect, ui.scope_id().with("ocr_src_clear"), Sense::click());
-    let ch = ui.ctx().animate_bool_with_time(ui.scope_id().with("ocr_src_clear_h"), clear_resp.hovered(), 0.12);
+    let clear_rect = Rect::from_center_size(
+        pos2(card.right() - 19.0, card.top() + 20.0),
+        vec2(26.0, 26.0),
+    );
+    let clear_resp = ui.interact(
+        clear_rect,
+        ui.scope_id().with("ocr_src_clear"),
+        Sense::click(),
+    );
+    let ch = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with("ocr_src_clear_h"),
+        clear_resp.hovered(),
+        0.12,
+    );
     painter.circle_filled(
         clear_rect.center(),
         13.0,
-        mix(Color32::from_rgba_unmultiplied(17, 22, 38, 190), Color32::from_rgba_unmultiplied(225, 29, 72, 235), ch),
+        mix(
+            Color32::from_rgba_unmultiplied(17, 22, 38, 190),
+            Color32::from_rgba_unmultiplied(225, 29, 72, 235),
+            ch,
+        ),
     );
     paint_x(painter, clear_rect.center(), 4.5, Color32::WHITE, 1.6);
     if clear_resp.hovered() {
@@ -823,7 +977,10 @@ fn draw_preview_panel(
         bold(12.5),
         pal.ink,
     );
-    let pill = Rect::from_min_size(pos2(inner.left() + 36.0, inner.top() + 8.0 - 9.0), vec2(46.0, 18.0));
+    let pill = Rect::from_min_size(
+        pos2(inner.left() + 36.0, inner.top() + 8.0 - 9.0),
+        vec2(46.0, 18.0),
+    );
     painter.rect_filled(pill, CornerRadius::same(9), rgba(pal.accent, 0.12));
     painter.text(
         pill.center(),
@@ -844,15 +1001,34 @@ fn draw_preview_panel(
                 prop(10.5),
                 pal.accent,
             );
-            paint_spinner(painter, pos2(tx - 44.0, inner.top() + 8.0), 4.5, pal.accent, now, 1.7);
+            paint_spinner(
+                painter,
+                pos2(tx - 44.0, inner.top() + 8.0),
+                4.5,
+                pal.accent,
+                now,
+                1.7,
+            );
         } else {
-            let r = Rect::from_min_size(pos2(inner.right() - 76.0, inner.top() - 2.0), vec2(76.0, 22.0));
+            let r = Rect::from_min_size(
+                pos2(inner.right() - 76.0, inner.top() - 2.0),
+                vec2(76.0, 22.0),
+            );
             let resp = ui.interact(r, ui.scope_id().with("ocr_retry"), Sense::click());
-            let hov = ui.ctx().animate_bool_with_time(ui.scope_id().with("ocr_retry_h"), resp.hovered(), 0.12);
+            let hov = ui.ctx().animate_bool_with_time(
+                ui.scope_id().with("ocr_retry_h"),
+                resp.hovered(),
+                0.12,
+            );
             if hov > 0.01 {
                 painter.rect_filled(r, CornerRadius::same(8), rgba(pal.accent, 0.10 * hov));
             }
-            paint_refresh(painter, pos2(r.left() + 11.0, r.center().y), 5.0, mix(pal.dim, pal.accent, hov));
+            paint_refresh(
+                painter,
+                pos2(r.left() + 11.0, r.center().y),
+                5.0,
+                mix(pal.dim, pal.accent, hov),
+            );
             painter.text(
                 pos2(r.left() + 21.0, r.center().y),
                 Align2::LEFT_CENTER,
@@ -931,7 +1107,12 @@ fn draw_preview_panel(
             prop(11.5),
             pal.amber,
         );
-        let hint = ellipsize(ui, &tex.replace('\n', " "), prop(10.5), content.width() - 20.0);
+        let hint = ellipsize(
+            ui,
+            &tex.replace('\n', " "),
+            prop(10.5),
+            content.width() - 20.0,
+        );
         painter.text(
             pos2(cx, content.center().y + 12.0),
             Align2::CENTER_CENTER,
@@ -995,7 +1176,12 @@ fn draw_editor_panel(
     let inner = rect.shrink(14.0);
 
     // 标题行：</> 编辑 · LaTeX · 右侧状态
-    paint_code_icon(painter, pos2(inner.left() + 6.0, inner.top() + 8.0), 4.6, pal.accent);
+    paint_code_icon(
+        painter,
+        pos2(inner.left() + 6.0, inner.top() + 8.0),
+        4.6,
+        pal.accent,
+    );
     painter.text(
         pos2(inner.left() + 17.0, inner.top() + 8.0),
         Align2::LEFT_CENTER,
@@ -1003,7 +1189,10 @@ fn draw_editor_panel(
         bold(12.5),
         pal.ink,
     );
-    let pill = Rect::from_min_size(pos2(inner.left() + 54.0, inner.top() - 1.0), vec2(44.0, 18.0));
+    let pill = Rect::from_min_size(
+        pos2(inner.left() + 54.0, inner.top() - 1.0),
+        vec2(44.0, 18.0),
+    );
     painter.rect_filled(pill, CornerRadius::same(9), rgba(pal.accent, 0.11));
     painter.text(
         pill.center(),
@@ -1044,14 +1233,17 @@ fn draw_editor_panel(
         pos2(inner.right(), inner.bottom()),
     );
     let focused = ui.ctx().memory(|m| m.has_focus(editor_id));
-    let focus_anim = ui
-        .ctx()
-        .animate_bool_with_time(ui.scope_id().with("ocr_editor_focus"), focused, 0.14);
+    let focus_anim =
+        ui.ctx()
+            .animate_bool_with_time(ui.scope_id().with("ocr_editor_focus"), focused, 0.14);
     painter.rect_filled(box_rect, CornerRadius::same(10), pal.input);
     painter.rect_stroke(
         box_rect,
         CornerRadius::same(10),
-        Stroke::new(1.0 + focus_anim * 0.3, mix(pal.input_border, rgba(pal.accent, 0.68), focus_anim)),
+        Stroke::new(
+            1.0 + focus_anim * 0.3,
+            mix(pal.input_border, rgba(pal.accent, 0.68), focus_anim),
+        ),
         StrokeKind::Inside,
     );
 
@@ -1162,10 +1354,22 @@ fn draw_action_bar(
     let w_toggle = 88.0;
 
     let right = rect.right();
-    let r_clear = Rect::from_min_size(pos2(right - w_clear, rect.center().y - h * 0.5), vec2(w_clear, h));
-    let r_copy = Rect::from_min_size(pos2(r_clear.left() - gap - w_copy, r_clear.top()), vec2(w_copy, h));
-    let r_insert = Rect::from_min_size(pos2(r_copy.left() - gap - w_insert, r_clear.top()), vec2(w_insert, h));
-    let r_toggle = Rect::from_min_size(pos2(r_insert.left() - gap - w_toggle, r_clear.top()), vec2(w_toggle, h));
+    let r_clear = Rect::from_min_size(
+        pos2(right - w_clear, rect.center().y - h * 0.5),
+        vec2(w_clear, h),
+    );
+    let r_copy = Rect::from_min_size(
+        pos2(r_clear.left() - gap - w_copy, r_clear.top()),
+        vec2(w_copy, h),
+    );
+    let r_insert = Rect::from_min_size(
+        pos2(r_copy.left() - gap - w_insert, r_clear.top()),
+        vec2(w_insert, h),
+    );
+    let r_toggle = Rect::from_min_size(
+        pos2(r_insert.left() - gap - w_toggle, r_clear.top()),
+        vec2(w_toggle, h),
+    );
 
     let clean_tex = preview_tex(&state.latex);
     let has_text = !clean_tex.is_empty();
@@ -1175,14 +1379,21 @@ fn draw_action_bar(
     draw_panel(painter, r_toggle, pal);
     let half = r_toggle.width() * 0.5;
     let seg_block = Rect::from_min_size(r_toggle.min + vec2(2.0, 2.0), vec2(half - 2.0, h - 4.0));
-    let seg_inline = Rect::from_min_size(pos2(r_toggle.center().x, r_toggle.top() + 2.0), vec2(half - 2.0, h - 4.0));
+    let seg_inline = Rect::from_min_size(
+        pos2(r_toggle.center().x, r_toggle.top() + 2.0),
+        vec2(half - 2.0, h - 4.0),
+    );
     for (seg, mode, label) in [
         (seg_block, InsertMode::Block, "独立"),
         (seg_inline, InsertMode::Inline, "行内"),
     ] {
         let active = state.insert_mode == mode;
         let resp = ui.interact(seg, ui.scope_id().with(("ocr_mode", label)), Sense::click());
-        let hov = ui.ctx().animate_bool_with_time(ui.scope_id().with(("ocr_mode_h", label)), resp.hovered(), 0.12);
+        let hov = ui.ctx().animate_bool_with_time(
+            ui.scope_id().with(("ocr_mode_h", label)),
+            resp.hovered(),
+            0.12,
+        );
         if active {
             painter.rect_filled(seg, CornerRadius::same(8), pal.accent);
             painter.rect_filled(seg, CornerRadius::same(8), rgba(Color32::WHITE, 0.10));
@@ -1194,7 +1405,11 @@ fn draw_action_bar(
             Align2::CENTER_CENTER,
             label,
             prop(11.2),
-            if active { Color32::WHITE } else { mix(pal.dim, pal.ink, hov) },
+            if active {
+                Color32::WHITE
+            } else {
+                mix(pal.dim, pal.ink, hov)
+            },
         );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1224,20 +1439,31 @@ fn draw_action_bar(
     }
 
     // 复制 LaTeX：成功后短暂显示「已复制」
-    let copied_recent = state
-        .copied_at
-        .is_some_and(|t| now - t < 1.6 && now >= t);
+    let copied_recent = state.copied_at.is_some_and(|t| now - t < 1.6 && now >= t);
     if copied_recent {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(80));
     }
-    let copy_label = if copied_recent { "已复制" } else { "复制 LaTeX" };
+    let copy_label = if copied_recent {
+        "已复制"
+    } else {
+        "复制 LaTeX"
+    };
     let copy_resp = draw_button(
         ui,
         painter,
         pal,
         r_copy,
-        if copied_recent { BtnKind::SuccessGhost } else { BtnKind::Secondary },
-        Some(if copied_recent { Icon::Check } else { Icon::Copy }),
+        if copied_recent {
+            BtnKind::SuccessGhost
+        } else {
+            BtnKind::Secondary
+        },
+        Some(if copied_recent {
+            Icon::Check
+        } else {
+            Icon::Copy
+        }),
         copy_label,
         12.0,
         has_text,
@@ -1289,7 +1515,11 @@ fn draw_prepare_page(
     let icon_center = pos2(cx, y + 30.0);
     let ring = 0.5 + 0.5 * (((now as f32) * 1.8).sin() * 0.5 + 0.5);
     if state.preparing {
-        painter.circle_filled(icon_center, 33.0 + ring * 7.0, rgba(pal.accent, 0.08 + 0.05 * (1.0 - ring)));
+        painter.circle_filled(
+            icon_center,
+            33.0 + ring * 7.0,
+            rgba(pal.accent, 0.08 + 0.05 * (1.0 - ring)),
+        );
     }
     painter.circle_filled(icon_center, 26.0, rgba(pal.accent, 0.14));
     paint_gradient_round(
@@ -1330,19 +1560,35 @@ fn draw_prepare_page(
             ),
         )
     } else if state.cancelled {
-        ("下载已取消", "模型尚未准备好，点击下方按钮继续下载".to_string())
+        (
+            "下载已取消",
+            "模型尚未准备好，点击下方按钮继续下载".to_string(),
+        )
     } else {
-        ("尚未下载识别模型", "首次使用需要下载模型，之后可完全离线识别".to_string())
+        (
+            "尚未下载识别模型",
+            "首次使用需要下载模型，之后可完全离线识别".to_string(),
+        )
     };
 
-    painter.text(pos2(cx, y + 2.0), Align2::CENTER_CENTER, title, bold(17.0), pal.ink);
+    painter.text(
+        pos2(cx, y + 2.0),
+        Align2::CENTER_CENTER,
+        title,
+        bold(17.0),
+        pal.ink,
+    );
     y += 26.0;
 
     // 副标题（限制宽度自动换行）
     let sub_galley = painter.layout(
         subtitle.clone(),
         prop(11.8),
-        if state.error.is_some() && !state.preparing { pal.danger } else { pal.dim },
+        if state.error.is_some() && !state.preparing {
+            pal.danger
+        } else {
+            pal.dim
+        },
         (content_w - 40.0).max(200.0),
     );
     let sub_h = sub_galley.size().y;
@@ -1367,14 +1613,23 @@ fn draw_prepare_page(
             if frac > 0.005 {
                 let fill = Rect::from_min_size(bar_rect.min, vec2((bar_w * frac).max(8.0), 8.0));
                 paint_progress_fill(painter, fill, pal.accent, pal.accent2);
-                painter.circle_filled(pos2(fill.right(), fill.center().y), 4.0, rgba(Color32::WHITE, 0.9));
+                painter.circle_filled(
+                    pos2(fill.right(), fill.center().y),
+                    4.0,
+                    rgba(Color32::WHITE, 0.9),
+                );
             }
         } else {
             // 不确定进度：往复滑动
             let t = ((now * 0.9) % 1.0) as f32;
             let seg_w = bar_w * 0.34;
             let travel = bar_w - seg_w;
-            let sx = bar_x + if t < 0.5 { t * 2.0 * travel } else { (1.0 - t) * 2.0 * travel };
+            let sx = bar_x
+                + if t < 0.5 {
+                    t * 2.0 * travel
+                } else {
+                    (1.0 - t) * 2.0 * travel
+                };
             let fill = Rect::from_min_size(pos2(sx, bar_rect.top()), vec2(seg_w, 8.0));
             paint_progress_fill(painter, fill, pal.accent, pal.accent2);
         }
@@ -1419,7 +1674,19 @@ fn draw_prepare_page(
 
         // 取消下载
         let cancel_rect = Rect::from_min_size(pos2(cx - 54.0, y), vec2(108.0, 32.0));
-        if draw_button(ui, painter, pal, cancel_rect, BtnKind::Secondary, Some(Icon::Close), "取消下载", 11.8, !state.cancelling).clicked() {
+        if draw_button(
+            ui,
+            painter,
+            pal,
+            cancel_rect,
+            BtnKind::Secondary,
+            Some(Icon::Close),
+            "取消下载",
+            11.8,
+            !state.cancelling,
+        )
+        .clicked()
+        {
             state.cancel_prepare();
         }
         y += 32.0 + 18.0;
@@ -1434,10 +1701,7 @@ fn draw_prepare_page(
         };
         let info_galley = painter.layout(info.to_string(), prop(11.0), pal.dim, 480.0);
         let ih = info_galley.size().y;
-        let info_rect = Rect::from_min_size(
-            pos2(cx - 260.0, y),
-            vec2(520.0, ih + 22.0),
-        );
+        let info_rect = Rect::from_min_size(pos2(cx - 260.0, y), vec2(520.0, ih + 22.0));
         painter.rect_filled(info_rect, CornerRadius::same(10), rgba(pal.ink, 0.05));
         painter.rect_stroke(
             info_rect,
@@ -1445,7 +1709,11 @@ fn draw_prepare_page(
             Stroke::new(1.0, pal.line),
             StrokeKind::Inside,
         );
-        painter.galley(pos2(info_rect.left() + 14.0, info_rect.top() + 11.0), info_galley, pal.dim);
+        painter.galley(
+            pos2(info_rect.left() + 14.0, info_rect.top() + 11.0),
+            info_galley,
+            pal.dim,
+        );
         y = info_rect.bottom() + 16.0;
 
         let btn_rect = Rect::from_min_size(pos2(cx - 70.0, y), vec2(140.0, 36.0));
@@ -1456,7 +1724,19 @@ fn draw_prepare_page(
         } else {
             "下载模型"
         };
-        if draw_button(ui, painter, pal, btn_rect, BtnKind::Primary, Some(Icon::Download), label, 12.5, true).clicked() {
+        if draw_button(
+            ui,
+            painter,
+            pal,
+            btn_rect,
+            BtnKind::Primary,
+            Some(Icon::Download),
+            label,
+            12.5,
+            true,
+        )
+        .clicked()
+        {
             state.begin_prepare();
         }
         y += 36.0 + 18.0;
@@ -1547,7 +1827,10 @@ fn draw_model_menu(
     let mut action = None;
     let w = 326.0_f32.min(card.width() - 32.0);
     let h = if state.delete_confirm { 236.0 } else { 196.0 };
-    let x = (anchor.right() - w).clamp(card.left() + 16.0, (card.right() - 16.0 - w).max(card.left() + 16.0));
+    let x = (anchor.right() - w).clamp(
+        card.left() + 16.0,
+        (card.right() - 16.0 - w).max(card.left() + 16.0),
+    );
     let pos = pos2(x, anchor.bottom() + 8.0);
     let mut menu_rect = Rect::from_min_size(pos, vec2(w, h));
     let mut clicked_outside = false;
@@ -1580,7 +1863,10 @@ fn draw_model_menu(
                 pal.ink,
             );
             // 就绪徽章
-            let badge = Rect::from_min_size(pos2(inner.right() - 52.0, inner.top() + 1.0), vec2(52.0, 18.0));
+            let badge = Rect::from_min_size(
+                pos2(inner.right() - 52.0, inner.top() + 1.0),
+                vec2(52.0, 18.0),
+            );
             p.rect_filled(badge, CornerRadius::same(9), pal.good_bg);
             p.circle_filled(pos2(badge.left() + 9.0, badge.center().y), 2.4, pal.good);
             p.text(
@@ -1605,7 +1891,10 @@ fn draw_model_menu(
                 pal.faint,
             );
             p.line_segment(
-                [pos2(inner.left(), inner.top() + 62.0), pos2(inner.right(), inner.top() + 62.0)],
+                [
+                    pos2(inner.left(), inner.top() + 62.0),
+                    pos2(inner.right(), inner.top() + 62.0),
+                ],
                 Stroke::new(1.0, pal.line),
             );
             p.text(
@@ -1631,24 +1920,76 @@ fn draw_model_menu(
                 let g = p.layout(msg, prop(10.3), pal.amber, w - 28.0);
                 p.galley(pos2(inner.left(), inner.top() + 108.0), g, pal.amber);
                 let bw = (w - 28.0 - 8.0) * 0.5;
-                let r_cancel = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(bw, 32.0));
-                let r_del = Rect::from_min_size(pos2(r_cancel.right() + 8.0, inner.bottom() - 32.0), vec2(bw, 32.0));
-                let cancel = draw_button(ui, &p, pal, r_cancel, BtnKind::Secondary, None, "取消", 11.5, true);
+                let r_cancel =
+                    Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(bw, 32.0));
+                let r_del = Rect::from_min_size(
+                    pos2(r_cancel.right() + 8.0, inner.bottom() - 32.0),
+                    vec2(bw, 32.0),
+                );
+                let cancel = draw_button(
+                    ui,
+                    &p,
+                    pal,
+                    r_cancel,
+                    BtnKind::Secondary,
+                    None,
+                    "取消",
+                    11.5,
+                    true,
+                );
                 if cancel.clicked() {
                     state.delete_confirm = false;
                 }
-                let del = draw_button(ui, &p, pal, r_del, BtnKind::Danger, None, "确认删除", 11.5, true);
+                let del = draw_button(
+                    ui,
+                    &p,
+                    pal,
+                    r_del,
+                    BtnKind::Danger,
+                    None,
+                    "确认删除",
+                    11.5,
+                    true,
+                );
                 if del.clicked() {
                     action = Some(ModelAction::DeleteCache);
                 }
             } else {
                 let bw = (w - 28.0 - 8.0) * 0.5;
-                let r_lic = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(bw, 32.0));
-                let r_del = Rect::from_min_size(pos2(r_lic.right() + 8.0, inner.bottom() - 32.0), vec2(bw, 32.0));
-                if draw_button(ui, &p, pal, r_lic, BtnKind::Secondary, Some(Icon::Info), "查看许可证", 11.5, true).clicked() {
+                let r_lic =
+                    Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(bw, 32.0));
+                let r_del = Rect::from_min_size(
+                    pos2(r_lic.right() + 8.0, inner.bottom() - 32.0),
+                    vec2(bw, 32.0),
+                );
+                if draw_button(
+                    ui,
+                    &p,
+                    pal,
+                    r_lic,
+                    BtnKind::Secondary,
+                    Some(Icon::Info),
+                    "查看许可证",
+                    11.5,
+                    true,
+                )
+                .clicked()
+                {
                     action = Some(ModelAction::ShowLicense);
                 }
-                if draw_button(ui, &p, pal, r_del, BtnKind::DangerGhost, Some(Icon::Trash), "删除模型", 11.5, true).clicked() {
+                if draw_button(
+                    ui,
+                    &p,
+                    pal,
+                    r_del,
+                    BtnKind::DangerGhost,
+                    Some(Icon::Trash),
+                    "删除模型",
+                    11.5,
+                    true,
+                )
+                .clicked()
+                {
                     state.delete_confirm = true;
                 }
             }
@@ -1691,7 +2032,8 @@ fn draw_license_overlay(
             if resp.clicked() {
                 // 点击面板外的遮罩关闭；面板自身会在下面吞掉点击。
                 let pointer_in_panel = ctx.input(|i| {
-                    i.pointer.interact_pos()
+                    i.pointer
+                        .interact_pos()
                         .is_some_and(|pos| license_panel_rect(screen).contains(pos))
                 });
                 if !pointer_in_panel {
@@ -1710,7 +2052,11 @@ fn draw_license_overlay(
                 StrokeKind::Inside,
             );
             // 吞掉面板内点击
-            let _ = ui.interact(rect, ui.scope_id().with("ocr_license_panel"), Sense::click());
+            let _ = ui.interact(
+                rect,
+                ui.scope_id().with("ocr_license_panel"),
+                Sense::click(),
+            );
 
             let inner = rect.shrink(22.0);
             p.text(
@@ -1727,8 +2073,15 @@ fn draw_license_overlay(
                 prop(10.8),
                 pal.dim,
             );
-            let close_rect = Rect::from_center_size(pos2(inner.right() - 8.0, inner.top() + 10.0), vec2(28.0, 28.0));
-            let cr = ui.interact(close_rect, ui.scope_id().with("ocr_license_close"), Sense::click());
+            let close_rect = Rect::from_center_size(
+                pos2(inner.right() - 8.0, inner.top() + 10.0),
+                vec2(28.0, 28.0),
+            );
+            let cr = ui.interact(
+                close_rect,
+                ui.scope_id().with("ocr_license_close"),
+                Sense::click(),
+            );
             if cr.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -1737,7 +2090,10 @@ fn draw_license_overlay(
             }
             paint_x(&p, close_rect.center(), 5.0, pal.dim, 1.6);
 
-            let box_rect = Rect::from_min_max(pos2(inner.left(), inner.top() + 50.0), pos2(inner.right(), inner.bottom() - 46.0));
+            let box_rect = Rect::from_min_max(
+                pos2(inner.left(), inner.top() + 50.0),
+                pos2(inner.right(), inner.bottom() - 46.0),
+            );
             p.rect_filled(box_rect, CornerRadius::same(12), pal.input);
             p.rect_stroke(
                 box_rect,
@@ -1771,8 +2127,12 @@ fn draw_license_overlay(
                         });
                 },
             );
-            let btn = Rect::from_min_size(pos2(inner.right() - 88.0, inner.bottom() - 34.0), vec2(88.0, 34.0));
-            if draw_button(ui, &p, pal, btn, BtnKind::Primary, None, "关闭", 12.0, true).clicked() {
+            let btn = Rect::from_min_size(
+                pos2(inner.right() - 88.0, inner.bottom() - 34.0),
+                vec2(88.0, 34.0),
+            );
+            if draw_button(ui, &p, pal, btn, BtnKind::Primary, None, "关闭", 12.0, true).clicked()
+            {
                 state.license_open = false;
             }
         });
@@ -1854,7 +2214,11 @@ fn draw_button(
         resp.hovered(),
         0.12,
     );
-    let press = if resp.is_pointer_button_down_on() { 0.6 } else { 0.0 };
+    let press = if resp.is_pointer_button_down_on() {
+        0.6
+    } else {
+        0.0
+    };
 
     let base = rect.translate(vec2(0.0, press));
     match kind {
@@ -1874,7 +2238,10 @@ fn draw_button(
             paint_gradient_round(painter, base, 10, c1, c2);
             // 顶部高光
             painter.rect_filled(
-                Rect::from_min_max(base.min + vec2(2.0, 1.0), pos2(base.right() - 2.0, base.top() + 3.0)),
+                Rect::from_min_max(
+                    base.min + vec2(2.0, 1.0),
+                    pos2(base.right() - 2.0, base.top() + 3.0),
+                ),
                 CornerRadius::same(4),
                 rgba(Color32::WHITE, 0.12),
             );
@@ -1886,10 +2253,21 @@ fn draw_button(
             painter.rect_stroke(
                 base,
                 CornerRadius::same(10),
-                Stroke::new(1.0, mix(pal.panel_border, rgba(pal.accent, 0.5), hover * 0.75)),
+                Stroke::new(
+                    1.0,
+                    mix(pal.panel_border, rgba(pal.accent, 0.5), hover * 0.75),
+                ),
                 StrokeKind::Inside,
             );
-            paint_button_content(ui, painter, base, icon, label, font_size, mix(pal.ink, pal.accent, hover * 0.45));
+            paint_button_content(
+                ui,
+                painter,
+                base,
+                icon,
+                label,
+                font_size,
+                mix(pal.ink, pal.accent, hover * 0.45),
+            );
         }
         BtnKind::Subtle => {
             let bg = mix(rgba(pal.accent, 0.075), rgba(pal.accent, 0.16), hover);
@@ -1900,10 +2278,22 @@ fn draw_button(
                 Stroke::new(1.0, rgba(pal.accent, 0.18 + 0.25 * hover)),
                 StrokeKind::Inside,
             );
-            paint_button_content(ui, painter, base, icon, label, font_size, mix(pal.accent, mix(pal.accent, pal.ink, 0.35), hover));
+            paint_button_content(
+                ui,
+                painter,
+                base,
+                icon,
+                label,
+                font_size,
+                mix(pal.accent, mix(pal.accent, pal.ink, 0.35), hover),
+            );
         }
         BtnKind::Danger => {
-            let bg = mix(Color32::from_rgb(225, 29, 72), Color32::from_rgb(244, 63, 94), hover);
+            let bg = mix(
+                Color32::from_rgb(225, 29, 72),
+                Color32::from_rgb(244, 63, 94),
+                hover,
+            );
             painter.rect_filled(base, CornerRadius::same(10), bg);
             paint_button_content(ui, painter, base, icon, label, font_size, Color32::WHITE);
         }
@@ -1916,7 +2306,15 @@ fn draw_button(
                 Stroke::new(1.0, rgba(pal.danger, 0.12 + 0.28 * hover)),
                 StrokeKind::Inside,
             );
-            paint_button_content(ui, painter, base, icon, label, font_size, mix(pal.danger, mix(pal.danger, Color32::WHITE, 0.18), hover));
+            paint_button_content(
+                ui,
+                painter,
+                base,
+                icon,
+                label,
+                font_size,
+                mix(pal.danger, mix(pal.danger, Color32::WHITE, 0.18), hover),
+            );
         }
         BtnKind::SuccessGhost => {
             painter.rect_filled(base, CornerRadius::same(10), pal.good_bg);
@@ -2028,10 +2426,26 @@ fn paint_dashed_round_rect(
     let mut poly: Vec<Pos2> = Vec::new();
     // 顺序：左上弧 → 上边 → 右上弧 → 右边 → 右下弧 → 下边 → 左下弧 → 左边。
     let arcs = [
-        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
-        (pos2(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI, 2.0 * std::f32::consts::PI),
-        (pos2(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * std::f32::consts::PI),
-        (pos2(rect.left() + r, rect.bottom() - r), 0.5 * std::f32::consts::PI, std::f32::consts::PI),
+        (
+            pos2(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            1.5 * std::f32::consts::PI,
+        ),
+        (
+            pos2(rect.right() - r, rect.top() + r),
+            1.5 * std::f32::consts::PI,
+            2.0 * std::f32::consts::PI,
+        ),
+        (
+            pos2(rect.right() - r, rect.bottom() - r),
+            0.0,
+            0.5 * std::f32::consts::PI,
+        ),
+        (
+            pos2(rect.left() + r, rect.bottom() - r),
+            0.5 * std::f32::consts::PI,
+            std::f32::consts::PI,
+        ),
     ];
     let edge_ends = [
         pos2(rect.right() - r, rect.top()),
@@ -2098,8 +2512,20 @@ fn paint_x(painter: &egui::Painter, c: Pos2, half: f32, color: Color32, width: f
 fn paint_chevron(painter: &egui::Painter, c: Pos2, half: f32, color: Color32, dir: f32) {
     let s = Stroke::new(1.5, color);
     // dir > 0 向下，dir < 0 向上
-    painter.line_segment([pos2(c.x - half, c.y - half * 0.5 * dir), pos2(c.x, c.y + half * 0.5 * dir)], s);
-    painter.line_segment([pos2(c.x + half, c.y - half * 0.5 * dir), pos2(c.x, c.y + half * 0.5 * dir)], s);
+    painter.line_segment(
+        [
+            pos2(c.x - half, c.y - half * 0.5 * dir),
+            pos2(c.x, c.y + half * 0.5 * dir),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(c.x + half, c.y - half * 0.5 * dir),
+            pos2(c.x, c.y + half * 0.5 * dir),
+        ],
+        s,
+    );
 }
 
 fn paint_upload_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
@@ -2112,8 +2538,14 @@ fn paint_upload_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     painter.line_segment([c + vec2(-s, s * 0.72), c + vec2(s, s * 0.72)], st);
     // 向上箭头
     painter.line_segment([c + vec2(0.0, s * 0.28), c + vec2(0.0, -s * 0.82)], st);
-    painter.line_segment([c + vec2(0.0, -s * 0.82), c + vec2(-s * 0.36, -s * 0.46)], st);
-    painter.line_segment([c + vec2(0.0, -s * 0.82), c + vec2(s * 0.36, -s * 0.46)], st);
+    painter.line_segment(
+        [c + vec2(0.0, -s * 0.82), c + vec2(-s * 0.36, -s * 0.46)],
+        st,
+    );
+    painter.line_segment(
+        [c + vec2(0.0, -s * 0.82), c + vec2(s * 0.36, -s * 0.46)],
+        st,
+    );
 }
 
 fn paint_download_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
@@ -2121,9 +2553,18 @@ fn paint_download_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32)
     painter.line_segment([c + vec2(0.0, -s * 0.9), c + vec2(0.0, s * 0.3)], st);
     painter.line_segment([c + vec2(0.0, s * 0.3), c + vec2(-s * 0.4, -s * 0.1)], st);
     painter.line_segment([c + vec2(0.0, s * 0.3), c + vec2(s * 0.4, -s * 0.1)], st);
-    painter.line_segment([c + vec2(-s * 0.85, s * 0.55), c + vec2(-s * 0.85, s * 0.85)], st);
-    painter.line_segment([c + vec2(-s * 0.85, s * 0.85), c + vec2(s * 0.85, s * 0.85)], st);
-    painter.line_segment([c + vec2(s * 0.85, s * 0.85), c + vec2(s * 0.85, s * 0.55)], st);
+    painter.line_segment(
+        [c + vec2(-s * 0.85, s * 0.55), c + vec2(-s * 0.85, s * 0.85)],
+        st,
+    );
+    painter.line_segment(
+        [c + vec2(-s * 0.85, s * 0.85), c + vec2(s * 0.85, s * 0.85)],
+        st,
+    );
+    painter.line_segment(
+        [c + vec2(s * 0.85, s * 0.85), c + vec2(s * 0.85, s * 0.55)],
+        st,
+    );
 }
 
 fn paint_alert_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
@@ -2148,8 +2589,14 @@ fn paint_shield(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     }
     // 小勾
     let chk = Stroke::new(1.25, color);
-    painter.line_segment([c + vec2(-s * 0.32, 0.0), c + vec2(-s * 0.06, s * 0.28)], chk);
-    painter.line_segment([c + vec2(-s * 0.06, s * 0.28), c + vec2(s * 0.36, -s * 0.24)], chk);
+    painter.line_segment(
+        [c + vec2(-s * 0.32, 0.0), c + vec2(-s * 0.06, s * 0.28)],
+        chk,
+    );
+    painter.line_segment(
+        [c + vec2(-s * 0.06, s * 0.28), c + vec2(s * 0.36, -s * 0.24)],
+        chk,
+    );
 }
 
 fn paint_code_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
@@ -2158,7 +2605,10 @@ fn paint_code_icon(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     painter.line_segment([c + vec2(-s, 0.0), c + vec2(-s * 0.25, s * 0.62)], st);
     painter.line_segment([c + vec2(s * 0.25, -s * 0.62), c + vec2(s, 0.0)], st);
     painter.line_segment([c + vec2(s, 0.0), c + vec2(s * 0.25, s * 0.62)], st);
-    painter.line_segment([c + vec2(s * 0.18, -s * 0.78), c + vec2(-s * 0.18, s * 0.78)], st);
+    painter.line_segment(
+        [c + vec2(s * 0.18, -s * 0.78), c + vec2(-s * 0.18, s * 0.78)],
+        st,
+    );
 }
 
 fn paint_refresh(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
@@ -2197,17 +2647,36 @@ fn paint_icon(painter: &egui::Painter, icon: Icon, c: Pos2, s: f32, color: Color
             let rect = Rect::from_center_size(c, vec2(s * 1.75, s * 1.45));
             painter.rect_stroke(rect, CornerRadius::same(2), st, StrokeKind::Inside);
             painter.circle_filled(c + vec2(s * 0.42, -s * 0.32), 1.15, color);
-            painter.line_segment([c + vec2(-s * 0.65, s * 0.42), c + vec2(-s * 0.12, -s * 0.08)], st);
-            painter.line_segment([c + vec2(-s * 0.12, -s * 0.08), c + vec2(s * 0.3, s * 0.3)], st);
-            painter.line_segment([c + vec2(s * 0.3, s * 0.3), c + vec2(s * 0.46, s * 0.16)], st);
+            painter.line_segment(
+                [
+                    c + vec2(-s * 0.65, s * 0.42),
+                    c + vec2(-s * 0.12, -s * 0.08),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(-s * 0.12, -s * 0.08), c + vec2(s * 0.3, s * 0.3)],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(s * 0.3, s * 0.3), c + vec2(s * 0.46, s * 0.16)],
+                st,
+            );
         }
         Icon::Paste => {
-            let rect = Rect::from_min_max(c + vec2(-s * 0.65, -s * 0.7), c + vec2(s * 0.65, s * 0.85));
+            let rect =
+                Rect::from_min_max(c + vec2(-s * 0.65, -s * 0.7), c + vec2(s * 0.65, s * 0.85));
             painter.rect_stroke(rect, CornerRadius::same(1), st, StrokeKind::Inside);
             let clip = Rect::from_center_size(pos2(c.x, c.y - s * 0.78), vec2(s * 0.72, s * 0.42));
             painter.rect_filled(clip, CornerRadius::same(1), color);
-            painter.line_segment([c + vec2(-s * 0.28, s * 0.1), c + vec2(s * 0.28, s * 0.1)], st);
-            painter.line_segment([c + vec2(-s * 0.28, s * 0.42), c + vec2(s * 0.12, s * 0.42)], st);
+            painter.line_segment(
+                [c + vec2(-s * 0.28, s * 0.1), c + vec2(s * 0.28, s * 0.1)],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(-s * 0.28, s * 0.42), c + vec2(s * 0.12, s * 0.42)],
+                st,
+            );
         }
         Icon::Sparkles => {
             let star = |cc: Pos2, r: f32| {
@@ -2222,34 +2691,84 @@ fn paint_icon(painter: &egui::Painter, icon: Icon, c: Pos2, s: f32, color: Color
             painter.line_segment([c + vec2(0.0, -s * 0.85), c + vec2(0.0, s * 0.15)], st);
             painter.line_segment([c + vec2(0.0, s * 0.15), c + vec2(-s * 0.44, -s * 0.3)], st);
             painter.line_segment([c + vec2(0.0, s * 0.15), c + vec2(s * 0.44, -s * 0.3)], st);
-            painter.line_segment([c + vec2(-s * 0.8, s * 0.62), c + vec2(s * 0.8, s * 0.62)], st);
+            painter.line_segment(
+                [c + vec2(-s * 0.8, s * 0.62), c + vec2(s * 0.8, s * 0.62)],
+                st,
+            );
         }
         Icon::Copy => {
-            let back = Rect::from_min_max(c + vec2(-s * 0.55, -s * 0.75), c + vec2(s * 0.45, s * 0.45));
+            let back =
+                Rect::from_min_max(c + vec2(-s * 0.55, -s * 0.75), c + vec2(s * 0.45, s * 0.45));
             painter.rect_stroke(back, CornerRadius::same(2), st, StrokeKind::Inside);
-            let front = Rect::from_min_max(c + vec2(-s * 0.05, -s * 0.3), c + vec2(s * 0.85, s * 0.8));
+            let front =
+                Rect::from_min_max(c + vec2(-s * 0.05, -s * 0.3), c + vec2(s * 0.85, s * 0.8));
             painter.rect_stroke(front, CornerRadius::same(2), st, StrokeKind::Inside);
         }
         Icon::Check => {
-            painter.line_segment([c + vec2(-s * 0.75, 0.0), c + vec2(-s * 0.18, s * 0.58)], Stroke::new(1.8, color));
-            painter.line_segment([c + vec2(-s * 0.18, s * 0.58), c + vec2(s * 0.82, -s * 0.58)], Stroke::new(1.8, color));
+            painter.line_segment(
+                [c + vec2(-s * 0.75, 0.0), c + vec2(-s * 0.18, s * 0.58)],
+                Stroke::new(1.8, color),
+            );
+            painter.line_segment(
+                [c + vec2(-s * 0.18, s * 0.58), c + vec2(s * 0.82, -s * 0.58)],
+                Stroke::new(1.8, color),
+            );
         }
         Icon::Trash => {
-            painter.line_segment([c + vec2(-s * 0.8, -s * 0.55), c + vec2(s * 0.8, -s * 0.55)], st);
-            painter.line_segment([c + vec2(-s * 0.28, -s * 0.55), c + vec2(-s * 0.28, -s * 0.82)], st);
-            painter.line_segment([c + vec2(-s * 0.28, -s * 0.82), c + vec2(s * 0.28, -s * 0.82)], st);
-            painter.line_segment([c + vec2(s * 0.28, -s * 0.82), c + vec2(s * 0.28, -s * 0.55)], st);
-            painter.line_segment([c + vec2(-s * 0.55, -s * 0.55), c + vec2(-s * 0.4, s * 0.85)], st);
-            painter.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.4, s * 0.85)], st);
-            painter.line_segment([c + vec2(-s * 0.4, s * 0.85), c + vec2(s * 0.4, s * 0.85)], st);
+            painter.line_segment(
+                [c + vec2(-s * 0.8, -s * 0.55), c + vec2(s * 0.8, -s * 0.55)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + vec2(-s * 0.28, -s * 0.55),
+                    c + vec2(-s * 0.28, -s * 0.82),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + vec2(-s * 0.28, -s * 0.82),
+                    c + vec2(s * 0.28, -s * 0.82),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(s * 0.28, -s * 0.82), c + vec2(s * 0.28, -s * 0.55)],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(-s * 0.55, -s * 0.55), c + vec2(-s * 0.4, s * 0.85)],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.4, s * 0.85)],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(-s * 0.4, s * 0.85), c + vec2(s * 0.4, s * 0.85)],
+                st,
+            );
         }
         Icon::Close => paint_x(painter, c, s * 0.65, color, 1.45),
         Icon::Download => {
             let s2 = s * 0.82;
             painter.line_segment([c + vec2(0.0, -s2), c + vec2(0.0, s2 * 0.35)], st);
-            painter.line_segment([c + vec2(0.0, s2 * 0.35), c + vec2(-s2 * 0.42, -s2 * 0.08)], st);
-            painter.line_segment([c + vec2(0.0, s2 * 0.35), c + vec2(s2 * 0.42, -s2 * 0.08)], st);
-            painter.line_segment([c + vec2(-s2 * 0.8, s2 * 0.68), c + vec2(s2 * 0.8, s2 * 0.68)], st);
+            painter.line_segment(
+                [c + vec2(0.0, s2 * 0.35), c + vec2(-s2 * 0.42, -s2 * 0.08)],
+                st,
+            );
+            painter.line_segment(
+                [c + vec2(0.0, s2 * 0.35), c + vec2(s2 * 0.42, -s2 * 0.08)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    c + vec2(-s2 * 0.8, s2 * 0.68),
+                    c + vec2(s2 * 0.8, s2 * 0.68),
+                ],
+                st,
+            );
         }
         Icon::Info => {
             painter.circle_stroke(c, s * 0.8, st);
@@ -2264,7 +2783,11 @@ fn paint_icon(painter: &egui::Painter, icon: Icon, c: Pos2, s: f32, color: Color
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn measure_text(ui: &Ui, text: &str, font: FontId) -> f32 {
-    ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x)
+    ui.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_string(), font, Color32::WHITE)
+            .size()
+            .x
+    })
 }
 
 fn ellipsize(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
@@ -2294,7 +2817,11 @@ fn ellipsize(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
 
 fn ellipsize_middle_ctx(ctx: &Context, text: &str, font: FontId, max_w: f32) -> String {
     let width = |s: &str| -> f32 {
-        ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x)
+        ctx.fonts_mut(|f| {
+            f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
     };
     if width(text) <= max_w || text.chars().count() <= 6 {
         return text.to_string();
@@ -2325,7 +2852,11 @@ fn ellipsize_middle_ctx(ctx: &Context, text: &str, font: FontId, max_w: f32) -> 
 
 fn ellipsize_ctx(ctx: &Context, text: &str, font: FontId, max_w: f32) -> String {
     let width = |s: &str| -> f32 {
-        ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x)
+        ctx.fonts_mut(|f| {
+            f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
     };
     let chars: Vec<char> = text.chars().collect();
     let mut lo = 0usize;
@@ -2359,7 +2890,12 @@ fn fmt_bytes(bytes: u64) -> String {
 }
 
 fn with_alpha(color: Color32, alpha: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+    Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (alpha.clamp(0.0, 1.0) * 255.0) as u8,
+    )
 }
 
 fn fit_keep_aspect(content: Vec2, area: Rect) -> Rect {
@@ -2388,7 +2924,7 @@ fn consume_paste_events(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{normalize_latex, FormulaOcrState, InsertMode, OcrOutcome};
+    use crate::state::{FormulaOcrState, InsertMode, OcrOutcome, normalize_latex};
     use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput};
     use markd_core_theme::theme::{Theme, ThemeKind};
 
@@ -2473,13 +3009,7 @@ mod tests {
     ) -> Option<OcrOutcome> {
         let out = warm(ctx, state, theme, cache, 5);
         let pos = text_pos(&out, label).unwrap_or_else(|| panic!("应能画出按钮文字「{label}」"));
-        frame_with_events(
-            ctx,
-            state,
-            theme,
-            cache,
-            vec![Event::PointerMoved(pos)],
-        );
+        frame_with_events(ctx, state, theme, cache, vec![Event::PointerMoved(pos)]);
         let mut outcome = None;
         let press = Event::PointerButton {
             pos,
@@ -2504,7 +3034,10 @@ mod tests {
     fn normalize_latex_strips_math_delimiters() {
         assert_eq!(normalize_latex("$$ E = mc^2 $$"), "E = mc^2");
         assert_eq!(normalize_latex("$x^2$"), "x^2");
-        assert_eq!(normalize_latex("  \\[ \\frac{1}{2} \\]  "), "\\[ \\frac{1}{2} \\]");
+        assert_eq!(
+            normalize_latex("  \\[ \\frac{1}{2} \\]  "),
+            "\\[ \\frac{1}{2} \\]"
+        );
         assert_eq!(normalize_latex("e^{i\\pi}+1=0"), "e^{i\\pi}+1=0");
         assert_eq!(normalize_latex("  "), "");
     }
@@ -2617,7 +3150,9 @@ mod tests {
             visit_text_shapes(&cs.shape, &mut |t| texts.push(t.galley.text().to_string()));
         }
         assert!(texts.iter().any(|t| t == "公式识别"));
-        assert!(texts.iter().any(|t| t.contains("e^{i\\pi}+1=0")) || state.latex == "e^{i\\pi}+1=0");
+        assert!(
+            texts.iter().any(|t| t.contains("e^{i\\pi}+1=0")) || state.latex == "e^{i\\pi}+1=0"
+        );
         assert!(!text_pos(&out, "插入文档").is_none());
     }
 }

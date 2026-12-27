@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use super::OcrError;
 use super::download::{self, DownloadProgress};
 use super::infer::Recognizer;
-use super::OcrError;
 
 pub enum EngineCommand {
     EnsureReady,
@@ -18,9 +18,19 @@ pub enum EngineCommand {
 pub enum EngineEvent {
     Progress(DownloadProgress),
     Ready,
-    Result { request_id: u64, latex: String, elapsed_ms: u64 },
-    Error { request_id: Option<u64>, message: String, cancelled: bool },
-    ModelDeleted { freed: u64 },
+    Result {
+        request_id: u64,
+        latex: String,
+        elapsed_ms: u64,
+    },
+    Error {
+        request_id: Option<u64>,
+        message: String,
+        cancelled: bool,
+    },
+    ModelDeleted {
+        freed: u64,
+    },
 }
 
 /// 主线程持有的服务句柄。
@@ -59,7 +69,9 @@ impl EngineHandle {
     }
 
     pub fn recognize(&mut self, request_id: u64, tensor: Vec<f32>) {
-        let _ = self.tx.send(EngineCommand::Recognize { request_id, tensor });
+        let _ = self
+            .tx
+            .send(EngineCommand::Recognize { request_id, tensor });
     }
 
     pub fn delete_model(&mut self) {

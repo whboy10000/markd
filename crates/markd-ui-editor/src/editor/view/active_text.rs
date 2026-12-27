@@ -201,11 +201,20 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         EditKind::FrontMatter => "yaml",
         _ => "",
     };
+    // 代码组与代码块各用一套代码字族（设置 → 高级里可分别选）；其余代码类编辑块走代码块那套。
+    let code_scope = if matches!(edit_kind, EditKind::CodeGroup { .. }) {
+        render::CodeScope::Group
+    } else {
+        render::CodeScope::Block
+    };
     // 非换行只对普通代码块 / 代码组生效；YAML Front Matter 固定折行。
     let code_always_wrap = matches!(edit_kind, EditKind::FrontMatter);
     let code_no_wrap = !state.code_wrap && !code_always_wrap;
     let mut code_layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = render::code_job_edit(buf.as_str(), code_lang, theme);
+        // 超大代码块走后台高亮：先返回纯文本占位，后台算完再重绘换色，
+        // 否则首帧要把整块代码同步 tokenize 一遍，百万字会卡住数秒。
+        let mut job =
+            render::code_job_edit_bg_for(ui.ctx(), buf.as_str(), code_lang, theme, code_scope);
         if code_no_wrap {
             // `code_job_edit` 固定 `break_anywhere = true`，
             // 非换行时连任意字符断行也要关掉，整行交给横向滚动。
@@ -233,7 +242,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     // data:image/svg+xml;base64 单行，按视口宽度软换行会铺满屏幕。
     // 折叠版把它压成一行摘要；text 与缓冲区逐字节一致，光标不错位。
     let mut diagram_layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = render::code_job_edit_folded(buf.as_str(), code_lang, theme);
+        let mut job = render::code_job_edit_folded_for(buf.as_str(), code_lang, theme, code_scope);
         job.wrap.max_width = wrap;
         ui.fonts_mut(|f| f.layout_job(job))
     };
@@ -587,31 +596,40 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             }
         } else if let EditKind::Quote { level } = &edit_kind {
             // 引用编辑态与渲染态一致：左侧竖线 + 18px/13px 内边距，
-            // 正文加粗、引用配色，不显示 `>` 源码标记。
+            // 引用配色、常规字重，不显示 `>` 源码标记。`**加粗**` 由 inline_job
+            // 的 Strong 分支切成 markd-bold——不能把整段引用正文都强改成粗体，
+            // 否则选中文字点「加粗」视觉上不会有任何变化。
             // 竖线与背景由编辑器按连续引用组统一画（见 view/mod.rs），
             // 这样编辑态/渲染态与参考网页的整块引用外观完全一致。
             let indent_px = render::quote_indent(*level);
             let pad_left = indent_px + theme.quote_bar_width + render::QUOTE_PAD_X;
-            let bold_family = egui::FontFamily::Name("markd-bold".into());
+            let quote_line_height = render::quote_line_height(ui, theme);
             let mut quote_layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                let mut job = render::inline_job(
+                // 引用编辑态按富文本显示 `<span style="color/background">`：
+                // 快捷栏/高亮调色板给选中文字套底色时写入的就是这种 span，
+                // 普通 inline_job 会把标签当源码原样露出、不铺底色（看起来像点了没反应）。
+                // 这里用 span 感知排版，把标签隐藏并真正画出底色；刚套完高亮时
+                // 光标停在开标签边界，不触发展开，仍显示富文本效果；点击进入正文
+                // 内部才露出一对标签（部分源码模式），方便选中/删除 HTML 源码。
+                // 拖动期间沿用按下那一刻冻结的光标来决定 `<span>` 是否露出：
+                // 已经进入部分源码模式的标签保持可见，拖选途中不收起、不跳版。
+                let quote_cursor = if drag_in_progress {
+                    state.drag_reveal_cursor
+                } else if state.suppress_span_reveal {
+                    None
+                } else {
+                    Some(caret)
+                };
+                let mut job = render::inline_job_for_quote(
                     buf.as_str(),
                     theme,
                     theme.body,
                     theme.quote,
                     wrap,
-                    if drag_in_progress { None } else { Some(caret) },
+                    quote_cursor,
                     sel,
                 );
-                // 只把引用正文（普通文字，颜色为引用色）换成粗体；
-                // 透明标记、链接、行内代码等保持原样式。
-                for section in &mut job.sections {
-                    if section.format.font_id.family == egui::FontFamily::Proportional
-                        && section.format.color == theme.quote
-                    {
-                        section.format.font_id = egui::FontId::new(theme.body, bold_family.clone());
-                    }
-                }
+                render::apply_list_layout(&mut job, quote_line_height, None);
                 render::strip_link_underlines(&mut job, theme.link);
                 ui.fonts_mut(|f| f.layout_job(job))
             };

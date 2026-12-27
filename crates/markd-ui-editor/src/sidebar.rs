@@ -205,7 +205,7 @@ fn outline_ease(x: f32) -> f32 {
 fn outline_row_progress(
     outline: &[OutlineItem],
     fold_anim: &dyn Fn(usize) -> f32,
-    row_pitch: f32,
+    heights: &[f32],
 ) -> (Vec<f32>, Vec<f32>) {
     let mut mult = vec![1.0_f32; outline.len()];
     let mut tops = vec![0.0_f32; outline.len()];
@@ -218,7 +218,7 @@ fn outline_row_progress(
         let anc_open = stack.last().map(|s| s.1).unwrap_or(1.0);
         mult[i] = anc_open.clamp(0.0, 1.0);
         tops[i] = y;
-        y += row_pitch * mult[i];
+        y += heights.get(i).copied().unwrap_or(OUTLINE_ROW_PITCH) * mult[i];
         let own_open = if outline.get(i + 1).is_some_and(|n| n.level > item.level) {
             1.0 - fold_anim(i)
         } else {
@@ -696,6 +696,15 @@ fn paint_empty_lines_icon(painter: &egui::Painter, r: egui::Rect, color: egui::C
     }
 }
 
+/// 大纲单行槽位高度（参考页 `.ol-link` 的 7px 上下内边距 + 一行文字）。
+const OUTLINE_ROW_PITCH: f32 = 33.0;
+/// 标题最多显示两行，仍放不下的部分用省略号收尾。
+const OUTLINE_MAX_ROWS: usize = 2;
+/// 文字上下内边距（参考页 `.ol-link{padding:7px 8px 7px 11px}`）。
+const OUTLINE_ROW_PAD_Y: f32 = 7.0;
+/// 行右侧留白 8 + 链接右内边距 8 + 箭头带宽 20 + 文字左内边距 11。
+const OUTLINE_TEXT_INSET: f32 = 47.0;
+
 /// 单行省略 galley（固定行高，不折行）。
 fn single_line_galley(
     ctx: &egui::Context,
@@ -711,6 +720,115 @@ fn single_line_galley(
         job.wrap.break_anywhere = true;
         f.layout_job(job)
     })
+}
+
+/// 标题文字的可用宽度：整行宽度扣掉缩进与行内固定留白。
+fn outline_text_width(list_w: f32, depth: usize) -> f32 {
+    (list_w - OUTLINE_TEXT_INSET - outline_indent(depth)).max(1.0)
+}
+
+/// 最多两行的标题 galley。
+///
+/// 悬挂缩进不需要额外处理：整段左对齐在文字起点，续行自然与首行文字左缘对齐，
+/// 不会退回行首把层级关系冲淡。
+fn wrapped_title_galley(
+    ctx: &egui::Context,
+    text: String,
+    font_id: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::epaint::text::Galley> {
+    ctx.fonts_mut(|f| {
+        let mut job = egui::text::LayoutJob::simple(text, font_id, color, f32::INFINITY);
+        job.wrap.max_width = max_width.max(1.0);
+        job.wrap.max_rows = OUTLINE_MAX_ROWS;
+        // 不开 break_anywhere：epaint 会优先在空格 / CJK 边界断行，并且不会把
+        // 「，。、）」这类不能出现在行首的标点甩到下一行（is_cjk_break_allowed）；
+        // 整行一个候选都没有时才逐字断，所以不会溢出。
+        f.layout_job(job)
+    })
+}
+
+/// 一行槽位高度：文字实际高度 + 上下内边距，但不小于单行槽位。
+fn outline_row_height(galley_h: f32) -> f32 {
+    (galley_h + OUTLINE_ROW_PAD_Y * 2.0).max(OUTLINE_ROW_PITCH)
+}
+
+fn fnv_mix(key: &mut u64, bytes: &[u8]) {
+    for b in bytes {
+        *key ^= *b as u64;
+        *key = key.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+/// 每行槽位高度缓存：只有大纲内容、可用宽度或字体族变了才重新测量，
+/// 否则 6000+ 标题每帧都要重新排版一遍。
+#[derive(Clone)]
+struct OutlineRowHeights {
+    key: u64,
+    heights: Vec<f32>,
+}
+
+/// 逐行测量槽位高度（带缓存）。
+///
+/// 一律按粗体测量：选中行会切粗体，按粗体量出来的行高对两种状态都够用；
+/// 否则点一下标题行高就变，列表会跟着跳。
+fn outline_row_heights(
+    ctx: &egui::Context,
+    cache_id: egui::Id,
+    outline: &[OutlineItem],
+    depths: &[usize],
+    list_w: f32,
+    has_bold_family: bool,
+) -> Vec<f32> {
+    let mut key = 0xcbf2_9ce4_8422_2325_u64; // FNV-1a 偏移基
+    fnv_mix(&mut key, &list_w.to_bits().to_le_bytes());
+    fnv_mix(&mut key, &[has_bold_family as u8]);
+    for (i, item) in outline.iter().enumerate() {
+        fnv_mix(&mut key, &[item.level]);
+        fnv_mix(
+            &mut key,
+            &(depths.get(i).copied().unwrap_or(0) as u64).to_le_bytes(),
+        );
+        fnv_mix(&mut key, item.title.as_bytes());
+    }
+
+    if let Some(cached) = ctx.data(|d| d.get_temp::<OutlineRowHeights>(cache_id))
+        && cached.key == key
+    {
+        return cached.heights;
+    }
+
+    let heights: Vec<f32> = outline
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let title = if item.title.trim().is_empty() {
+                "未命名标题"
+            } else {
+                item.title.as_str()
+            };
+            let g = wrapped_title_galley(
+                ctx,
+                title.to_string(),
+                outline_font(outline_font_size(item.level), true, has_bold_family),
+                egui::Color32::WHITE,
+                outline_text_width(list_w, depths.get(i).copied().unwrap_or(0)),
+            );
+            outline_row_height(g.size().y)
+        })
+        .collect();
+
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            OutlineRowHeights {
+                key,
+                heights: heights.clone(),
+            },
+        )
+    });
+    heights
 }
 
 /// 参考页 `.ol-children{padding-left:13px}`：每多一层祖先缩进 +13px。
@@ -788,7 +906,7 @@ fn outline_drop_target(
     full_rect: egui::Rect,
     pointer: egui::Pos2,
     src_idx: usize,
-    row_pitch: f32,
+    heights: &[f32],
 ) -> Option<(usize, bool, bool)> {
     if outline.is_empty() || src_idx >= outline.len() {
         return None;
@@ -809,7 +927,7 @@ fn outline_drop_target(
             continue;
         }
         let top = full_rect.top() + tops.get(i).copied().unwrap_or(0.0);
-        let h = row_pitch * m;
+        let h = heights.get(i).copied().unwrap_or(OUTLINE_ROW_PITCH) * m;
         last_visible = Some(i);
         // 指针在更上面的空档：插到该行前面。
         if pointer.y < top {
@@ -1123,7 +1241,6 @@ pub fn outline_panel_ex(
 
     // ---------------- 头部 .outline-h（16px 16px 12px，图标 27×27，位置不变） ----------------
     const HEADER_H: f32 = 55.0;
-    const ROW_PITCH: f32 = 33.0;
 
     let icon_cy = outer.top() + 16.0 + 13.5;
     let icon_left = outer.left() + 16.0;
@@ -1280,6 +1397,22 @@ pub fn outline_panel_ex(
         ui.scope_id().with("outline_bg_ctx"),
         Sense::click(),
     );
+    let list_inner = egui::Rect::from_min_max(
+        egui::pos2(list_outer.left() + 10.0, list_outer.top() + 2.0),
+        egui::pos2(
+            list_outer.right() - 10.0,
+            (list_outer.bottom() - 12.0).max(list_outer.top() + 2.0),
+        ),
+    );
+    // 每行槽位高度按标题实际行数定：长标题占两行，短标题仍是单行。
+    let heights = outline_row_heights(
+        &ctx,
+        ui.scope_id().with("outline_row_heights"),
+        outline,
+        &depths,
+        list_inner.width(),
+        has_bold_family,
+    );
 
     // 父标题折叠动画进度（仅父标题调用 egui 动画缓存；子项开合倍率由 outline_row_progress 乘算）。
     let mut fold_t = vec![0.0_f32; outline.len()];
@@ -1291,19 +1424,11 @@ pub fn outline_panel_ex(
         );
         fold_t[i] = outline_ease(raw);
     }
-    let (mult, tops) = outline_row_progress(outline, &|i| fold_t[i], ROW_PITCH);
-    let total_h = match (tops.last(), mult.last()) {
-        (Some(&last_top), Some(&last_mult)) => last_top + ROW_PITCH * last_mult,
+    let (mult, tops) = outline_row_progress(outline, &|i| fold_t[i], &heights);
+    let total_h = match (tops.last(), mult.last(), heights.last()) {
+        (Some(&last_top), Some(&last_mult), Some(&last_h)) => last_top + last_h * last_mult,
         _ => 0.0,
     };
-
-    let list_inner = egui::Rect::from_min_max(
-        egui::pos2(list_outer.left() + 10.0, list_outer.top() + 2.0),
-        egui::pos2(
-            list_outer.right() - 10.0,
-            (list_outer.bottom() - 12.0).max(list_outer.top() + 2.0),
-        ),
-    );
     // 大纲拖拽重排状态：跨帧记在 ctx temp 里，避免因为 virtualization 跳过源行就丢状态。
     let drag_id = ui.scope_id().with("outline_drag_state");
     let mut drag: Option<(usize, usize)> = ctx
@@ -1343,7 +1468,7 @@ pub fn outline_panel_ex(
                 let view_bot = view_top + view.height();
 
                 for i in 0..outline.len() {
-                    let slot_h = ROW_PITCH * mult[i];
+                    let slot_h = heights[i] * mult[i];
                     let row_y = full_rect.top() + tops[i];
                     if slot_h < 0.8 || row_y + slot_h < view_top || row_y > view_bot {
                         continue;
@@ -1498,7 +1623,7 @@ pub fn outline_panel_ex(
                     } else {
                         item.title.clone()
                     };
-                    let galley = single_line_galley(
+                    let galley = wrapped_title_galley(
                         &ctx,
                         display_title,
                         outline_font(fsize, is_on || item.level == 1, has_bold_family),
@@ -1656,7 +1781,7 @@ pub fn outline_panel_ex(
                         if !list_outer.contains(p) {
                             return None;
                         }
-                        outline_drop_target(outline, &mult, &tops, full_rect, p, src_idx, ROW_PITCH)
+                        outline_drop_target(outline, &mult, &tops, full_rect, p, src_idx, &heights)
                             .map(|(ti, after, valid)| (p, ti, after, valid))
                     });
                     if cancel || released {
@@ -1672,7 +1797,7 @@ pub fn outline_panel_ex(
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                         if let Some((_, ti, after, valid)) = drop_at {
                             let top = full_rect.top() + tops[ti];
-                            let h = ROW_PITCH * mult[ti];
+                            let h = heights[ti] * mult[ti];
                             let y = if after { top + h } else { top };
                             let x0 = list_inner.left() + 6.0;
                             let x1 = list_inner.right() - 4.0;
@@ -2504,11 +2629,12 @@ mod tests {
         assert!(all_outline_collapsed(&outline, &folded));
 
         let (mult, tops) =
-            outline_row_progress(&outline, &|i| if i == 0 { 1.0 } else { 0.0 }, 33.0);
+            outline_row_progress(&outline, &|i| if i == 0 { 1.0 } else { 0.0 }, &[33.0; 5]);
         assert_eq!(mult, vec![1.0, 0.0, 0.0, 0.0, 1.0]);
         assert_eq!(tops, vec![0.0, 33.0, 33.0, 33.0, 33.0]);
 
-        let (mult2, _) = outline_row_progress(&outline, &|i| if i == 1 { 1.0 } else { 0.0 }, 33.0);
+        let (mult2, _) =
+            outline_row_progress(&outline, &|i| if i == 1 { 1.0 } else { 0.0 }, &[33.0; 5]);
         assert_eq!(mult2, vec![1.0, 1.0, 0.0, 1.0, 1.0]);
 
         assert!((outline_ease(0.0)).abs() < 1e-6);
@@ -2611,5 +2737,164 @@ mod tests {
             }],
         );
         assert_eq!(h.last_move, None, "不能把章节拖进自己的子章节内");
+    }
+
+    /// 长标题最多排两行并以省略号收尾；短标题仍是单行且不截断。
+    #[test]
+    fn long_title_wraps_to_two_rows_and_elides() {
+        let ctx = font_ctx();
+        let font = outline_font(13.0, true, false);
+
+        let short =
+            wrapped_title_galley(&ctx, "短标题".to_string(), font.clone(), pal_white(), 200.0);
+        assert_eq!(short.rows.len(), 1, "短标题应只占一行");
+        assert!(!short.elided, "短标题不应被截断");
+
+        let long_text = "当前系统存在的问题及改进方向，包括性能瓶颈、代码维护成本以及用户体验等方面需要重点解决的问题";
+        let long = wrapped_title_galley(
+            &ctx,
+            long_text.to_string(),
+            font.clone(),
+            pal_white(),
+            120.0,
+        );
+        assert_eq!(
+            long.rows.len(),
+            2,
+            "长标题应排满两行：{:?}",
+            long.rows.len()
+        );
+        assert!(long.elided, "两行放不下时应用省略号收尾");
+        assert!(
+            long.size().x <= 120.0 + 1.0,
+            "两行都不应超出可用宽度：{}",
+            long.size().x
+        );
+    }
+
+    /// 悬挂缩进：续行左缘与首行左缘对齐，不会退回行首。
+    #[test]
+    fn wrapped_title_lines_share_the_same_left_edge() {
+        let ctx = font_ctx();
+        let font = outline_font(13.0, true, false);
+        let text = "当前系统存在的问题及改进方向，包括性能瓶颈、代码维护成本以及用户体验";
+        let g = wrapped_title_galley(&ctx, text.to_string(), font, pal_white(), 120.0);
+        assert!(g.rows.len() >= 2, "应至少排两行");
+        let first = g.rows[0].pos.x;
+        for (k, row) in g.rows.iter().enumerate() {
+            assert!(
+                (row.pos.x - first).abs() < 0.01,
+                "第 {k} 行左缘应与首行对齐（悬挂缩进）：{} vs {first}",
+                row.pos.x
+            );
+        }
+    }
+
+    /// 槽位高度只在标题真的折行时变高，单行标题保持原高度。
+    #[test]
+    fn row_heights_grow_only_for_wrapped_titles() {
+        let ctx = font_ctx();
+        let outline = vec![
+            item(1, "短", 0),
+            item(
+                2,
+                "当前系统存在的问题及改进方向，包括性能瓶颈、代码维护成本以及用户体验等方面需要重点解决的问题",
+                1,
+            ),
+        ];
+        let (depths, _) = outline_depths_and_parents(&outline);
+        let heights = outline_row_heights(
+            &ctx,
+            egui::Id::new("test_heights"),
+            &outline,
+            &depths,
+            200.0,
+            false,
+        );
+        assert_eq!(heights.len(), 2);
+        assert_eq!(heights[0], OUTLINE_ROW_PITCH, "单行标题保持单行槽位");
+        assert!(
+            heights[1] > OUTLINE_ROW_PITCH,
+            "折行标题应更高：{}",
+            heights[1]
+        );
+    }
+
+    /// 行高缓存：内容与宽度不变时直接复用，宽度变了才重算。
+    #[test]
+    fn row_heights_cache_reuses_until_width_changes() {
+        let ctx = font_ctx();
+        let outline = vec![item(1, "标题", 0)];
+        let (depths, _) = outline_depths_and_parents(&outline);
+        let id = egui::Id::new("test_heights_cache");
+        let a = outline_row_heights(&ctx, id, &outline, &depths, 200.0, false);
+        let b = outline_row_heights(&ctx, id, &outline, &depths, 200.0, false);
+        assert_eq!(a, b, "同宽度应命中缓存");
+        // 宽度变窄到放不下，槽位高度必须跟着重算。
+        let narrow = outline_row_heights(&ctx, id, &outline, &depths, 30.0, false);
+        assert_eq!(narrow.len(), 1);
+        assert!(narrow[0] >= OUTLINE_ROW_PITCH);
+    }
+
+    /// 变高行下「看到的行 = 点得到的行」：长标题与短标题混排时，
+    /// 虚拟化偏移仍要落在正确的那一行。
+    #[test]
+    fn variable_height_rows_still_click_the_row_you_see() {
+        let long = "当前系统存在的问题及改进方向，包括性能瓶颈、代码维护成本以及用户体验等方面需要重点解决的问题";
+        let outline: Vec<OutlineItem> = (0..120)
+            .map(|i| OutlineItem {
+                level: 1,
+                title: if i % 3 == 0 {
+                    long.to_string()
+                } else {
+                    format!("标题 {i}")
+                },
+                block: i * 2,
+            })
+            .collect();
+        let folded = HashSet::new();
+        let mut h = Harness::new();
+
+        for round in 0..4 {
+            let dy = if round == 0 { 0.0 } else { -400.0 };
+            let shown = h.scroll_and_settle(&outline, &folded, dy);
+            let cands = clickable(&shown);
+            assert!(!cands.is_empty(), "第 {round} 轮没有可点的行");
+            let (label, rect) = cands[cands.len() / 2].clone();
+            let (_, actions) = h.click(&outline, &folded, rect.center());
+            // 长标题的 galley 文本是全文，取不到「标题 N」序号，只校验短标题行。
+            if let Some(num) = label
+                .strip_prefix("标题 ")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                assert_eq!(
+                    actions,
+                    vec![SideAction::Jump(num * 2)],
+                    "点「{label}」应跳到块 {}",
+                    num * 2
+                );
+            }
+        }
+    }
+
+    fn pal_white() -> egui::Color32 {
+        egui::Color32::WHITE
+    }
+
+    /// 排版要字体：egui 的 Context 要先跑过至少一帧才会建好字体表。
+    fn font_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(220.0, 260.0),
+                )),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        out.textures_delta.clear();
+        ctx
     }
 }

@@ -475,11 +475,15 @@ impl<'a> ChemBuilder<'a> {
     fn push_arrow(&mut self, kind: ArrowKind, conds: &[String]) {
         let fs = self.fs;
         let cond_fs = (fs * 0.43).max(10.0);
-        let slot_w = 40.0_f32.max(fs * 0.92);
+        // 横向箭头加长到约 1.75em，更接近常见化学方程式的长箭头比例；
+        // 槽宽只跟随箭头本身，避免旧版固定 40px 槽位让箭头显短。
+        let len = fs * 1.75;
+        let slot_w = len.max(fs * 1.1);
         let cx = self.x + slot_w * 0.5;
         let cy = self.arrow_center_y();
-        let top = cy - 0.55 * fs;
-        let bot = cy + 0.55 * fs;
+        // 条件胶囊贴近箭头横线上方/下方，但保留约 3px 的视觉间隙：
+        // 既不会像旧版那样悬在半空，也不会和箭头的抗锯齿描边黏在一起。
+        const COND_GAP: f32 = 4.0;
 
         // 先画条件胶囊与文字（参考页 z-index:1，位于箭头之上）。
         for (idx, cond) in conds.iter().enumerate() {
@@ -488,14 +492,13 @@ impl<'a> ChemBuilder<'a> {
             }
             let pill_h = cond_fs * 1.15 + 4.0;
             let pill_cy = if idx == 0 {
-                top - 4.0 - pill_h * 0.5
+                cy - COND_GAP - pill_h * 0.5
             } else {
-                bot + 4.0 + pill_h * 0.5
+                cy + COND_GAP + pill_h * 0.5
             };
             self.push_cond_pill(cx, pill_cy, cond, cond_fs);
         }
 
-        let len = fs * 0.92;
         let stroke_w = (fs * 0.072).max(1.8);
         self.ops.push(ChemOp::Arrow {
             center: Pos2::new(cx, cy),
@@ -1048,7 +1051,7 @@ pub fn chem_preview_font_size(raw: &str) -> f32 {
 }
 
 fn paint_arrow(painter: &Painter, center: Pos2, len: f32, w: f32, kind: ArrowKind, color: Color32) {
-    let head = (len * 0.22).max(4.5);
+    let head = (len * 0.20).max(4.5);
     let head_dy = head * 0.78;
     let stroke = Stroke::new(w, color);
     let half = len * 0.5;
@@ -1190,19 +1193,36 @@ mod tests {
         );
         assert!(l.flow_width > 220.0, "整条反应式应有正常流程宽度");
         assert!(
-            l.bounds.top() <= -40.0,
+            l.bounds.top() < -20.0,
             "视觉包围盒须包含顶部条件胶囊，避免文档块裁掉半截：{:?}",
             l.bounds
         );
-        // 胶囊应位于箭头中心上方（top 条件）。
-        if let (Some(ChemOp::Rect { rect, .. }), Some(ChemOp::Arrow { center, .. })) = (
-            pills.first().copied(),
-            l.ops.iter().find(|o| matches!(o, ChemOp::Arrow { .. })),
-        ) {
+        // 箭头应比旧版 0.92em 明显更长。
+        let arrow = l
+            .ops
+            .iter()
+            .find_map(|o| match o {
+                ChemOp::Arrow { center, len, .. } => Some((*center, *len)),
+                _ => None,
+            })
+            .expect("应绘制横向箭头");
+        assert!(
+            arrow.1 >= 26.0 * 1.7,
+            "横向箭头应加长到约 1.75em，实际 {:?}",
+            arrow.1
+        );
+        // 胶囊应位于箭头中心上方，并贴近横线留出小间隙（不悬空、不粘连）。
+        if let Some(ChemOp::Rect { rect, .. }) = pills.first().copied() {
+            let (center, _) = arrow;
             assert!(rect.center().y < center.y, "点燃条件应在箭头上方");
             assert!((rect.center().x - center.x).abs() < 0.6, "条件应居中于箭头");
+            let gap = center.y - rect.bottom();
+            assert!(
+                (2.0..=6.0).contains(&gap),
+                "条件胶囊与横线间距应适中（约 3px 视觉空隙），实际 {gap}"
+            );
         } else {
-            panic!("缺少箭头或胶囊");
+            panic!("缺少条件胶囊");
         }
     }
 

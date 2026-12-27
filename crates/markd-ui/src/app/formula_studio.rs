@@ -17,7 +17,7 @@ use crate::render::{
     BLOCK_SYMBOLS, CHEM_SYMBOLS, ChemCategory, ChemPalette, FormulaCache, FormulaStage,
     FormulaSymbol, INLINE_TEMPLATES, MathDisplay, TOTAL_FORMULA_TEMPLATES, chem_layout,
     chem_preview_font_size, chem_source_ce, chem_templates, common_formulas, formula_count,
-    formula_markdown_block, normalize_chem, split_tag, transform_shapes, validate_chem,
+    formula_markdown_block, normalize_chem, split_tag, transform_shapes, unwrap_ce, validate_chem,
     validate_tex,
 };
 use crate::theme::Theme;
@@ -58,6 +58,10 @@ pub(crate) struct FormulaStudio {
     chem_num: bool,
     /// 参考页 `.fx-mathbox.beat` 的触发时间（模板/分类/编号切换时重新播放）。
     chem_beat_at: f64,
+    /// 编辑已有公式块时的目标块下标；`None` 表示工具栏新建插入。
+    edit_target: Option<usize>,
+    /// 公式编号内容（显示为 `(tag_text)`），默认 `1`，用户可自定义。
+    tag_text: String,
     // 通用
     editor_focus: bool,
     list_anim_at: f64,
@@ -80,6 +84,8 @@ impl Default for FormulaStudio {
             chem_tex: String::new(),
             chem_num: false,
             chem_beat_at: 0.0,
+            edit_target: None,
+            tag_text: "1".to_string(),
             editor_focus: false,
             list_anim_at: 0.0,
             copied: None,
@@ -92,15 +98,56 @@ impl FormulaStudio {
         self.kind.is_some()
     }
 
+    pub(crate) fn edit_target(&self) -> Option<usize> {
+        self.edit_target
+    }
+
     pub fn close(&mut self) {
         self.kind = None;
         self.copied = None;
+        self.edit_target = None;
+        self.tag_text = "1".to_string();
+    }
+
+    /// 从渲染态公式块的「编辑」按钮进入：按块内 LaTeX 回填工作室，保存时原地更新该块。
+    pub fn open_edit(&mut self, idx: usize, latex: &str) {
+        let chem = crate::render::is_chem_latex(latex);
+        let (clean, tag) = split_tag(latex);
+        self.kind = Some(if chem {
+            StudioKind::Chem
+        } else {
+            StudioKind::Block
+        });
+        self.opened_at = 0.0;
+        self.copied = None;
+        self.edit_target = Some(idx);
+        self.tag_text = tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("1")
+            .to_string();
+        self.editor_focus = true;
+        self.list_anim_at = 0.0;
+        if chem {
+            self.chem_cat = ChemCategory::Basic;
+            self.chem_tex = unwrap_ce(&clean);
+            self.chem_num = tag.is_some();
+            self.chem_beat_at = 0.0;
+        } else {
+            self.stage = FormulaStage::HighSchool;
+            self.topic = None;
+            self.block_tex = clean.trim().to_string();
+            self.block_num = tag.is_some();
+        }
     }
 
     pub fn open(&mut self, kind: StudioKind) {
         self.kind = Some(kind);
         self.opened_at = 0.0;
         self.copied = None;
+        self.edit_target = None;
+        self.tag_text = "1".to_string();
         match kind {
             StudioKind::Inline => {
                 self.inline_tex = INLINE_TEMPLATES[0].tex.to_string();
@@ -1082,9 +1129,15 @@ fn show_block_like(
     );
     let title_y = card.top() + 44.0;
     let title = if chem {
-        "化学公式"
+        if state.edit_target.is_some() {
+            "编辑化学公式"
+        } else {
+            "化学公式"
+        }
+    } else if state.edit_target.is_some() {
+        "编辑数学公式"
     } else {
-        "代码块公式"
+        "数学公式"
     };
     let tag_label = if chem { "\\ce{...}" } else { "$$...$$" };
     p.text(
@@ -1259,11 +1312,15 @@ fn show_block_like(
                     }
                 }
                 1 => {
+                    let tag_num = {
+                        let t = state.tag_text.trim();
+                        if t.is_empty() { "1" } else { t }
+                    };
                     let txt = if chem {
-                        let tag = if state.chem_num { Some("1") } else { None };
+                        let tag = state.chem_num.then_some(tag_num);
                         crate::render::chem_markdown_block(&state.chem_tex, tag)
                     } else {
-                        let tag = if state.block_num { Some("1") } else { None };
+                        let tag = state.block_num.then_some(tag_num);
                         formula_markdown_block(&state.block_tex, tag)
                     };
                     if !txt.is_empty() {
@@ -2245,7 +2302,8 @@ fn show_block_like(
     };
     let tag_text = explicit_tag.clone().or_else(|| {
         if show_num {
-            Some("1".to_string())
+            let t = state.tag_text.trim();
+            Some(if t.is_empty() { "1" } else { t }.to_string())
         } else {
             None
         }
@@ -2656,7 +2714,9 @@ fn show_block_like(
     );
 
     let can_insert = check_ok && !check_empty;
-    let insert_label = if chem {
+    let insert_label = if state.edit_target.is_some() {
+        "更新公式"
+    } else if chem {
         "插入化学式"
     } else {
         "插入公式"
@@ -2739,6 +2799,65 @@ fn show_block_like(
         } else {
             state.block_num = !state.block_num;
         }
+        let now_on = if chem {
+            state.chem_num
+        } else {
+            state.block_num
+        };
+        if now_on && state.tag_text.trim().is_empty() {
+            state.tag_text = "1".to_string();
+        }
+    }
+
+    // 自定义编号：显示编号开启时在开关左侧露出输入框，内容立即同步到预览与保存结果。
+    if show_num {
+        let num_w = 74.0;
+        let num_r = Rect::from_min_size(
+            Pos2::new(sw_r.left() - 14.0 - num_w, foot.center().y - 14.0),
+            Vec2::new(num_w, 28.0),
+        );
+        p.text(
+            Pos2::new(num_r.left() - 8.0, foot.center().y),
+            Align2::RIGHT_CENTER,
+            "编号",
+            FontId::proportional(11.0),
+            pal.ink_soft,
+        );
+        p.rect_filled(
+            num_r,
+            CornerRadius::same(9),
+            if dark {
+                Pal::alpha(Color32::WHITE, 0.08)
+            } else {
+                Pal::alpha(pal.ink, 0.05)
+            },
+        );
+        p.rect_stroke(
+            num_r,
+            CornerRadius::same(9),
+            Stroke::new(1.0, pal.pill_line),
+            StrokeKind::Inside,
+        );
+        let mut num = std::mem::take(&mut state.tag_text);
+        let num_resp = ui.put(
+            num_r,
+            egui::TextEdit::singleline(&mut num)
+                .id(ui.make_persistent_id("fx_studio_num_input"))
+                .frame(egui::Frame::NONE)
+                .desired_width(num_w)
+                .margin(Margin::symmetric(8, 5))
+                .font(FontId::proportional(11.5))
+                .text_color(pal.ink)
+                .hint_text(
+                    egui::RichText::new("1")
+                        .color(pal.muted)
+                        .font(FontId::proportional(11.5)),
+                ),
+        );
+        if num_resp.changed() {
+            state.chem_beat_at = now_secs(ctx);
+        }
+        state.tag_text = num;
     }
 
     if hit_button(ui, cancel_r, &p, pal, "取消", false, false, false, false) {
@@ -2761,7 +2880,12 @@ fn show_block_like(
         } else {
             state.block_num
         };
-        let tag_s = if tag { Some("1") } else { None };
+        let tag_s = if tag {
+            let t = state.tag_text.trim();
+            Some(if t.is_empty() { "1" } else { t })
+        } else {
+            None
+        };
         outcome = if chem {
             StudioOutcome::Chem(crate::render::chem_markdown_block(tex_trim, tag_s))
         } else {

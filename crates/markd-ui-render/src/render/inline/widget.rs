@@ -117,6 +117,10 @@ pub fn bookmark_marker_rects(
     ids: &[String],
 ) -> Vec<(String, egui::Rect)> {
     let mut out = Vec::new();
+    // 编辑态 ids 恒为空：没有书签标签的大文本不要每帧逐字扫描全文找标签。
+    if ids.is_empty() && !galley.text().contains(crate::anchor::BOOKMARK_ID_PREFIX) {
+        return out;
+    }
     if !ids.is_empty() {
         // 渲染态：直接按占位字形的实际位置算槽位中心。不能用 `pos_from_cursor`：
         // epaint 把 `extra_letter_spacing` 加在字形之前，游标位置会吞掉前一个槽位
@@ -507,6 +511,21 @@ pub fn apply_list_layout(job: &mut LayoutJob, line_height: f32, strike: Option<C
             f.strikethrough = egui::Stroke::new(1.0, color);
         }
     }
+}
+
+/// 引用正文的统一行高。
+///
+/// 渲染态用 `Label` 排版时默认按字形实际高度（约 18px）给一行，
+/// 而编辑态 `TextEdit` 的最小行高来自 `Fonts::row_height`（同字号约 20px），
+/// 单行引用从渲染态点进编辑态后正文会高 2px，左侧引用竖线与背景卡片跟着变长。
+/// 两态统一使用 `TextEdit` 的基准行高（`row_height + extra_text_line_spacing`）
+/// 作为显式行高，既不改变编辑态行距，又让渲染态首次进入编辑时不再跳版。
+pub fn quote_line_height(ui: &egui::Ui, theme: &Theme) -> f32 {
+    let font = egui::FontId::new(theme.body, egui::FontFamily::Proportional);
+    let text_row = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    // `TextEdit` 自身还有 `interact_size.y` 的最小高度地板（主题默认 20px），
+    // 单行时 TextEdit 实际按「字号行高」与「最小交互高度」中的较大值占用。
+    text_row.max(ui.spacing().interact_size.y)
 }
 
 pub fn text_response(
@@ -1007,6 +1026,89 @@ fn glyph_flags(galley: &egui::Galley, plain: &str) -> Vec<(bool, char)> {
         i += 1;
     }
     out
+}
+
+/// 编辑态 galley 中第 `idx` 个字符当前是否“可见”（不是 0.1px 透明标记）。
+fn galley_char_formatted_visible(galley: &egui::Galley, idx: usize) -> bool {
+    let text = galley.text();
+    let mut at = 0usize;
+    for sec in &galley.job.sections {
+        let n = text[sec.byte_range.start.0..sec.byte_range.end.0]
+            .chars()
+            .count();
+        if idx >= at && idx < at + n {
+            return sec.format.font_id.size > 0.5 && sec.format.color.a() > 0;
+        }
+        at += n;
+    }
+    false
+}
+
+/// 缓冲区字符区间 `[lo, hi)` 是否覆盖了当前**可见**的 `<span …>` / `</span>` 标签字符。
+///
+/// 普通 `**`、`~~`、`<u>` 等标记由 `glyph_flags` 统一按 plain 坐标跳过；但可见的
+/// HTML span 标签（部分源码模式或段落源码态）要让用户能精准选中、复制、删除整段
+/// 标签源码，不能再按 plain 坐标把它们折叠掉，否则在标签上拖选会错位删到正文。
+pub fn range_has_visible_html_span_tag(galley: &egui::Galley, lo: usize, hi: usize) -> bool {
+    let chars: Vec<char> = galley.text().chars().collect();
+    let lo = lo.min(chars.len());
+    let hi = hi.min(chars.len());
+    if lo >= hi {
+        return false;
+    }
+    let mut i = lo;
+    while i < hi {
+        if chars[i] == '<' {
+            let len = super::job::span_open_tag_at(&chars, i)
+                .or_else(|| super::job::span_close_tag_at(&chars, i));
+            if let Some(len) = len {
+                let end = (i + len).min(chars.len());
+                for k in i.max(lo)..end.min(hi) {
+                    if galley_char_formatted_visible(galley, k) {
+                        return true;
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 缓冲区字符区间 `[lo, hi)` 是否覆盖了当前**可见**的行内公式源码定界符。
+///
+/// 编辑态里 `$公式$`（以及 `\(…\)`、`^…^`）是原样露出的可编辑源码，但
+/// `plain()` 只保留公式正文、不包含定界符，`glyph_flags` 会把 `$` 当成隐藏
+/// 标记跳过。若拖选仍按 plain 坐标换算，选区就会从正文首字开始，左侧 `$`
+/// 选不中、也删不掉。覆盖到这类可见公式源码时同样交给 TextEdit 原生选区处理。
+pub fn range_has_visible_inline_math(galley: &egui::Galley, lo: usize, hi: usize) -> bool {
+    let chars: Vec<char> = galley.text().chars().collect();
+    let lo = lo.min(chars.len());
+    let hi = hi.min(chars.len());
+    if lo >= hi {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < chars.len() {
+        if matches!(chars[i], '$' | '\\' | '^')
+            && let Some(m) = crate::render::scan_inline_math_chars(&chars, i)
+        {
+            let end = m.end.min(chars.len());
+            if end > lo && i < hi {
+                for k in i.max(lo)..end.min(hi) {
+                    if galley_char_formatted_visible(galley, k) {
+                        return true;
+                    }
+                }
+            }
+            i = end.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// 编辑态缓冲区下标 → 所见文本（plain）下标。

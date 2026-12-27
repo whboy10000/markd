@@ -266,6 +266,18 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     ("代码组", "代码组 分组 高级", Page::Advanced),
     (
+        "行内代码字体",
+        "行内代码 字体 等宽 反引号 芯片",
+        Page::Advanced,
+    ),
+    ("代码块字体", "代码块 字体 等宽", Page::Advanced),
+    ("代码组字体", "代码组 字体 等宽", Page::Advanced),
+    (
+        "恢复默认代码字体",
+        "代码 字体 恢复默认 重置 JetBrains Mono",
+        Page::Advanced,
+    ),
+    (
         "表格框线",
         "表格 边框 框线 行线 列线 外框 border",
         Page::Table,
@@ -340,6 +352,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
     (
         "阿里巴巴普惠体 3.0",
         "字体 普惠体 正文 下载 安装",
+        Page::Fonts,
+    ),
+    (
+        "JetBrains Mono",
+        "字体 代码 等宽 jetbrains mono 下载 安装",
         Page::Fonts,
     ),
     (
@@ -2100,6 +2117,38 @@ fn compact_stepper_row(
 
 /// 一行设置项：左侧图标 + 标题（说明收进悬停提示），右侧控件。
 /// `focus` 命中的行滚动到位并描一圈强调色。控件闭包只画控件本身，返回是否改动。
+/// 代码字体下拉：只列等宽字体；本机没装的标注「（未安装）」，选了也不报错，
+/// 渲染时会回退到默认代码链。
+fn code_font_select(ui: &mut egui::Ui, id: egui::Id, selected: &mut String) -> bool {
+    let mut changed = false;
+    let current = markd_core_font::fonts::CODE_FONTS
+        .iter()
+        .find(|f| f.id == selected.as_str())
+        .map(|f| f.label)
+        .unwrap_or("JetBrains Mono");
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current)
+        .width(210.0)
+        .show_ui(ui, |ui| {
+            for f in markd_core_font::fonts::CODE_FONTS {
+                let available = markd_core_font::fonts::code_font_available(f.id);
+                let label = if available {
+                    f.label.to_string()
+                } else {
+                    format!("{}（未安装）", f.label)
+                };
+                if ui
+                    .selectable_label(f.id == selected.as_str(), label)
+                    .clicked()
+                {
+                    *selected = f.id.to_string();
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
 fn row(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -2928,7 +2977,7 @@ fn inline_code_style_select(
     );
     paint_chevron(
         p,
-        egui::pos2(rect.right() - 12.0 - 6.0, rect.center().y),
+        egui::pos2(rect.right() - 10.0 - 6.0, rect.center().y),
         std::f32::consts::PI * open_lin,
         mix_color(pal.muted, pal.primary, active_p),
     );
@@ -3289,8 +3338,8 @@ fn language_select(
         let col =
             Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), (g.a() as f32 * hover_p) as u8);
         p.add(
-            egui::epaint::RectShape::filled(rect.translate(egui::vec2(0.0, 4.0)), 11.0, col)
-                .with_blur_width(14.0),
+            egui::epaint::RectShape::filled(rect.translate(egui::vec2(0.0, 3.0)), 10.0, col)
+                .with_blur_width(12.0),
         );
     }
     // 展开：0 0 0 4px glow 焦点环（随展开/收起淡入淡出）。
@@ -3304,15 +3353,15 @@ fn language_select(
             (g.a() as f32 * open_linear.clamp(0.0, 1.0)).round() as u8,
         );
         p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(
-            rect.expand(4.0),
-            15.0,
+            rect.expand(3.0),
+            13.0,
             col,
         )));
     }
     let border = mix_color(pal.line_strong, pal.primary, active_p);
     p.add(egui::Shape::Rect(egui::epaint::RectShape::new(
         rect,
-        11.0,
+        10.0,
         pal.hover_bg,
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
@@ -3367,8 +3416,8 @@ fn language_select(
                 egui::Frame::new()
                     .fill(pal.menu_bg)
                     .stroke(egui::Stroke::new(1.0, pal.line_strong))
-                    .corner_radius(13)
-                    .inner_margin(egui::Margin::same(5))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::same(4))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 16],
                         blur: 38,
@@ -3463,9 +3512,9 @@ const HEADING_LEVEL_NAMES: [&str; 6] = [
 fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
     let pal = settings_palette(theme);
     let ctx = ui.ctx().clone();
-    let gap = 6.0_f32;
-    let pad = 6.0_f32;
-    let tab_h = 48.0_f32;
+    let gap = 5.0_f32;
+    let pad = 4.0_f32;
+    let tab_h = 41.0_f32;
     let total_w = ui.available_width();
     let (container, _) =
         ui.allocate_exact_size(egui::vec2(total_w, tab_h + pad * 2.0), egui::Sense::hover());
@@ -3478,7 +3527,7 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
     ui.painter().add(
         egui::epaint::RectShape::filled(
             container.translate(egui::vec2(0.0, 3.0)),
-            18.0,
+            16.0,
             shadow_col,
         )
         .with_blur_width(12.0),
@@ -3486,7 +3535,7 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
     ui.painter()
         .add(egui::Shape::Rect(egui::epaint::RectShape::new(
             container,
-            18.0,
+            16.0,
             setting_group_fill(&pal),
             egui::Stroke::new(1.0, pal.line),
             egui::StrokeKind::Inside,
@@ -3518,8 +3567,8 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
                 (g.a() as f32 * on_p).round() as u8,
             );
             p.add(
-                egui::epaint::RectShape::filled(rect.translate(egui::vec2(0.0, 4.0)), 12.0, col)
-                    .with_blur_width(14.0),
+                egui::epaint::RectShape::filled(rect.translate(egui::vec2(0.0, 3.0)), 10.0, col)
+                    .with_blur_width(12.0),
             );
         }
         let hover_border =
@@ -3532,7 +3581,7 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
         let fill = mix_color(pal.pill, pal.hover_bg, on_p);
         p.add(egui::Shape::Rect(egui::epaint::RectShape::new(
             rect,
-            12.0,
+            10.0,
             fill,
             egui::Stroke::new(1.0, border),
             egui::StrokeKind::Inside,
@@ -3544,17 +3593,17 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
         );
         let sub = mix_color(pal.muted, pal.primary, on_p);
         p.text(
-            egui::pos2(rect.center().x, rect.center().y - 7.5),
+            egui::pos2(rect.center().x, rect.center().y - 6.3),
             egui::Align2::CENTER_CENTER,
             format!("H{i}"),
-            egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into())),
+            egui::FontId::new(12.5, egui::FontFamily::Name("markd-bold".into())),
             fg,
         );
         p.text(
-            egui::pos2(rect.center().x, rect.center().y + 8.5),
+            egui::pos2(rect.center().x, rect.center().y + 7.2),
             egui::Align2::CENTER_CENTER,
             HEADING_LEVEL_NAMES[(i - 1) as usize].trim_end_matches("标题"),
-            egui::FontId::proportional(10.5),
+            egui::FontId::proportional(10.0),
             sub,
         );
         if resp.clicked() && *sel != i {
@@ -3577,10 +3626,10 @@ fn heading_font_select(
 ) -> bool {
     let pal = settings_palette(theme);
     let ctx = ui.ctx().clone();
-    let font = egui::FontId::proportional(13.0);
+    let font = egui::FontId::proportional(12.5);
     let is_open = *open == Some(key);
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
     if resp.clicked() {
         *open = if is_open { None } else { Some(key) };
     }
@@ -3622,7 +3671,7 @@ fn heading_font_select(
         egui::StrokeKind::Inside,
     )));
     p.text(
-        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::pos2(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         selected.clone(),
         font.clone(),
@@ -3641,10 +3690,10 @@ fn heading_font_select(
         .layout_no_wrap("苹方".to_owned(), font.clone(), pal.ink)
         .size()
         .y;
-    let row_h = line_h + 16.0;
+    let row_h = line_h + 13.0;
     let menu_w = rect.width().max(170.0);
-    let inner_w = menu_w - 12.0;
-    let final_pos = egui::pos2(rect.left(), rect.bottom() + 7.0);
+    let inner_w = menu_w - 10.0;
+    let final_pos = egui::pos2(rect.left(), rect.bottom() + 6.0);
     let popup_id = id.with("menu");
     let popup_layer = egui::LayerId::new(egui::Order::Foreground, popup_id);
     if is_open || open_lin > 0.001 {
@@ -3775,18 +3824,18 @@ fn heading_num_set(
 ) -> bool {
     let pal = settings_palette(theme);
     let ctx = ui.ctx().clone();
-    let unit_font = egui::FontId::proportional(11.5);
+    let unit_font = egui::FontId::proportional(11.0);
     let unit_w = ui
         .painter()
         .layout_no_wrap(unit.to_owned(), unit_font.clone(), pal.muted)
         .size()
         .x;
     let total_w = 6.0 + 28.0 + 2.0 + 46.0 + 2.0 + 28.0 + 2.0 + 2.0 + unit_w + 8.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 36.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 32.0), egui::Sense::hover());
     ui.painter()
         .add(egui::Shape::Rect(egui::epaint::RectShape::new(
             rect,
-            12.0,
+            10.0,
             pal.pill,
             egui::Stroke::new(1.0, pal.pill_line),
             egui::StrokeKind::Inside,
@@ -3794,15 +3843,15 @@ fn heading_num_set(
     let cy = rect.center().y;
     let minus_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 3.0 + 14.0, cy),
-        egui::vec2(28.0, 28.0),
+        egui::vec2(28.0, 26.0),
     );
     let input_rect = egui::Rect::from_center_size(
         egui::pos2(minus_rect.right() + 2.0 + 23.0, cy),
-        egui::vec2(46.0, 28.0),
+        egui::vec2(46.0, 26.0),
     );
     let plus_rect = egui::Rect::from_center_size(
         egui::pos2(input_rect.right() + 2.0 + 14.0, cy),
-        egui::vec2(28.0, 28.0),
+        egui::vec2(28.0, 26.0),
     );
     let mut changed = false;
     for (which, brect, plus) in [("minus", minus_rect, false), ("plus", plus_rect, true)] {
@@ -3819,7 +3868,7 @@ fn heading_num_set(
                 pal.hover_bg.b(),
                 (pal.hover_bg.a() as f32 * hover_p).round() as u8,
             );
-            ui.painter().rect_filled(brect, 9.0, bg);
+            ui.painter().rect_filled(brect, 8.0, bg);
         }
         let col = mix_color(pal.ink_soft, pal.primary, hover_p);
         let stroke = egui::Stroke::new(1.7, col);
@@ -3861,7 +3910,7 @@ fn heading_num_set(
     let focused_before = ctx.memory(|m| m.has_focus(text_id));
     if focused_before {
         let bg = pal.hover_bg;
-        ui.painter().rect_filled(input_rect, 9.0, bg);
+        ui.painter().rect_filled(input_rect, 8.0, bg);
     }
     let te_resp = ui.put(
         input_rect,
@@ -3872,7 +3921,7 @@ fn heading_num_set(
             .desired_width(46.0)
             .align(egui::Align2::CENTER_CENTER)
             .font(egui::FontId::new(
-                13.0,
+                12.5,
                 egui::FontFamily::Name("markd-bold".into()),
             ))
             .text_color(pal.ink)
@@ -3882,10 +3931,10 @@ fn heading_num_set(
     if focused {
         // 聚焦态：0 0 0 2px glow 焦点环。
         let g = glow_color(&pal);
-        ui.painter().rect_filled(input_rect, 9.0, pal.hover_bg);
+        ui.painter().rect_filled(input_rect, 8.0, pal.hover_bg);
         ui.painter().rect_stroke(
             input_rect,
-            9.0,
+            8.0,
             egui::Stroke::new(2.0, g),
             egui::StrokeKind::Outside,
         );
@@ -3930,7 +3979,7 @@ fn paint_align_icon(
     color: Color32,
 ) {
     let c = rect.center();
-    let s = 15.0 / 24.0;
+    let s = 14.0 / 24.0;
     let map = |x: f32, y: f32| egui::pos2(c.x + (x - 12.0) * s, c.y + (y - 12.0) * s);
     let stroke = egui::Stroke::new(1.45, color);
     let segs: [(f32, f32, f32, f32); 3] = match align {
@@ -3965,16 +4014,16 @@ fn heading_align_picker(
     let pal = settings_palette(theme);
     let ctx = ui.ctx().clone();
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::hover());
     ui.painter()
         .add(egui::Shape::Rect(egui::epaint::RectShape::new(
             rect,
-            12.0,
+            10.0,
             pal.pill,
             egui::Stroke::new(1.0, pal.pill_line),
             egui::StrokeKind::Inside,
         )));
-    let inner = rect.shrink(3.0);
+    let inner = rect.shrink(2.5);
     let gap = 3.0;
     let bw = ((inner.width() - gap * 2.0) / 3.0).max(24.0);
     let mut changed = false;
@@ -3997,10 +4046,10 @@ fn heading_align_picker(
                 pal.hover_bg.b(),
                 (pal.hover_bg.a() as f32 * on_p).round() as u8,
             );
-            ui.painter().rect_filled(brect, 9.0, bg);
+            ui.painter().rect_filled(brect, 8.0, bg);
             ui.painter().rect_filled(
                 brect.translate(egui::vec2(0.0, 2.0)).expand(0.5),
-                9.0,
+                8.0,
                 rgba(40, 52, 110, (34.0 * on_p) as u8),
             );
         }
@@ -4028,11 +4077,11 @@ fn heading_toggle_card(
 ) -> bool {
     let pal = settings_palette(theme);
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 42.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::hover());
     ui.painter()
         .add(egui::Shape::Rect(egui::epaint::RectShape::new(
             rect,
-            12.0,
+            10.0,
             pal.pill,
             egui::Stroke::new(1.0, pal.line),
             egui::StrokeKind::Inside,
@@ -4040,10 +4089,10 @@ fn heading_toggle_card(
     let mut changed = false;
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(12.0, 0.0)))
+            .max_rect(rect.shrink2(egui::vec2(11.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.label(RichText::new(label).size(12.5).strong().color(pal.ink_soft));
+            ui.label(RichText::new(label).size(12.0).strong().color(pal.ink_soft));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 changed |= toggle_switch(ui, theme, id.with("sw"), value);
             });
@@ -4056,14 +4105,14 @@ fn heading_reset_button(ui: &mut egui::Ui, theme: &Theme, id: egui::Id) -> bool 
     let pal = settings_palette(theme);
     let ctx = ui.ctx().clone();
     let text = "重置此级";
-    let font = egui::FontId::proportional(11.5);
+    let font = egui::FontId::proportional(11.0);
     let tw = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font.clone(), pal.ink_soft)
         .size()
         .x;
-    let w = tw + 22.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+    let w = tw + 18.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
     if resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -4074,7 +4123,7 @@ fn heading_reset_button(ui: &mut egui::Ui, theme: &Theme, id: egui::Id) -> bool 
     ui.painter()
         .add(egui::Shape::Rect(egui::epaint::RectShape::new(
             rect,
-            9.0,
+            8.0,
             fill,
             egui::Stroke::new(1.0, border),
             egui::StrokeKind::Inside,
@@ -6377,8 +6426,8 @@ impl Settings {
         egui::Frame::new()
             .fill(setting_group_fill(&pal))
             .stroke(egui::Stroke::new(1.0, pal.line))
-            .corner_radius(14)
-            .inner_margin(egui::Margin::symmetric(12, 10))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 add(ui)
@@ -6397,7 +6446,7 @@ impl Settings {
             self.para_num_edit = None;
         }
         self.heading_level = lv;
-        ui.add_space(12.0);
+        ui.add_space(8.0);
 
         let idx = (lv - 1) as usize;
         let mut style = cfg.heading_styles[idx].clone();
@@ -6409,27 +6458,21 @@ impl Settings {
         let card = egui::Frame::new()
             .fill(pal.hover_bg)
             .stroke(egui::Stroke::new(1.0, pal.line))
-            .corner_radius(16)
-            .inner_margin(egui::Margin::same(16))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 10],
-                blur: 26,
-                spread: 0,
-                color: rgba(30, 44, 90, if pal.dark { 70 } else { 115 }),
-            });
+            .corner_radius(14)
+            .inner_margin(egui::Margin::same(12));
         card.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             // —— 卡片头：左侧标题/说明，右侧「重置此级」——
             let head_w = ui.available_width();
             ui.allocate_ui_with_layout(
-                egui::vec2(head_w, 38.0),
+                egui::vec2(head_w, 32.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(
                             RichText::new(format!("H{lv} · {}", HEADING_LEVEL_NAMES[idx]))
-                                .size(13.5)
+                                .size(13.0)
                                 .strong()
                                 .color(pal.ink),
                         );
@@ -6438,7 +6481,7 @@ impl Settings {
                                 "修改后立即应用到全文对应的 {}",
                                 HEADING_LEVEL_NAMES[idx]
                             ))
-                            .size(11.0)
+                            .size(10.5)
                             .color(pal.muted),
                         );
                     });
@@ -6450,7 +6493,7 @@ impl Settings {
                     });
                 },
             );
-            ui.add_space(14.0);
+            ui.add_space(7.0);
 
             // —— 中文字体 / 英文字体（一行两项同盒） ——
             let gap = 12.0_f32;
@@ -6459,14 +6502,14 @@ impl Settings {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     ui.allocate_ui_with_layout(
-                        egui::vec2(col_w, 56.0),
+                        egui::vec2(col_w, 47.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(col_w);
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
                                 RichText::new("中文字体")
-                                    .size(11.5)
+                                    .size(11.0)
                                     .strong()
                                     .color(pal.muted),
                             );
@@ -6483,14 +6526,14 @@ impl Settings {
                         },
                     );
                     ui.allocate_ui_with_layout(
-                        egui::vec2(col_w, 56.0),
+                        egui::vec2(col_w, 47.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(col_w);
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
                                 RichText::new("英文字体")
-                                    .size(11.5)
+                                    .size(11.0)
                                     .strong()
                                     .color(pal.muted),
                             );
@@ -6508,10 +6551,10 @@ impl Settings {
                     );
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
 
             // —— 字体大小 / 行距 / 对齐方式（一行三项同盒） ——
-            let field_h = 58.0_f32;
+            let field_h = 48.0_f32;
             Self::heading_row_box(ui, theme, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
@@ -6520,10 +6563,10 @@ impl Settings {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(140.0);
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
                                 RichText::new("字体大小")
-                                    .size(11.5)
+                                    .size(11.0)
                                     .strong()
                                     .color(pal.muted),
                             );
@@ -6547,8 +6590,8 @@ impl Settings {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(140.0);
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            ui.label(RichText::new("行距").size(11.5).strong().color(pal.muted));
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(RichText::new("行距").size(11.0).strong().color(pal.muted));
                             let id = ui.make_persistent_id(("heading_lh", lv));
                             heading_num_set(
                                 ui,
@@ -6570,10 +6613,10 @@ impl Settings {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(align_w);
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
                                 RichText::new("对齐方式")
-                                    .size(11.5)
+                                    .size(11.0)
                                     .strong()
                                     .color(pal.muted),
                             );
@@ -6583,7 +6626,7 @@ impl Settings {
                     );
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
 
             // —— 加粗 / 下划线（一行两项同盒） ——
             let tgap = 10.0_f32;
@@ -6592,7 +6635,7 @@ impl Settings {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = tgap;
                     ui.allocate_ui_with_layout(
-                        egui::vec2(tw, 42.0),
+                        egui::vec2(tw, 34.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(tw);
@@ -6601,7 +6644,7 @@ impl Settings {
                         },
                     );
                     ui.allocate_ui_with_layout(
-                        egui::vec2(tw, 42.0),
+                        egui::vec2(tw, 34.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(tw);
@@ -6611,7 +6654,7 @@ impl Settings {
                     );
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
 
             // —— 标题实时预览 ——
             let mix = |a: Color32, b: Color32, t: f32| -> Color32 {
@@ -6651,28 +6694,28 @@ impl Settings {
                 fmt,
             );
             let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
-            let label_h = 13.0_f32;
+            let label_h = 11.0_f32;
             // 预览区高度必须跟 galley 的实际行高走：之前 max(36) 把 H2–H6
             // 在常用行距下的变化全吞掉了，点「行距」加减看不到任何反应。
             let text_h = galley.size().y.max(20.0);
-            let panel_h = 12.0 + label_h + 7.0 + text_h + 14.0;
+            let panel_h = 8.0 + label_h + 4.0 + text_h + 9.0;
             let (prect, _) =
                 ui.allocate_exact_size(egui::vec2(panel_w, panel_h), egui::Sense::hover());
             let grad_left = mix(pal.primary, pal.pill, 0.04);
-            if let Some(mesh) = rounded_gradient_mesh(prect, 14.0, grad_left, pal.pill) {
+            if let Some(mesh) = rounded_gradient_mesh(prect, 12.0, grad_left, pal.pill) {
                 ui.painter().add(egui::Shape::mesh(mesh));
             }
             paint_dashed_rect(ui.painter(), prect, egui::Stroke::new(1.0, pal.line_strong));
             ui.painter().text(
-                egui::pos2(prect.left() + 15.0, prect.top() + 12.0 + label_h / 2.0),
+                egui::pos2(prect.left() + 15.0, prect.top() + 8.0 + label_h / 2.0),
                 egui::Align2::LEFT_CENTER,
                 "标题实时预览",
-                egui::FontId::proportional(10.5),
+                egui::FontId::proportional(10.0),
                 pal.muted,
             );
             let text_x = aligned_galley_x(style.align, prect.left() + 15.0, prect.right() - 15.0);
             ui.painter().galley(
-                egui::pos2(text_x, prect.top() + 12.0 + label_h + 7.0),
+                egui::pos2(text_x, prect.top() + 8.0 + label_h + 4.0),
                 galley,
                 pal.ink,
             );
@@ -6806,14 +6849,35 @@ impl Settings {
         focus: Option<&str>,
     ) -> bool {
         let mut changed = false;
+        // 三处代码字体先读成局部副本，末尾统一写回，避免闭包里反复借用 cfg。
+        let mut font_inline = cfg.code_font_inline.clone();
+        let mut font_block = cfg.code_font_block.clone();
+        let mut font_group = cfg.code_font_group.clone();
 
         // ---------- 行内代码 ----------
-        section(
-            ui,
-            theme,
-            "行内代码",
-            "普通反引号行内代码的默认样式、配色与圆角配比，修改后立即应用到正文。",
-        );
+        let pal = settings_palette(theme);
+        let inline_desc = "普通反引号行内代码的默认样式、配色与圆角配比，修改后立即应用到正文。";
+        let mut reset_code_fonts = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let r = ui.label(RichText::new("行内代码").size(15.0).strong().color(pal.ink));
+            let r = r.on_hover_text(inline_desc);
+            ui.add_space(6.0);
+            setting_help_badge(ui, theme, inline_desc, r.hovered());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let rid = ui.make_persistent_id("advanced_code_font_reset");
+                if paragraph_reset_button(ui, theme, rid, "恢复默认代码字体") {
+                    reset_code_fonts = true;
+                }
+            });
+        });
+        if reset_code_fonts {
+            let d = crate::workspace::DEFAULT_CODE_FONT.to_string();
+            font_inline = d.clone();
+            font_block = d.clone();
+            font_group = d;
+        }
+        ui.add_space(4.0);
         let mut prefs = cfg.inline_code_prefs.clone().sanitized();
         let prefs_before = prefs.clone();
         let style_before = prefs.default_style();
@@ -6835,6 +6899,20 @@ impl Settings {
 
         changed |= setting_group(ui, theme, |ui| {
             let mut group_changed = false;
+            group_changed |= row(
+                ui,
+                theme,
+                "行内代码字体",
+                "行内代码（反引号芯片）使用的等宽字体；未安装的字体选了也不会缺字，会回退到默认代码链。",
+                focus,
+                |ui| {
+                    code_font_select(
+                        ui,
+                        ui.make_persistent_id("settings_code_font_inline"),
+                        &mut font_inline,
+                    )
+                },
+            );
             let style_id = ui.make_persistent_id("settings_inline_code_style");
             group_changed |= row(
                 ui,
@@ -7012,6 +7090,20 @@ impl Settings {
             group_changed |= row(
                 ui,
                 theme,
+                "代码块字体",
+                "代码块使用的等宽字体；未安装的字体选了也不会缺字，会回退到默认代码链。",
+                focus,
+                |ui| {
+                    code_font_select(
+                        ui,
+                        ui.make_persistent_id("settings_code_font_block"),
+                        &mut font_block,
+                    )
+                },
+            );
+            group_changed |= row(
+                ui,
+                theme,
                 "代码块背景色",
                 "默认与网页版一致的浅紫竖向渐变；也可选预设纯色、自定义取色或恢复默认渐变。",
                 focus,
@@ -7059,19 +7151,41 @@ impl Settings {
         }
 
         // ---------- 代码组 ----------
-        section(ui, theme, "代码组", "代码组的高级选项将在后续版本补充。");
-        let pal = settings_palette(theme);
-        setting_group(ui, theme, |ui| {
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("暂无可配置项，后续将在这里补充代码组的高级设置。")
-                    .size(12.5)
-                    .color(pal.muted),
-            );
-            ui.add_space(12.0);
-            false
+        section(
+            ui,
+            theme,
+            "代码组",
+            "代码组可以单独选一套等宽字体，与代码块互不影响。",
+        );
+        changed |= setting_group(ui, theme, |ui| {
+            row(
+                ui,
+                theme,
+                "代码组字体",
+                "代码组使用的等宽字体；未安装的字体选了也不会缺字，会回退到默认代码链。",
+                focus,
+                |ui| {
+                    code_font_select(
+                        ui,
+                        ui.make_persistent_id("settings_code_font_group"),
+                        &mut font_group,
+                    )
+                },
+            )
         });
 
+        if font_inline != cfg.code_font_inline {
+            cfg.code_font_inline = font_inline;
+            changed = true;
+        }
+        if font_block != cfg.code_font_block {
+            cfg.code_font_block = font_block;
+            changed = true;
+        }
+        if font_group != cfg.code_font_group {
+            cfg.code_font_group = font_group;
+            changed = true;
+        }
 
         changed
     }
@@ -7086,12 +7200,7 @@ impl Settings {
         let pal = settings_palette(theme);
         let dl = font_download::status();
 
-        ui.label(
-            RichText::new("字体库")
-                .size(17.0)
-                .strong()
-                .color(pal.ink),
-        );
+        ui.label(RichText::new("字体库").size(17.0).strong().color(pal.ink));
         ui.add_space(12.0);
         let width = ui.available_width();
         let (line_rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
@@ -7102,72 +7211,16 @@ impl Settings {
         );
         ui.add_space(8.0);
 
-        // ---------- 正文字体 ----------
+        // ---------- 核心字体 ----------
         section(
             ui,
             theme,
-            "正文字体",
-            "不随安装包分发，首次启动时在后台下载并校验 SHA-256；失败时正文回退到系统中文字体。",
+            "核心字体",
+            "不随安装包分发，首次启动时在后台下载并校验 SHA-256；失败时正文与代码各自回退到系统字体。",
         );
-        let puhuiti_available = markd_core_font::fonts::puhuiti_available();
-        let puhuiti_downloading = dl.running && dl.label == Some("阿里巴巴普惠体 3.0");
         setting_group(ui, theme, |ui| {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("阿里巴巴普惠体 3.0")
-                            .size(13.0)
-                            .strong()
-                            .color(pal.ink),
-                    );
-                    let text = if puhuiti_downloading {
-                        "正在下载…".to_string()
-                    } else if puhuiti_available {
-                        "已安装，正文与标题默认使用。".to_string()
-                    } else {
-                        "未安装。当前回退到苹方 / 思源黑体 / 微软雅黑等系统中文字体。".to_string()
-                    };
-                    ui.label(RichText::new(text).size(11.5).color(pal.muted));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if puhuiti_downloading {
-                        "下载中…"
-                    } else if puhuiti_available {
-                        "已安装"
-                    } else if dl.last_error.is_some() {
-                        "重试"
-                    } else {
-                        "下载"
-                    };
-                    let btn =
-                        ui.add_enabled(!dl.running && !puhuiti_available, egui::Button::new(label));
-                    if btn.clicked() {
-                        // 网络请求不能阻塞 UI 线程：后台下载，完成后自己重新注册字体。
-                        let ctx = ui.ctx().clone();
-                        std::thread::spawn(move || {
-                            let mut noop = |_: usize, _: u64, _: u64| {};
-                            let _ = markd_core_font::font_download::download_and_install(
-                                &ctx, &mut noop,
-                            );
-                            ctx.request_repaint();
-                        });
-                    }
-                });
-            });
-            if puhuiti_downloading {
-                let total = dl.total.max(1) as f32;
-                let frac = (dl.done as f32 / total).clamp(0.0, 1.0);
-                let file = font_download::PUHUITI_3
-                    .get(dl.file_index)
-                    .map(|f| f.file_name)
-                    .unwrap_or_default();
-                ui.add_space(6.0);
-                ui.add(egui::ProgressBar::new(frac).text(format!(
-                    "{file}  {:.1} / {:.1} MB",
-                    dl.done as f32 / 1e6,
-                    dl.total as f32 / 1e6
-                )));
+            for core in font_download::CORE_FONTS {
+                Self::core_font_row(ui, theme, core, &dl);
             }
             ui.add_space(10.0);
             false
@@ -7203,6 +7256,83 @@ impl Settings {
         }
 
         false
+    }
+
+    /// 核心字体行：名称 + 许可 / 体积 / 状态 + 下载 / 重试按钮。
+    ///
+    /// 核心字体启动时会自动补齐，这里的按钮只用于下载失败后手动重试。
+    fn core_font_row(
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        core: &'static markd_core_font::font_download::CoreFont,
+        dl: &markd_core_font::font_download::Status,
+    ) {
+        use markd_core_font::font_download;
+
+        let pal = settings_palette(theme);
+        let installed = font_download::core_looks_installed(core);
+        let downloading = dl.running && dl.label == Some(core.display);
+        let size_mb = font_download::core_size(core) as f32 / 1e6;
+        let status = if downloading {
+            "正在下载…"
+        } else if installed {
+            "已安装"
+        } else {
+            "未安装，启动时会自动下载"
+        };
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(core.display)
+                        .size(13.0)
+                        .strong()
+                        .color(pal.ink),
+                );
+                ui.label(
+                    RichText::new(format!("{} · {size_mb:.1} MB · {status}", core.license))
+                        .size(11.5)
+                        .color(pal.muted),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if downloading {
+                    "下载中…"
+                } else if installed {
+                    "已安装"
+                } else if dl.last_error.is_some() {
+                    "重试"
+                } else {
+                    "下载"
+                };
+                let btn = ui.add_enabled(!dl.running && !installed, egui::Button::new(label));
+                if btn.clicked() {
+                    // 网络请求不能阻塞 UI 线程：后台下载，完成后自己重新注册字体。
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let mut noop = |_: usize, _: u64, _: u64| {};
+                        let _ = font_download::download_and_install(&ctx, &mut noop);
+                        ctx.request_repaint();
+                    });
+                }
+            });
+        });
+        if downloading {
+            let total = dl.total.max(1) as f32;
+            let frac = (dl.done as f32 / total).clamp(0.0, 1.0);
+            let file = core
+                .files
+                .get(dl.file_index)
+                .map(|f| f.file_name)
+                .unwrap_or_default();
+            ui.add_space(6.0);
+            ui.add(egui::ProgressBar::new(frac).text(format!(
+                "{file}  {:.1} / {:.1} MB",
+                dl.done as f32 / 1e6,
+                dl.total as f32 / 1e6
+            )));
+        }
     }
 
     /// 字体库里的一个条目行：名称 + 用途 / 许可 / 体积 + 状态 + 下载按钮。
@@ -7483,7 +7613,8 @@ impl Settings {
                 .strong()
                 .color(pal.ink),
         );
-        ui.add_space(12.0);
+        let compact_header = page == Page::Advanced;
+        ui.add_space(if compact_header { 6.0 } else { 12.0 });
         let width = ui.available_width();
         let (line_rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
         ui.painter().hline(
@@ -7491,7 +7622,7 @@ impl Settings {
             line_rect.center().y,
             egui::Stroke::new(1.0, pal.line),
         );
-        ui.add_space(8.0);
+        ui.add_space(if compact_header { 4.0 } else { 8.0 });
         match page {
             // 个人资料页与字体库页已在上方提前返回。
             Page::Profile | Page::Fonts => {}

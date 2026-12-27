@@ -1314,3 +1314,64 @@ fn drag_after_click_anchors_at_pressed_block_not_stale_cursor() {
     );
     assert!(sel.2 > sel.0, "终点应在该段落下方的块；实际 {sel:?}");
 }
+
+/// 引用块连续多行被选中时，编辑态那一行（这里取第 2 行）的选区底色
+/// 左缘必须和相邻渲染态引用行的选区左缘对齐，不能向左越过正文起点压到引用竖线上。
+#[test]
+fn quote_multiline_selection_band_starts_at_text_edge() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("> hahaha\n> jhahahah\n> ajjajajaj\n> ajjajajaj", None);
+    assert_eq!(doc.blocks.len(), 4, "每个引用行是一个 Block::Quote");
+    let mut state = EditorState::default();
+    state.active = 1; // 第 2 行处于编辑态
+    let ctx = egui::Context::default();
+
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let total: usize = doc.blocks.iter().map(|b| b.plain().chars().count()).sum();
+    assert!(total > 20);
+    state.cross_sel = Some((0, 0, 3, doc.blocks[3].plain().chars().count()));
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+
+    let mut rects: Vec<egui::Rect> = Vec::new();
+    for clipped in &shapes {
+        collect_selection_rect(&clipped.shape, theme.selection, &mut rects);
+    }
+    assert!(rects.len() >= 4, "四行引用都应有选区矩形，实际 {rects:?}");
+    let min_x = rects.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
+    for r in &rects {
+        assert!(
+            (r.min.x - min_x).abs() < 0.75,
+            "引用选区各行左缘必须对齐：min_x={min_x}, 异常矩形={r:?}, 全部={rects:?}"
+        );
+    }
+}
+
+fn collect_selection_rect(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {
+    match shape {
+        egui::Shape::Rect(r) if r.fill == color => out.push(r.rect),
+        egui::Shape::Vec(v) => {
+            for s in v {
+                collect_selection_rect(s, color, out);
+            }
+        }
+        _ => {}
+    }
+}

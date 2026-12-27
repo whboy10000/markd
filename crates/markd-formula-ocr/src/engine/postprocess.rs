@@ -78,7 +78,12 @@ pub fn clean_latex(raw: &str) -> String {
     text = trailing_re().replace(&text, "").trim().to_string();
 
     // 非法转义：\. \= \- \~ 后面补空格
-    for (from, to) in [(r"\.", r"\ ."), (r"\=", r"\ ="), (r"\-", r"\ -"), (r"\~", r"\ ~")] {
+    for (from, to) in [
+        (r"\.", r"\ ."),
+        (r"\=", r"\ ="),
+        (r"\-", r"\ -"),
+        (r"\~", r"\ ~"),
+    ] {
         text = text.replace(from, to);
     }
 
@@ -114,7 +119,6 @@ pub fn clean_latex(raw: &str) -> String {
     text = text.trim().to_string();
     fix_dollar(&text)
 }
-
 
 /// Rust `regex` 不支持 lookaround，这里按官方正则的意图手写扫描：
 /// 命令后只在下一个字符仍是字母时保留一个空格（否则 `\alpha` 会和后面字母粘成一个命令）；
@@ -243,7 +247,11 @@ fn fix_left_right(latex: &str) -> String {
                     let tok_end = token_end(latex, end);
                     if tok_end > end {
                         let token = latex[i..tok_end].trim().to_string();
-                        out.push(Info { start: i, token, matched: false });
+                        out.push(Info {
+                            start: i,
+                            token,
+                            matched: false,
+                        });
                         i = tok_end;
                         continue;
                     }
@@ -267,7 +275,12 @@ fn fix_left_right(latex: &str) -> String {
             while e < bytes.len() && bytes[e].is_ascii_whitespace() {
                 e += 1;
             }
-            if e < bytes.len() && matches!(bytes[e], b'{' | b'}' | b'(' | b')' | b'[' | b']' | b'.' | b'|') {
+            if e < bytes.len()
+                && matches!(
+                    bytes[e],
+                    b'{' | b'}' | b'(' | b')' | b'[' | b']' | b'.' | b'|'
+                )
+            {
                 e += 1;
             }
             e
@@ -301,12 +314,31 @@ fn fix_left_right(latex: &str) -> String {
             }
         }
         let pairs = [
-            ("", ""), ("(", ")"), ("\\{", "."), ("⟮", "⟯"), ("[", "]"), ("⟨", "⟩"),
-            ("{", "}"), ("⌈", "⌉"), ("┌", "┐"), ("⌊", "⌋"), ("└", "┘"), ("⎰", "⎱"),
-            ("lt", "gt"), ("lang", "rang"), ("langle", "rangle"), ("lbrace", "rbrace"),
-            ("lBrace", "rBrace"), ("lbracket", "rbracket"), ("lceil", "rceil"),
-            ("lcorner", "rcorner"), ("lfloor", "rfloor"), ("lgroup", "rgroup"),
-            ("lmoustache", "rmoustache"), ("lparen", "rparen"), ("lvert", "rvert"),
+            ("", ""),
+            ("(", ")"),
+            ("\\{", "."),
+            ("⟮", "⟯"),
+            ("[", "]"),
+            ("⟨", "⟩"),
+            ("{", "}"),
+            ("⌈", "⌉"),
+            ("┌", "┐"),
+            ("⌊", "⌋"),
+            ("└", "┘"),
+            ("⎰", "⎱"),
+            ("lt", "gt"),
+            ("lang", "rang"),
+            ("langle", "rangle"),
+            ("lbrace", "rbrace"),
+            ("lBrace", "rBrace"),
+            ("lbracket", "rbracket"),
+            ("lceil", "rceil"),
+            ("lcorner", "rcorner"),
+            ("lfloor", "rfloor"),
+            ("lgroup", "rgroup"),
+            ("lmoustache", "rmoustache"),
+            ("lparen", "rparen"),
+            ("lvert", "rvert"),
             ("lVert", "rVert"),
         ];
         pairs.iter().any(|(a, b)| *a == l_rest && *b == r_rest)

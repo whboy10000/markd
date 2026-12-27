@@ -382,12 +382,14 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         if let Some((top, h)) = band {
             let left = clip.left() + gutter_w + pad;
             let right = (left + body_w).min(clip.right() - 4.0).max(left + 1.0);
+            // 当前行底色用圆角矩形，比通栏直角块更清爽，和引用/代码块的
+            // 圆角语言一致；高度贴合行框，圆角 6px 不吞掉首尾字符。
             ui.painter().rect_filled(
                 egui::Rect::from_min_max(
                     egui::Pos2::new(left, top),
                     egui::Pos2::new(right, top + h),
                 ),
-                0.0,
+                6.0,
                 theme.line_highlight(),
             );
         }
@@ -427,6 +429,15 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 选区在活动块/渲染态块交界处会出现一边能拖一边不能拖、
     // 高宽窄也不一样的断层。
     let band_left = ui.min_rect().left().min(out.galley_pos.x);
+    // 引用块编辑态：TextEdit 在 `add_space(pad_left)` 之后才开始排版，
+    // 外层横向 Ui 的 min_rect 左缘落在引用竖线/内边距处。选区底色若从这里起画，
+    // 被整行选中的那一行会向左超出文字边界、压到引用竖线上，和相邻渲染态引用块
+    // （行带从文字左缘开始）对不齐；这里把选区行带左缘收回到正文起点。
+    let sel_band_left = if matches!(edit_kind, EditKind::Quote { .. }) {
+        out.galley_pos.x
+    } else {
+        band_left
+    };
     let band_right = ui
         .max_rect()
         .right()
@@ -443,6 +454,37 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         egui::pos2(band_left - 8.0, resp.response.rect.top()),
         egui::pos2(band_right, resp.response.rect.bottom()),
     );
+    // 拖选经过当前可见的 `<span …>` / `</span>` 标签或行内公式 `$…$`
+    // 源码时，交给 TextEdit 原生缓冲区选区处理：跨选区按所见文本（plain）
+    // 坐标换算会跳过这些标记字符，把拖出的选区错映射到正文（HTML 源码
+    // 删不掉，或公式左侧 `$` 选不中）。原生选区按下标工作，能精确选中/删除
+    // 整段可见源码；这里清掉 cross_sel，后续分支不再建立/延伸跨选区。
+    let native_tag_press_cell: Option<usize> =
+        if selected_text_block && state.press_hit.is_some_and(|h| h.block == idx) {
+            ui.input(|i| {
+                if !i.pointer.primary_down() || !i.pointer.is_decidedly_dragging() {
+                    return None;
+                }
+                let cur = i.pointer.interact_pos()?;
+                if cur.y < row_hit.top() || cur.y > row_hit.bottom() {
+                    return None;
+                }
+                let press = i.pointer.press_origin().unwrap_or(cur);
+                let (pcell, _) = render::press_cells(&out.galley, press - out.galley_pos);
+                let cur_idx = render::cursor_index_at_pos(&out.galley, cur - out.galley_pos);
+                let lo = pcell.min(cur_idx);
+                let hi = pcell.max(cur_idx).saturating_add(1);
+                (render::range_has_visible_html_span_tag(&out.galley, lo, hi)
+                    || render::range_has_visible_inline_math(&out.galley, lo, hi))
+                    .then_some(pcell)
+            })
+        } else {
+            None
+        };
+    let native_html_tag_drag = native_tag_press_cell.is_some();
+    if native_html_tag_drag {
+        state.cross_sel = None;
+    }
     if char_addressable
         && let Some((s0, e0)) = render::cross_sel_chars(state.cross_sel, idx, plain_len)
     {
@@ -465,7 +507,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
             out.galley_pos,
             range,
             color,
-            Some((band_left, band_right)),
+            Some((sel_band_left, band_right)),
         );
         if !shapes.is_empty() {
             match slot {
@@ -506,6 +548,34 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         } else {
             Some((a.min(b).min(len), a.max(b).min(len)))
         };
+        // 原生选区也要保证「按下那个字」在选区内：按在 `<span …>` 标签字符的
+        // 右半边时，egui 光标会落到该字之后，直接拖选会漏掉最左边的 `<`。
+        // 这里把与按下字符格相交的选区端点扩到完整包含按下格，并写回 TextEdit
+        // 自己的光标状态，下一次退格才会连 `<` 一起删掉。
+        if let Some(pcell) = native_tag_press_cell
+            && let Some((s0, e0)) = selection
+            && pcell < len
+        {
+            let mut na = s0;
+            let mut ne = e0;
+            if pcell < na {
+                na = pcell;
+            } else if pcell >= ne {
+                ne = (pcell + 1).min(len);
+            }
+            if (na, ne) != (s0, e0) {
+                let forward = r.primary.index.0 <= r.secondary.index.0;
+                let (prim, sec) = if forward { (na, ne) } else { (ne, na) };
+                let mut ts = out.state.clone();
+                ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(prim),
+                    egui::text::CCursor::new(sec),
+                )));
+                ts.store(ui.ctx(), id);
+                selection = Some((na, ne));
+                cursor_idx = if forward { ne } else { na };
+            }
+        }
     }
     // 在编辑态块内按下鼠标 → 记下按下位置，作为从本块
     // 拖出时的跨块选区锚点（否则锚点会变成拖出时已到行尾的光标）。
@@ -537,6 +607,10 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         let cell_end = render::grapheme_end_at(&plain_text, cell)
             .min(plain_len)
             .max(cell);
+        // 拖动期间保持按下前那一帧的标记露出状态（例如部分源码模式下已经
+        // 露出 `<span …>` 标签）：不能因为拖选开始就切回隐藏排版，否则标签
+        // 会当场收起，既看不到也无法按位置选中/删除。
+        state.drag_reveal_cursor = Some(state.last_cursor.min(len));
         state.press_hit = Some(PressHit {
             block: idx,
             cell,
@@ -552,6 +626,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 且确认为拖动后，用所见文本坐标主动建立 cross_sel，
     // 终点由上面的分支逐帧延伸，高亮由 selection_shapes 统一绘制。
     if selected_text_block
+        && !native_html_tag_drag
         && state.cross_sel.is_none()
         && ui.input(|i| i.pointer.primary_down())
         && ui.input(|i| i.pointer.is_decidedly_dragging())
