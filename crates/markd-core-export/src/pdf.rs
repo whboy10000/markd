@@ -38,6 +38,8 @@ pub fn resolve_engine(configured: &str) -> Option<PathBuf> {
     if !configured.is_empty() {
         return Some(PathBuf::from(configured));
     }
+    // Linux 下没有预置安装路径的 push 分支，mut 只在 macOS / Windows 上需要。
+    #[allow(unused_mut)]
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     {

@@ -43,8 +43,10 @@ fn click_point(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Fram
 }
 
 fn text_pos(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::Pos2> {
+    // 非 macOS 平台标题栏里有一排应用内菜单（含「段落」），必须限定在编辑区以下，
+    // 否则会先命中菜单按钮而不是正文段落（macOS 用系统原生菜单，窗口内没有这排按钮）。
     shapes.iter().find_map(|cs| match &cs.shape {
-        egui::Shape::Text(t) if t.galley.text() == name => {
+        egui::Shape::Text(t) if t.galley.text() == name && t.pos.y > EDITOR_TOP => {
             Some(t.pos + t.galley.rect.center().to_vec2())
         }
         _ => None,
