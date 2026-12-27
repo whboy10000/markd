@@ -452,9 +452,7 @@ impl<'a> ChemBuilder<'a> {
         arr
     }
 
-    fn push_cond_pill(&mut self, cx: f32, center_y: f32, raw: &str, cond_fs: f32) {
-        // 条件内部递归按 `cond=true` 排布，空白转 `.32em` 间隔、文字用 cond 色。
-        let sub = build_layout(self.ctx, raw, cond_fs, true, self.pal);
+    fn push_cond_pill(&mut self, cx: f32, center_y: f32, sub: &ChemLayout, cond_fs: f32) {
         let pad_x = 7.0;
         let pad_y = 2.0;
         let pill_w = sub.flow_width + pad_x * 2.0;
@@ -469,34 +467,56 @@ impl<'a> ChemBuilder<'a> {
         // 条件内容在胶囊内居中（按流程宽度与行盒中心对齐）。
         let dx = cx - sub.flow_width * 0.5;
         let dy = center_y - sub.line_center_y;
-        self.append_layout(&sub, dx, dy);
+        self.append_layout(sub, dx, dy);
     }
 
     fn push_arrow(&mut self, kind: ArrowKind, conds: &[String]) {
         let fs = self.fs;
         let cond_fs = (fs * 0.43).max(10.0);
-        // 横向箭头加长到约 1.75em，更接近常见化学方程式的长箭头比例；
-        // 槽宽只跟随箭头本身，避免旧版固定 40px 槽位让箭头显短。
-        let len = fs * 1.75;
-        let slot_w = len.max(fs * 1.1);
-        let cx = self.x + slot_w * 0.5;
+        // 条件胶囊先排好，箭头长度要跟着条件宽度动态伸缩：
+        // 无/短条件时保持约 2.15em 的长箭头；条件较长时自动加长，
+        // 两侧各留出约 0.45em 的余量，避免胶囊比箭头还宽或贴边。
+        let pill_pad_x = 7.0;
+        let pills: Vec<(usize, ChemLayout)> = conds
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, cond)| {
+                let t = cond.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some((idx, build_layout(self.ctx, t, cond_fs, true, self.pal)))
+                }
+            })
+            .collect();
+        let max_pill_w = pills
+            .iter()
+            .map(|(_, sub)| sub.flow_width + pill_pad_x * 2.0)
+            .fold(0.0, f32::max);
+        let base_len = fs * 2.15;
+        let cond_len = if max_pill_w > 0.0 {
+            max_pill_w + fs * 0.9
+        } else {
+            0.0
+        };
+        let len = base_len.max(cond_len);
+        // 箭头两侧用对称的紧凑留白（旧版只在箭头后堆 1.04em，视觉上像箭头后断开一截）。
+        let side = fs * 0.30;
+        let cx = self.x + side + len * 0.5;
         let cy = self.arrow_center_y();
-        // 条件胶囊贴近箭头横线上方/下方，但保留约 3px 的视觉间隙：
+        // 条件胶囊贴近箭头横线上方/下方，但保留约 4px 的视觉间隙：
         // 既不会像旧版那样悬在半空，也不会和箭头的抗锯齿描边黏在一起。
         const COND_GAP: f32 = 4.0;
 
         // 先画条件胶囊与文字（参考页 z-index:1，位于箭头之上）。
-        for (idx, cond) in conds.iter().enumerate() {
-            if cond.trim().is_empty() {
-                continue;
-            }
+        for (idx, sub) in &pills {
             let pill_h = cond_fs * 1.15 + 4.0;
-            let pill_cy = if idx == 0 {
+            let pill_cy = if *idx == 0 {
                 cy - COND_GAP - pill_h * 0.5
             } else {
                 cy + COND_GAP + pill_h * 0.5
             };
-            self.push_cond_pill(cx, pill_cy, cond, cond_fs);
+            self.push_cond_pill(cx, pill_cy, sub, cond_fs);
         }
 
         let stroke_w = (fs * 0.072).max(1.8);
@@ -512,8 +532,7 @@ impl<'a> ChemBuilder<'a> {
             Pos2::new(cx, cy - 0.55 * fs),
             Vec2::new(len, fs * 1.1),
         ));
-        // margin: 0 .52em
-        self.x += slot_w + 2.0 * (0.52 * fs);
+        self.x += side * 2.0 + len;
     }
 
     /// 解析热效应 `ΔH = ±数值 kJ/mol`，命中则原位推进并返回 true。
@@ -1051,8 +1070,8 @@ pub fn chem_preview_font_size(raw: &str) -> f32 {
 }
 
 fn paint_arrow(painter: &Painter, center: Pos2, len: f32, w: f32, kind: ArrowKind, color: Color32) {
-    let head = (len * 0.20).max(4.5);
-    let head_dy = head * 0.78;
+    let head = (len * 0.16).clamp(4.5, 8.5);
+    let head_dy = head * 0.76;
     let stroke = Stroke::new(w, color);
     let half = len * 0.5;
     let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], stroke);
@@ -1207,8 +1226,8 @@ mod tests {
             })
             .expect("应绘制横向箭头");
         assert!(
-            arrow.1 >= 26.0 * 1.7,
-            "横向箭头应加长到约 1.75em，实际 {:?}",
+            arrow.1 >= 26.0 * 2.0,
+            "横向箭头应加长到约 2.15em，实际 {:?}",
             arrow.1
         );
         // 胶囊应位于箭头中心上方，并贴近横线留出小间隙（不悬空、不粘连）。
@@ -1224,6 +1243,120 @@ mod tests {
         } else {
             panic!("缺少条件胶囊");
         }
+    }
+
+    #[test]
+    fn every_template_layouts_without_leaking_raw_markers() {
+        let ctx = ctx();
+        for t in crate::chem::CHEM_TEMPLATES {
+            let l = chem_layout(&ctx, t.raw, 20.0, &pal());
+            assert!(
+                l.flow_width > 20.0,
+                "模板「{}」布局宽度异常：{:.1}",
+                t.name,
+                l.flow_width
+            );
+            let texts = texts(&l);
+            assert!(
+                !texts.iter().any(|s| s.contains("->")
+                    || s.contains("<=>")
+                    || s.contains('[')
+                    || s.contains(']')),
+                "模板「{}」应隐藏箭头 / 条件源码标记，实际文本：{texts:?}",
+                t.name
+            );
+            assert!(
+                l.ops.iter().any(|op| matches!(
+                    op,
+                    ChemOp::Arrow {
+                        kind: ArrowKind::Right | ArrowKind::Rev,
+                        ..
+                    }
+                )),
+                "模板「{}」应绘制反应箭头",
+                t.name
+            );
+        }
+    }
+
+    #[test]
+    fn arrow_length_adapts_to_condition_width_and_gap_is_compact() {
+        let ctx = ctx();
+        let fs = 20.0;
+        let arrow_of = |l: &ChemLayout| -> (Pos2, f32) {
+            l.ops
+                .iter()
+                .find_map(|o| match o {
+                    ChemOp::Arrow { center, len, .. } => Some((*center, *len)),
+                    _ => None,
+                })
+                .expect("应绘制横向箭头")
+        };
+        let no_cond = chem_layout(&ctx, "A -> B", fs, &pal());
+        let tiny = chem_layout(&ctx, "A ->[Δ] B", fs, &pal());
+        let short = chem_layout(&ctx, "A ->[heat] B", fs, &pal());
+        let long = chem_layout(&ctx, "A ->[high temperature] B", fs, &pal());
+        let (_, len_none) = arrow_of(&no_cond);
+        let (_, len_tiny) = arrow_of(&tiny);
+        let (center_short, len_short) = arrow_of(&short);
+        let (center_long, len_long) = arrow_of(&long);
+
+        assert!(
+            len_none >= fs * 2.0,
+            "无条件的箭头也应足够长：{len_none:.1}"
+        );
+        assert!(
+            (len_tiny - len_none).abs() < 0.01,
+            "很窄的条件不应把箭头撑开：{len_tiny:.1} vs {len_none:.1}"
+        );
+        assert!(
+            len_short > len_none + 2.0,
+            "条件胶囊比基础箭头宽时箭头应动态加长：{len_short:.1} vs {len_none:.1}"
+        );
+        assert!(
+            len_long > len_short + 6.0,
+            "更长的条件应让箭头继续增长：{len_long:.1} vs {len_short:.1}"
+        );
+
+        // 胶囊宽度必须完全落在箭头长度以内，并留出左右余量。
+        for (layout, cond_text, center, len) in [
+            (&short, "heat", center_short, len_short),
+            (&long, "high temperature", center_long, len_long),
+        ] {
+            let pills: Vec<Rect> = layout
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    ChemOp::Rect { rect, fill, .. } if *fill == pal().cond_bg => Some(*rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pills.len(), 1, "{cond_text} 应画一枚条件胶囊");
+            let pill = pills[0];
+            let left = center.x - len * 0.5;
+            let right = center.x + len * 0.5;
+            assert!(
+                pill.left() > left + 2.0 && pill.right() < right - 2.0,
+                "{cond_text} 的条件胶囊应完全落在箭头内，pill={pill:?} arrow=[{left:.1},{right:.1}]"
+            );
+        }
+
+        // 箭头右侧到下一个反应物的间距应紧凑，不能出现一大段空白。
+        let next_x = no_cond
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                ChemOp::Text { pos, galley } if galley.text() == "B" => Some(pos.x),
+                _ => None,
+            })
+            .next()
+            .expect("应找到 B");
+        let (center_none, len) = arrow_of(&no_cond);
+        let gap = next_x - (center_none.x + len * 0.5);
+        assert!(
+            gap > fs * 0.15 && gap < fs * 0.55,
+            "箭头后到 B 的间距应紧凑（约 0.45em），实际 {gap:.1}"
+        );
     }
 
     #[test]

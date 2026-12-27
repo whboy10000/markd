@@ -3,7 +3,7 @@
 //! * **行内公式**（`__fxOpenInline`）：`$...$` 输入 + 6 个快捷模板 + 行内效果预览。
 //! * **代码块公式**（`__fxOpenBlock`）：6 个学段 × 125 条模板 + TeX 编辑区 +
 //!   快捷符号 + 实时预览 + 编号开关。
-//! * **化学公式**（`__fxOpenChem`）：6 类 × 24 条反应模板 + 反应式编辑区 +
+//! * **化学公式**（`__fxOpenChem`）：初中 / 高中 / 大学 / 硕士 / 博士五阶段反应模板 + 反应式编辑区 +
 //!   化学快捷符号 + 实时预览，统一用 RaTeX mhchem 的 `\ce{...}` 渲染。
 //!
 //! 三个弹窗共用遮罩、卡片、头部、底部状态与主按钮骨架；化学弹窗复用代码块
@@ -80,7 +80,7 @@ impl Default for FormulaStudio {
             topic: None,
             block_tex: String::new(),
             block_num: false,
-            chem_cat: ChemCategory::Basic,
+            chem_cat: ChemCategory::Junior,
             chem_tex: String::new(),
             chem_num: false,
             chem_beat_at: 0.0,
@@ -109,6 +109,12 @@ impl FormulaStudio {
         self.tag_text = "1".to_string();
     }
 
+    /// 测试用：读取化学编辑区当前文本，验证复制 / 剪切 / 粘贴后的缓冲区变化。
+    #[cfg(test)]
+    pub(crate) fn chem_tex_for_test(&self) -> &str {
+        &self.chem_tex
+    }
+
     /// 从渲染态公式块的「编辑」按钮进入：按块内 LaTeX 回填工作室，保存时原地更新该块。
     pub fn open_edit(&mut self, idx: usize, latex: &str) {
         let chem = crate::render::is_chem_latex(latex);
@@ -130,7 +136,7 @@ impl FormulaStudio {
         self.editor_focus = true;
         self.list_anim_at = 0.0;
         if chem {
-            self.chem_cat = ChemCategory::Basic;
+            self.chem_cat = ChemCategory::Junior;
             self.chem_tex = unwrap_ce(&clean);
             self.chem_num = tag.is_some();
             self.chem_beat_at = 0.0;
@@ -164,7 +170,7 @@ impl FormulaStudio {
                 self.list_anim_at = 0.0;
             }
             StudioKind::Chem => {
-                self.chem_cat = ChemCategory::Basic;
+                self.chem_cat = ChemCategory::Junior;
                 let first = chem_templates(self.chem_cat)[0];
                 self.chem_tex = first.raw.to_string();
                 self.chem_num = false;
@@ -1159,20 +1165,20 @@ fn show_block_like(
         22.0,
         mono(11.0),
     );
-    let desc: String = if chem {
-        "左侧书写化学反应式，右侧实时预览；支持条件箭头、气体沉淀、电荷与热效应。".to_string()
-    } else {
-        format!(
+    // 化学弹窗去掉多余的说明小字：左侧编辑区、右侧预览区标题已经足够直观，
+    // 省下的纵向空间让下方走分类、模板和编辑区更紧凑。
+    if !chem {
+        let desc = format!(
             "左侧书写 TeX，右侧实时预览；按 6 个学段精选 {TOTAL_FORMULA_TEMPLATES} 个常用公式，也可以自由编辑。"
-        )
-    };
-    p.text(
-        Pos2::new(hx, card.top() + 67.0),
-        Align2::LEFT_CENTER,
-        desc,
-        FontId::proportional(11.5),
-        pal.muted,
-    );
+        );
+        p.text(
+            Pos2::new(hx, card.top() + 67.0),
+            Align2::LEFT_CENTER,
+            desc,
+            FontId::proportional(11.5),
+            pal.muted,
+        );
+    }
 
     // 右上工具按钮：复制 / 复制 Markdown / 清空 / 关闭
     let copy_label = if chem { "复制 \\ce" } else { "复制 LaTeX" };
@@ -1337,7 +1343,7 @@ fn show_block_like(
                     state.block_num = false;
                     state.chem_num = false;
                     if chem {
-                        state.chem_cat = ChemCategory::Basic;
+                        state.chem_cat = ChemCategory::Junior;
                     } else {
                         state.topic = None;
                     }
@@ -1349,7 +1355,8 @@ fn show_block_like(
     }
 
     // ---------------- 学段条 / 分类条 / 模板条 ----------------
-    let mut y = card.top() + 84.0;
+    // 化学弹窗没有描述文案，分类条上移 16px，收掉标题下方的空白。
+    let mut y = card.top() + if chem { 68.0 } else { 84.0 };
     let mut new_stage: Option<FormulaStage> = None;
     let mut new_topic: Option<Option<String>> = None;
     let ed_w = w - 44.0;
@@ -1661,20 +1668,38 @@ fn show_block_like(
     draw_kbd(&p, sx, key_ws[keys.len() - 1], keys[keys.len() - 1]);
     y += ribbon_h + 6.0;
 
-    // 模板条
+    // 模板条：化学保持单行横向滚动；数学按每行 6 个的网格换行排列，
+    // 超过 6 个模板时自动接第二行（更多则继续按 6 列往下排），不再把右侧模板裁掉。
     let anim_t = (((ctx.input(|i| i.time) - state.list_anim_at) as f32) / 0.26).clamp(0.0, 1.0);
     if anim_t < 1.0 {
         ctx.request_repaint();
     }
     let anim = ease_out(anim_t);
-    let tpl_h = 32.0;
+    let tpl_row_h = 32.0;
+    let tpl_gap_y = 6.0;
+    let math_cols = 6usize;
+    let math_list = if chem {
+        Vec::new()
+    } else {
+        crate::render::templates_in_topic(state.stage, state.topic.as_deref())
+    };
+    let math_rows = if chem {
+        1
+    } else {
+        math_list.len().div_ceil(math_cols).max(1)
+    };
+    let tpl_total_h = if chem {
+        tpl_row_h
+    } else {
+        math_rows as f32 * tpl_row_h + math_rows.saturating_sub(1) as f32 * tpl_gap_y
+    };
     draw_layers_icon(
         &p,
-        Pos2::new(card.left() + 30.0, y + tpl_h * 0.5),
+        Pos2::new(card.left() + 30.0, y + tpl_row_h * 0.5),
         pal.muted,
     );
     p.text(
-        Pos2::new(card.left() + 42.0, y + tpl_h * 0.5),
+        Pos2::new(card.left() + 42.0, y + tpl_row_h * 0.5),
         Align2::LEFT_CENTER,
         "模板",
         FontId::proportional(10.5),
@@ -1682,7 +1707,7 @@ fn show_block_like(
     );
     let tpl_rect = Rect::from_min_size(
         Pos2::new(card.left() + 78.0, y + (1.0 - anim) * 3.0),
-        Vec2::new(w - 100.0, tpl_h),
+        Vec2::new(w - 100.0, tpl_total_h),
     );
     let saved_opacity = ui.opacity();
     ui.set_opacity(saved_opacity * (0.35 + 0.65 * anim));
@@ -1691,7 +1716,7 @@ fn show_block_like(
         scroll_strip(
             ui,
             tpl_rect.expand2(Vec2::new(0.0, 3.0)),
-            tpl_h + 4.0,
+            tpl_row_h + 4.0,
             egui::Id::unique(("fx_chem_tpls", state.chem_cat.label())),
             |ui| {
                 ui.horizontal(|ui| {
@@ -1699,7 +1724,8 @@ fn show_block_like(
                     for item in list {
                         let active = normalize_chem(&state.chem_tex) == normalize_chem(item.raw);
                         if tpl_pill(
-                            ui, ctx, &p, pal, accent, item.icon, item.name, active, true, item.note,
+                            ui, ctx, &p, pal, accent, item.icon, item.name, active, true,
+                            item.note, None,
                         ) {
                             state.chem_tex = item.raw.to_string();
                             state.chem_num = false;
@@ -1711,36 +1737,46 @@ fn show_block_like(
             },
         );
     } else {
-        let list = crate::render::templates_in_topic(state.stage, state.topic.as_deref());
-        scroll_strip(
-            ui,
-            tpl_rect.expand2(Vec2::new(0.0, 3.0)),
-            tpl_h + 4.0,
-            egui::Id::unique((
-                "fx_block_tpls",
-                state.stage.label(),
-                state.topic.clone().unwrap_or_default(),
-            )),
+        let gap_x = 6.0;
+        let cell_w =
+            ((tpl_rect.width() - gap_x * (math_cols as f32 - 1.0)) / math_cols as f32).max(24.0);
+        ui.scope_builder(
+            UiBuilder::new().max_rect(tpl_rect.expand2(Vec2::new(0.0, 3.0))),
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for item in list {
-                        let active = state.block_tex.trim() == item.tex.trim();
-                        if tpl_pill(
-                            ui, ctx, &p, pal, accent, item.icon, item.name, active, false,
-                            item.note,
-                        ) {
-                            state.block_tex = item.tex.to_string();
-                            state.block_num = false;
-                            state.editor_focus = true;
+                ui.set_clip_rect(tpl_rect.expand2(Vec2::new(0.0, 3.0)));
+                for (row_idx, row) in math_list.chunks(math_cols).enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap_x;
+                        for item in row {
+                            let active = state.block_tex.trim() == item.tex.trim();
+                            if tpl_pill(
+                                ui,
+                                ctx,
+                                &p,
+                                pal,
+                                accent,
+                                item.icon,
+                                item.name,
+                                active,
+                                false,
+                                item.note,
+                                Some(cell_w),
+                            ) {
+                                state.block_tex = item.tex.to_string();
+                                state.block_num = false;
+                                state.editor_focus = true;
+                            }
                         }
+                    });
+                    if row_idx + 1 < math_rows {
+                        ui.add_space(tpl_gap_y);
                     }
-                });
+                }
             },
         );
     }
     ui.set_opacity(saved_opacity);
-    y += tpl_h + 10.0;
+    y += tpl_total_h + 10.0;
 
     // ---------------- 主体两列 ----------------
     let foot_h = 58.0;
@@ -1857,26 +1893,32 @@ fn show_block_like(
         pal.ink_soft,
     );
 
-    // 快捷符号条：参考页 `.fx-symbols`（primary 2.2% 底 + 底部分隔线 +
-    // 高 24 / 圆角 7 / 7px 内边距 / hairline 描边的轻量胶囊按钮，悬停上浮 1px）。
+    // 快捷符号条：跟随主题的柔和高亮面板 + 更大的圆角符号芯片。
+    // 化学用青绿强调色、数学用靛紫强调色，按钮 30px 高、12.5px 字号，
+    // 悬停上浮并染上强调色描边，避免原版小灰块与弹窗背景格格不入。
     let sym_y = lh_rect.bottom();
-    let sym_h = 39.0;
+    let sym_h = 48.0;
     let strip_rect = Rect::from_min_size(
         Pos2::new(left_pane.left() + 1.0, sym_y),
         Vec2::new(left_pane.width() - 2.0, sym_h),
     );
-    p.rect_filled(
-        strip_rect,
-        0.0,
-        Pal::alpha(accent, if dark { 0.04 } else { 0.022 }),
+    let strip_bg = if dark {
+        lerp_color(pal.hover_bg, accent, 0.055)
+    } else {
+        lerp_color(pal.hover_bg, accent, 0.032)
+    };
+    p.rect_filled(strip_rect, 0.0, strip_bg);
+    p.line_segment(
+        [strip_rect.left_top(), strip_rect.right_top()],
+        Stroke::new(1.0, Pal::alpha(pal.line, 0.75)),
     );
     p.line_segment(
         [strip_rect.left_bottom(), strip_rect.right_bottom()],
         Stroke::new(1.0, pal.line),
     );
     let sym_rect = Rect::from_min_max(
-        Pos2::new(strip_rect.left() + 12.0, strip_rect.top() + 7.0),
-        Pos2::new(strip_rect.right() - 12.0, strip_rect.top() + 31.0),
+        Pos2::new(strip_rect.left() + 12.0, strip_rect.top() + 9.0),
+        Pos2::new(strip_rect.right() - 12.0, strip_rect.top() + 39.0),
     );
     let syms: &[FormulaSymbol] = if chem { &CHEM_SYMBOLS } else { &BLOCK_SYMBOLS };
     let sym_area_id = if chem {
@@ -1885,49 +1927,76 @@ fn show_block_like(
         "fx_block_syms"
     };
     let mut sym_clicked: Option<usize> = None;
-    let sym_font = mono(10.5);
-    let lb_font = bold(9.5);
-    scroll_strip(ui, sym_rect, 24.0, egui::Id::unique(sym_area_id), |ui| {
+    let sym_font = FontId::proportional(12.5);
+    let lb_font = bold(10.5);
+    scroll_strip(ui, sym_rect, 30.0, egui::Id::unique(sym_area_id), |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = 7.0;
+            // 左侧标题：强调色短竖条 + 加粗标题，像一条真正的工具分区标题。
             let lb = "快捷符号";
-            let lw = text_w(&p, lb, lb_font.clone()) + 3.0;
-            let (lr, _) = ui.allocate_exact_size(Vec2::new(lw, 24.0), Sense::hover());
+            let lw = text_w(&p, lb, lb_font.clone()) + 14.0;
+            let (lr, _) = ui.allocate_exact_size(Vec2::new(lw, 30.0), Sense::hover());
+            let bar = Rect::from_center_size(
+                Pos2::new(lr.left() + 1.5, lr.center().y),
+                Vec2::new(3.0, 15.0),
+            );
+            p.rect_filled(bar, CornerRadius::same(2), accent);
             p.text(
-                lr.left_center(),
+                Pos2::new(lr.left() + 10.0, lr.center().y),
                 Align2::LEFT_CENTER,
                 lb,
                 lb_font.clone(),
-                pal.muted,
+                pal.ink_soft,
+            );
+            let (div, _) = ui.allocate_exact_size(Vec2::new(11.0, 30.0), Sense::hover());
+            p.line_segment(
+                [
+                    Pos2::new(div.center().x, div.center().y - 7.0),
+                    Pos2::new(div.center().x, div.center().y + 7.0),
+                ],
+                Stroke::new(1.0, pal.line_strong),
             );
             for (i, sym) in syms.iter().enumerate() {
                 let label = sym.label;
-                let bw = text_w(&p, label, sym_font.clone()) + 14.0;
-                let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 24.0));
+                let bw = (text_w(&p, label, sym_font.clone()) + 26.0).max(38.0);
+                let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 30.0));
                 let resp = ui.allocate_rect(r, Sense::click());
                 let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.16);
                 let down = resp.is_pointer_button_down_on();
-                // :hover → translateY(-1px)；:active → scale(.95)
+                // :hover → translateY(-1.5px)；:active → scale(.96)
                 let draw_r = if down {
-                    r.expand2(Vec2::new(-bw * 0.025, -1.2))
+                    r.expand2(Vec2::new(-bw * 0.02, -1.5))
                 } else if ht > 0.0 {
-                    r.translate(Vec2::new(0.0, -ht))
+                    r.translate(Vec2::new(0.0, -1.5 * ht))
                 } else {
                     r
                 };
-                let resting_bg = Pal::alpha(pal.card, 0.70);
-                let hover_bg = lerp_color(pal.card, accent, 0.06);
-                let bg = lerp_color(resting_bg, hover_bg, ht);
-                p.rect_filled(draw_r, CornerRadius::same(7), bg);
+                let rest_bg = if dark {
+                    lerp_color(pal.hover_bg, accent, 0.055)
+                } else {
+                    lerp_color(pal.card, accent, 0.028)
+                };
+                let hover_bg = if dark {
+                    lerp_color(pal.card, accent, 0.20)
+                } else {
+                    lerp_color(pal.card, accent, 0.10)
+                };
+                let bg = lerp_color(rest_bg, hover_bg, ht);
+                let radius = CornerRadius::same(9);
+                p.rect_filled(draw_r, radius, bg);
                 p.rect_stroke(
                     draw_r,
-                    CornerRadius::same(7),
+                    radius,
                     Stroke::new(
                         1.0,
                         if ht > 0.0 {
-                            Pal::alpha(accent, 0.36)
+                            Pal::alpha(accent, 0.52)
                         } else {
-                            pal.line
+                            if dark {
+                                Pal::alpha(pal.ink, 0.16)
+                            } else {
+                                Pal::alpha(pal.ink, 0.11)
+                            }
                         },
                     ),
                     StrokeKind::Inside,
@@ -2784,14 +2853,15 @@ fn show_block_like(
     p.circle_filled(knob.center(), 6.5, Color32::WHITE);
     let lbl = "显示编号";
     let lw2 = text_w(&p, lbl, FontId::proportional(11.5));
+    let sw_gap = 8.0;
     p.text(
-        Pos2::new(sw_r.left() - 8.0, foot.center().y),
+        Pos2::new(sw_r.left() - sw_gap, foot.center().y),
         Align2::RIGHT_CENTER,
         lbl,
         FontId::proportional(11.5),
         pal.ink_soft,
     );
-    let _ = lw2;
+    let toggle_group_left = sw_r.left() - sw_gap - lw2;
     if sw_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         if chem {
             state.chem_num = !state.chem_num;
@@ -2809,18 +2879,20 @@ fn show_block_like(
         }
     }
 
-    // 自定义编号：显示编号开启时在开关左侧露出输入框，内容立即同步到预览与保存结果。
+    // 自定义编号：显示编号开启时在「显示编号」标签左侧留出间距后露出输入框，
+    // 顺序固定为 `编号 [输入框]   显示编号 [开关]`，避免输入框与标签叠在一起。
     if show_num {
         let num_w = 74.0;
-        let num_r = Rect::from_min_size(
-            Pos2::new(sw_r.left() - 14.0 - num_w, foot.center().y - 14.0),
+        let num_gap = 12.0;
+        let num_r = Rect::from_center_size(
+            Pos2::new(toggle_group_left - num_gap - num_w * 0.5, foot.center().y),
             Vec2::new(num_w, 28.0),
         );
         p.text(
             Pos2::new(num_r.left() - 8.0, foot.center().y),
             Align2::RIGHT_CENTER,
             "编号",
-            FontId::proportional(11.0),
+            FontId::proportional(11.5),
             pal.ink_soft,
         );
         p.rect_filled(
@@ -2845,15 +2917,24 @@ fn show_block_like(
                 .id(ui.make_persistent_id("fx_studio_num_input"))
                 .frame(egui::Frame::NONE)
                 .desired_width(num_w)
-                .margin(Margin::symmetric(8, 5))
-                .font(FontId::proportional(11.5))
+                .margin(Margin::symmetric(9, 6))
+                .font(FontId::proportional(12.0))
                 .text_color(pal.ink)
+                .align(Align2::LEFT_CENTER)
                 .hint_text(
                     egui::RichText::new("1")
                         .color(pal.muted)
-                        .font(FontId::proportional(11.5)),
+                        .font(FontId::proportional(12.0)),
                 ),
         );
+        if num_resp.has_focus() {
+            p.rect_stroke(
+                num_r,
+                CornerRadius::same(9),
+                Stroke::new(1.4, pal.a),
+                StrokeKind::Inside,
+            );
+        }
         if num_resp.changed() {
             state.chem_beat_at = now_secs(ctx);
         }
@@ -2989,6 +3070,7 @@ fn ribbon_pill_w(p: &egui::Painter, label: &str) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn tpl_pill(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -3000,11 +3082,21 @@ fn tpl_pill(
     active: bool,
     chem: bool,
     note: &str,
+    fixed_w: Option<f32>,
 ) -> bool {
     let icon_w = if chem { 30.0 } else { 21.0 };
     let icon_h = if chem { 24.0 } else { 21.0 };
-    let label_w = text_w(p, name, bold(11.0));
-    let bw = 7.0 + icon_w + 6.0 + label_w + 10.0;
+    let label_font = bold(11.0);
+    let natural_w = 7.0 + icon_w + 6.0 + text_w(p, name, label_font.clone()) + 10.0;
+    let bw = fixed_w.unwrap_or(natural_w).max(1.0);
+    // 网格六列在窄窗口里会把药丸压窄：名称按可用宽度截断并保留省略号，
+    // 悬停时用 tooltip 展示完整名称，避免文字画出药丸盖住右边相邻模板。
+    let label_avail = (bw - (7.0 + icon_w + 6.0 + 10.0)).max(0.0);
+    let label = if fixed_w.is_some() && text_w(p, name, label_font.clone()) > label_avail {
+        elide_text_to_width(p, name, label_font.clone(), label_avail)
+    } else {
+        name.to_string()
+    };
     let r = Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::new(bw, 28.0));
     let resp = ui.allocate_rect(r.expand2(Vec2::new(0.0, 2.0)), Sense::click());
     let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
@@ -3053,18 +3145,48 @@ fn tpl_pill(
     p.text(
         Pos2::new(icon_r.right() + 6.0, r.center().y),
         Align2::LEFT_CENTER,
-        name,
-        bold(11.0),
+        &label,
+        label_font,
         if active { accent } else { pal.ink_soft },
     );
     let clicked = resp
         .clone()
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked();
-    if resp.hovered() && !note.is_empty() {
-        resp.on_hover_text(note);
+    if resp.hovered() && (!note.is_empty() || label != name) {
+        let tip = if label != name {
+            if note.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name}\n{note}")
+            }
+        } else {
+            note.to_string()
+        };
+        resp.on_hover_text(tip);
     }
     clicked
+}
+
+/// 把文本按像素宽度截断并补省略号（用于六列模板网格的窄药丸）。
+fn elide_text_to_width(p: &egui::Painter, text: &str, font: FontId, max_w: f32) -> String {
+    if max_w <= 0.0 {
+        return String::new();
+    }
+    let ellipsis = "…";
+    if text_w(p, ellipsis, font.clone()) > max_w {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let candidate = format!("{out}{ch}{ellipsis}");
+        if text_w(p, &candidate, font.clone()) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {

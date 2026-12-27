@@ -177,6 +177,7 @@ impl eframe::App for MarkdApp {
             && !self.home
             && !self.config.source_mode
             && !self.formula_ocr.is_open()
+            && !self.formula_studio.is_open()
         {
             let pasted = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {

@@ -694,7 +694,11 @@ impl MarkdApp {
             return;
         }
         // 公式工作室弹窗打开时，键盘输入全部交给弹窗里的输入框 / Esc / Enter。
+        // 注意：主窗口关闭了 eframe 的 `clipboard_shortcuts`（见 main.rs），系统不会
+        // 自动把 ⌘/Ctrl+C/X/V 变成 `Event::Copy/Cut/Paste`；这里必须单独补上，
+        // 否则弹窗里的 TextEdit 收不到剪贴板虚拟事件，复制/粘贴/剪切全部失效。
         if self.formula_studio.is_open() {
+            formula_studio_clipboard_shortcuts(ctx);
             return;
         }
         // 公式识别弹窗打开时，快捷键（Ctrl/Cmd+V、Esc 等）全部交给弹窗处理。
@@ -1115,6 +1119,74 @@ impl MarkdApp {
         }
         if !dropped_images.is_empty() {
             self.insert_dropped_images(dropped_images, ctx);
+        }
+    }
+}
+
+/// 公式工作室弹窗内的文本编辑剪贴板快捷键。
+///
+/// 主窗口为了接管 Finder 复制图片文件等场景关闭了 eframe 的 `clipboard_shortcuts`，
+/// 平时由 `handle_shortcuts` 把 `⌘/Ctrl+C/X/V` 原始按键还原成 `Event::Copy/Cut/Paste`。
+/// 但公式工作室打开时 `handle_shortcuts` 会提前返回，弹窗内的 TextEdit 因此收不到
+/// 这些虚拟事件。这里只在弹窗打开时做同样的标准化，不碰后台文档选区，也不会触发
+/// 主编辑区的「粘贴图片」逻辑。
+///
+/// 支持 macOS 的 ⌘ 与 Ctrl 两套习惯（Windows / Linux 的 Ctrl 由 `modifiers.command` 覆盖），
+/// 以及 `⌘/Ctrl+Shift+V`（纯文本粘贴，公式编辑区本来就是纯文本）。
+fn formula_studio_clipboard_shortcuts(ctx: &egui::Context) {
+    let mac = cfg!(target_os = "macos");
+    let (has_copy, has_cut, has_paste) = ctx.input(|i| {
+        (
+            i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
+            i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+        )
+    });
+    let (mut want_copy, mut want_cut, mut want_paste) = (false, false, false);
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.alt && (modifiers.command || (mac && modifiers.ctrl)) => match key {
+                egui::Key::C if !modifiers.shift => {
+                    if !has_copy {
+                        want_copy = true;
+                    }
+                    false
+                }
+                egui::Key::X if !modifiers.shift => {
+                    if !has_cut {
+                        want_cut = true;
+                    }
+                    false
+                }
+                egui::Key::V => {
+                    // ⌘/Ctrl+Shift+V：粘贴为纯文本，公式编辑区直接按普通粘贴处理。
+                    if !has_paste {
+                        want_paste = true;
+                    }
+                    false
+                }
+                _ => true,
+            },
+            _ => true,
+        });
+        if want_copy {
+            i.events.push(egui::Event::Copy);
+        }
+        if want_cut {
+            i.events.push(egui::Event::Cut);
+        }
+    });
+    if want_paste {
+        if let Some(text) = super::dialogs::image_insert::read_clipboard_text_for_paste() {
+            let text = text.replace("\r\n", "\n");
+            if !text.is_empty() {
+                ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+            }
         }
     }
 }

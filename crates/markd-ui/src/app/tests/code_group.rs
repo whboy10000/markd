@@ -1492,20 +1492,48 @@ fn toolbar_chem_formula_studio_opens_and_inserts_chem_block() {
         "化学反应式编辑区",
         "实时预览",
         "插入化学式",
+        "快捷符号",
     ] {
         assert!(has_text(&shapes, label), "化学公式弹窗应显示「{label}」");
     }
-    // 分类胶囊按参考页 `.fx-cat` 拆成「名称 + 计数徽标」两个文本，
-    // 计数 4 作为独立小胶囊绘制，这里分别确认名称与计数。
-    for label in ["基础", "无机", "有机", "离子", "电化学", "热化学"] {
+    // 快捷符号条已放大：标题 10.5，符号芯片字号 12.5（不再是 9.5/10.5 的小灰块）。
+    let text_size = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<f32> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => t
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|sec| sec.format.font_id.size),
+            _ => None,
+        })
+    };
+    assert!(
+        text_size(&shapes, "快捷符号").unwrap_or(0.0) >= 10.5,
+        "快捷符号标题字号应放大到 10.5"
+    );
+    assert!(
+        text_size(&shapes, "→").unwrap_or(0.0) >= 12.0,
+        "快捷符号按钮字号应放大到 12.5"
+    );
+    assert!(
+        !has_text(
+            &shapes,
+            "左侧书写化学反应式，右侧实时预览；支持条件箭头、气体沉淀、电荷与热效应。"
+        ),
+        "化学公式弹窗不应再显示多余的顶部说明小字"
+    );
+    // 分类胶囊按学习阶段：名称与计数徽标分开绘制。
+    for label in ["初中", "高中", "大学", "硕士", "博士"] {
         assert!(has_text(&shapes, label), "化学弹窗应有分类「{label}」");
     }
-    assert!(has_text(&shapes, "4"), "化学弹窗分类计数徽标应显示 4");
-    // 切到「无机」分类，点「高炉炼铁」模板后再插入。
-    let inorganic = map_text(&shapes, "无机").expect("无机分类");
-    click(&mut app, &ctx, &mut frame, inorganic);
+    assert!(has_text(&shapes, "9"), "初中阶段计数徽标应显示 9");
+    // 切到「高中」分类，点「高炉炼铁」模板后再插入。
+    let senior = map_text(&shapes, "高中").expect("高中分类");
+    click(&mut app, &ctx, &mut frame, senior);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let tpl = map_text(&shapes, "高炉炼铁").expect("无机分类应展示高炉炼铁");
+    assert!(has_text(&shapes, "12"), "高中阶段计数徽标应显示 12");
+    let tpl = map_text(&shapes, "高炉炼铁").expect("高中分类应展示高炉炼铁");
     click(&mut app, &ctx, &mut frame, tpl);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert = map_text(&shapes, "插入化学式").expect("插入化学式按钮");
@@ -2685,6 +2713,13 @@ fn formula_studio_saves_custom_number() {
     // 「编号」标签右对齐贴在输入框左侧 8px；输入框高 28，中心 y 与标签中心一致。
     let num_left = num_label_pos.x + num_label_size.x + 8.0;
     let num_cy = num_label_pos.y + num_label_size.y * 0.5;
+    let (show_label_pos, _) = find_text(&shapes, "显示编号").expect("工作室应显示编号开关标签");
+    assert!(
+        num_left + 74.0 + 4.0 <= show_label_pos.x,
+        "编号输入框与「显示编号」标签不能重叠：input=[{num_left:.1},{:.1}] label_x={:.1}",
+        num_left + 74.0,
+        show_label_pos.x
+    );
     click(
         &ctx,
         &mut app,
@@ -2713,5 +2748,195 @@ fn formula_studio_saves_custom_number() {
         app.doc.source().contains("E = mc^2 \\tag{2.2}") && !app.doc.source().contains("\\tag{7}"),
         "工作室应保存自定义编号，实际：{:?}",
         app.doc.source()
+    );
+}
+
+/// 化学公式编辑区必须支持标准文本编辑快捷键：
+/// ⌘/Ctrl+C 复制、⌘/Ctrl+X 剪切、⌘/Ctrl+V 粘贴、⌘/Ctrl+A 全选（后两者含 Ctrl 习惯路径），
+/// 且这些快捷键只作用于弹窗里的编辑区，不能误伤后台文档。
+#[test]
+fn chem_formula_editor_supports_clipboard_shortcuts() {
+    use crate::app::dialogs::image_insert::set_test_clipboard_text;
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let initial = "2H2 + O2 ->[点燃] 2H2O";
+    let doc_before = format!("$$\n\\ce{{{initial}}}\n$$\n\nparagraph");
+    app.doc = Document::new(&doc_before, None);
+    app.home = false;
+    app.editor.active = 2;
+    app.formula_studio
+        .open_edit(0, &format!("\\ce{{{initial}}}"));
+    // 等编辑区拿到焦点（open_edit 会置 editor_focus）。
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.formula_studio.chem_tex_for_test(),
+        initial,
+        "化学编辑区应回填原反应式"
+    );
+
+    let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let run = |app: &mut MarkdApp, frame: &mut eframe::Frame, ev: Vec<egui::Event>| -> String {
+        let (_, copied) = run_real_frame_stable_ext(&ctx, app, frame, ev);
+        copied
+    };
+
+    // 1) ⌘+A 全选 + ⌘+C 复制：剪贴板收到完整反应式。
+    run(
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+    );
+    let copied = run(
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::C, egui::Modifiers::COMMAND)],
+    );
+    assert_eq!(copied, initial, "⌘+C 应复制选中的反应式");
+    assert_eq!(
+        app.formula_studio.chem_tex_for_test(),
+        initial,
+        "复制不应改动编辑区文本"
+    );
+
+    // 2) 剪切：macOS 用 Ctrl+X 习惯路径，其它平台用 Command/Ctrl 主修饰键。
+    let alt_mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::CTRL
+    } else {
+        egui::Modifiers::COMMAND
+    };
+    run(
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+    );
+    let copied = run(&mut app, &mut frame, vec![key(egui::Key::X, alt_mods)]);
+    assert_eq!(copied, initial, "剪切应先把选中的反应式写入剪贴板");
+    assert_eq!(
+        app.formula_studio.chem_tex_for_test(),
+        "",
+        "剪切后编辑区应为空"
+    );
+
+    // 3) 粘贴（⌘+V / Ctrl+V）：剪贴板文本写回编辑区。
+    set_test_clipboard_text(Some(initial.to_string()));
+    run(
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::V, egui::Modifiers::COMMAND)],
+    );
+    assert_eq!(
+        app.formula_studio.chem_tex_for_test(),
+        initial,
+        "⌘+V 应把剪贴板文本粘进编辑区"
+    );
+
+    // 4) mac 上的 Ctrl+V 兜底与 ⌘+Shift+V 纯文本粘贴都要可用；粘贴插在光标处。
+    set_test_clipboard_text(Some(" + H2O".to_string()));
+    run(&mut app, &mut frame, vec![key(egui::Key::V, alt_mods)]);
+    assert_eq!(
+        app.formula_studio.chem_tex_for_test(),
+        format!("{initial} + H2O"),
+        "Ctrl+V 应把剪贴板文本插到光标末尾"
+    );
+    let shift_v = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    set_test_clipboard_text(Some("!".to_string()));
+    run(&mut app, &mut frame, vec![key(egui::Key::V, shift_v)]);
+    assert_eq!(
+        app.formula_studio.chem_tex_for_test(),
+        format!("{initial} + H2O!"),
+        "⌘/Ctrl+Shift+V 应按纯文本粘贴"
+    );
+
+    // 弹窗里的复制/剪切/粘贴绝不能改动后台文档，也不能误触发代码粘贴识别卡片。
+    assert_eq!(
+        app.doc.source(),
+        doc_before,
+        "公式弹窗快捷键不应改动后台文档"
+    );
+    assert!(app.formula_studio.is_open(), "快捷键操作后弹窗应保持打开");
+    assert!(
+        app.code_guess.is_none(),
+        "公式弹窗内粘贴不应触发主编辑区的代码粘贴识别"
+    );
+    set_test_clipboard_text(None);
+}
+
+/// 数学公式弹窗的模板条按每行 6 个公式排列：前 6 个同行，第 7 个换到第二行，
+/// 第 13 个换到第三行，且每行从左到右整齐排列。
+#[test]
+fn block_formula_template_grid_wraps_six_per_row() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 返回模板文字的左边缘 x 与垂直中心 y（药丸左对齐，同一列左边缘应一致）。
+    let find = |name: &str| -> (f32, f32) {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some((
+                    t.pos.x + t.galley.rect.left(),
+                    t.pos.y + t.galley.rect.center().y,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("模板「{name}」应显示在弹窗里"))
+    };
+    // 高中默认「全部 20」：第 1 行 0..5，第 2 行 6..11，第 3 行 12..17。
+    let first_row = [
+        "正弦定理",
+        "余弦定理",
+        "二倍角公式",
+        "等差数列求和",
+        "等比数列求和",
+        "二项式定理",
+    ];
+    let (first_x, row_y) = find(first_row[0]);
+    let mut prev_x = f32::NEG_INFINITY;
+    for name in first_row {
+        let (x, y) = find(name);
+        assert!(
+            (y - row_y).abs() <= 1.0,
+            "同一行模板的 y 应一致：{name} y={y:.1} row_y={row_y:.1}"
+        );
+        assert!(
+            x > prev_x,
+            "同一行模板应从左到右排列：{name} x={x:.1} prev={prev_x:.1}"
+        );
+        prev_x = x;
+    }
+    let (second_x, second_y) = find("换底公式");
+    assert!(
+        second_y > row_y + 20.0,
+        "第 7 个模板应换到第二行：row1 y={row_y:.1} row2 y={second_y:.1}"
+    );
+    assert!(
+        (second_x - first_x).abs() <= 1.0,
+        "第二行第一个模板应与第一行第一列对齐：x1={first_x:.1} x2={second_x:.1}"
+    );
+    let (third_x, third_y) = find("余弦两角和差");
+    assert!(
+        third_y > second_y + 20.0,
+        "第 13 个模板应换到第三行：row2 y={second_y:.1} row3 y={third_y:.1}"
+    );
+    assert!(
+        (third_x - second_x).abs() <= 1.0,
+        "第三行第一个模板应与第二行第一列对齐：x2={second_x:.1} x3={third_x:.1}"
     );
 }

@@ -334,6 +334,13 @@ impl BackupUi {
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
                         left_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        // macOS 窗口使用全尺寸内容视图，系统红绿灯浮在窗口左上角。
+                        // 标题栏自身左内边距只有 16px，图标和标题会被红绿灯压住；
+                        // 这里再向右让出 62px（总距离 ≈ 78px，与主窗口标题栏一致），
+                        // 把图标、主标题和副标题整体推到红绿灯右侧。
+                        if cfg!(target_os = "macos") {
+                            left_ui.add_space(62.0);
+                        }
                         let (icon_rect, _) = left_ui
                             .allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
                         paint_backup_icon_box(left_ui.painter(), icon_rect, &pal);
