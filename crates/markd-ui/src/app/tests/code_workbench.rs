@@ -555,7 +555,9 @@ fn open_code_block_click_anywhere_reveals_lang_button() {
     let code_pt = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text().contains("fn main") => {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("fn main") && t.pos.y > EDITOR_TOP =>
+            {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -574,15 +576,7 @@ fn open_code_block_click_anywhere_reveals_lang_button() {
     assert!(shown, "点击代码块编辑区域任意位置后应显示右下角语言按钮");
     // 点击块外段落文字：退出代码块编辑，语言按钮隐藏。
     let (edit_shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let para_pt = edit_shapes
-        .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "段落" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-        .expect("应找到块外段落文字");
+    let para_pt = text_pos(&edit_shapes, "段落").expect("应找到块外段落文字");
     // 点段落文字偏左的位置：远离代码块右上角操作盒 / 右下角语言按钮的悬停热区，
     // 避免跨平台字体宽度差异把点击点落进热区而误判为「按钮未隐藏」。
     click_point(
