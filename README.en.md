@@ -156,30 +156,29 @@ markd (bin)                 entry point + icon resources
 
 ## Performance: measured on a 10-million-character file
 
-Stress corpus: 10,000,045 characters / 17.6 MB / 241,046 blocks (headings, paragraphs, tables, code blocks, math and Mermaid mixed). Same file, same machine (macOS x86_64, release build, 1280 px viewport):
+Stress corpus: 10,000,045 Unicode characters / 18.5 MB / 241,046 blocks / 6,345 headings (headings, paragraphs, tables, code blocks, math and Mermaid mixed). Same corpus (macOS x86_64, release build, 1280 px viewport, ppf=2.0; measured 2026-12-27 on a heavily loaded machine, so absolute timings include system variance — look at orders of magnitude and trends):
 
 | Scenario | Before | Now |
 | --- | --- | --- |
-| Cold first frame | 13,862.9 ms | **34.8 ms** |
-| Idle frame | 5,703.8 ms (worst 9,042.6) | **1.5 ms** (worst 4.0) |
-| Scroll frame | 3,864.4 ms (worst 8,446.7) | **5.5 ms** (worst 9.0) |
-| Keypress frame | 3,471.1 ms (worst 3,583.0) | **2.7 ms** (worst 8.3) |
-| Shapes per frame | 754,878 | **182** |
-| Resident memory | 3,152 MB | **271 MB** |
-| Open pipeline | read 44 + parse 1,246 + outline 9.2 + stats 290 ms | read 44 + parse **553** + outline 4.2 + stats **0.5** ms |
+| Cold first frame | 13,862.9 ms | **132 ms** (180 ms on generated corpus) |
+| Idle frame | 5,703.8 ms (worst 9,042.6) | **18.6 ms** (worst 30.4) |
+| Scroll frame | 3,864.4 ms (worst 8,446.7) | **29.4 ms** (worst 54.8) |
+| Keypress frame | 3,471.1 ms (worst 3,583.0) | **36.3 ms** (worst 59.1) |
+| Shapes per frame | 754,878 | **237** (4,511 vertices, tessellation 0.9 ms) |
+| Open pipeline | read 44 + parse 1,246 + outline 9.2 + stats 290 ms | full read 51 + parse **1,576** + outline 18.8 + stats 0.0 ms; mmap open **495 ms** |
 
 The point of all of this is that **per-frame cost does not scale with document length**:
 
 | Technique | Key numbers |
 | --- | --- |
-| Block layout table + viewport culling, 24 blocks of margin above and below, heights converge on measured values | Idle 1.5 ms, scroll 5.5 ms |
-| Full parallel parse once on open, later keystrokes re-parse only the current block | 553 ms ≈ 18M characters/s |
-| Undo stack stores splices (block index + old / new text); only a whole-document replacement degrades to a snapshot | 200 records 3,300 MB → 0.09 MB; 1M-char 200 records hold resident memory flat at 26 MB instead of climbing 29 → 388 MB |
-| Per-block incremental statistics, summed instead of recomputed | 290 ms → 0.5 ms |
-| Parallel search sharded across blocks with `min(cores, 8)` threads, byte-identical to serial | 93.9 ms → 20.9 ms |
-| Syntax highlighting only for visible blocks | Warm frame 63.0 ms → 1.4 ms (100k-character corpus) |
-| Source mode caches by revision and lays out only ~200 lines near the viewport, with spacers keeping scroll length | Cold frame 6.6 s → **460 ms**; per frame 113 ms → 15.7 ms |
-| Virtualized sidebar lists | Backlink index 307 ms / 254 MB → 0.25 ms / 0.2 MB |
+| Block layout table + viewport culling, 24 blocks of margin above and below, heights converge on measured values | Idle 18.6 ms, scroll 29.4 ms |
+| Full parallel parse once on open, later keystrokes re-parse only the current block; mmap for large files | mmap open 495 ms; pure `ast::parse` ~0.5–1.6 s depending on load |
+| Undo stack stores splices (block index + old / new text); only a whole-document replacement degrades to a snapshot | 200 records 3,300 MB → 0.09 MB; 60 steps 5.7 KB, full undo 0.8 ms |
+| Per-block incremental statistics, summed instead of recomputed | 290 ms → 0.0 ms |
+| Parallel search sharded across blocks with `min(cores, 8)` threads, byte-identical to serial | 93.9 ms → 25–37 ms (serial 216 ms) |
+| Syntax highlighting only for visible blocks | Warm frame 63.0 ms → 1.4 ms (100k-character corpus, old baseline) |
+| Source mode caches by revision and lays out only ~200 lines near the viewport, with spacers keeping scroll length | Cold frame 6.6 s → **219 ms**; idle 10.7 ms, scroll 0.7 ms; whole-document `set_source` fallback ~2.7 s |
+| Virtualized sidebar lists | 6,345 headings: first frame 432 ms, idle 12.6 ms, scroll 5.6 ms |
 | Explicit-width layout, icons rasterized once, RaTeX zero rasterization | Three costs independent of document size |
 | Mind-map layout cached by subtree fingerprint, only the changed branch re-laid out, no repaint requests while idle | Editing one node re-lays out only its branch |
 | Lazy workspace, scanned in the background only when a panel opens | No synchronous scanning at startup |
@@ -192,9 +191,24 @@ MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 \
   cargo test --release -p markd-ui-editor stress -- --nocapture --test-threads=1
 ```
 
-Reference point at 1M characters / 24,420 blocks: open pipeline read 4.4 + parse 49.9 + outline 0.8 + stats 0.1 ms; idle 1.2 ms, scroll 4.0 ms, keypress 2.5 ms; 137 MB resident; HTML export 189.9 ms; full-text scan 2.6 ms parallel vs 9.9 ms serial.
+Reference point at 1M characters / 24,420 blocks (old baseline): open pipeline read 4.4 + parse 49.9 + outline 0.8 + stats 0.1 ms; idle 1.2 ms, scroll 4.0 ms, keypress 2.5 ms; 137 MB resident; HTML export 189.9 ms; full-text scan 2.6 ms parallel vs 9.9 ms serial. RSS was unavailable in this test environment, so the resident-memory figure was not updated.
 
-Only two costs remain perceptible at the ten-million-character scale: typing in source mode costs about 950 ms per keypress (full re-parse) and HTML export takes about 1.9 s. Hybrid view opened on 10M characters: read 57 + parse 341 + outline 32 + stats 1 ms, first frame 88 ms.
+A few costs remain perceptible at the ten-million-character scale: building source-mode derived data on first entry takes ~0.2–0.3 s, and a cross-block edit falling back to whole-document `set_source` takes ~2.7–2.9 s; HTML export takes ~5.8–5.9 s (30.8 MB); measuring first-frame row heights for 6,345 headings in the outline tab takes ~0.4 s. See `docs/MANUAL.md` §17 for the full breakdown and reproduction command.
+
+### Dropping a real document: first-load latency
+
+The "cold first frame 132 ms" above measures **one frame after the document is already installed in a tab** — it excludes reading, parsing and the progress overlay. Dropping a file into the editor takes a different end-to-end path: `handle_dropped_files` → `DocumentLoading::start` (files ≥ 10 MB are loaded on a background thread: mmap read, parallel parse, outline and fold restoration) → `poll_document_load` smoothly advances the progress card each frame → `install_loaded_document` → first document frame.
+
+Measured on the bundled fixture `test_docs/markd-1000万字.md`: 24.8 MB, 14,074,671 Unicode characters, 10,084,905 counted characters, **460,319 blocks / 43,488 outline items** (roughly 2× the blocks and 7× the headings of the generated corpus above). With a release build, real drop events injected and the full `MarkdApp::ui` frame path driven at 16 ms/frame (60 fps):
+
+| Scenario | Drop → interactive | Loading overlay frames | First document frame |
+| --- | --- | --- | --- |
+| Cold (first open, page cache cold) | **1,204.7 ms** | 36 frames | 23.9 ms |
+| Warm (3 runs) | **716.0 / 779.6 / 769.3 ms** | 23–26 frames | 13.7–15.8 ms |
+
+Open-pipeline breakdown for the same file: full read 57.2 ms, parallel parse 1,000.3 ms, `Document::new` 534.1 ms, outline 33.7 ms, stats 0.0 ms, source rewrite 43.5 ms; the mmap path actually used by background loading takes **735.0 ms**. So the background work finishes in ~0.74 s, and the extra ~0.3–0.5 s until the tab appears is the intentional progress-bar smoothing plus a ≥ 90 ms hold at 100% — not a parsing stall. The UI stays responsive with the progress card throughout.
+
+Test machine load average was 38–47 (not idle); the driver exercises CPU-side app frames only, excluding wgpu/GPU presentation and window creation, so a real GUI adds a few to a few dozen milliseconds.
 
 ## Configuration & fonts
 

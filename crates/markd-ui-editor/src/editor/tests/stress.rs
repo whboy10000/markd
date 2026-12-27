@@ -1,7 +1,7 @@
 //! 大文档压力测试：10 万字 → 1000 万字规模阶梯。
 //!
 //! 默认跳过，不拖慢 `cargo test`。手工开启：
-//! `MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 cargo test --release -p markd-ui stress -- --nocapture --test-threads=1`
+//! `MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 cargo test --release -p markd-ui-editor stress_ -- --nocapture --test-threads=1`
 //!
 //! 输出为 `##S <标签> <指标> <值>` 行，便于脚本汇总。每帧耗时同时给出 egui 布局
 //! （`run_ui`）与三角化（`tessellate`）两段，因为真实掉帧可能来自任一段。
@@ -987,7 +987,7 @@ fn stress_block_kinds() {
 /// 用于核对生成语料的口径：状态栏的「字符」是 `plain()`（剥掉 Markdown 标记）后
 /// 的非空白字符数，比文件的 Unicode 字符数小得多。
 ///
-/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui \
+/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui-editor \
 ///   stress_stats_of_file -- --nocapture --test-threads=1`
 #[test]
 fn stress_stats_of_file() {
@@ -1021,7 +1021,7 @@ fn stress_stats_of_file() {
 /// 对**指定文件**跑一遍帧成本探针（`stress_frames` 用的是自造语料，
 /// 用户手工测试用的文档需要自己的数字）。
 ///
-/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui \
+/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui-editor \
 ///   stress_frames_of_file -- --nocapture --test-threads=1`
 #[test]
 fn stress_frames_of_file() {
@@ -1145,7 +1145,7 @@ fn stress_frames_of_file() {
 /// 与 `stress_frames_of_file` 不同，这里不做导出、查找、行号排版与源码模式首帧，
 /// 数字可直接用来判断「打开要几秒」。
 ///
-/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui \
+/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui-editor \
 ///   stress_open_of_file -- --nocapture --test-threads=1`
 #[test]
 fn stress_open_of_file() {
@@ -1201,7 +1201,7 @@ fn stress_open_of_file() {
 
 /// 单独量 mmap 打开路径（进程内不留上一份文档，避免内存压力干扰）。
 ///
-/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui \
+/// `MARKD_STRESS=1 MARKD_STRESS_FILE=/path/to.md cargo test --release -p markd-ui-editor \
 ///   stress_mmap_open_of_file -- --nocapture --test-threads=1`
 #[test]
 fn stress_mmap_open_of_file() {

@@ -8,7 +8,7 @@
 也不是文件的 Unicode 字符数（后者约为前者的 1.40 倍）。`plain_chars()` 是本机
 对同一口径的 Python 复刻，用于在生成时决定章数；写完后必须用应用自己的夹具复核：
 
-    MARKD_STRESS=1 MARKD_STRESS_FILE=输出.md cargo test --release -p markd-ui \\
+    MARKD_STRESS=1 MARKD_STRESS_FILE=输出.md cargo test --release -p markd-ui-editor \\
       stress_stats_of_file -- --nocapture --test-threads=1   # 看 ##S file stats_chars
 
 语料结构照抄既有阶梯（每章 4 个 H3 小节、1 个表格、1 个代码块、1 段两行引用），
@@ -507,7 +507,7 @@ def header(target: int, plain: int, unicode_chars: int, chapters: int, blocks: i
         f"（生成目标 {target:,}）；文件 Unicode 字符数 {unicode_chars:,}"
         f"（含 Markdown 标记与空白），共 {chapters:,} 章、{blocks_text}，比例 {ratio:.3f}。\n"
         "> 上面的数字是镜像口径逐章累加后写进本标题的，复核请用应用自己的统计：\n"
-        "> `MARKD_STRESS=1 MARKD_STRESS_FILE=本文档 cargo test --release -p markd-ui "
+        "> `MARKD_STRESS=1 MARKD_STRESS_FILE=本文档 cargo test --release -p markd-ui-editor "
         "stress_stats_of_file -- --nocapture --test-threads=1`，看 `##S file stats_chars`。\n"
         ">\n"
         "> 内容包含标题、段落、无序/有序/任务列表、引用、表格、五种语言的代码块、"
@@ -633,7 +633,7 @@ def main() -> int:
     print(f"  字节 = {size:,}")
     print(f"  章数 = {n:,}   块数 ≈ {blocks:,}")
     print(f"复核： MARKD_STRESS=1 MARKD_STRESS_FILE={out_path} cargo test --release "
-          "-p markd-ui stress_stats_of_file -- --nocapture --test-threads=1")
+          "-p markd-ui-editor stress_stats_of_file -- --nocapture --test-threads=1")
     return 0
 
 

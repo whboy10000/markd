@@ -125,7 +125,7 @@ fn all_mermaid_templates_render_graphics() {
 }
 
 /// Git 图矢量快照（人工核对连线几何用）：
-/// `MARKD_GIT_SVG=/tmp/git.svg cargo test -p markd-ui git_svg_snapshot -- --nocapture`
+/// `MARKD_GIT_SVG=/tmp/git.svg cargo test -p markd-ui-render git_svg_snapshot -- --nocapture`
 /// 未设置环境变量时跳过，不影响常规测试。
 #[test]
 fn git_svg_snapshot() {
