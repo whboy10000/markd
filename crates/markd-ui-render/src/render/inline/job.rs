@@ -7,10 +7,11 @@ use super::*;
 pub const BOOKMARK_SLOT_CHAR: char = '\u{E3F1}';
 /// 书签槽位在行内占的宽度（px）：18px 标记 + 左右各 3px 呼吸位。
 pub const BOOKMARK_SLOT_WIDTH: f32 = 24.0;
-/// 0.1px 透明占位字在 epaint 里的实际推进量：字号太小会被栅格层按像素取整到 2px。
-/// 以前按 0.05 估算，两个相邻书签的槽位只有 26px 且标记矩形把间距算到前一个字上，
-/// 结果两个 18px 标记负 3px 叠在一起。
-const BOOKMARK_TINY_ADVANCE: f32 = 2.0;
+/// 0.1px 透明占位字在有真实字体时的推进量（约 0.05px，按 0 处理）。
+/// 注意：没有可用字体时 epaint 会把缺失字形的推进量取整到 2px，若据此写死 2.0，
+/// 在真实字体下负字距会过度补偿约 2px/字，整段 30 字符的标签槽位会被压成负宽。
+/// 工作区已统一开启 `egui/default_fonts`，测试与应用使用同一套字形度量。
+const BOOKMARK_TINY_ADVANCE: f32 = 0.0;
 /// 段首书签前垫一个透明零宽字，让书签占位段不是整段第一个字形——
 /// epaint 不会给段落首字形加 `extra_letter_spacing`，否则段首书签只剩 2px 宽。
 const BOOKMARK_SLOT_PAD_CHAR: char = '\u{200B}';
@@ -44,8 +45,8 @@ pub fn bookmark_slot_tag_format(tag: &str) -> TextFormat {
         color: Color32::TRANSPARENT,
         ..Default::default()
     };
-    // 每个 0.1px 透明字实际推进 2px，n 个字符天然占 2n px（比 24px 宽得多）；
-    // 用负字距把总推进量压回 24px：n·(2 + spacing) = BOOKMARK_SLOT_WIDTH。
+    // 每个 0.1px 透明字的推进量接近 0（有字体时约 0.05px），
+    // 用字距把整段标签撑到 24px：n·(tiny_advance + spacing) = BOOKMARK_SLOT_WIDTH。
     f.extra_letter_spacing = BOOKMARK_SLOT_WIDTH / n - BOOKMARK_TINY_ADVANCE;
     f
 }

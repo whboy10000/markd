@@ -2504,7 +2504,6 @@ dependencies = [
  "markd-core-math",
  "markd-core-media",
  "markd-ui-icons",
- "markd-ui-shared",
  "resvg",
  "slotmap",
  "vtracer",

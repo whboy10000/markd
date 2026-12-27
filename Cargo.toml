@@ -16,7 +16,8 @@ opt-level = 1
 opt-level = 3
 
 [workspace.dependencies]
-egui = "0.37.0"
+# 启用默认字体：应用与单 crate 单测共用同一套字形度量，避免无字体时 0.1px 透明字被四舍五入成 2px。
+egui = { version = "0.37.0", features = ["default_fonts"] }
 # 开启彩色字形（COLR / sbix 位图）支持：系统 Apple Color Emoji / Segoe UI Emoji 才能出彩色。
 epaint = { version = "0.37.0", features = ["color_fonts"] }
 # 注意：关掉 default-features 后必须显式开启 x11 / wayland，否则 Linux 上 winit 会报

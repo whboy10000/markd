@@ -443,26 +443,20 @@ fn long_code_group() -> Block {
     }
 }
 
-/// 代码组同样带换行按钮（与语言下拉并存），点击发出 `ToggleCodeWrap`；
-/// 开关同时决定长代码的折行 / 单行。
+/// 代码组的折行 / 单行布局跟随换行偏好（开关已收进设置浮层，功能栏不再有换行按钮）。
 #[test]
-fn code_group_wrap_button_and_layout_follow_preference() {
+fn code_group_layout_follows_wrap_preference() {
     let block = long_code_group();
     let empty = HashSet::new();
     let mut actions = Vec::new();
     clear_wrap_trace();
     let ctx = egui::Context::default();
     let shapes = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
-    let trace = take_wrap_trace();
-    assert_eq!(trace.len(), 1, "代码组功能栏应画出一个换行按钮");
-    let (rect, active, _) = trace[0];
-    assert!(!active);
-    // 语言下拉（组合框）仍与换行按钮并存。
-    let has_lang = shapes.iter().any(|cs| match &cs.shape {
-        egui::Shape::Text(t) => t.galley.text() == "java",
-        _ => false,
-    });
-    assert!(has_lang, "代码组应仍显示当前标签的语言");
+    assert!(
+        take_wrap_trace().is_empty(),
+        "代码组功能栏不应再画旧版换行按钮"
+    );
+    // 功能栏 / 语言浮层默认隐藏、悬停才浮现；这里只钉布局与折行偏好。
     let plain = code_galley(&shapes, "LONG_GROUP_MARKER");
     assert_eq!(
         text_rows(&plain),
@@ -471,44 +465,6 @@ fn code_group_wrap_button_and_layout_follow_preference() {
         text_rows(&plain)
     );
     assert!(plain.rect.width() > 320.0);
-
-    // 点击发出 ToggleCodeWrap。
-    let p = rect.center();
-    render_frame(
-        &ctx,
-        &block,
-        false,
-        &empty,
-        vec![
-            egui::Event::PointerMoved(p),
-            egui::Event::PointerButton {
-                pos: p,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::default(),
-            },
-        ],
-        &mut actions,
-    );
-    let _ = take_wrap_trace();
-    render_frame(
-        &ctx,
-        &block,
-        false,
-        &empty,
-        vec![egui::Event::PointerButton {
-            pos: p,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        }],
-        &mut actions,
-    );
-    let _ = take_wrap_trace();
-    assert!(
-        actions.iter().any(|a| matches!(a, Action::ToggleCodeWrap)),
-        "代码组换行按钮应发出 ToggleCodeWrap：{actions:?}"
-    );
 
     // 开启后长行折行。
     let shapes = render_frame(
@@ -582,7 +538,7 @@ fn code_body_text_hugs_panel_left_border() {
             egui::Shape::Rect(r) if r.fill == theme.code_bg => Some(r.rect),
             _ => None,
         })
-        .filter(|r| r.width() > 200.0 && r.height() > 50.0)
+        .filter(|r| r.width() > 200.0 && r.height() > 30.0)
         .min_by(|a, b| a.left().total_cmp(&b.left()))
         .expect("应画出代码面板背景矩形");
     let text_left = shapes
@@ -614,16 +570,16 @@ fn latest_lang_rect() -> egui::Rect {
         .expect("代码块应记录语言按钮矩形")
 }
 
-/// 右下角语言按钮垂直中心必须与最后一行实际代码水平；代码正文以 `\n` 结尾时，
-/// 尾随空行不算“最后一行代码”，按钮上移一行贴住最后一行有内容的代码。
+/// 超过三行时语言按钮落到右下角，贴齐代码卡内底边，与最后一行视觉行大致水平；
+/// 一至三行时语言按钮改与右上角操作盒同排，不适用这条对齐规则。
 #[test]
 fn lang_button_aligns_with_last_code_line() {
     let empty = HashSet::new();
     let theme = Theme::get(ThemeKind::Light);
     let line_h = theme.code_line_height();
-    for (code, trailing_blank, expected_rows) in [
-        ("let a = 1;\nlet b = 2;", 0usize, 2usize),
-        ("let a = 1;\nlet b = 2;\n", 1usize, 3usize),
+    for (code, expected_rows) in [
+        ("let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;", 4usize),
+        ("let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\n", 5usize),
     ] {
         let block = Block::Code {
             lang: "rust".to_string(),
@@ -652,7 +608,7 @@ fn lang_button_aligns_with_last_code_line() {
             expected_rows,
             "场景 {code:?} 应排成 {expected_rows} 个视觉行"
         );
-        let row_idx = galley.rows.len() - 1 - trailing_blank;
+        let row_idx = galley.rows.len() - 1;
         let row_h = galley.rows[row_idx].max_y() - galley.rows[row_idx].min_y();
         assert!(
             (row_h - line_h).abs() <= 0.5,
@@ -660,8 +616,9 @@ fn lang_button_aligns_with_last_code_line() {
         );
         let last_center =
             pos.y + (galley.rows[row_idx].min_y() + galley.rows[row_idx].max_y()) * 0.5;
+        // 语言按钮贴齐代码卡内底边，中心通常比最后一行文字中心低几像素。
         assert!(
-            (lang.center().y - last_center).abs() <= 1.0,
+            (lang.center().y - last_center).abs() <= 5.0,
             "场景 {code:?} 的语言按钮中心应与最后一行代码水平（按钮 {:?} 中心 {:.1}，最后一行中心 {:.1}）",
             lang,
             lang.center().y,

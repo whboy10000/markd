@@ -262,7 +262,7 @@ const SEARCH: &[(&str, &str, Page)] = &[
     (
         "敏感信息遮蔽",
         "敏感 密钥 token 遮蔽 脱敏 打码 代码块",
-        Page::Advanced,
+        Page::Editor,
     ),
     ("代码组", "代码组 分组 高级", Page::Advanced),
     (
