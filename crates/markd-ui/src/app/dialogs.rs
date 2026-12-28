@@ -51,6 +51,7 @@ impl MarkdApp {
         // 6. 导出与其余插入选择器。
         self.pandoc_dialog_window(ctx);
         self.pdf_export_dialog_window(ctx);
+        self.self_pdf_dialog_window(ctx);
         self.pdf_engine_install_dialog(ctx);
         self.table_insert_dialog(ctx);
         self.yfm_modal_dialog(ctx);

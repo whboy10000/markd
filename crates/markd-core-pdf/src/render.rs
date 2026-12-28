@@ -7,7 +7,7 @@ use printpdf::{
     Actions, Color, Line, LineCapStyle, LineDashPattern, LineJoinStyle, LinePoint,
     LinkAnnotation, Mm, Op, PaintMode, ParsedFont, PdfDocument, PdfFontHandle, PdfPage,
     PdfSaveOptions, Polygon, PolygonRing, Pt, RawImage, RawImageData, RawImageFormat, Rgb,
-    TextItem, WindingOrder, XObjectId, XObjectTransform,
+    TextItem, TextMatrix, WindingOrder, XObjectId, XObjectTransform,
 };
 
 use crate::assets::AssetStore;
@@ -15,7 +15,7 @@ use crate::config::{ExportReport, ExportWarning, SelfPdfOptions};
 use crate::font::FontTable;
 use crate::tree::{
     DrawPrim, FillRect, ImagePrim, LayoutTree, LinkAnnot, Point as TreePoint, Rect as TreeRect,
-    Rgba, StrokeLine, TextContent, TextRun, VectorPath,
+    Rgba, StrokeLine, TextContent, TextRun, VectorPath, WatermarkPrim,
 };
 
 pub struct RenderOutput {
@@ -166,6 +166,10 @@ impl<'a> RenderCtx<'a> {
                 Ok(())
             }
             DrawPrim::Outline(_) => Ok(()),
+            DrawPrim::Watermark(w) => {
+                self.push_watermark(ops, w, page_h, page_bg);
+                Ok(())
+            }
         }
     }
 
@@ -252,6 +256,55 @@ impl<'a> RenderCtx<'a> {
             self.push_link(ops, &LinkAnnot { rect, url: link.clone() }, page_h);
         }
         Ok(())
+    }
+
+    fn push_watermark(
+        &mut self,
+        ops: &mut Vec<Op>,
+        w: &WatermarkPrim,
+        page_h: f32,
+        page_bg: Rgba,
+    ) {
+        if w.text.is_empty() {
+            return;
+        }
+        let font_handle = match self.ensure_font(w.font) {
+            Some(id) => PdfFontHandle::External(id),
+            None => {
+                self.fonts_fallback += 1;
+                PdfFontHandle::Builtin(printpdf::BuiltinFont::Helvetica)
+            }
+        };
+        // 估算文本宽度用于围绕页面中心旋转摆放；CJK 按全角近似，拉丁按 0.6 em。
+        let est_w = w
+            .text
+            .chars()
+            .map(|c| if c as u32 > 0x2E80 { 1.0 } else { 0.6 })
+            .sum::<f32>()
+            * w.size;
+        let theta = w.angle_deg.to_radians();
+        let (sin, cos) = theta.sin_cos();
+        let cx = w.center_x;
+        let cy = page_h - w.center_y;
+        // 从中心沿文字方向回退半宽，并沿垂直方向下移约 0.35 em 让视觉中心贴近页面中心。
+        let start_x = cx - cos * est_w * 0.5 + sin * w.size * 0.35;
+        let start_y = cy - sin * est_w * 0.5 - cos * w.size * 0.35;
+        let color = pdf_color(w.color, page_bg);
+        ops.push(Op::SaveGraphicsState);
+        ops.push(Op::StartTextSection);
+        ops.push(Op::SetFillColor { col: color });
+        ops.push(Op::SetFont {
+            font: font_handle,
+            size: Pt(w.size.max(0.5)),
+        });
+        ops.push(Op::SetTextMatrix {
+            matrix: TextMatrix::TranslateRotate(Pt(start_x), Pt(start_y), w.angle_deg),
+        });
+        ops.push(Op::ShowText {
+            items: vec![TextItem::Text(w.text.clone())],
+        });
+        ops.push(Op::EndTextSection);
+        ops.push(Op::RestoreGraphicsState);
     }
 
     fn push_link(&mut self, ops: &mut Vec<Op>, a: &LinkAnnot, page_h: f32) {

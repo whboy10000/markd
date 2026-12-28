@@ -50,6 +50,31 @@ impl Default for Margins {
     }
 }
 
+/// 背景水印配置（斜向平铺/居中文字，导出时压在正文下方）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatermarkOptions {
+    pub enabled: bool,
+    pub text: String,
+    /// 不透明度 0.01..0.60，默认 0.08。
+    pub opacity: f32,
+    pub font_size_pt: f32,
+    /// 逆时针角度（PDF 坐标系），默认 -30 呈常见斜向水印。
+    pub angle_deg: f32,
+}
+
+impl Default for WatermarkOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            text: "Markd".to_string(),
+            opacity: 0.08,
+            font_size_pt: 64.0,
+            angle_deg: -30.0,
+        }
+    }
+}
+
 /// 导出面板里的可调项。全部 serde 默认，兼容旧配置。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,6 +88,8 @@ pub struct SelfPdfOptions {
     pub footer: Option<String>,
     /// 页脚右侧是否显示「第 x / y 页」。
     pub page_numbers: bool,
+    /// 背景水印（页眉页脚之外的可选叠加层）。
+    pub watermark: WatermarkOptions,
     pub title: Option<String>,
     pub author: Option<String>,
     pub subject: Option<String>,
@@ -89,6 +116,7 @@ impl Default for SelfPdfOptions {
             header: None,
             footer: None,
             page_numbers: true,
+            watermark: WatermarkOptions::default(),
             title: None,
             author: None,
             subject: None,

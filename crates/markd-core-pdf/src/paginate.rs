@@ -6,7 +6,7 @@ use crate::layout::{BlockBg, FlowBlock, FlowLine};
 use crate::style::{FamilyRole, StyleResolver};
 use crate::tree::{
     DrawPrim, FillRect, LayoutTree, OutlineItem, PageBands, PdfPageTree, Point, Rect,
-    Rgba, StrokeLine, TextContent, TextRun,
+    Rgba, StrokeLine, TextContent, TextRun, WatermarkPrim,
 };
 
 pub struct PaginateResult {
@@ -341,6 +341,7 @@ fn build_pages(
             page_w,
             page_h,
         );
+        insert_watermark(&mut bands, style, fonts, opts, page_w, page_h);
         out_pages.push(PdfPageTree {
             width: page_w,
             height: page_h,
@@ -351,6 +352,7 @@ fn build_pages(
     if out_pages.is_empty() {
         let mut bands = PageBands::default();
         build_header_footer(&mut bands, style, fonts, opts, title, 1, 1, page_w, page_h);
+        insert_watermark(&mut bands, style, fonts, opts, page_w, page_h);
         out_pages.push(PdfPageTree {
             width: page_w,
             height: page_h,
@@ -428,6 +430,25 @@ fn background_prims(
             width: bw,
             dash: vec![],
         }));
+    }
+    if let Some(inner) = &bg.inner {
+        let ix = x + inner.inset_x;
+        let iy = y + inner.inset_y;
+        let iw = (w - inner.inset_x * 2.0).max(0.0);
+        let ih = (h - inner.inset_y * 2.0).max(0.0);
+        if iw > 1.0 && ih > 1.0 {
+            let ir = if first_chunk && last_chunk {
+                inner.radius
+            } else {
+                0.0
+            };
+            out.push(DrawPrim::FillRect(FillRect {
+                rect: Rect::new(ix, iy, iw, ih),
+                color: inner.fill,
+                radius: ir,
+                stroke: inner.border,
+            }));
+        }
     }
     if let Some((bar_color, bar_w)) = bg.bar {
         let bw = bar_w.min(w * 0.25);
@@ -518,6 +539,37 @@ fn build_header_footer(
             link: None,
         }));
     }
+}
+
+fn insert_watermark(
+    bands: &mut PageBands,
+    style: &StyleResolver,
+    fonts: &FontTable,
+    opts: &SelfPdfOptions,
+    page_w: f32,
+    page_h: f32,
+) {
+    let wm = &opts.watermark;
+    let text = wm.text.trim();
+    if !wm.enabled || text.is_empty() {
+        return;
+    }
+    let opacity = wm.opacity.clamp(0.01, 0.6);
+    let alpha = (opacity * 255.0).round().clamp(1.0, 255.0) as u8;
+    let color = StyleResolver::rgb(style.theme.text).with_alpha(alpha);
+    let font = fonts.key_for_role(&FamilyRole::Proportional);
+    bands.prims.insert(
+        0,
+        DrawPrim::Watermark(WatermarkPrim {
+            text: text.to_string(),
+            font,
+            size: wm.font_size_pt.clamp(12.0, 160.0),
+            color,
+            center_x: page_w * 0.5,
+            center_y: page_h * 0.5,
+            angle_deg: wm.angle_deg.clamp(-90.0, 90.0),
+        }),
+    );
 }
 
 fn expand_placeholders(t: &str, title: &str, page: usize, total: usize, _opts: &SelfPdfOptions) -> String {

@@ -389,7 +389,9 @@ mod tests {
 - [x] 已完成任务
 
 ```rust
+// 中文注释：验证代码块字体回退
 fn main() {
+    let 变量 = "你好，PDF";
     println!("hello pdf");
 }
 ```
@@ -501,7 +503,9 @@ title: 自研 PDF 样本
 2. 有序二
 
 ```rust
+// 中文注释：验证代码块字体回退
 fn main() {
+    let 变量 = "你好，PDF";
     println!("hello pdf");
 }
 ```
@@ -700,6 +704,124 @@ graph LR
             prims(&tree).iter().any(|p| matches!(p, DrawPrim::LinkAnnot(l) if l.url.contains("季度报告.pdf"))),
             "文件卡片整块应可点击跳转"
         );
+    }
+
+    #[test]
+    fn code_block_keeps_native_editor_style_and_cjk_fallback() {
+        let md = "```rust\n// 中文注释\nfn 主函数() {\n    let 变量 = \"你好\";\n}\n```\n";
+        let (_res, tree) = export_tree(md, test_config());
+        let ps = prims(&tree);
+        let text: String = ps
+            .iter()
+            .filter_map(|p| match p {
+                DrawPrim::TextRun(t) => Some(run_text(t)),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("中文注释"), "代码块中文应保留原文: {text}");
+        assert!(text.contains("变量"), "代码块中文标识符应保留原文: {text}");
+
+        // 原生双层卡片：浅紫外壳 + 内层白卡（圆角、内缩），而不是简化顶栏。
+        let fills: Vec<&FillRect> = ps
+            .iter()
+            .filter_map(|p| match p {
+                DrawPrim::FillRect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        let shell = fills
+            .iter()
+            .find(|f| (f.radius - 13.5).abs() < 0.05)
+            .expect("应绘制外层代码壳圆角");
+        assert_eq!(
+            (shell.color.r, shell.color.g, shell.color.b),
+            (237, 241, 253),
+            "外盒应为编辑器浅色代码壳底色"
+        );
+        let inner = fills
+            .iter()
+            .find(|f| (f.radius - 9.0).abs() < 0.05)
+            .expect("应绘制内层代码卡片圆角");
+        assert_eq!(
+            (inner.color.r, inner.color.g, inner.color.b),
+            (255, 255, 255),
+            "内盒应为编辑器白卡底色"
+        );
+        assert!(inner.rect.x > shell.rect.x + 3.0, "内卡应相对外盒内缩");
+        assert!(inner.rect.w < shell.rect.w - 6.0);
+
+        // 代码字号应跟随编辑器 13/16 正文（默认 16px → 9.75pt），不能再是旧的 12pt。
+        let code_runs: Vec<&TextRun> = ps
+            .iter()
+            .filter_map(|p| match p {
+                DrawPrim::TextRun(t)
+                    if run_text(t).contains("中文注释") || run_text(t).contains("fn") =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!code_runs.is_empty());
+        for run in &code_runs {
+            assert!(run.size <= 10.0, "代码字号应贴近编辑区 9.75pt: {}", run.size);
+        }
+
+        // 中文必须切到 CJK 兜底字体，不能继续用 JetBrains Mono 出方框。
+        let (fonts, _fcx) = crate::font::build_font_table();
+        let cjk_run = ps
+            .iter()
+            .find_map(|p| match p {
+                DrawPrim::TextRun(t) if run_text(t).contains("中文注释") => Some(t),
+                _ => None,
+            })
+            .expect("中文代码注释 text run");
+        let ascii_run = ps
+            .iter()
+            .find_map(|p| match p {
+                DrawPrim::TextRun(t) if run_text(t).contains("fn") => Some(t),
+                _ => None,
+            })
+            .expect("ASCII code run");
+        let cjk_family = fonts.entry(cjk_run.font).map(|e| e.family.clone()).unwrap_or_default();
+        let ascii_family = fonts.entry(ascii_run.font).map(|e| e.family.clone()).unwrap_or_default();
+        assert_ne!(
+            cjk_family, ascii_family,
+            "中文应回退到 CJK 字体（cjk={cjk_family}, ascii={ascii_family}）"
+        );
+    }
+
+    #[test]
+    fn watermark_option_emits_rotated_watermark_on_every_page() {
+        let mut opts = SelfPdfOptions::default();
+        opts.watermark.enabled = true;
+        opts.watermark.text = "内部资料".to_string();
+        opts.watermark.opacity = 0.12;
+        opts.watermark.angle_deg = -30.0;
+        let mut req = ExportRequest::from_markdown(
+            "# 标题\n\n正文\n\n<div style=\"page-break-after: always\"></div>\n\n第二页",
+            test_config(),
+            opts,
+            "Watermark",
+            None,
+        );
+        req.return_tree = true;
+        let cancel = AtomicBool::new(false);
+        let res = export_pdf(&req, &cancel, &|_| {}).expect("watermark export should succeed");
+        assert!(res.bytes.starts_with(b"%PDF"), "应生成 PDF 字节");
+        let tree = res.tree.expect("return tree");
+        assert!(!tree.pages.is_empty());
+        for page in &tree.pages {
+            let first = page.bands.prims.first().expect("page should have prims");
+            match first {
+                DrawPrim::Watermark(w) => {
+                    assert_eq!(w.text, "内部资料");
+                    assert!((w.angle_deg + 30.0).abs() < 0.01);
+                    assert!((w.center_x - page.width * 0.5).abs() < 1.0);
+                }
+                other => panic!("watermark should be bottom-most prim, got {other:?}"),
+            }
+        }
     }
 
     #[test]

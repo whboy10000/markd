@@ -699,6 +699,11 @@ impl MarkdApp {
         if self.pdf_modal_active() || self.self_pdf_modal_active() {
             return;
         }
+        // 自研 PDF 设置弹窗打开时：快捷键让位给弹窗输入框，仅补上复制/剪切/粘贴。
+        if self.self_pdf.dialog_open() {
+            formula_studio_clipboard_shortcuts(ctx);
+            return;
+        }
         // 行内代码样式轻弹窗打开时：拦下按键交给弹窗（Esc / Enter / 方向键），
         // 其余快捷键与文本事件全部屏蔽，避免在弹窗背后改动文档。
         if self.inline_code_popup.is_active() {

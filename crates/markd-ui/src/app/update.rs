@@ -507,6 +507,7 @@ impl eframe::App for MarkdApp {
             || self.pdf.is_busy()
             || self.pdf_browser_prompt
             || self.self_pdf_modal_active()
+            || self.self_pdf.dialog_open()
             || self.pdf_export_dialog.open;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：

@@ -467,7 +467,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 31] {
+    fn focus_surfaces(&self) -> [bool; 32] {
         [
             self.find.open,
             self.palette.open,
@@ -500,6 +500,7 @@ impl MarkdApp {
             self.new_dialog.is_some(),
             self.mindmap_dialog.open,
             self.git_graph_dialog.open,
+            self.self_pdf.dialog_open(),
         ]
     }
 
@@ -513,7 +514,7 @@ impl MarkdApp {
         &mut self,
         ctx: &egui::Context,
         clicked: bool,
-        surfaces_before: [bool; 31],
+        surfaces_before: [bool; 32],
     ) {
         // 代码块语言/设置浮层打开时，它内部的输入框与控制按钮需要保留焦点，
         // 不能把焦点抢回正文编辑区，否则在浮层输入行数时回车会落进文档正文。
@@ -1669,7 +1670,7 @@ impl MarkdApp {
                                         ui,
                                         "self_pdf",
                                         "自研PDF",
-                                        "自研 PDF 引擎：不依赖浏览器，按所见即所得样式直接排版导出 PDF",
+                                        "自研 PDF 引擎：不依赖浏览器，弹窗配置页面/页眉页脚/背景水印后按所见即所得样式导出 PDF",
                                     )
                                     .clicked()
                                     {

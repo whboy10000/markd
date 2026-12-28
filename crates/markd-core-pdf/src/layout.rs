@@ -36,6 +36,17 @@ pub struct BlockBg {
     pub radius: f32,
     pub bar: Option<(Rgba, f32)>,
     pub bar_inset: f32,
+    /// 可选的内层卡片底色（代码块的白卡/深色卡），与外层壳共用同一块背景范围。
+    pub inner: Option<BlockInnerBg>,
+}
+
+#[derive(Clone)]
+pub struct BlockInnerBg {
+    pub fill: Rgba,
+    pub border: Option<(Rgba, f32)>,
+    pub radius: f32,
+    pub inset_x: f32,
+    pub inset_y: f32,
 }
 
 #[derive(Clone)]
@@ -421,6 +432,7 @@ impl<'a> LayoutEngine<'a> {
             radius: 6.0,
             bar: None,
             bar_inset: 0.0,
+            inner: None,
         });
         FlowBlock {
             id,
@@ -459,6 +471,7 @@ impl<'a> LayoutEngine<'a> {
                 radius: q.quote_radius.clamp(0.0, 18.0),
                 bar: Some((bar_color, bar_w)),
                 bar_inset: 0.0,
+                inner: None,
             }),
             constraints: Constraints {
                 keep_together: true,
@@ -535,6 +548,7 @@ impl<'a> LayoutEngine<'a> {
                 radius: 9.0,
                 bar: Some((accent, bar_w)),
                 bar_inset: 0.0,
+                inner: None,
             }),
             constraints: Constraints {
                 keep_together: true,
@@ -584,6 +598,7 @@ impl<'a> LayoutEngine<'a> {
                 radius: 8.0,
                 bar: None,
                 bar_inset: 0.0,
+                inner: None,
             }),
             constraints: Constraints::split_default(),
             outline: None,
@@ -659,6 +674,7 @@ impl<'a> LayoutEngine<'a> {
                 radius: ext.style.radius,
                 bar: ext.style.accent.map(|c| (c, 3.0)),
                 bar_inset: 0.0,
+                inner: None,
             }),
             constraints: cons,
             outline: None,
@@ -894,10 +910,15 @@ impl<'a> LayoutEngine<'a> {
     fn layout_code(&mut self, id: usize, lang: &str, code: &str) -> FlowBlock {
         let theme = &self.style.theme;
         let job = markd_ui_code::syntax::code_job(code, lang, theme);
-        let size = self.style.mono_font_size_pt();
-        let line_h = (size * self.style.config.line_height.max(1.15) * 1.16).max(size * 1.35);
-        let mono_key = self.fonts.key_for_role(&FamilyRole::Monospace);
-        let mono_bold_key = self.fonts.key_for_role(&FamilyRole::Named("markd-code-bold".into()));
+        // 与编辑器 code_fmt 完全同口径：代码字号 13/16 正文、行高 22/16 正文，
+        // 再按 PDF 的 CSS px → pt 换算，避免导出结果比编辑区大一圈。
+        let size = self
+            .style
+            .pt(theme.code_font_size().max(8.0));
+        let line_h = self
+            .style
+            .pt(theme.code_line_height().max(14.0));
+        let dark = theme.kind.is_dark();
 
         // 将 LayoutJob 拆成按行的 (文本, 颜色, 是否粗体) 片段。
         let mut code_lines: Vec<Vec<(String, Rgba, bool)>> = vec![Vec::new()];
@@ -908,13 +929,19 @@ impl<'a> LayoutEngine<'a> {
                 .font_id
                 .family
                 .eq(&egui::FontFamily::Name("markd-code-bold".into()));
-            let text = { let s = &sec.byte_range; job.text.get(s.start.0..s.end.0).unwrap_or("") };
+            let text = {
+                let s = &sec.byte_range;
+                job.text.get(s.start.0..s.end.0).unwrap_or("")
+            };
             for (i, part) in text.split('\n').enumerate() {
                 if i > 0 {
                     code_lines.push(Vec::new());
                 }
                 if !part.is_empty() {
-                    code_lines.last_mut().unwrap().push((part.to_string(), color, bold));
+                    code_lines
+                        .last_mut()
+                        .unwrap()
+                        .push((part.to_string(), color, bold));
                 }
             }
         }
@@ -922,137 +949,151 @@ impl<'a> LayoutEngine<'a> {
         if code_lines.len() > 1 && code_lines.last().map(|l| l.is_empty()).unwrap_or(false) {
             code_lines.pop();
         }
+
         let show_nums = self.style.config.code_show_line_numbers;
-        let pad_x = 12.0;
-        let pad_top = 9.0;
-        let pad_bottom = 9.0;
-        let num_digits = code_lines.len().to_string().len().max(2);
-        let gutter = if show_nums {
-            num_digits as f32 * size * 0.62 + 12.0
+        let wrap = self.style.config.code_wrap;
+        let shell_pad = self.style.pt(6.0);
+        let card_pad_y = self.style.pt(7.0);
+        let text_x = if show_nums {
+            shell_pad + self.style.pt(8.0 + 58.0)
         } else {
-            0.0
+            shell_pad + self.style.pt(18.0)
         };
-        let text_x = pad_x + gutter;
-        let max_avail = (self.content_width - text_x - pad_x).max(40.0);
-        let max_chars = if self.style.config.code_wrap {
-            ((max_avail / (size * 0.61)).floor() as usize).max(8)
-        } else {
-            usize::MAX
-        };
+        let right_pad = shell_pad + self.style.pt(14.0);
+        let max_avail = (self.content_width - text_x - right_pad).max(40.0);
         let dim = StyleResolver::rgb(theme.dim);
-        let first = true;
+        let mono_key = self.fonts.key_for_role(&FamilyRole::Monospace);
+        let num_digits = code_lines.len().to_string().len().max(2);
+        let gutter_right = shell_pad + self.style.pt(8.0 + 48.0);
+
         let mut lines_for_out: Vec<FlowLine> = Vec::new();
-        if first {
-            // 代码卡顶部工具栏占位：右上语言标签 + 分隔线。
-            let mut header_prims = vec![DrawPrim::StrokeLine(StrokeLine {
-                from: Point::new(0.0, 26.0),
-                to: Point::new(self.content_width, 26.0),
-                color: StyleResolver::rgb(theme.border).with_alpha(120),
-                width: 0.7,
-                dash: vec![],
-            })];
-            let lang_label = if lang.trim().is_empty() {
-                "Plain Text".to_string()
-            } else {
-                lang.trim().to_string()
-            };
-            let lw = lang_label.chars().count() as f32 * size * 0.58;
-            header_prims.push(DrawPrim::TextRun(TextRun {
-                font: mono_key,
-                size: size * 0.88,
-                color: StyleResolver::rgb(theme.dim),
-                origin: Point::new((self.content_width - pad_x - lw).max(pad_x), 17.5),
-                content: TextContent::Literal(lang_label),
-                underline: false,
-                strike: false,
-                letter_spacing: 0.0,
-                link: None,
-            }));
-            // 三色小圆点（编辑器代码块右上角操作盒的简化对等物）。
-            for (k, c) in [(0, theme.border), (1, theme.border), (2, theme.border)] {
-                header_prims.push(DrawPrim::VectorPath(VectorPath {
-                    contours: vec![circle_points(pad_x + 4.0 + k as f32 * 9.0, 13.0, 2.6, 12)],
-                    fill: Some(StyleResolver::rgb(c).with_alpha(170)),
-                    stroke: None,
-                    stroke_width: 0.0,
-                    closed: true,
-                }));
-            }
-            lines_for_out.push(FlowLine {
-                height: 30.0,
-                prims: header_prims,
-            });
-        }
-        let mut logical_line_no = 0usize;
-        for spans in &code_lines {
-            logical_line_no += 1;
-            // 折叠换行：将 span 拆到多行。
-            let mut wrapped: Vec<Vec<(String, Rgba, bool)>> = vec![Vec::new()];
-            let mut used = 0usize;
+        // 外层壳内边距 + 内层白卡上下内边距，用空行撑住，让背景覆盖完整卡片。
+        lines_for_out.push(FlowLine {
+            height: shell_pad + card_pad_y,
+            prims: vec![],
+        });
+
+        for (li, spans) in code_lines.iter().enumerate() {
+            let mut pieces: Vec<Piece> = Vec::new();
             for (txt, color, bold) in spans {
-                let chars: Vec<char> = txt.chars().collect();
-                let mut i = 0;
-                while i < chars.len() {
-                    let remain = max_chars.saturating_sub(used);
-                    if remain == 0 {
-                        wrapped.push(Vec::new());
-                        used = 0;
-                        continue;
-                    }
-                    let take = chars.len().saturating_sub(i).min(remain);
-                    let s: String = chars[i..i + take].iter().collect();
-                    wrapped.last_mut().unwrap().push((s, *color, *bold));
-                    used += take;
-                    i += take;
-                }
+                let mut st = self.style.code_style("block", *bold);
+                st.family = if *bold {
+                    FamilyRole::Named("markd-code-bold".to_string())
+                } else {
+                    FamilyRole::Monospace
+                };
+                st.size = size;
+                st.color = *color;
+                st.bold = *bold;
+                st.italic = false;
+                st.underline = false;
+                st.strike = false;
+                st.highlight = None;
+                st.background = None;
+                st.link = None;
+                st.baseline_shift = 0.0;
+                st.letter_spacing = 0.0;
+                pieces.push(Piece::Text {
+                    text: txt.clone(),
+                    style: st,
+                });
             }
-            for (wi, wline) in wrapped.iter().enumerate() {
+            let layout = if pieces.is_empty() {
+                crate::text::RichTextLayout {
+                    lines: vec![crate::text::LineBox {
+                        height: line_h,
+                        ascender: line_h * 0.8,
+                        width: 0.0,
+                        prims: vec![],
+                    }],
+                    width: 0.0,
+                    height: line_h,
+                }
+            } else {
+                let mut te = TextEngine::new(self.fcx, self.lcx, self.fonts);
+                te.layout_pieces(
+                    &pieces,
+                    max_avail,
+                    (line_h / size.max(0.1)).max(1.0),
+                    AlignSpec::Left,
+                    0.0,
+                    wrap,
+                )
+            };
+            let visual_lines = if layout.lines.is_empty() {
+                vec![crate::text::LineBox {
+                    height: line_h,
+                    ascender: line_h * 0.8,
+                    width: 0.0,
+                    prims: vec![],
+                }]
+            } else {
+                layout.lines
+            };
+            for (vi, line) in visual_lines.into_iter().enumerate() {
                 let mut prims = Vec::new();
-                let top_pad = if logical_line_no == 1 && wi == 0 { pad_top } else { 0.0 };
-                let baseline = top_pad + line_h * 0.76;
-                if show_nums && wi == 0 {
+                let baseline = line
+                    .prims
+                    .iter()
+                    .find_map(|p| match p {
+                        DrawPrim::TextRun(t) => Some(t.origin.y),
+                        _ => None,
+                    })
+                    .unwrap_or(line_h * 0.76);
+                if show_nums && vi == 0 {
+                    let label = format!("{:>width$}", li + 1, width = num_digits);
+                    let label_w = label.chars().count() as f32 * size * 0.6;
                     prims.push(DrawPrim::TextRun(TextRun {
                         font: mono_key,
-                        size: size * 0.86,
-                        color: dim,
-                        origin: Point::new(pad_x, baseline),
-                        content: TextContent::Literal(format!("{logical_line_no:>width$}", width = num_digits)),
+                        size: size * 0.9,
+                        color: dim.with_alpha(190),
+                        origin: Point::new(
+                            (gutter_right - label_w).max(shell_pad + 2.0),
+                            baseline,
+                        ),
+                        content: TextContent::Literal(label),
                         underline: false,
                         strike: false,
                         letter_spacing: 0.0,
                         link: None,
                     }));
                 }
-                let mut x = text_x;
-                for (txt, color, bold) in wline {
-                    let adv = txt.chars().count() as f32 * size * 0.61;
-                    prims.push(DrawPrim::TextRun(TextRun {
-                        font: if *bold { mono_bold_key } else { mono_key },
-                        size,
-                        color: *color,
-                        origin: Point::new(x, baseline),
-                        content: TextContent::Literal(txt.clone()),
-                        underline: false,
-                        strike: false,
-                        letter_spacing: 0.0,
-                        link: None,
-                    }));
-                    x += adv;
+                for p in line.prims {
+                    prims.push(p.shifted(text_x, 0.0));
                 }
                 lines_for_out.push(FlowLine {
-                    height: line_h + top_pad,
+                    height: if line.height > 0.1 {
+                        line.height.max(line_h * 0.92)
+                    } else {
+                        line_h
+                    },
                     prims,
                 });
             }
         }
-        if let Some(last) = lines_for_out.last_mut() {
-            last.height += pad_bottom;
+
+        lines_for_out.push(FlowLine {
+            height: shell_pad + card_pad_y,
+            prims: vec![],
+        });
+
+        // 原生代码块外观：浅色 #EDF1FD 外壳 + 白→#FBFCFF 内卡；深色对应 #0D1427 与深蓝卡。
+        let (shell_fill, inner_fill, shell_border, inner_border) = if dark {
+            (
+                Rgba::rgb(13, 20, 39),
+                Rgba::rgb(21, 29, 51),
+                Some((Rgba::rgba(154, 162, 255, 46), 1.0)),
+                Some((Rgba::rgba(255, 255, 255, 19), 0.8)),
+            )
         } else {
-            lines_for_out.push(FlowLine {
-                height: pad_top + line_h + pad_bottom,
-                prims: vec![],
-            });
-        }
+            (
+                Rgba::rgb(237, 241, 253),
+                Rgba::rgb(255, 255, 255),
+                Some((Rgba::rgba(99, 102, 241, 41), 1.0)),
+                Some((Rgba::rgba(27, 34, 51, 22), 0.8)),
+            )
+        };
+
         FlowBlock {
             id,
             lines: lines_for_out,
@@ -1060,11 +1101,18 @@ impl<'a> LayoutEngine<'a> {
             space_before: 2.0,
             space_after: self.space_pt(),
             bg: Some(BlockBg {
-                fill: Some(StyleResolver::rgb(theme.code_bg)),
-                border: Some((StyleResolver::rgb(theme.border).with_alpha(140), 0.8)),
-                radius: 9.0,
+                fill: Some(shell_fill),
+                border: shell_border,
+                radius: self.style.pt(18.0),
                 bar: None,
                 bar_inset: 0.0,
+                inner: Some(BlockInnerBg {
+                    fill: inner_fill,
+                    border: inner_border,
+                    radius: self.style.pt(12.0),
+                    inset_x: shell_pad,
+                    inset_y: shell_pad,
+                }),
             }),
             constraints: Constraints {
                 keep_together: false,
@@ -1073,7 +1121,7 @@ impl<'a> LayoutEngine<'a> {
                 ..Default::default()
             },
             outline: None,
-            repeat_header_lines: 1, // 顶部工具栏跨页复制
+            repeat_header_lines: 0,
             page_break_before: false,
         }
     }
@@ -1332,6 +1380,7 @@ impl<'a> LayoutEngine<'a> {
                         radius: 9.0,
                         bar: None,
                         bar_inset: 0.0,
+                        inner: None,
                     }),
                     constraints: Constraints::keep_together(),
                     outline: None,
@@ -1376,6 +1425,7 @@ impl<'a> LayoutEngine<'a> {
                         radius: 9.0,
                         bar: None,
                         bar_inset: 0.0,
+                        inner: None,
                     }),
                     constraints: Constraints::keep_together(),
                     outline: None,
@@ -1443,6 +1493,7 @@ impl<'a> LayoutEngine<'a> {
                         radius: 9.0,
                         bar: None,
                         bar_inset: 0.0,
+                        inner: None,
                     }),
                     constraints: Constraints::keep_together(),
                     outline: None,
@@ -1657,6 +1708,7 @@ impl<'a> LayoutEngine<'a> {
                 radius: 8.0,
                 bar: None,
                 bar_inset: 0.0,
+                inner: None,
             }),
             constraints: Constraints {
                 keep_together: true,

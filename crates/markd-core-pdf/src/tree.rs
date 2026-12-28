@@ -106,6 +106,18 @@ pub enum TextContent {
     Deferred(String),
 }
 
+/// 页面级旋转水印：center 为页面坐标系中心，angle_deg 为逆时针角度。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WatermarkPrim {
+    pub text: String,
+    pub font: FontKey,
+    pub size: Pt,
+    pub color: Rgba,
+    pub center_x: Pt,
+    pub center_y: Pt,
+    pub angle_deg: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GlyphRef {
     pub gid: u16,
@@ -202,6 +214,7 @@ pub enum DrawPrim {
     VectorPath(VectorPath),
     LinkAnnot(LinkAnnot),
     Outline(OutlineItem),
+    Watermark(WatermarkPrim),
 }
 
 impl DrawPrim {
@@ -250,6 +263,12 @@ impl DrawPrim {
                 let mut o = o.clone();
                 o.y += dy;
                 DrawPrim::Outline(o)
+            }
+            DrawPrim::Watermark(w) => {
+                let mut w = w.clone();
+                w.center_x += dx;
+                w.center_y += dy;
+                DrawPrim::Watermark(w)
             }
         }
     }
