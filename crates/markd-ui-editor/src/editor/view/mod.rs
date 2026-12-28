@@ -970,8 +970,14 @@ pub fn show_editor(
                         // 活动块也照常叠加，拖选扫过它时同样有反馈。
                         // 代码块（展开态）除外：它有逐行的精确高亮（render::code_panel），
                         // 整块叠色会变成「选一行亮一块」。折叠态没有文字可画，仍用整块底色。
+                        // 渲染态代码组和代码块共用同一套逐行选区高亮
+                        // （render::code_panel），展开态不能再叠一层整块圆角底色——
+                        // 否则整组连左内边距 / 行号栏一起被涂蓝。活动代码组自己的
+                        // 拖选走 TextEdit 原生选区，跨块选区经过它时仍保留整块底色。
+                        let code_line_sel = matches!(block, Block::Code { .. })
+                            || (matches!(block, Block::CodeGroup { .. }) && !editing);
                         let sel_overlay = (!text_selection_block(block)
-                            && !(line_selectable_block(block) && !state.folded.contains(&idx))
+                            && !(code_line_sel && !state.folded.contains(&idx))
                             && atomic_block_selected(state.cross_sel, idx))
                         .then(|| render::selection_overlay(theme));
 

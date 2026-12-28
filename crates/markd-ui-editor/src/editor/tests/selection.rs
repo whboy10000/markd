@@ -1452,6 +1452,111 @@ fn quote_list_selection_band_starts_after_bullet() {
     }
 }
 
+/// 代码块 / 代码组被跨块选区整行选中时，选区底色左缘必须落在代码正文列，
+/// 不能向左铺到外壳左缘的左内边距 / 行号栏（活动编辑块与渲染态块同一口径）。
+fn assert_code_selection_band_starts_at_content(src: &str, active: usize) {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(src, None);
+    let code_idxs: Vec<usize> = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches!(b, Block::Code { .. } | Block::CodeGroup { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(code_idxs.len() >= 3, "夹具应包含至少 3 个代码类块：{code_idxs:?}");
+    let last = *code_idxs.last().unwrap();
+    let mut state = EditorState::default();
+    state.active = active;
+    let ctx = egui::Context::default();
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    state.cross_sel = Some((code_idxs[0], 0, last, 9999));
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let overlay = crate::render::selection_overlay(&theme);
+    let mut rects: Vec<egui::Rect> = Vec::new();
+    for clipped in &shapes {
+        collect_selection_rect(&clipped.shape, overlay, &mut rects);
+    }
+    let block_rect = |idx: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {idx} 的实测矩形"))
+    };
+    let mut x_lefts: Vec<f32> = Vec::new();
+    for &idx in &code_idxs {
+        let (l, t, _, b) = block_rect(idx);
+        let row: Vec<egui::Rect> = rects
+            .iter()
+            .copied()
+            .filter(|r| r.center().y >= t && r.center().y <= b)
+            .collect();
+        assert!(!row.is_empty(), "代码块 {idx} 没有选区矩形：{rects:?}");
+        let min_x = row.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
+        let max_x = row.iter().map(|r| r.min.x).fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (min_x - max_x).abs() < 0.75,
+            "代码块 {idx} 各行选区左缘应一致：min={min_x}, max={max_x}, 矩形={row:?}"
+        );
+        assert!(
+            min_x > l + 10.0,
+            "代码块 {idx} 选区左缘 {min_x} 不能贴到外壳左缘 {l}（会把未选中的左内边距/行号栏涂蓝）"
+        );
+        x_lefts.push(min_x);
+    }
+    let first = x_lefts[0];
+    for &x in &x_lefts {
+        assert!(
+            (x - first).abs() < 1.0,
+            "活动与渲染态代码块的选区左缘应对齐正文列：{x_lefts:?}"
+        );
+    }
+}
+
+#[test]
+fn code_block_selection_band_keeps_left_padding_clear() {
+    let src = "```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n\
+               ```js\nlet a = 1;\n```\n\n\
+               ```py\nprint('x')\n```";
+    assert_code_selection_band_starts_at_content(src, 2);
+}
+
+#[test]
+fn code_group_selection_band_keeps_left_padding_clear() {
+    let group = |lang: &str, body: &str| {
+        format!("````code-group\n```{lang}\n{body}\n```\n````")
+    };
+    // 活动块放在前面的普通段落，让三个代码组都走渲染态逐行选区高亮；
+    // 活动代码组自己的拖选走 TextEdit 原生选区，不经过这条行带绘制路径。
+    let src = format!(
+        "说明\n\n{}\n\n{}\n\n{}",
+        group("rust", "fn a() {}"),
+        group("js", "let b = 2;"),
+        group("py", "print('c')"),
+    );
+    assert_code_selection_band_starts_at_content(&src, 0);
+}
+
 fn collect_selection_rect(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {
     match shape {
         egui::Shape::Rect(r) if r.fill == color => out.push(r.rect),

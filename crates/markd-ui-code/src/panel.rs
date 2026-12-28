@@ -904,7 +904,11 @@ fn render_code_inner(
         };
         if let Some((galley, origin, clip)) = &galley_at {
             let len = code.chars().count();
-            let band = (zone.left(), zone.right());
+            // 代码块/代码组的正文从左侧内边距与行号栏之后开始（`origin.x`）。
+            // 选区行带左缘必须从正文列起画：用 `zone.left()`（外壳左缘）会让
+            // 整行被选中时把左侧内边距 / 行号栏也涂成蓝色，看起来像选中了
+            // 左边没选中的空白。右缘仍铺到卡片右缘（整行选中时延伸到行尾）。
+            let band = (origin.x, zone.right());
             if let Some((s0, e0)) = cross_sel_chars(env.cross_sel, idx, len) {
                 let shapes = selection_shapes(
                     galley,

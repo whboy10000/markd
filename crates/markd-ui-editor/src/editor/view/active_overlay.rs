@@ -471,7 +471,14 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 引用内列表块则用单个多行 TextEdit，引用内边距与列表标记槽走的是首行
     // `leading_space`，所以正文起点还要再加上首项的引用内边距与标记槽宽。
     let sel_band_left = match edit_kind {
-        EditKind::Quote { .. } => out.galley_pos.x,
+        // 代码块 / 代码组 / Front Matter 的 TextEdit 嵌在内外两层内边距与行号栏
+        // 之后，外层 `ui.min_rect()` 左缘落在外壳左边。选区左缘若跟着外壳走，
+        // 整行被选中时会把未选中的左内边距 / 行号栏也涂蓝；收回到正文起点
+        // `galley_pos.x`，与渲染态代码块同一口径。
+        EditKind::Code { .. }
+        | EditKind::CodeGroup { .. }
+        | EditKind::FrontMatter
+        | EditKind::Quote { .. } => out.galley_pos.x,
         EditKind::List { items } if items.first().is_some_and(|i| i.quote > 0) => {
             let first = items.first().unwrap();
             let quote_pad =
