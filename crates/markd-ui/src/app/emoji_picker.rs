@@ -1019,12 +1019,11 @@ pub(super) fn show(
                 .id(search_id)
                 .frame(egui::Frame::NONE)
                 .desired_width(text_rect.width())
-                .margin(egui::Margin {
-                    left: 0,
-                    right: 0,
-                    top: 10,
-                    bottom: 8,
-                })
+                // 输入框填满整条搜索区，文字与光标在框内垂直居中；
+                // 不再靠上下不对称的 margin 垫高度，避免光标/占位文字偏高。
+                .min_size(Vec2::new(text_rect.width(), text_rect.height()))
+                .margin(egui::Margin::ZERO)
+                .align(egui::Align2::LEFT_CENTER)
                 .font(FontId::proportional(12.5))
                 .text_color(pal.ink)
                 .hint_text(
@@ -1836,6 +1835,71 @@ mod tests {
         // 不支持肤色的条目在任意档位都不变
         let plain = d.items.iter().position(|it| it.emoji == "😀").unwrap();
         assert_eq!(d.glyph(plain, 3), d.glyph(plain, 0));
+    }
+
+    #[test]
+    fn search_text_and_caret_are_vertically_centered_in_box() {
+        let ctx = egui::Context::default();
+        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let mut st = EmojiPickerState::default();
+        st.open = true;
+        st.opened_at = -10.0;
+        st.anchor = Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(57.0, 56.0));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+            time: Some(1.0),
+            ..Default::default()
+        };
+        // Area 首帧是 sizing pass（不可见），第二帧才真正绘制。
+        let mut first = ctx.run_ui(input.clone(), |_root| {
+            let _ = show(&ctx, &theme, &mut st);
+        });
+        first.textures_delta.clear();
+        let mut out = ctx.run_ui(input, |_root| {
+            let _ = show(&ctx, &theme, &mut st);
+        });
+        fn walk(
+            shape: &egui::Shape,
+            rects: &mut Vec<egui::epaint::RectShape>,
+            texts: &mut Vec<egui::epaint::TextShape>,
+        ) {
+            match shape {
+                egui::Shape::Rect(r) => rects.push(r.clone()),
+                egui::Shape::Text(t) => texts.push(t.clone()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, rects, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut rects, &mut texts);
+        }
+        out.textures_delta.clear();
+        let search = rects
+            .iter()
+            .find(|r| {
+                r.rect.width() > 300.0
+                    && (r.rect.height() - SEARCH_H).abs() < 1.0
+                    && r.corner_radius.nw >= 12
+            })
+            .expect("应绘制搜索框底色");
+        let hint = texts
+            .iter()
+            .find(|t| t.galley.text().contains("搜索表情"))
+            .expect("空查询时应绘制搜索占位文字");
+        let text_center = hint.pos.y + hint.galley.size().y * 0.5;
+        assert!(
+            (text_center - search.rect.center().y).abs() <= 1.0,
+            "搜索文字应与搜索框垂直居中：search={:?}, hint_top={}, hint_h={}, center={text_center}",
+            search.rect,
+            hint.pos.y,
+            hint.galley.size().y
+        );
     }
 
     #[test]

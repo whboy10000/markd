@@ -1237,9 +1237,10 @@ pub fn show_editor(
                             // 参与块间距计算：它前后按参考页段落外边距留白，不再当作 9px
                             // 分隔空行被扣除，否则光标/当前行高亮会紧贴在上一段下方。
                             let cur_full_blank = full_blank_at(idx);
-                            // 块间距是全局属性：以参考页默认 11px 为基准，用户调大/调小
-                            // 时所有块（含标题、代码块、引用、列表）的间距同步伸缩。
-                            let block_delta = theme.paragraph.spacing.max(0.0) - 11.0;
+                            // 块间距是全局属性：以段落默认 12px 为基准，用户调大/调小
+                            // 时段落及其他块的间距同步伸缩；标题间距由各标题自己的
+                            // 「段前距 / 段后距」控制，不随这个全局值偏移。
+                            let block_delta = theme.paragraph.spacing.max(0.0) - 12.0;
                             let shift_gap = |v: f32| (v + block_delta).max(0.0);
                             let gap: f32 = if quote_run {
                                 // 同一引用组内的多行：对齐参考页 blockquote p 的 4px 段距。
@@ -1757,21 +1758,15 @@ pub fn show_editor(
 /// 对齐参考页 CSS 的 margin 值。
 fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
     let para = theme.paragraph.spacing.max(0.0);
-    // 用户调节「块间距」时，所有块的 CSS 外边距以参考页 11px 为基准同步增减；
-    // 段落自身直接用调节值，空行保持 0。
-    let delta = para - 11.0;
+    // 用户调节「块间距」时，段落之外的块外边距以默认 12px 为基准同步增减；
+    // 标题间距由标题样式自己的段前距 / 段后距直接决定，不叠加全局偏移。
+    let delta = para - 12.0;
     let shift = |m: (f32, f32)| ((m.0 + delta).max(0.0), (m.1 + delta).max(0.0));
     match block {
-        // 标题上下留白收一档：H2 原先上方 34px 过大，五、六级 17/15px 也偏松。
-        Block::Heading { level, .. } => match level {
-            1 => shift((8.0, 6.0)),
-            2 => shift((20.0, 8.0)),
-            3 => shift((15.0, 7.0)),
-            4 => shift((12.0, 6.0)),
-            5 => shift((10.0, 5.0)),
-            6 => shift((9.0, 4.0)),
-            _ => (para, para),
-        },
+        Block::Heading { level, .. } => {
+            let style = theme.heading_style(*level);
+            (style.margin_before(), style.margin_after())
+        }
         Block::Paragraph { .. } => (para, para),
         Block::Quote { .. } => shift((16.0, 16.0)),
         Block::List { .. } => shift((12.0, 12.0)),

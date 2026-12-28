@@ -2260,6 +2260,9 @@ fn heading_page_renders_tabs_card_and_preview() {
         "英文字体",
         "字体大小",
         "行距",
+        "间距",
+        "段前距",
+        "段后距",
         "对齐方式",
         "加粗",
         "下划线",
@@ -2312,7 +2315,7 @@ fn heading_line_spacing_stepper_updates_config_and_preview_height() {
     s.page = Some(Page::Heading);
     let mut h = Frames::new();
     let before = h.idle(&mut s, &mut cfg, 3);
-    // 切到 H3：默认字号 17、行距 1.35（行高 22.95，恰好小于旧的 36px 下限）。
+    // 切到 H3：默认字号 20、行距 1.35。
     let ev = click_at(&before, "H3");
     h.frame(&mut s, &mut cfg, ev);
     let cur = h.idle(&mut s, &mut cfg, 2);
@@ -2447,7 +2450,7 @@ fn heading_page_tabs_stepper_and_reset_update_config() {
     let mut h = Frames::new();
     let before = h.idle(&mut s, &mut cfg, 3);
 
-    // 切到 H2：卡片头与预览同步变成二级标题，配置里的默认字号 21。
+    // 切到 H2：卡片头与预览同步变成二级标题，配置里的默认字号 24。
     let ev = click_at(&before, "H2");
     h.frame(&mut s, &mut cfg, ev);
     let cur = h.idle(&mut s, &mut cfg, 2);
@@ -2457,7 +2460,9 @@ fn heading_page_tabs_stepper_and_reset_update_config() {
         ts.iter().any(|t| t == "二级标题 · Markd Heading 2"),
         "{ts:?}"
     );
-    assert_eq!(cfg.heading_styles[1].size, 21.0);
+    assert_eq!(cfg.heading_styles[1].size, 24.0);
+    assert_eq!(cfg.heading_styles[1].space_before, 24.0);
+    assert_eq!(cfg.heading_styles[1].space_after, 16.0);
 
     // 点「px」左侧的 + 按钮：字号 +0.5。
     let px = find_pos(&cur, "px").expect("px 单位");
@@ -2479,14 +2484,95 @@ fn heading_page_tabs_stepper_and_reset_update_config() {
     ];
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
-    assert_eq!(cfg.heading_styles[1].size, 21.5, "点 + 后字号应加 0.5");
+    assert_eq!(cfg.heading_styles[1].size, 24.5, "点 + 后字号应加 0.5");
 
-    // 重置此级：回到 21。
+    // 重置此级：回到 24。
     let cur = h.idle(&mut s, &mut cfg, 1);
     let ev = click_at(&cur, "重置此级");
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
-    assert_eq!(cfg.heading_styles[1].size, 21.0, "重置此级应恢复默认");
+    assert_eq!(cfg.heading_styles[1].size, 24.0, "重置此级应恢复默认");
+}
+
+/// 标题页「间距」分组：每级显示段前距 / 段后距，默认 24px / 16px，
+/// 步进器能写回配置，重置此级也会恢复这两个值。
+#[test]
+fn heading_spacing_defaults_and_steppers_update_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Heading);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let ts = texts(&before);
+    for want in ["间距", "段前距", "段后距"] {
+        assert!(ts.iter().any(|t| t == want), "标题页缺少「{want}」：{ts:?}");
+    }
+    assert_eq!(cfg.heading_styles[0].size, 32.0);
+    assert_eq!(cfg.heading_styles[0].space_before, 24.0);
+    assert_eq!(cfg.heading_styles[0].space_after, 16.0);
+
+    let spacing_px = |shapes: &[egui::epaint::ClippedShape]| {
+        let mut v: Vec<Pos2> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "px" => Some(t.pos),
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        assert!(
+            v.len() >= 3,
+            "应至少有字号、段前距、段后距三个 px 单位：{v:?}"
+        );
+        v
+    };
+
+    let click_plus = |h: &mut Frames, s: &mut Settings, cfg: &mut Config, pos: Pos2| {
+        let plus = pos + egui::vec2(-18.0, 6.0);
+        let ev = vec![
+            egui::Event::PointerMoved(plus),
+            egui::Event::PointerButton {
+                pos: plus,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: plus,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        h.frame(s, cfg, ev);
+        h.idle(s, cfg, 2);
+    };
+
+    let px = spacing_px(&before);
+    click_plus(&mut h, &mut s, &mut cfg, px[1]);
+    assert_eq!(cfg.heading_styles[0].space_before, 25.0);
+    let cur = h.idle(&mut s, &mut cfg, 1);
+    let px = spacing_px(&cur);
+    click_plus(&mut h, &mut s, &mut cfg, px[2]);
+    assert_eq!(cfg.heading_styles[0].space_after, 17.0);
+
+    // 切到 H6 后尺寸也应正确显示为 14px / 段前 24 / 段后 16。
+    let cur = h.idle(&mut s, &mut cfg, 1);
+    let ev = click_at(&cur, "H6");
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.heading_styles[5].size, 14.0);
+    assert_eq!(cfg.heading_styles[5].space_before, 24.0);
+    assert_eq!(cfg.heading_styles[5].space_after, 16.0);
+
+    // 重置此级恢复默认间距。
+    let cur = h.idle(&mut s, &mut cfg, 1);
+    let ev = click_at(&cur, "重置此级");
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.heading_styles[5].space_before, 24.0);
+    assert_eq!(cfg.heading_styles[5].space_after, 16.0);
 }
 
 /// 「段落」页：参考页四个分组 + 实时预览文案都要渲染出来。
@@ -2541,7 +2627,7 @@ fn paragraph_controls_update_config_and_reset() {
     let mut h = Frames::new();
     let before = h.idle(&mut s, &mut cfg, 3);
 
-    // 字体大小 +0.5：15.5 → 16。
+    // 字体大小 +0.5：16 → 16.5。
     let px = find_pos(&before, "px").expect("字体大小单位 px");
     let plus = px + egui::vec2(-18.0, 6.0);
     let ev = vec![
@@ -2561,7 +2647,7 @@ fn paragraph_controls_update_config_and_reset() {
     ];
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
-    assert_eq!(cfg.paragraph.size, 16.0, "点 + 后段落字号应加 0.5");
+    assert_eq!(cfg.paragraph.size, 16.5, "点 + 后段落字号应加 0.5");
 
     // 字形按钮逐个切换。
     for (label, check) in [("加粗", 0u8), ("下划线", 1u8), ("斜体", 2u8)] {

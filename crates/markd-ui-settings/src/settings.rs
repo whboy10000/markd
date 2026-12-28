@@ -4,9 +4,10 @@
 //! 窗口本身是独立的系统窗口（副视口），能拖出主窗口、用系统标题栏和边角缩放。
 
 use crate::theme::{
-    HEADING_CJK_FONTS, HEADING_LATIN_FONTS, HeadingAlign, HeadingStyle, ListStyle, ParagraphStyle,
-    QuoteStyle, Theme, ThemeColor, ThemeKind, default_heading_styles, default_list_style,
-    default_paragraph_style, default_quote_style, heading_family_name,
+    DEFAULT_HEADING_SPACE_AFTER, DEFAULT_HEADING_SPACE_BEFORE, HEADING_CJK_FONTS,
+    HEADING_LATIN_FONTS, HeadingAlign, HeadingStyle, ListStyle, ParagraphStyle, QuoteStyle, Theme,
+    ThemeColor, ThemeKind, default_heading_styles, default_list_style, default_paragraph_style,
+    default_quote_style, heading_family_name,
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
 use egui::{Color32, RichText};
@@ -354,6 +355,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
     (
         "Pandoc 额外参数",
         "pandoc 参数 pdf-engine 命令行",
+        Page::Export,
+    ),
+    (
+        "PDF 排版引擎路径",
+        "pandoc pdf 引擎 typst xelatex weasyprint 一键安装",
         Page::Export,
     ),
     (
@@ -3868,6 +3874,36 @@ fn format_heading_num(v: f32, is_size: bool) -> String {
     }
 }
 
+/// 标题卡片里数值步进器的类型：各自使用对应的限幅与显示格式。
+#[derive(Clone, Copy)]
+enum HeadingNumKind {
+    Size,
+    LineHeight,
+    SpaceBefore,
+    SpaceAfter,
+}
+
+impl HeadingNumKind {
+    fn clamp(self, v: f32) -> f32 {
+        match self {
+            Self::Size => HeadingStyle::clamp_num(v, true),
+            Self::LineHeight => HeadingStyle::clamp_num(v, false),
+            Self::SpaceBefore => HeadingStyle::clamp_spacing(v, DEFAULT_HEADING_SPACE_BEFORE),
+            Self::SpaceAfter => HeadingStyle::clamp_spacing(v, DEFAULT_HEADING_SPACE_AFTER),
+        }
+    }
+
+    fn format(self, v: f32) -> String {
+        match self {
+            Self::Size => format_heading_num(v, true),
+            Self::LineHeight => format_heading_num(v, false),
+            Self::SpaceBefore | Self::SpaceAfter => {
+                format!("{}", self.clamp(v).round() as i32)
+            }
+        }
+    }
+}
+
 /// 参考页 `.num-set`：− / 可输入数字 / + / 单位 的胶囊步进器。
 fn heading_num_set(
     ui: &mut egui::Ui,
@@ -3877,7 +3913,7 @@ fn heading_num_set(
     key: &'static str,
     unit: &str,
     value: &mut f32,
-    is_size: bool,
+    kind: HeadingNumKind,
     step: f32,
     num_edit: &mut Option<(u8, &'static str, String)>,
 ) -> bool {
@@ -3948,7 +3984,7 @@ fn heading_num_set(
             );
         }
         if resp.clicked() {
-            let nv = HeadingStyle::clamp_num(*value + if plus { step } else { -step }, is_size);
+            let nv = kind.clamp(*value + if plus { step } else { -step });
             if nv != *value {
                 *value = nv;
                 changed = true;
@@ -3963,7 +3999,7 @@ fn heading_num_set(
     let mut text = if is_editing {
         num_edit.take().map(|(_, _, t)| t).unwrap_or_default()
     } else {
-        format_heading_num(*value, is_size)
+        kind.format(*value)
     };
     let text_id = id.with("input_text");
     let focused_before = ctx.memory(|m| m.has_focus(text_id));
@@ -4000,7 +4036,7 @@ fn heading_num_set(
     }
     if focused || te_resp.changed() {
         if let Ok(parsed) = text.trim().parse::<f32>() {
-            let clamped = HeadingStyle::clamp_num(parsed, is_size);
+            let clamped = kind.clamp(parsed);
             if clamped != *value {
                 *value = clamped;
                 changed = true;
@@ -4012,7 +4048,7 @@ fn heading_num_set(
     } else if focused_before || te_resp.lost_focus() {
         // 失焦：非法输入回落到当前值。
         if let Ok(parsed) = text.trim().parse::<f32>() {
-            let clamped = HeadingStyle::clamp_num(parsed, is_size);
+            let clamped = kind.clamp(parsed);
             if clamped != *value {
                 *value = clamped;
                 changed = true;
@@ -6644,7 +6680,7 @@ impl Settings {
                                 "size",
                                 "px",
                                 &mut style.size,
-                                true,
+                                HeadingNumKind::Size,
                                 0.5,
                                 &mut num_edit,
                             );
@@ -6666,7 +6702,7 @@ impl Settings {
                                 "lh",
                                 "倍",
                                 &mut style.lh,
-                                false,
+                                HeadingNumKind::LineHeight,
                                 0.05,
                                 &mut num_edit,
                             );
@@ -6689,6 +6725,64 @@ impl Settings {
                             heading_align_picker(ui, theme, id, &mut style.align);
                         },
                     );
+                });
+            });
+            ui.add_space(6.0);
+
+            // —— 间距：段前距 / 段后距（一行两项同盒） ——
+            let sg = 14.0_f32;
+            Self::heading_row_box(ui, theme, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new("间距").size(11.0).strong().color(pal.muted));
+                    let sw = ((ui.available_width() - sg) / 2.0).max(140.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = sg;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(sw, 46.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_width(sw);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new("段前距").size(10.5).color(pal.muted));
+                                let id = ui.make_persistent_id(("heading_space_before", lv));
+                                heading_num_set(
+                                    ui,
+                                    theme,
+                                    id,
+                                    lv,
+                                    "space_before",
+                                    "px",
+                                    &mut style.space_before,
+                                    HeadingNumKind::SpaceBefore,
+                                    1.0,
+                                    &mut num_edit,
+                                );
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(sw, 46.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_width(sw);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new("段后距").size(10.5).color(pal.muted));
+                                let id = ui.make_persistent_id(("heading_space_after", lv));
+                                heading_num_set(
+                                    ui,
+                                    theme,
+                                    id,
+                                    lv,
+                                    "space_after",
+                                    "px",
+                                    &mut style.space_after,
+                                    HeadingNumKind::SpaceAfter,
+                                    1.0,
+                                    &mut num_edit,
+                                );
+                            },
+                        );
+                    });
                 });
             });
             ui.add_space(6.0);
@@ -6733,7 +6827,8 @@ impl Settings {
             };
             let panel_w = ui.available_width();
             let inner_w = (panel_w - 30.0).max(80.0);
-            let preview_size = style.size.clamp(15.0, 32.0);
+            let preview_size = style.size.clamp(12.0, 40.0);
+            let preview_color = theme.heading_text_color(lv);
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = inner_w;
             job.halign = style.align.egui_align();
@@ -6744,7 +6839,7 @@ impl Settings {
                         heading_family_name(&style.cjk, &style.latin, style.bold).into(),
                     ),
                 ),
-                color: pal.ink,
+                color: preview_color,
                 underline: if style.underline {
                     egui::Stroke::new(1.0, mix(pal.primary, pal.ink, 0.58))
                 } else {
@@ -6782,7 +6877,7 @@ impl Settings {
             ui.painter().galley(
                 egui::pos2(text_x, prect.top() + 8.0 + label_h + 4.0),
                 galley,
-                pal.ink,
+                preview_color,
             );
         });
 
@@ -8154,7 +8249,7 @@ impl Settings {
                         ui,
                         theme,
                         "块内行距",
-                        "同一块内长文本换行后，上一行与下一行之间的距离（字号倍数，1.85 为默认最优）。",
+                        "同一块内长文本换行后，上一行与下一行之间的距离（字号倍数，1.5 为默认）。",
                         focus,
                         |ui| {
                             let mut value = cfg.block_inner_spacing;
@@ -9177,9 +9272,40 @@ impl Settings {
                         "Pandoc 额外参数",
                         &mut cfg.pandoc_extra_args,
                         260.0,
-                        "如 --pdf-engine=xelatex",
+                        "如 --number-sections；PDF 引擎请用下方路径字段",
                         false,
                     );
+                    group_changed |= host_row(
+                        ui,
+                        "PDF 排版引擎路径",
+                        &mut cfg.pdf_engine_path,
+                        260.0,
+                        "留空自动检测 Typst > XeLaTeX > WeasyPrint",
+                        false,
+                    );
+                    match markd_core::engine::detect_engine(&cfg.pdf_engine_path) {
+                        Some(engine) => ui.label(
+                            RichText::new(format!(
+                                "当前 PDF 引擎：{}（{}）{}",
+                                engine.kind.label(),
+                                engine.path,
+                                engine
+                                    .version
+                                    .as_deref()
+                                    .map(|v| format!(" · {v}"))
+                                    .unwrap_or_default()
+                            ))
+                            .small()
+                            .color(theme.dim),
+                        ),
+                        None => ui.label(
+                            RichText::new(
+                                "未检测到排版引擎：从工具页「Pandoc 导出」选 PDF 时可一键安装 Typst。",
+                            )
+                            .small()
+                            .color(theme.accent),
+                        ),
+                    };
                     group_changed |= host_row(
                         ui,
                         "PDF 打印浏览器路径",
@@ -9199,7 +9325,7 @@ impl Settings {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "PDF 由工具页「PDF 导出」直接生成：自包含 HTML 经浏览器无头打印，无需手动操作。",
+                        "工具页「PDF 导出」走浏览器无头打印；「Pandoc 导出」选 PDF 则用上面的排版引擎，缺失时可一键安装 Typst 并记住绝对路径。",
                     )
                     .small(),
                 );

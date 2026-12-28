@@ -582,11 +582,49 @@ impl MarkdApp {
     /// 用外部 pandoc 异步导出：源文、目标路径和参数都在进线程前克隆好，
     /// 界面不需要等 pandoc 退出。重复点击会让旧任务作废。
     /// 格式与目标路径来自弹窗，可执行路径、额外参数来自设置页。
+    ///
+    /// 导出 PDF 时先做运行时引擎检测：缺失则弹出安装引导，绝不把 pandoc 的
+    /// 原始报错（如 `pdflatex not found`）直接甩给用户。
     pub(super) fn export_with_pandoc(
         &mut self,
         ctx: &egui::Context,
         format: crate::pandoc::ExportFormat,
         target: PathBuf,
+    ) {
+        let pdf_engine = if format.id == "pdf" {
+            match crate::engine::detect_engine(&self.config.pdf_engine_path) {
+                Some(engine) => {
+                    if engine.source != crate::engine::EngineSource::Configured {
+                        // 记住绝对路径，避开「装好了但 PATH 没刷新」的坑。
+                        self.config.pdf_engine_path = engine.path.clone();
+                        self.config.save();
+                    }
+                    Some(engine.path)
+                }
+                None => {
+                    self.pdf_engine_dialog = PdfEngineInstallDialog {
+                        open: true,
+                        pending_target: Some(target),
+                        ..Default::default()
+                    };
+                    self.status = "导出 PDF 需要排版引擎 Typst，请先安装或指定引擎".to_string();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        self.start_pandoc_request(ctx, format, target, pdf_engine);
+    }
+
+    /// 真正把转换投入后台线程；`pdf_engine` 为绝对路径时通过
+    /// `--pdf-engine=<绝对路径>` 显式传给 pandoc。
+    pub(super) fn start_pandoc_request(
+        &mut self,
+        ctx: &egui::Context,
+        format: crate::pandoc::ExportFormat,
+        target: PathBuf,
+        pdf_engine: Option<String>,
     ) {
         let request = crate::pandoc::PandocRequest {
             source: self.doc.source(),
@@ -599,16 +637,106 @@ impl MarkdApp {
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
+            pdf_engine,
         };
         self.pandoc.start(request, ctx);
         self.status = format!("正在用 Pandoc 导出 {}…", format.label);
     }
 
+    /// 每帧回收 Typst 一键安装进度；安装成功 → 记住绝对路径 → 复验 → 自动重试导出。
+    pub(super) fn poll_pdf_engine_install(&mut self, ctx: &egui::Context) {
+        use crate::app::pdf_engine_install::InstallEvent;
+        while let Some(event) = self.pdf_engine_install.poll(ctx) {
+            match event {
+                InstallEvent::Progress { text, ratio } => {
+                    self.pdf_engine_dialog.progress_text = text.clone();
+                    self.pdf_engine_dialog.progress_ratio = ratio;
+                    self.status = text;
+                }
+                InstallEvent::Done(path) => {
+                    let path_str = path.to_string_lossy().to_string();
+                    self.config.pdf_engine_path = path_str.clone();
+                    self.config.save();
+                    self.pdf_engine_dialog.progress_text.clear();
+                    self.pdf_engine_dialog.error.clear();
+                    crate::engine::invalidate_engine_cache();
+                    match crate::engine::detect_engine_uncached(&path_str) {
+                        Some(engine) => {
+                            let target = self.pdf_engine_dialog.pending_target.take();
+                            self.pdf_engine_dialog.open = false;
+                            self.status =
+                                format!("已安装 {}，正在继续导出 PDF…", engine.kind.label());
+                            if let Some(target) = target {
+                                self.start_pandoc_request(
+                                    ctx,
+                                    *crate::pandoc::format_by_id("pdf").unwrap(),
+                                    target,
+                                    Some(engine.path),
+                                );
+                            }
+                        }
+                        None => {
+                            self.pdf_engine_dialog.error =
+                                "安装后未能验证 Typst 可用，请重试或选择手动安装。".to_string();
+                        }
+                    }
+                }
+                InstallEvent::Failed(e) => {
+                    self.pdf_engine_dialog.error = e.clone();
+                    self.status = format!("Typst 安装失败：{e}");
+                }
+            }
+        }
+    }
+
+    /// 手动安装或选择本地引擎后：写入绝对路径、复验并继续之前挂起的 PDF 导出。
+    pub(super) fn confirm_manual_pdf_engine(&mut self, ctx: &egui::Context, path: String) {
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        self.config.pdf_engine_path = path.clone();
+        self.config.save();
+        crate::engine::invalidate_engine_cache();
+        match crate::engine::detect_engine_uncached(&path) {
+            Some(engine) => {
+                let target = self.pdf_engine_dialog.pending_target.take();
+                self.pdf_engine_dialog.open = false;
+                self.pdf_engine_dialog.error.clear();
+                if let Some(target) = target {
+                    self.start_pandoc_request(
+                        ctx,
+                        *crate::pandoc::format_by_id("pdf").unwrap(),
+                        target,
+                        Some(engine.path),
+                    );
+                } else {
+                    self.status = format!("已设置 PDF 排版引擎：{}", engine.kind.label());
+                }
+            }
+            None => {
+                self.pdf_engine_dialog.error =
+                    "所选文件无法作为排版引擎运行（--version 检测失败），请重新选择。".to_string();
+            }
+        }
+    }
+
     /// 导出 PDF：复用项目自己的 HTML 渲染，再交给本机浏览器无头打印。
-    /// 浏览器检测不到时直接给出可操作提示，不启动后台线程。
+    /// 浏览器检测不到时不启动后台线程，改为弹出提示要求安装谷歌浏览器或 IE 浏览器。
     pub(super) fn export_pdf(&mut self, ctx: &egui::Context) {
-        let Some(engine) = crate::pdf::resolve_engine(&self.config.pdf_browser_path) else {
-            self.status = "找不到 Chrome / Edge / Chromium：请安装其一，或在「偏好设置 → 导出」里指定浏览器路径。".to_string();
+        if self.pdf.is_busy() {
+            return;
+        }
+        let engine = crate::pdf::resolve_engine(&self.config.pdf_browser_path);
+        self.export_pdf_resolved(ctx, engine);
+    }
+
+    /// 按已探测到的浏览器继续发起导出；`None` 表示本机没有可用浏览器。
+    pub(super) fn export_pdf_resolved(&mut self, ctx: &egui::Context, engine: Option<PathBuf>) {
+        let Some(engine) = engine else {
+            self.pdf_browser_prompt = true;
+            self.status = crate::pdf::MISSING_BROWSER_MESSAGE.to_string();
+            ctx.request_repaint();
             return;
         };
         let target = match self.doc.path.as_deref() {
@@ -633,6 +761,7 @@ impl MarkdApp {
                 .map(|p| p.to_path_buf()),
             engine: engine.to_string_lossy().to_string(),
         };
+        self.pdf_browser_prompt = false;
         self.pdf.start(request, ctx);
         self.status = "正在生成 PDF…".to_string();
     }
@@ -896,6 +1025,7 @@ impl MarkdApp {
             open: true,
             url: String::new(),
             focus_url: true,
+            error: None,
         };
     }
 
@@ -907,14 +1037,19 @@ impl MarkdApp {
         let raw = self.video_dialog.url.trim().to_string();
         if raw.is_empty() {
             self.status = "请先粘贴 B 站视频链接".to_string();
+            self.video_dialog.error = Some("请先粘贴 B 站视频链接".to_string());
             self.video_dialog.focus_url = true;
             return;
         }
         let Some(src) = crate::video::parse_video(&raw) else {
             // 认不出就不动文档：插一个坏围栏只会得到一张永远取不到封面的卡片。
             self.status = "认不出 B 站视频链接（支持 BV/av/ep/ss 号或完整分享链接）".to_string();
+            self.video_dialog.error =
+                Some("暂未识别到 B 站视频，请检查链接或粘贴视频号".to_string());
+            self.video_dialog.focus_url = true;
             return;
         };
+        self.video_dialog.error = None;
         editor::insert_rendered_block(
             &mut self.doc,
             &mut self.editor,
@@ -932,6 +1067,7 @@ impl MarkdApp {
             url: String::new(),
             name: String::new(),
             focus_url: true,
+            error: None,
         };
     }
 
@@ -946,6 +1082,8 @@ impl MarkdApp {
         let raw = self.attachment_dialog.url.trim().to_string();
         if raw.is_empty() {
             self.status = "请先粘贴文件链接，或点「选择本地文件」".to_string();
+            self.attachment_dialog.error =
+                Some("请先粘贴文件链接，或选择一个本地文件".to_string());
             self.attachment_dialog.focus_url = true;
             return;
         }
@@ -954,8 +1092,11 @@ impl MarkdApp {
             // 认不出类型就不动文档：插一条不是附件的链接只会得到一段普通文字。
             self.status =
                 format!("认不出文件类型（需带扩展名，如 PDF/Word/Excel/PPT/压缩包）：{url}");
+            self.attachment_dialog.error =
+                Some("认不出文件类型，请确认地址带 .pdf / .docx 等扩展名".to_string());
             return;
         };
+        self.attachment_dialog.error = None;
         let inferred = crate::attachment::name_of(&url);
         let typed = self.attachment_dialog.name.trim().to_string();
         let name = if typed.is_empty() { inferred } else { typed };

@@ -216,6 +216,8 @@ pub struct EditorState {
     pub pending_caret: Option<egui::Vec2>,
     /// 查找/替换跳转要求选中的文字：(块下标, 起始字符, 结束字符)，用后清零。
     pub select_req: Option<(usize, usize, usize)>,
+    /// 本次 `select_req` 只做预览高亮、不把键盘焦点从查找框抢回编辑区（用后清零）。
+    pub select_no_focus: bool,
     /// 跨块选区 (锚块, 锚字符, 头块, 头字符)：在渲染态块上按住拖动产生，
     /// 覆盖首尾块之间的所有内容。Cmd+C 复制、输入/退格替换、单击清除。
     /// 字符按各块所见文本（plain）计，与渲染态 galley 光标同体系。

@@ -256,3 +256,111 @@ fn bookmark_context_menu_deletes_bookmark_and_closes() {
     assert_eq!(app.status, "已删除书签");
     assert!(app.bookmark_ctx_menu.is_none(), "删除后菜单应关闭");
 }
+
+/// 真实点击编辑区定位光标后再点工具条「书签」：书签落在光标处、原有格式不丢，
+/// 紫色书签标记要真的画出来，并弹出可见的「已插入书签」提示。
+#[test]
+fn toolbar_bookmark_inserts_at_real_caret_and_draws_marker() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("第一段普通文字\n\n第二段", None);
+    app.on_changed();
+    app.toolbar_tab = ToolbarTab::Insert;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = point_at(&shapes, "第一段普通文字", EDITOR_TOP, 4);
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bp = toolbar_pos_for_test(&shapes, "书签");
+    for ev in [
+        vec![egui::Event::PointerMoved(bp)],
+        vec![pointer_button(bp, true)],
+        vec![pointer_button(bp, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.doc.source(),
+        "第一段普<a id=\"markd-bookmark-1\"></a>通文字\n\n第二段",
+        "书签应插在真实光标处，且不破坏原段落"
+    );
+    let bm = app.theme.bookmark_color();
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == bm)),
+        "插入后应画出主题紫色书签标记"
+    );
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(m, _)| m == "已插入书签"),
+        "成功反馈应通过轻提示显示，旧状态栏已删除"
+    );
+}
+
+/// 当前块是代码块等非文字块时，点「书签」不能毫无反应：
+/// 在它后面补一段独立书签、把光标移过去，并画出标记 + 弹出轻提示。
+#[test]
+fn toolbar_bookmark_from_code_block_adds_visible_bookmark_paragraph() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("```rust\nfn main() {}\n```", None);
+    app.on_changed();
+    app.editor.active = 0;
+    app.toolbar_tab = ToolbarTab::Insert;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bp = toolbar_pos_for_test(&shapes, "书签");
+    for ev in [
+        vec![egui::Event::PointerMoved(bp)],
+        vec![pointer_button(bp, true)],
+        vec![pointer_button(bp, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.doc.blocks.len(), 2, "应在代码块后新增独立书签段");
+    assert!(app.doc.blocks[0].source().contains("fn main() {}"), "代码块不能被改坏");
+    assert!(
+        app.doc.blocks[1]
+            .source()
+            .contains("<a id=\"markd-bookmark-1\"></a>"),
+        "第二块应是书签段落：{:?}",
+        app.doc.blocks[1].source()
+    );
+    assert_eq!(app.editor.active, 1, "焦点应落到新书签段");
+    let bm = app.theme.bookmark_color();
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == bm)),
+        "新书签段应画出主题紫色书签标记"
+    );
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(m, _)| m == "已插入书签"),
+        "应弹出已插入书签提示"
+    );
+}

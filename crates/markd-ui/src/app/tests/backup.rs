@@ -221,6 +221,60 @@ fn run_backup_frame(
     (out.shapes, restored)
 }
 
+/// 新建文档（未保存）打开备份恢复弹窗时应保持紧凑宽度，不能横跨整个编辑区。
+#[test]
+fn backup_dialog_empty_state_stays_compact() {
+    let mut app = test_app();
+    app.doc = Document::new("", None);
+    app.backup.open_for_doc(&app.doc);
+    let theme = app.theme.clone();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    let mut interval = app.config.backup_interval_mins;
+
+    for _ in 0..2 {
+        let _ = run_backup_frame(
+            &ctx,
+            &mut app.backup,
+            &theme,
+            &mut interval,
+            screen,
+            Vec::new(),
+            false,
+        );
+    }
+    let (shapes, _) = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        &mut interval,
+        screen,
+        Vec::new(),
+        false,
+    );
+    let mut bounds: Option<egui::Rect> = None;
+    for cs in &shapes {
+        if let egui::Shape::Rect(r) = &cs.shape
+            && r.blur_width == 0.0
+        {
+            bounds = Some(match bounds {
+                Some(b) => b.union(r.rect),
+                None => r.rect,
+            });
+        }
+    }
+    let bounds = bounds.expect("应绘制备份恢复窗口");
+    assert!(
+        (560.0..=700.0).contains(&bounds.width()),
+        "未保存文档的备份恢复弹窗应保持紧凑宽度：width={} bounds={bounds:?}",
+        bounds.width()
+    );
+    assert!(
+        (bounds.center().x - screen.center().x).abs() <= 8.0,
+        "弹窗应保持水平居中：bounds={bounds:?}"
+    );
+}
+
 /// 主题化备份恢复弹窗：真实 egui 帧里可完整渲染，点击版本行切换预览，
 /// 点击「恢复到编辑器」返回对应版本的恢复请求，Esc 可关闭窗口。
 #[test]

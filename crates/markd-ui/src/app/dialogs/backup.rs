@@ -286,8 +286,9 @@ impl BackupUi {
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
-            .default_size(egui::vec2(780.0, 480.0))
-            .min_size(egui::vec2(680.0, 420.0))
+            .default_size(egui::vec2(640.0, 440.0))
+            .min_size(egui::vec2(600.0, 360.0))
+            .max_size(egui::vec2(820.0, 640.0))
             .fade_in(false)
             .frame(frame);
         window = if let Some(pos) = self.pos {
@@ -298,7 +299,6 @@ impl BackupUi {
 
         let window_resp = window.show(ctx, |ui| {
             ui.style_mut().interaction.selectable_labels = false;
-            ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
             // ---------------- 自定义标题区（可拖动） ----------------
@@ -312,11 +312,11 @@ impl BackupUi {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let interval_w = 176.0;
-                        let refresh_w = 64.0;
+                        let interval_w = 168.0;
+                        let refresh_w = 60.0;
                         let close_w = 28.0;
-                        let right_w = interval_w + 8.0 + refresh_w + 8.0 + close_w;
-                        let drag_w = (ui.available_width() - right_w).max(190.0);
+                        let right_w = interval_w + 6.0 + refresh_w + 6.0 + close_w;
+                        let drag_w = (ui.available_width().min(820.0) - right_w).max(200.0);
                         let (drag_rect, drag_resp) = ui.allocate_exact_size(
                             egui::vec2(drag_w, 38.0),
                             egui::Sense::click_and_drag(),
@@ -354,13 +354,14 @@ impl BackupUi {
                                     .color(pal.text),
                             );
                             ui.label(
-                                RichText::new("本地版本备份 · 恢复只写入编辑器，不会覆盖磁盘文件")
+                                RichText::new("本地版本备份 · 恢复不覆盖磁盘文件")
                                     .size(10.8)
                                     .color(pal.dim),
-                            );
+                            )
+                            .on_hover_text("恢复只写入编辑器，不会覆盖磁盘文件");
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         if paint_backup_interval_control(
                             ui,
                             &pal,
@@ -370,7 +371,7 @@ impl BackupUi {
                         ) {
                             ctx.request_repaint();
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         if paint_refresh_button(
                             ui,
                             &pal,
@@ -380,7 +381,7 @@ impl BackupUi {
                         ) {
                             refresh_clicked = true;
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         if paint_close_button(ui, &pal, close_w) {
                             close_clicked = true;
                         }
@@ -1130,7 +1131,7 @@ fn paint_backup_interval_control(
     let plus_rect =
         egui::Rect::from_center_size(egui::pos2(rect.right() - 15.0, cy), egui::vec2(20.0, 20.0));
     let value_rect = egui::Rect::from_min_max(
-        egui::pos2(plus_rect.left() - 64.0, rect.top() + 3.0),
+        egui::pos2(plus_rect.left() - 60.0, rect.top() + 3.0),
         egui::pos2(plus_rect.left() - 4.0, rect.bottom() - 3.0),
     );
     let minus_rect = egui::Rect::from_center_size(

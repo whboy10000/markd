@@ -11,6 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// 主动取消时不该被当成失败提示给用户。
 pub const CANCELLED: &str = "转换已取消";
 
+/// 本机找不到可用浏览器时给用户的提示：PDF 导出依赖无头浏览器打印。
+pub const MISSING_BROWSER_MESSAGE: &str =
+    "导出 PDF 功能需要安装谷歌浏览器或 IE 浏览器后才可以使用该功能。";
+
 /// 一次 PDF 打印所需的全部输入；所有字符串在进后台线程前就已克隆好。
 #[derive(Clone, Debug)]
 pub struct PdfRequest {
@@ -152,10 +156,9 @@ pub fn convert(req: PdfRequest, is_cancelled: impl Fn() -> bool) -> Result<PathB
         return Err(CANCELLED.to_string());
     }
     if req.engine.trim().is_empty() {
-        return Err(
-            "找不到 Chrome / Edge / Chromium：请安装其一，或在「偏好设置 → 导出」里指定浏览器路径。"
-                .to_string(),
-        );
+        return Err(format!(
+            "{MISSING_BROWSER_MESSAGE}请在「偏好设置 → 导出」里指定浏览器路径。"
+        ));
     }
     let tmp = std::env::temp_dir().join(format!(
         "markd-pdf-{}-{}",

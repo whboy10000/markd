@@ -331,6 +331,10 @@ impl MarkdApp {
     }
 
     pub(super) fn execute(&mut self, cmd: Command, ctx: &egui::Context) {
+        // PDF 导出进度 / 缺少浏览器提示显示期间，主窗口处于阻塞态，不接受任何命令。
+        if self.pdf_modal_active() {
+            return;
+        }
         if self.config.reading_view && command_edits_document(&cmd) {
             self.readonly_blocks_edit();
             return;
@@ -504,9 +508,13 @@ impl MarkdApp {
                     self.on_changed();
                     crate::render::trigger_bookmark_flash(ctx, &id);
                     self.bookmark_dialog.selected = Some(id);
-                    self.status = "已插入书签".to_string();
+                    // 状态栏已不再常驻显示，成功也要有看得见的轻提示，否则用户会以为没反应。
+                    self.notify(ctx, "已插入书签".to_string());
                 } else {
-                    self.status = "书签要插在文字段落里：先点进段落、标题或列表".to_string();
+                    self.notify(
+                        ctx,
+                        "书签要插在文字段落里：先点进段落、标题或列表".to_string(),
+                    );
                 }
             }
             // 工具条「图片 → 本地图片」：明确写本地路径，不上传。
@@ -687,6 +695,10 @@ impl MarkdApp {
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // PDF 导出进度 / 缺少浏览器提示显示期间，所有快捷键让位给阻塞弹窗。
+        if self.pdf_modal_active() {
+            return;
+        }
         // 行内代码样式轻弹窗打开时：拦下按键交给弹窗（Esc / Enter / 方向键），
         // 其余快捷键与文本事件全部屏蔽，避免在弹窗背后改动文档。
         if self.inline_code_popup.is_active() {
@@ -1069,6 +1081,10 @@ impl MarkdApp {
     }
 
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        // PDF 导出进度 / 缺少浏览器提示显示期间忽略拖放，保持窗口阻塞。
+        if self.pdf_modal_active() {
+            return;
+        }
         // 插入图片弹窗打开时，拖入的图片由弹窗本地页接收预览，不绕过弹窗直接插文档。
         if self.image_dialog.open {
             return;

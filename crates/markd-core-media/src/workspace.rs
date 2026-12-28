@@ -3,8 +3,9 @@
 //! 工作区文件系统：目录扫描、Markdown 读写、配置持久化、路径解析。
 
 use markd_core_theme::theme::{
-    ColorOverrides, HeadingStyle, ListStyle, ParagraphStyle, QuoteStyle, ThemeKind,
-    default_heading_styles, default_list_style, default_paragraph_style, default_quote_style,
+    ColorOverrides, DEFAULT_HEADING_SPACE_AFTER, DEFAULT_HEADING_SPACE_BEFORE, HeadingAlign,
+    HeadingStyle, ListStyle, ParagraphStyle, QuoteStyle, ThemeKind, default_heading_styles,
+    default_list_style, default_paragraph_style, default_quote_style,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -321,6 +322,10 @@ pub struct Config {
     /// 透传给 pandoc 的额外参数，空格分隔（例如 `--pdf-engine=xelatex`）。
     #[serde(default)]
     pub pandoc_extra_args: String,
+    /// PDF 排版引擎的可执行文件绝对路径（一键安装的 Typst 或用户手动指定）。
+    /// 导出时通过 `--pdf-engine=<绝对路径>` 显式传给 pandoc，避开 PATH 未刷新的问题。
+    #[serde(default)]
+    pub pdf_engine_path: String,
     /// PDF 打印用的浏览器路径；留空自动探测 Chrome / Edge / Chromium。
     #[serde(default)]
     pub pdf_browser_path: String,
@@ -413,7 +418,7 @@ pub struct Config {
     /// 缺字段的老配置由 `migrate_legacy_paragraph_defaults` 从 `paragraph.spacing` 继承。
     #[serde(default = "missing_block_spacing")]
     pub block_spacing: f32,
-    /// 块内换行的行距倍数（设置 → 编辑器 → 块内行距，1.85 = 参考页最优）。
+    /// 块内换行的行距倍数（设置 → 编辑器 → 块内行距，默认 1.5）。
     /// 缺字段的老配置从 `paragraph.lh` 继承，避免覆盖用户自定义的段落行距。
     #[serde(default = "missing_block_inner_spacing")]
     pub block_inner_spacing: f32,
@@ -630,13 +635,13 @@ fn default_pandoc_format() -> String {
     "html5".to_string()
 }
 
-/// 新配置默认的块间距：与参考页段落 `margin:11px 0` 对齐。
+/// 新配置默认的块间距：与段落默认段距保持一致。
 fn default_block_spacing() -> f32 {
-    11.0
+    12.0
 }
-/// 新配置默认的块内行距：与参考页 `.paper` 的 `line-height:1.85` 对齐。
+/// 新配置默认的块内行距：与段落默认行高保持一致。
 fn default_block_inner_spacing() -> f32 {
-    1.85
+    1.5
 }
 /// serde 缺字段哨兵（-1）：由迁移逻辑从 `paragraph.spacing` 继承真实值。
 fn missing_block_spacing() -> f32 {
@@ -720,6 +725,7 @@ impl Default for Config {
             pandoc_path: default_pandoc_path(),
             pandoc_format: default_pandoc_format(),
             pandoc_extra_args: String::new(),
+            pdf_engine_path: String::new(),
             pdf_browser_path: String::new(),
             math_enabled: true,
             mermaid_enabled: true,
@@ -843,26 +849,56 @@ impl Config {
             return c
                 .migrate_legacy_paragraph_defaults()
                 .migrate_legacy_heading_line_heights()
-                .migrate_legacy_heading_fonts();
+                .migrate_legacy_heading_fonts()
+                .migrate_legacy_heading_defaults();
         }
         Self::load_lenient(&text)
             .migrate_legacy_paragraph_defaults()
             .migrate_legacy_heading_line_heights()
             .migrate_legacy_heading_fonts()
+            .migrate_legacy_heading_defaults()
     }
 
-    /// 旧版本会把整份段落样式写进 config.json。段落行高/段距默认值从
-    /// 1.70 / 8 恢复为参考页的 1.85 / 11 后，若一份旧配置里的两项都还恰好
-    /// 等于旧默认值，就跟着升级到新默认值；用户自己改过的值（任意一项不同）保持不动。
+    /// 旧版本会把整份段落样式写进 config.json。段落默认值逐版收紧/放开：
+    /// 1.70 / 8 → 15.5 / 1.85 / 11 → 16 / 1.5 / 12。若一份旧配置的三项仍恰好
+    /// 等于上一版默认值，就整体升级到当前默认值；用户自己改过的值（任意一项不同）保持不动。
+    /// 独立的块间距 / 块内行距若也仍是旧默认值，则同步到新的默认值。
     fn migrate_legacy_paragraph_defaults(mut self) -> Self {
-        const LEGACY_LH: f32 = 1.70;
-        const LEGACY_SPACING: f32 = 8.0;
-        if (self.paragraph.lh - LEGACY_LH).abs() < 0.005
-            && (self.paragraph.spacing - LEGACY_SPACING).abs() < 0.01
-        {
-            let fresh = default_paragraph_style();
+        let fresh = default_paragraph_style();
+
+        // 上一版默认：15.5px / 1.85 / 11px。
+        let is_prev_default = (self.paragraph.size - 15.5).abs() < 0.005
+            && (self.paragraph.lh - 1.85).abs() < 0.005
+            && (self.paragraph.spacing - 11.0).abs() < 0.01;
+
+        // 更早一版默认：字号 15.5px / 行高 1.70 / 段距 8px。
+        let is_legacy_170 =
+            (self.paragraph.lh - 1.70).abs() < 0.005 && (self.paragraph.spacing - 8.0).abs() < 0.01;
+
+        if is_prev_default {
+            self.paragraph.size = fresh.size;
             self.paragraph.lh = fresh.lh;
             self.paragraph.spacing = fresh.spacing;
+            if (self.block_spacing - 11.0).abs() < 0.01 {
+                self.block_spacing = fresh.spacing;
+            }
+            if (self.block_inner_spacing - 1.85).abs() < 0.005 {
+                self.block_inner_spacing = fresh.lh;
+            }
+        } else if is_legacy_170 {
+            if (self.paragraph.size - 15.5).abs() < 0.005 {
+                self.paragraph.size = fresh.size;
+            }
+            self.paragraph.lh = fresh.lh;
+            self.paragraph.spacing = fresh.spacing;
+            if (self.block_spacing - 8.0).abs() < 0.01 || (self.block_spacing - 11.0).abs() < 0.01 {
+                self.block_spacing = fresh.spacing;
+            }
+            if (self.block_inner_spacing - 1.70).abs() < 0.005
+                || (self.block_inner_spacing - 1.85).abs() < 0.005
+            {
+                self.block_inner_spacing = fresh.lh;
+            }
         }
         // 老配置没有独立的块间距 / 块内行距字段：从段落样式继承，保留用户自定义值。
         if !self.block_spacing.is_finite() || self.block_spacing < 0.0 {
@@ -908,6 +944,32 @@ impl Config {
             if self.heading_styles[i] == legacy
                 || legacy_lh85.as_ref() == Some(&self.heading_styles[i])
             {
+                self.heading_styles[i] = fresh[i].clone();
+            }
+        }
+        self
+    }
+
+    /// 旧版 H1–H6 默认字号为 29 / 21 / 17 / 15 / 13.5 / 12.5px，且没有独立的
+    /// 段前 / 段后距字段（反序列化按新默认 24 / 16 补上）。若某一级仍完整保持
+    /// 旧默认样式（中英文普惠体、粗体、左对齐、默认行高），就升级到新默认字号；
+    /// 用户改过任意属性（字号、字体、加粗、对齐等）的级别保持不动。
+    fn migrate_legacy_heading_defaults(mut self) -> Self {
+        const LEGACY_SIZES: [f32; 6] = [29.0, 21.0, 17.0, 15.0, 13.5, 12.5];
+        let fresh = default_heading_styles();
+        for i in 0..6 {
+            let st = &self.heading_styles[i];
+            let text_default = st.cjk == "阿里巴巴普惠体"
+                && (st.latin == "阿里巴巴普惠体" || st.latin == "Times New Roman")
+                && st.bold
+                && !st.underline
+                && st.align == HeadingAlign::Left;
+            let lh_default =
+                (st.lh - 1.35).abs() < 0.005 || (i >= 4 && (st.lh - 1.85).abs() < 0.005);
+            let spacing_default = (st.space_before - DEFAULT_HEADING_SPACE_BEFORE).abs() < 0.01
+                && (st.space_after - DEFAULT_HEADING_SPACE_AFTER).abs() < 0.01;
+            let size_legacy = (st.size - LEGACY_SIZES[i]).abs() < 0.005;
+            if text_default && lh_default && spacing_default && size_legacy {
                 self.heading_styles[i] = fresh[i].clone();
             }
         }
@@ -1466,22 +1528,80 @@ mod tests {
     }
 
     #[test]
+    fn legacy_heading_sizes_and_spacing_migrate_but_custom_values_stay() {
+        let fresh = default_heading_styles();
+        // 模拟上一版配置：旧字号、无段前/段后字段（反序列化后由 serde 补 24/16）。
+        let old_json = r#"{
+            "heading_styles": [
+                {"size": 29.0, "cjk": "阿里巴巴普惠体", "latin": "阿里巴巴普惠体", "bold": true, "underline": false, "align": "left", "lh": 1.35},
+                {"size": 21.0, "cjk": "阿里巴巴普惠体", "latin": "Times New Roman", "bold": true, "underline": false, "align": "left", "lh": 1.35},
+                {"size": 17.0, "cjk": "阿里巴巴普惠体", "latin": "阿里巴巴普惠体", "bold": true, "underline": false, "align": "left", "lh": 1.35},
+                {"size": 15.0, "cjk": "阿里巴巴普惠体", "latin": "阿里巴巴普惠体", "bold": true, "underline": false, "align": "left", "lh": 1.35},
+                {"size": 13.5, "cjk": "阿里巴巴普惠体", "latin": "阿里巴巴普惠体", "bold": true, "underline": false, "align": "left", "lh": 1.85},
+                {"size": 12.5, "cjk": "阿里巴巴普惠体", "latin": "阿里巴巴普惠体", "bold": true, "underline": false, "align": "left", "lh": 1.35}
+            ]
+        }"#;
+        let old: Config = serde_json::from_str(old_json).expect("旧标题配置应能解析");
+        assert!((old.heading_styles[0].space_before - 24.0).abs() < 0.001);
+        assert!((old.heading_styles[0].space_after - 16.0).abs() < 0.001);
+        let migrated = old.migrate_legacy_heading_defaults();
+        for (i, st) in migrated.heading_styles.iter().enumerate() {
+            assert_eq!(st, &fresh[i], "H{} 旧默认应升级到新默认", i + 1);
+        }
+        assert!((migrated.heading_styles[0].size - 32.0).abs() < 0.001);
+        assert!((migrated.heading_styles[1].size - 24.0).abs() < 0.001);
+        assert!((migrated.heading_styles[2].size - 20.0).abs() < 0.001);
+        assert!((migrated.heading_styles[3].size - 16.0).abs() < 0.001);
+        assert!((migrated.heading_styles[4].size - 14.0).abs() < 0.001);
+        assert!((migrated.heading_styles[5].size - 14.0).abs() < 0.001);
+
+        // 用户改过字号 / 加粗 / 对齐的级别整项保留。
+        let mut custom = Config::default();
+        custom.heading_styles[0].size = 29.0;
+        custom.heading_styles[0].bold = false;
+        let kept = custom.migrate_legacy_heading_defaults();
+        assert!((kept.heading_styles[0].size - 29.0).abs() < 0.001);
+        assert!(!kept.heading_styles[0].bold);
+
+        let mut custom_size = Config::default();
+        custom_size.heading_styles[2].size = 30.0;
+        let kept = custom_size.migrate_legacy_heading_defaults();
+        assert!((kept.heading_styles[2].size - 30.0).abs() < 0.001);
+    }
+
+    #[test]
     fn legacy_paragraph_defaults_migrate_but_custom_values_stay() {
         let fresh = default_paragraph_style();
+        assert!((fresh.size - 16.0).abs() < 0.001, "段落默认字号应为 16px");
+        assert!((fresh.lh - 1.5).abs() < 0.001, "段落默认行高应为 1.5");
         assert!(
-            (fresh.lh - 1.85).abs() < 0.001,
-            "段落默认行高应恢复为参考页的 1.85"
-        );
-        assert!(
-            (fresh.spacing - 11.0).abs() < 0.001,
-            "段落默认段距应恢复为参考页的 11"
+            (fresh.spacing - 12.0).abs() < 0.001,
+            "段落默认段距应为 12px"
         );
 
-        // 旧默认值（1.70 / 8）随版本升级到新默认值。
+        // 上一版默认值（15.5 / 1.85 / 11）随版本升级到新默认值，块间距/块内行距同步升级。
+        let mut prev = Config::default();
+        prev.paragraph.size = 15.5;
+        prev.paragraph.lh = 1.85;
+        prev.paragraph.spacing = 11.0;
+        prev.block_spacing = 11.0;
+        prev.block_inner_spacing = 1.85;
+        let migrated_prev = prev.migrate_legacy_paragraph_defaults();
+        assert!((migrated_prev.paragraph.size - fresh.size).abs() < 0.001);
+        assert!((migrated_prev.paragraph.lh - fresh.lh).abs() < 0.001);
+        assert!((migrated_prev.paragraph.spacing - fresh.spacing).abs() < 0.001);
+        assert!((migrated_prev.block_spacing - fresh.spacing).abs() < 0.001);
+        assert!((migrated_prev.block_inner_spacing - fresh.lh).abs() < 0.001);
+
+        // 更早的默认值（1.70 / 8）同样升级到新默认值。
         let mut old = Config::default();
+        old.paragraph.size = 15.5;
         old.paragraph.lh = 1.70;
         old.paragraph.spacing = 8.0;
+        old.block_spacing = -1.0;
+        old.block_inner_spacing = -1.0;
         let migrated = old.migrate_legacy_paragraph_defaults();
+        assert!((migrated.paragraph.size - fresh.size).abs() < 0.001);
         assert!((migrated.paragraph.lh - fresh.lh).abs() < 0.001);
         assert!((migrated.paragraph.spacing - fresh.spacing).abs() < 0.001);
 
@@ -1504,8 +1624,8 @@ mod tests {
     #[test]
     fn block_spacing_and_inner_spacing_default_and_inherit_legacy_paragraph() {
         let fresh = Config::default();
-        assert!((fresh.block_spacing - 11.0).abs() < 0.001);
-        assert!((fresh.block_inner_spacing - 1.85).abs() < 0.001);
+        assert!((fresh.block_spacing - 12.0).abs() < 0.001);
+        assert!((fresh.block_inner_spacing - 1.5).abs() < 0.001);
 
         // 旧配置没有 block_spacing / block_inner_spacing 字段：反序列化得到哨兵，
         // 迁移时继承用户自定义的段落段距与行距，不覆盖用户调过的值。

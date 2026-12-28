@@ -1039,7 +1039,7 @@ fn blank_marker_centers_on_trailing_caret_line() {
             _ => None,
         })
         .expect("活动空行应绘制当前行高亮带");
-    let caret_y = band.top() + theme.blank_edit_height() * 0.5;
+    let caret_y = band.center().y;
     assert!(
         (marker_y - caret_y).abs() < 0.6,
         "标记点应和光标垂直居中对齐：marker_y={marker_y}, caret_y={caret_y}, band={band:?}"
@@ -1048,6 +1048,198 @@ fn blank_marker_centers_on_trailing_caret_line() {
         (marker_y - band.center().y).abs() < 0.6,
         "标记点应位于当前行高亮带中心：marker_y={marker_y}, band={band:?}"
     );
+}
+
+/// 内容提示的当前行浅蓝高亮带必须从图标盒右侧的正文首列开始铺，
+/// 不能顶到卡片最左边盖住图标小盒子，也不能随光标左右移动而伸缩。
+#[test]
+fn callout_line_highlight_starts_at_content_column() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("> [!NOTE]\n> 正文内容", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..4 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let band_and_text = |shapes: &[egui::epaint::ClippedShape]| -> (egui::Rect, egui::Rect) {
+        let band = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+                _ => None,
+            })
+            .expect("内容提示编辑态应绘制当前行高亮带");
+        let text_rect = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains("正文内容") =>
+                {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("内容提示编辑态应绘制正文");
+        (band, text_rect)
+    };
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let (band, text) = band_and_text(&shapes);
+    assert!(
+        (band.left() - text.left()).abs() < 1.0,
+        "内容提示高亮带应从正文首列开始：band={band:?}, text={text:?}"
+    );
+    let block_rect = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
+        .expect("应有内容提示块矩形");
+    assert!(
+        band.left() >= block_rect.left() + 30.0,
+        "高亮带不能顶到内容提示卡片最左边盖住图标盒：block={block_rect:?}, band={band:?}"
+    );
+
+    // 把光标移到正文末尾，高亮带左缘仍固定在正文首列。
+    state.caret_req = Some((0, 4));
+    state.last_cursor = 4;
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let shapes2 = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let (band2, _) = band_and_text(&shapes2);
+    assert!(
+        (band2.left() - band.left()).abs() < 0.5,
+        "光标移动时内容提示高亮带左缘不能跟着移动：before={band:?}, after={band2:?}"
+    );
+}
+
+/// 代码块 / 代码组的当前行浅蓝高亮带固定从代码正文首字母列开始铺，
+/// 不能从卡片最左边一路盖过来，也不能随光标在行内移动而左右伸缩。
+#[test]
+fn code_edit_line_highlight_stays_at_code_start() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    for (label, src) in [
+        ("代码块", "```rust\nabcdef\n```"),
+        (
+            "代码组",
+            "````code-group\n```java\nabcdef\n```\n```python\nxyz\n```\n````",
+        ),
+    ] {
+        let mut bands = Vec::new();
+        let mut carets = Vec::new();
+        for caret_idx in [0usize, 3, 6] {
+            let mut doc = Document::new(src, None);
+            assert!(
+                matches!(
+                    doc.blocks.first(),
+                    Some(Block::Code { .. } | Block::CodeGroup { .. })
+                ),
+                "{label} 应解析为代码类块"
+            );
+            let mut state = EditorState {
+                active: 0,
+                focus_req: Some(0),
+                caret_req: Some((0, caret_idx)),
+                ..Default::default()
+            };
+            let mut images = ImageCache::new();
+            let mut actions: Vec<crate::render::Action> = Vec::new();
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                run_editor_frame(
+                    &ctx,
+                    &mut doc,
+                    &mut state,
+                    &theme,
+                    &mut images,
+                    &mut actions,
+                    vec![],
+                );
+            }
+            let shapes = run_editor_frame_shapes(
+                &ctx,
+                &mut doc,
+                &mut state,
+                &theme,
+                &mut images,
+                &mut actions,
+                vec![],
+            );
+            let band = shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} 应绘制当前行高亮带"));
+            let caret = shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} 应绘制自定义光标"));
+            bands.push(band);
+            carets.push(caret);
+        }
+        let first = bands[0];
+        for (i, band) in bands.iter().enumerate().skip(1) {
+            assert!(
+                (band.left() - first.left()).abs() < 0.5,
+                "{label} 光标移到第 {i} 个位置时高亮带左缘不应移动：first={first:?}, now={band:?}"
+            );
+        }
+        assert!(
+            (first.left() - carets[0].center().x).abs() < 1.0,
+            "{label} 高亮带应从代码首字母处开始：band={first:?}, caret0={:?}",
+            carets[0]
+        );
+        for (i, caret) in carets.iter().enumerate() {
+            let band = bands[i];
+            assert!(
+                band.left() <= caret.center().x + 1.0 && band.right() > caret.center().x + 20.0,
+                "{label} 不同光标位置都应落在同一条高亮带内：band={band:?}, caret={caret:?}"
+            );
+        }
+    }
 }
 
 /// 空行进入编辑态时，自定义光标必须与当前行高亮带上下严格齐平：
@@ -1212,6 +1404,231 @@ fn enter_new_blank_block_keeps_reference_paragraph_gap_and_caret_aligned() {
     );
 }
 
+/// 文档末尾输入一段文字后直接回车：新空段落也应保留完整段落间距与行高，
+/// 不能紧贴上一行，等开始输入才恢复正常。
+#[test]
+fn enter_at_document_end_keeps_full_blank_gap_before_typing() {
+    let mut doc = Document::new("哈哈哈哈", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    state.last_cursor = "哈哈哈哈".chars().count();
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter,
+    );
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    assert_eq!(state.active, 1, "回车后光标应落在新空段落上：{:?}", doc.source());
+    let rect_of = |i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形：{:?}", state.last_block_rects))
+    };
+    let prev = rect_of(0);
+    let blank = rect_of(1);
+    let gap = blank.1 - prev.3;
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let band = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+            _ => None,
+        })
+        .expect("新空段落应绘制当前行高亮带");
+    assert!(
+        band.top() >= prev.3 + theme.paragraph.spacing + 1.5,
+        "新空段落高亮带与上一段之间应有完整段距加行距留白：prev_bottom={:.1}, band={band:?}",
+        prev.3
+    );
+    assert!(
+        (gap - theme.paragraph.spacing).abs() < 0.6,
+        "上一段底到新段落顶应为 {:.1}px，实际 {:.1}px（prev={prev:?}, blank={blank:?}）",
+        theme.paragraph.spacing,
+        gap
+    );
+}
+
+/// 工具条「换行」在段尾插出的空行，还没输入文字时当前行高亮带/光标
+/// 不能贴着上一行墨迹：高亮带按文字实际行框上下内缩，留出行距呼吸空间；
+/// 开始输入文字后高亮带位置与高度保持完全不变，不能落字一下又跳回去。
+#[test]
+fn toolbar_line_break_trailing_empty_line_has_breathing_gap_and_no_jump_on_typing() {
+    let mut doc = Document::new("哈哈哈哈", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    state.last_cursor = "哈哈哈哈".chars().count();
+    assert!(insert_line_break(&mut doc, &mut state));
+    assert_eq!(doc.source(), "哈哈哈哈\n");
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let band_of = |shapes: &[egui::epaint::ClippedShape]| -> egui::Rect {
+        let mut bands: Vec<egui::Rect> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        bands.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        *bands.last().expect("应画出当前行高亮带")
+    };
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let band = band_of(&shapes);
+    let full_h = theme.paragraph.size * theme.paragraph.lh;
+    // 高亮带不再铺满整行行框：上下各留出约半个行距，带高明显小于 24px。
+    assert!(
+        band.height() <= full_h - 3.0 && band.height() >= full_h * 0.7,
+        "换行空行高亮带应按文字实际行框内缩，实际 {:.1}px（整行 {:.1}px）",
+        band.height(),
+        full_h
+    );
+    // 空行在段落第二行：高亮带顶边必须离开第一行（顶=8、行高 24）底边一段距离。
+    let first_row_bottom = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, r)| r.1 + full_h)
+        .expect("应有首段矩形");
+    assert!(
+        band.top() >= first_row_bottom + 2.0,
+        "换行后的空行高亮带不能贴着上一行：first_row_bottom={:.1}, band={band:?}",
+        first_row_bottom
+    );
+    let caret = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("应绘制自定义光标");
+    assert!(
+        (caret.top() - band.top()).abs() < 0.6 && (caret.bottom() - band.bottom()).abs() < 0.6,
+        "空行光标应与内缩后的高亮带上下齐平：caret={caret:?}, band={band:?}"
+    );
+
+    // 在第二行落字后，高亮带几何保持不变（不因为已有文字而上跳/变高）。
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Text("哈".to_owned())],
+    );
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    assert_eq!(doc.source(), "哈哈哈哈\n哈");
+    let shapes2 = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let band2 = band_of(&shapes2);
+    assert!(
+        (band2.top() - band.top()).abs() < 0.6 && (band2.height() - band.height()).abs() < 0.6,
+        "落字后当前行高亮带不应跳动：before={band:?}, after={band2:?}"
+    );
+}
+
 /// 普通 Markdown 分隔空行不能把段落间距撑大：段落净距应等于参考页 11px。
 #[test]
 fn paragraph_gap_through_separator_blank_matches_reference_margin() {
@@ -1283,7 +1700,11 @@ fn block_spacing_setting_scales_paragraph_and_heading_gaps() {
     let h = rect_of(&state, 4);
     let base_para_gap = p2.1 - p1.3;
     let base_heading_gap = h.1 - p2.3;
-    assert!((base_para_gap - 11.0).abs() < 0.6, "默认段落间距 11px");
+    assert!((base_para_gap - 12.0).abs() < 0.6, "默认段落间距 12px");
+    assert!(
+        (base_heading_gap - 26.0).abs() < 1.0,
+        "默认标题段前距 24px + 块内留白 2px 应为 26px，实际 {base_heading_gap:.1}px"
+    );
 
     theme.paragraph.spacing = 25.0;
     run(&mut doc, &mut state, &theme, &mut images, &mut actions);
@@ -1296,10 +1717,10 @@ fn block_spacing_setting_scales_paragraph_and_heading_gaps() {
         (para_gap - 25.0).abs() < 0.6,
         "块间距调到 25px 后段落净距应为 25px，实际 {para_gap:.1}px"
     );
-    // 标题外边距按参考页 34px 随块间距整体平移：11 → 25 增加 14px。
+    // 标题使用自己的段前距 / 段后距，不再随全局「块间距」一起伸缩。
     assert!(
-        (heading_gap - (base_heading_gap + 14.0)).abs() < 1.0,
-        "标题间距也应随块间距同步伸缩：base={base_heading_gap:.1}, now={heading_gap:.1}"
+        (heading_gap - base_heading_gap).abs() < 1.0,
+        "调整段落块间距不应改变标题段前距：base={base_heading_gap:.1}, now={heading_gap:.1}"
     );
 
     // 调小到 0：段落间距收紧到 Markdown 分隔空行（9+1px）的最小占位，不能出现负间距重叠。
@@ -1324,12 +1745,12 @@ fn heading_margins_are_compact_and_line_spacing_applies_live() {
     // 每个级别：文本矩形之间的视觉距离（px）。上方隔着 Markdown 分隔空行，
     // 最小占 10px 再叠块内留白；下方没有空行时直接是标题下边距 + 块内留白。
     let expected = [
-        (1u8, 12.0, 8.0),
-        (2, 22.0, 10.0),
-        (3, 16.5, 8.5),
-        (4, 13.5, 7.5),
-        (5, 11.5, 6.5),
-        (6, 11.5, 5.5),
+        (1u8, 26.0, 18.0),
+        (2, 26.0, 18.0),
+        (3, 25.5, 17.5),
+        (4, 25.5, 17.5),
+        (5, 25.5, 17.5),
+        (6, 25.5, 17.5),
     ];
     for (level, want_above, want_below) in expected {
         let heading = format!("{} 标题{}", "#".repeat(level as usize), level);
@@ -1376,6 +1797,25 @@ fn heading_margins_are_compact_and_line_spacing_applies_live() {
         assert!(
             h_after_h > h_before + 5.0,
             "H{level} 行距调到 2.4 后标题块应明显变高：before={h_before:.1}, after={h_after_h:.1}"
+        );
+
+        // 标题自己的段前距 / 段后距改动后，画面上的上下间距实时跟随。
+        let idx = (level - 1) as usize;
+        theme.heading_styles[idx].space_before = 40.0;
+        theme.heading_styles[idx].space_after = 30.0;
+        run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+        let prev = rect_of(&state, 0);
+        let h = rect_of(&state, 2);
+        let next = rect_of(&state, 3);
+        let above2 = h.1 - prev.3;
+        let below2 = next.1 - h.3;
+        assert!(
+            (above2 - (want_above + 16.0)).abs() < 1.0,
+            "H{level} 段前距调到 40px 后上方间距应加 16px：before={want_above:.1}, now={above2:.1}"
+        );
+        assert!(
+            (below2 - (want_below + 14.0)).abs() < 1.0,
+            "H{level} 段后距调到 30px 后下方间距应加 14px：before={want_below:.1}, now={below2:.1}"
         );
     }
 }

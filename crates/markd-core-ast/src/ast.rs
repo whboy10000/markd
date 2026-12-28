@@ -1605,6 +1605,17 @@ pub struct WikiSpan {
 /// 要求 `#` 前是行首/空白/标点；正文 1~40 个字符；可带 `{颜色}` 后缀。
 /// 正文为空的 `#{颜色}` 也接受，用于刚插入、还没输入文字的彩色标签。
 pub fn tag_at_chars(chars: &[char], i: usize) -> Option<(usize, usize)> {
+    tag_at_chars_impl(chars, i, false)
+}
+
+/// `allow_empty_bare`：孤立 `#`（后面没有正文也没有颜色后缀）也当成空标签。
+/// 只供编辑器的标签弹窗 / 配色改写使用——默认紫罗兰标签刚插入时就是孤立 `#`，
+/// 用户还没输入文字，弹窗不能因为它暂时不构成完整标签就自动关掉。
+fn tag_at_chars_impl(
+    chars: &[char],
+    i: usize,
+    allow_empty_bare: bool,
+) -> Option<(usize, usize)> {
     if chars.get(i) != Some(&'#') {
         return None;
     }
@@ -1632,6 +1643,9 @@ pub fn tag_at_chars(chars: &[char], i: usize) -> Option<(usize, usize)> {
         }
     }
     if count == 0 && end == content_end {
+        if allow_empty_bare && end == i + 1 {
+            return Some((content_end, end));
+        }
         return None;
     }
     Some((content_end, end))
@@ -1677,11 +1691,22 @@ fn tag_at_bytes(s: &str, i: usize) -> Option<(usize, usize)> {
 
 /// 按从左到右顺序找出字符缓冲区里所有井号标签 `#内容{颜色}`。
 pub fn wiki_spans(chars: &[char]) -> Vec<WikiSpan> {
+    wiki_spans_impl(chars, false)
+}
+
+/// 与 [`wiki_spans`] 相同，但把孤立的 `#` 也视作一枚空的默认色标签。
+/// 仅用于编辑态标签弹窗：工具栏插入的默认紫罗兰标签是裸 `#`，等用户输入正文后
+/// 才会被正式解析成标签；在此之前弹窗必须能认出它，不能一闪就自动关闭。
+pub fn wiki_spans_allow_empty(chars: &[char]) -> Vec<WikiSpan> {
+    wiki_spans_impl(chars, true)
+}
+
+fn wiki_spans_impl(chars: &[char], allow_empty_bare: bool) -> Vec<WikiSpan> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < chars.len() {
         if chars[i] == '#'
-            && let Some((content_end, end)) = tag_at_chars(chars, i)
+            && let Some((content_end, end)) = tag_at_chars_impl(chars, i, allow_empty_bare)
         {
             out.push(WikiSpan {
                 open: i,

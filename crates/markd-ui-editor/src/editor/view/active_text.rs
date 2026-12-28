@@ -340,6 +340,10 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         EditKind::Heading(level) => Some(theme.heading_style(*level).clone()),
         _ => None,
     };
+    let heading_color = match &edit_kind {
+        EditKind::Heading(level) => theme.heading_text_color(*level),
+        _ => theme.heading,
+    };
     // 标题首位露出 `#` 时，必须在本帧排版前就决定是否预留行首前导空间：
     // 用上一帧光标 + 待落光标（点击进入时）预判，真正是否露标记仍由本帧
     // `finished.cursor_idx` 决定。预判与结果不一致（比如本帧才点/移动到首位）
@@ -378,7 +382,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             )
         };
         let underline = if style.underline {
-            egui::Stroke::new(1.0, mix(theme.accent, theme.heading, 0.58))
+            egui::Stroke::new(1.0, mix(theme.accent, heading_color, 0.58))
         } else {
             egui::Stroke::NONE
         };
@@ -394,7 +398,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         };
         let fmt = egui::text::TextFormat {
             font_id: egui::FontId::new(style.size, style.font_family()),
-            color: theme.heading,
+            color: heading_color,
             underline,
             line_height: Some(style.size * style.lh),
             ..Default::default()
@@ -490,7 +494,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 // 点击标题其它位置/光标不在首位时版式与渲染态完全一致。
                 te.desired_width(body_w)
                     .layouter(&mut heading_layouter)
-                    .text_color(theme.heading)
+                    .text_color(heading_color)
                     .align(align2)
                     .frame(egui::Frame::NONE)
                     .return_key(Option::<egui::KeyboardShortcut>::None)
@@ -1056,6 +1060,28 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         } else {
             egui::Vec2::ZERO
         };
+    // 当前编辑文本的字号：当前行高亮带内缩与自定义光标共用同一口径。
+    let caret_font_size = match &edit_kind {
+        EditKind::Heading(_) => heading_style_opt
+            .as_ref()
+            .map(|s| s.size)
+            .unwrap_or(theme.body),
+        EditKind::Code { .. } | EditKind::FrontMatter | EditKind::CodeGroup { .. } => theme.mono,
+        EditKind::Diagram(_) => theme.mono,
+        EditKind::Source => {
+            if image_blocks.is_some() {
+                theme.body * 0.85
+            } else if matches!(block, Block::Paragraph { .. } | Block::Blank { .. }) {
+                theme.paragraph.size
+            } else {
+                theme.body
+            }
+        }
+        _ if matches!(block, Block::Paragraph { .. } | Block::Blank { .. }) => {
+            theme.paragraph.size
+        }
+        _ => theme.body,
+    };
     let finished = active_overlay::finish_active_text(active_overlay::ActiveOverlayArgs {
         ui,
         theme,
@@ -1079,27 +1105,10 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         cursor_idx,
         selection,
         blank_trailing,
+        text_size: caret_font_size,
     });
-    // 所有文本编辑框统一画自定义光标：高度 = 光标所在视觉行的真实行高，
-    // 与当前行高亮带上下齐平，并随字号、行距、标题/代码等样式动态变化。
-    let caret_font_size = match &edit_kind {
-        EditKind::Heading(_) => heading_style_opt
-            .as_ref()
-            .map(|s| s.size)
-            .unwrap_or(theme.body),
-        EditKind::Code { .. } | EditKind::FrontMatter | EditKind::CodeGroup { .. } => theme.mono,
-        EditKind::Diagram(_) => theme.mono,
-        EditKind::Source => {
-            if image_blocks.is_some() {
-                theme.body * 0.85
-            } else if matches!(block, Block::Paragraph { .. } | Block::Blank { .. }) {
-                theme.paragraph.size
-            } else {
-                theme.body
-            }
-        }
-        _ => theme.body,
-    };
+    // 所有文本编辑框统一画自定义光标：高度 = 光标所在视觉行去掉上下行距留白后的
+    // 实际内容行高，与当前行高亮带上下齐平，并随字号、行距、标题/代码等样式动态变化。
     // 行尾空行：光标放在落字后那一整行的垂直中心，和普通段落光标对齐；
     // 空行本身仍占紧凑 9px，文档高度和上方内容都不受影响。
     let forced_caret_center =

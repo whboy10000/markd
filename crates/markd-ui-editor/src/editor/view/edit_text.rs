@@ -17,8 +17,29 @@ pub(super) fn show_caretless_text_edit(
     .inner
 }
 
-/// 在编辑框之后画自定义光标：高度与当前视觉行的实际行高完全一致（跟随字号、
-/// 行距、标题/代码/列表等块样式动态变化），并与当前行高亮带上下对齐。
+/// 当前行高亮带 / 光标在垂直方向相对整行行框的内缩量（上下各一半）。
+///
+/// 段落行距是 1.5 倍时，整行行框会在文字的上下各多出约半个行距的留白。
+/// 高亮带若把这段留白也铺满，空行（尤其是段尾刚「换行」还没输入文字时）
+/// 的上缘会紧贴上一行的墨迹，看起来下一行贴到了上一行上；一旦落字，文字
+/// 自带的上留白又让它显得正常。把高亮带与光标统一按文字实际行框向内收，
+/// 留白还给行间，空行和已输入文字的行保持同一套几何，落字时不会跳动。
+pub(super) fn line_content_inset(ui: &egui::Ui, row_h: f32, font_size: f32) -> f32 {
+    if row_h <= 1.0 || font_size <= 0.0 {
+        return 0.0;
+    }
+    let glyph_h = ui.fonts_mut(|f| {
+        f.row_height(&egui::FontId::new(
+            font_size,
+            egui::FontFamily::Proportional,
+        ))
+    });
+    ((row_h - glyph_h) * 0.5).clamp(0.0, row_h * 0.22)
+}
+
+/// 在编辑框之后画自定义光标：高度与当前行高亮带一致（整行行框去掉上下行距
+/// 留白后的内容行高，跟随字号、行距、标题/代码/列表等块样式动态变化），
+/// 并与当前行高亮带上下对齐。
 pub(super) fn paint_custom_caret(
     ui: &egui::Ui,
     theme: &Theme,
@@ -103,7 +124,7 @@ pub(super) fn paint_custom_caret(
         }
     }
     let blank_h = theme.blank_edit_height();
-    let (top, h) = if blank_row {
+    let (center, full_h) = if blank_row {
         // 空行块本身是紧凑占位排版；光标按普通正文一整行高度画，
         // 行尾空行以落字后的段落行中心定位，中间空行沿用当前行中心。
         let cy = forced_center_y.unwrap_or_else(|| {
@@ -112,16 +133,17 @@ pub(super) fn paint_custom_caret(
                 .map(|(t, rh)| t + rh * 0.5)
                 .unwrap_or(out.response.rect.center().y)
         });
-        (cy - blank_h * 0.5, blank_h)
+        (cy, blank_h)
     } else if let Some((t, rh)) = row_band.filter(|(_, rh)| *rh > 0.5) {
-        (t, rh)
+        (t + rh * 0.5, rh)
     } else if let Some(cy) = forced_center_y {
-        (cy - blank_h * 0.5, blank_h)
+        (cy, blank_h)
     } else {
-        let fb_h = (font_size * theme.paragraph.lh).max(8.0);
-        let cy = out.response.rect.center().y;
-        (cy - fb_h * 0.5, fb_h)
+        (out.response.rect.center().y, (font_size * theme.paragraph.lh).max(8.0))
     };
+    let inset = line_content_inset(ui, full_h, font_size);
+    let h = (full_h - inset * 2.0).max(1.0);
+    let top = center - h * 0.5;
     let rect = egui::Rect::from_min_max(egui::pos2(x - 1.0, top), egui::pos2(x + 1.0, top + h));
     // 光标用偏紫的主题色（与引用竖线的靛蓝区分开），浅色/深色各取一档。
     let color = if theme.kind == crate::theme::ThemeKind::Dark {

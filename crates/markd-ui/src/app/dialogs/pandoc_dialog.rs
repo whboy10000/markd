@@ -110,12 +110,33 @@ impl MarkdApp {
                                             .small()
                                             .color(theme.dim),
                                     );
+                                    if selected.id == "pdf" {
+                                        ui.add_space(4.0);
+                                        match crate::engine::detect_engine(&self.config.pdf_engine_path) {
+                                            Some(engine) => ui.label(
+                                                RichText::new(format!(
+                                                    "排版引擎：{}（{}）",
+                                                    engine.kind.label(),
+                                                    engine.path
+                                                ))
+                                                .small()
+                                                .color(theme.dim),
+                                            ),
+                                            None => ui.label(
+                                                RichText::new(
+                                                    "排版引擎：未检测到；点「导出」后可选择一键安装 Typst。",
+                                                )
+                                                .small()
+                                                .color(theme.accent),
+                                            ),
+                                        };
+                                    }
                                     if !selected.hint.is_empty() {
                                         ui.add_space(4.0);
                                         ui.label(
                                             RichText::new(selected.hint)
                                                 .small()
-                                                .color(theme.accent),
+                                                .color(theme.dim),
                                         );
                                     }
                                 });

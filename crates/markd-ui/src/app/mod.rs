@@ -50,6 +50,7 @@ mod mermaid_dialog;
 mod mindmap_export;
 mod paint;
 mod pandoc_export;
+mod pdf_engine_install;
 mod pdf_export;
 mod scroll_sync_popup;
 mod selection_bar;
@@ -374,6 +375,8 @@ struct VideoDialog {
     /// 粘贴板里的链接原文，解析成功后才落到文档。
     url: String,
     focus_url: bool,
+    /// 提交失败时的行内错误提示（替换旧的状态栏提示）。
+    error: Option<String>,
 }
 
 /// 插入文件弹窗：地址可以是远程链接，也可以是本地文件路径。
@@ -388,6 +391,8 @@ struct AttachmentDialog {
     /// 显示名，空串表示按地址推断。
     name: String,
     focus_url: bool,
+    /// 提交失败时的行内错误提示。
+    error: Option<String>,
 }
 
 /// 插入图片弹窗的来源页签：本地图片（写本地路径）/ 上传图床（本地图片上传后写图床 URL）/ 截图粘贴。
@@ -894,6 +899,21 @@ struct PandocExportDialog {
     name: String,
 }
 
+/// PDF 排版引擎安装引导弹窗：检测不到 Typst / XeLaTeX / WeasyPrint 时弹出。
+/// 保存待重试的 PDF 导出目标，安装成功后自动继续之前的导出，无需用户再点一次。
+#[derive(Default)]
+struct PdfEngineInstallDialog {
+    open: bool,
+    /// 是否展开「手动安装方法」与本地可执行文件选择。
+    show_manual: bool,
+    pending_target: Option<PathBuf>,
+    /// 安装进度文案与比例（0..=1）。
+    progress_text: String,
+    progress_ratio: f32,
+    /// 安装失败或手动检测失败的中文提示。
+    error: String,
+}
+
 /// 一个标签页的完整文档状态。除活动标签外，其余标签的状态都暂存在这里，
 /// 切换时与 MarkdApp 上的 doc/editor/outline/stats 字段整体换出换入。
 struct TabState {
@@ -1058,6 +1078,8 @@ pub struct MarkdApp {
     comment_dialog: dialogs::comment::CommentManager,
     /// Pandoc 导出格式选择弹窗。
     pandoc_dialog: PandocExportDialog,
+    /// PDF 排版引擎一键安装引导弹窗。
+    pdf_engine_dialog: PdfEngineInstallDialog,
     /// 后台下载附件的结果通道：地址自己留着，通道断开（线程意外退出）时好把
     /// 卡片上的「下载中…」摘掉，否则那一栏会永远挂着。
     file_downloads: Vec<(
@@ -1066,8 +1088,12 @@ pub struct MarkdApp {
     )>,
     /// Pandoc 导出任务：后台进程 + 代际取消，结果每帧回收。
     pandoc: pandoc_export::PandocExport,
+    /// Typst 一键安装任务：后台下载 + 校验 + 解压 + 复验。
+    pdf_engine_install: pdf_engine_install::PdfEngineInstall,
     /// PDF 打印任务：浏览器无头转换 + 代际取消。
     pdf: pdf_export::PdfExport,
+    /// 找不到可用浏览器时显示的阻塞式提示弹窗。
+    pub(super) pdf_browser_prompt: bool,
     link_docs: HashMap<String, Vec<String>>,
     /// 后台线程算好的链接图，算完通过它回传。
     link_rx: Option<std::sync::mpsc::Receiver<HashMap<String, Vec<String>>>>,

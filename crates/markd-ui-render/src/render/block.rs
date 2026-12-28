@@ -328,6 +328,84 @@ fn callout_panel(
     outer.response
 }
 
+/// 脚注定义块的渲染：主题色浅底卡片 + 圆角序号徽标 + 正文。
+///
+/// 旧实现把 `[^1]` 原文直接当标签画出来，既不像脚注也显得很「Markdown 源码」；
+/// 现在用和提示框 / 代码块一致的主题卡片语言：很淡的 accent 底色、1px 同色系描边、
+/// 圆角 12，左侧 24×24 的圆角序号徽标（accent 浅底 + accent 字），右侧是脚注正文。
+/// 不再把 `[^id]` 源码文字画到界面上，浅色 / 深色主题都跟随 `theme.accent` / `theme.text`。
+fn footnote_panel(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    env: &mut RenderEnv<'_>,
+    idx: usize,
+    id: &str,
+    content: &[Inline],
+) -> egui::Response {
+    let dark = theme.kind.is_dark();
+    let accent = theme.accent;
+    let rgba = Color32::from_rgba_unmultiplied;
+    let bg = rgba(accent.r(), accent.g(), accent.b(), if dark { 22 } else { 12 });
+    let border = rgba(accent.r(), accent.g(), accent.b(), if dark { 54 } else { 42 });
+    let badge_bg = rgba(accent.r(), accent.g(), accent.b(), if dark { 46 } else { 28 });
+    let badge_border = rgba(accent.r(), accent.g(), accent.b(), if dark { 92 } else { 68 });
+    let text_size = theme.body * 0.92;
+    let avail_w = ui.available_width();
+
+    let outer = egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(12)
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 14,
+            top: 10,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.set_width((avail_w - 26.0).max(10.0));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (raw, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                let badge = raw.translate(Vec2::new(0.0, 1.0));
+                let painter = ui.painter();
+                painter.rect_filled(badge, egui::CornerRadius::same(8), badge_bg);
+                painter.rect_stroke(
+                    badge,
+                    egui::CornerRadius::same(8),
+                    Stroke::new(1.0, badge_border),
+                    egui::StrokeKind::Inside,
+                );
+                // 序号：数字 / 短 id 居中放在徽标里；过长时缩字号，避免撑破 24px 徽标。
+                let label = id.trim();
+                let mut font = egui::FontId::new(
+                    11.5,
+                    egui::FontFamily::Name("markd-bold".into()),
+                );
+                let mut g = painter.layout_no_wrap(label.to_string(), font.clone(), accent);
+                if g.size().x > 18.0 {
+                    font = egui::FontId::new(9.0, font.family.clone());
+                    g = painter.layout_no_wrap(label.to_string(), font, accent);
+                }
+                painter.galley(
+                    egui::pos2(
+                        badge.center().x - g.size().x * 0.5,
+                        badge.center().y - g.size().y * 0.5,
+                    ),
+                    g,
+                    accent,
+                );
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    text_response(ui, content, theme, text_size, theme.text, false, env, idx, None);
+                });
+            });
+        });
+    outer.response
+}
+
 /// 目录的折叠状态键：整卡折叠（标题栏箭头 / 右键菜单）与父级三级子标题展开集合。
 /// 统一使用全局 root Id，app 层右键菜单可以直接读写同一份临时状态。
 fn toc_open_key(idx: usize) -> egui::Id {
@@ -993,12 +1071,13 @@ pub fn render_block(
                 let pad = heading_inner_pad(*level);
                 ui.add_space(pad);
                 let style = theme.heading_style(*level).clone();
+                let heading_color = theme.heading_text_color(*level);
                 let r = text_response(
                     ui,
                     content,
                     theme,
                     style.size,
-                    theme.heading,
+                    heading_color,
                     style.bold,
                     env,
                     idx,
@@ -2550,25 +2629,7 @@ pub fn render_block(
                 yfm_panel(ui, theme, env, idx, yaml)
             }
             Block::Footnote { id, content, .. } => {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("[^{}]", id))
-                            .small()
-                            .color(theme.accent),
-                    );
-                    text_response(
-                        ui,
-                        content,
-                        theme,
-                        theme.body * 0.9,
-                        theme.quote,
-                        false,
-                        env,
-                        idx,
-                        None,
-                    )
-                })
-                .inner
+                footnote_panel(ui, theme, env, idx, id, content)
             }
             Block::Toc { .. } => toc_panel(ui, theme, env, idx),
             Block::Blank { .. } => {

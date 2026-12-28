@@ -1226,6 +1226,75 @@ fn toolbar_video_box_opens_dialog_and_inserts_fence() {
     assert!(app.status.contains("请先粘贴"), "{}", app.status);
 }
 
+/// 插入视频弹窗：主题化卡片应渲染出标题/副标题、链接输入框、识别状态条、
+/// 支持格式 chips 与底部按钮；提交失败时行内错误条可见，改链接后自动清掉。
+#[test]
+fn video_dialog_renders_themed_card_and_inline_error() {
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.open_video_dialog();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    for want in [
+        "B 站播放器卡片",
+        "B 站视频链接",
+        "粘贴 B 站链接或 BV 号，下方会自动识别",
+        "支持格式",
+        "BV 投稿",
+        "ep 番剧",
+        "取消",
+        "插入视频",
+    ] {
+        assert!(
+            all.iter().any(|t| t == want),
+            "视频弹窗应显示「{want}」，实际文本：{all:?}"
+        );
+    }
+
+    // 填一个认不出的链接：提交失败后行内错误条出现（不再只写状态栏）。
+    app.video_dialog.url = "https://example.com/not-a-bilibili-video".to_string();
+    app.confirm_video_dialog();
+    assert!(app.video_dialog.open);
+    assert!(app.video_dialog.error.is_some());
+    for _ in 0..2 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    assert!(
+        all.iter().any(|t| t.starts_with("暂未识别到 B 站视频")),
+        "弹窗内应显示错误提示：{all:?}"
+    );
+
+    // 换成有效链接：自动识别状态条出现（识别成功 + 类型徽标 + 视频号）。
+    app.video_dialog.error = None;
+    app.video_dialog.url = "https://www.bilibili.com/bangumi/play/ep406221".to_string();
+    for _ in 0..2 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    for want in ["已识别 B 站视频", "ep406221", "番剧单集"] {
+        assert!(
+            all.iter().any(|t| t == want),
+            "有效链接应显示「{want}」，实际文本：{all:?}"
+        );
+    }
+}
+
 /// 工具条「工具」页的 Pandoc 导出盒子：点击后先弹窗选格式，
 /// 确认才按所选格式与文件名走后台导出（不再直接按偏好设置里的格式开跑）。
 #[test]
@@ -1427,9 +1496,10 @@ fn toolbar_button_opening_dialog_keeps_its_focus() {
     );
 }
 
-/// 查找弹窗的「功能」标签：搜索软件命令，回车直接执行并关闭弹窗。
+/// 查找浮窗采用 VS Code 式紧凑布局：只有查找选项（Aa / ab / .*），
+/// 不再有旧版「内容 / 功能」标签页；点选项能切换状态，Esc 直接关闭。
 #[test]
-fn find_panel_feature_tab_searches_and_runs_command() {
+fn find_panel_compact_options_toggle_and_close() {
     fn text_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -1443,54 +1513,46 @@ fn find_panel_feature_tab_searches_and_runs_command() {
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.home = false;
-    app.doc = Document::new("旧内容", None);
+    app.doc = Document::new("alpha beta", None);
     app.execute(Command::Find, &ctx);
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let tab_pos = text_pos(&shapes, "功能").expect("查找弹窗应有「功能」标签");
-    click_at(&ctx, &mut app, &mut frame, tab_pos);
-    for _ in 0..2 {
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    }
-    assert_eq!(
-        app.find.tab,
-        crate::find::FindTab::Features,
-        "点「功能」应切到软件功能搜索"
-    );
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        text_pos(&shapes, "软件功能").is_some(),
-        "功能页应显示「软件功能」分区标题"
+        text_pos(&shapes, "Aa").is_some(),
+        "查找条应有 Aa 区分大小写选项"
     );
+    assert!(
+        text_pos(&shapes, "ab").is_some(),
+        "查找条应有 ab 全字匹配选项"
+    );
+    assert!(text_pos(&shapes, ".*").is_some(), "查找条应有 .* 正则选项");
+    assert!(
+        text_pos(&shapes, "功能").is_none(),
+        "不应再出现旧版「功能」标签"
+    );
+    assert!(
+        text_pos(&shapes, "内容").is_none(),
+        "不应再出现旧版「内容」标签"
+    );
+
+    let aa = text_pos(&shapes, "Aa").unwrap();
+    click_at(&ctx, &mut app, &mut frame, aa);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.find.case, "点 Aa 应打开区分大小写");
 
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
         &mut frame,
-        vec![egui::Event::Text("关于".into())],
-    );
-    for _ in 0..2 {
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    }
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        text_pos(&shapes, "关于").is_some(),
-        "搜索「关于」应列出关于命令"
-    );
-    run_real_frame_stable_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
         vec![egui::Event::Key {
-            key: egui::Key::Enter,
+            key: egui::Key::Escape,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: Default::default(),
         }],
     );
-    assert!(!app.find.open, "回车执行功能后应关闭查找弹窗");
-    assert!(app.about, "回车应真正执行选中的「关于」命令");
+    assert!(!app.find.open, "Esc 应关闭查找条");
 }
 
 /// 「插入 → 锚点」：命令一开就把本文锚点列出来（标题 + 手写 `<a id>`）。
@@ -1664,6 +1726,34 @@ fn anchor_dialog_reference_layout_renders_in_light_and_dark() {
                 if (r.rect.width() - 592.0).abs() < 1.0 && r.corner_radius.nw == 14)),
             "应有参考页同尺寸（宽 592、圆角 14）的标题列表容器"
         );
+        // 列表行标题与目标文档下拉按钮必须是实际主题文字色，不能是白字。
+        let exact_text_color = |needle: &str| -> Color32 {
+            shapes
+                .iter()
+                .rev()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == needle => t
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map(|sec| sec.format.color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("kind={kind:?} 应画出独立文字 {needle}"))
+        };
+        let picked_title = exact_text_color("第一章 入门");
+        assert_eq!(
+            picked_title, app.theme.accent,
+            "kind={kind:?} 选中的标题文字应为主题强调色，不能发白：actual={picked_title:?}"
+        );
+        assert_ne!(picked_title, Color32::WHITE);
+        let doc_label = exact_text_color("本文档");
+        assert_eq!(
+            doc_label, app.theme.text,
+            "kind={kind:?} 目标文档按钮文字应为主题正文色，不能发白：actual={doc_label:?}"
+        );
+        assert_ne!(doc_label, Color32::WHITE);
     }
 }
 

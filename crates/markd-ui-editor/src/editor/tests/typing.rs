@@ -785,10 +785,25 @@ fn enter_keeps_above_text_and_blank_caret_matches_font_size() {
         vec![],
     );
     let before_pos = find_text_pos(&before_shapes).expect("回车前应画出首段文字");
+    let band_rect = |shapes: &[egui::epaint::ClippedShape]| -> egui::Rect {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+                _ => None,
+            })
+            .expect("编辑态应画出当前行高亮带")
+    };
     let before_caret = caret_rect(&before_shapes).expect("编辑态应画出自定义光标");
+    let before_band = band_rect(&before_shapes);
     assert!(
-        (before_caret.height() - theme.blank_edit_height()).abs() <= 1.0,
-        "自定义光标高度应与正文实际行高一致：caret={:?} 行高={}",
+        (before_caret.height() - before_band.height()).abs() <= 0.6,
+        "自定义光标应与当前行高亮带同高：caret={:?} band={before_band:?}",
+        before_caret
+    );
+    assert!(
+        before_caret.height() >= theme.blank_edit_height() * 0.7,
+        "光标不能塌成紧凑空行高度：caret={:?} 整行={}",
         before_caret,
         theme.blank_edit_height()
     );
@@ -845,9 +860,15 @@ fn enter_keeps_above_text_and_blank_caret_matches_font_size() {
         "回车新建的空块应占完整段落高度（每次回车都是一个独立块）：rect={blank_rect:?}"
     );
     let after_caret = caret_rect(&after_shapes).expect("空行编辑态也应画出自定义光标");
+    let after_band = band_rect(&after_shapes);
     assert!(
-        (after_caret.height() - theme.blank_edit_height()).abs() <= 1.0,
-        "空行光标也应与正文实际行高一致：caret={:?} 行高={}",
+        (after_caret.height() - after_band.height()).abs() <= 0.6,
+        "空行光标应与当前行高亮带同高：caret={:?} band={after_band:?}",
+        after_caret
+    );
+    assert!(
+        after_caret.height() >= theme.blank_edit_height() * 0.7,
+        "空行光标不能塌成紧凑占位高度：caret={:?} 整行={}",
         after_caret,
         theme.blank_edit_height()
     );
@@ -1046,10 +1067,16 @@ fn blank_line_caret_is_visible_and_blinks() {
         visible_width >= 1.5,
         "空行光标不能被裁剪成看不见的细线：visible_width={visible_width}"
     );
+    // 高亮带与光标按文字实际行框内缩（去掉上下行距留白）后仍应保持接近整行，
+    // 不能被 TextEdit 内框裁成一小截。
+    let content_h = theme.blank_edit_height();
     assert!(
-        visible_height >= theme.blank_edit_height() - 1.0,
-        "空行光标不能被裁短：visible_height={visible_height}, 行高={}",
-        theme.blank_edit_height()
+        visible_height >= content_h * 0.7,
+        "空行光标不能被裁短：visible_height={visible_height}, 整行={content_h}"
+    );
+    assert!(
+        visible_height <= content_h - 1.0,
+        "空行光标应按文字实际行框内缩，不能铺满整行行框：visible_height={visible_height}, 整行={content_h}"
     );
 }
 

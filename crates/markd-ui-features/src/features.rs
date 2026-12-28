@@ -8,15 +8,6 @@ use crate::workspace;
 use egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 // ---------------------------------------------------------------- 命令
 
 // Command 定义在 markd-core，供 UI 与 macOS 原生菜单共用；此处重导出保持
@@ -400,84 +391,4 @@ impl GraphPanel {
 
 // ---------------------------------------------------------------- 写作统计
 
-pub struct WritingStats {
-    pub open: bool,
-    pub session_start: u64,
-    pub start_words: usize,
-    pub history: Vec<(u64, usize)>,
-}
-
-impl WritingStats {
-    /// `words` 由调用方给：打开文档时已经做过一次全文统计，
-    /// 为同一个数再扫一遍全文不值得（1000 万字一遍约 275ms）。
-    pub fn new(words: usize) -> Self {
-        Self {
-            open: false,
-            session_start: now(),
-            start_words: words,
-            history: vec![(now(), words)],
-        }
-    }
-
-    pub fn tick(&mut self, words: usize) {
-        let w = words;
-        if self.history.last().map(|(_, x)| *x) != Some(w) {
-            self.history.push((now(), w));
-            if self.history.len() > 120 {
-                self.history.remove(0);
-            }
-        }
-    }
-
-    pub fn show(&mut self, ctx: &egui::Context, stats: &crate::document::Stats, theme: &Theme) {
-        if !self.open {
-            return;
-        }
-        let st = stats;
-        let gained = st.words.saturating_sub(self.start_words);
-        let minutes = now().saturating_sub(self.session_start) / 60;
-        egui::Window::new("写作统计")
-            .open(&mut self.open)
-            .resizable(false)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("本次新增字数").small().color(Color32::GRAY));
-                    cols[0].label(RichText::new(format!("{} 字", gained)).heading());
-                    cols[1].label(RichText::new("专注时长").small().color(Color32::GRAY));
-                    cols[1].label(RichText::new(format!("{} 分钟", minutes)).heading());
-                });
-                ui.separator();
-                ui.label(format!(
-                    "总字数 {} · 字符 {} · 中文字符 {} · 行 {} · 预计阅读 {} 分钟",
-                    st.words, st.chars, st.cjk, st.lines, st.reading_min
-                ));
-                ui.add_space(8.0);
-                ui.label(RichText::new("字数变化曲线").small().color(Color32::GRAY));
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(380.0, 110.0), Sense::hover());
-                if self.history.len() > 1 {
-                    let min = self.history.iter().map(|(_, w)| *w).min().unwrap_or(0);
-                    let max = self
-                        .history
-                        .iter()
-                        .map(|(_, w)| *w)
-                        .max()
-                        .unwrap_or(1)
-                        .max(min + 1);
-                    let p = ui.painter();
-                    let mut prev: Option<Pos2> = None;
-                    for (i, (_, w)) in self.history.iter().enumerate() {
-                        let x = rect.min.x
-                            + (i as f32 / (self.history.len() - 1) as f32) * rect.width();
-                        let y =
-                            rect.max.y - ((w - min) as f32 / (max - min) as f32) * rect.height();
-                        let cur = Pos2::new(x, y);
-                        if let Some(pr) = prev {
-                            p.line_segment([pr, cur], Stroke::new(2.0, theme.accent));
-                        }
-                        prev = Some(cur);
-                    }
-                }
-            });
-    }
-}
+pub use crate::writing_stats::WritingStats;

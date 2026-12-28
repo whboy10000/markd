@@ -3,6 +3,11 @@ name = "markd-core-pandoc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Markd 的 Pandoc 多格式转换封装"
+description = "Markd 的 Pandoc 多格式转换封装与 PDF 排版引擎管理"
 
 [dependencies]
+ureq.workspace = true
+sha2.workspace = true
+tar.workspace = true
+lzma-rs.workspace = true
+zip.workspace = true

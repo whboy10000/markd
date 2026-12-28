@@ -681,8 +681,13 @@ fn fit_galley(
     text: &str,
     font: egui::FontId,
     max_w: f32,
+    color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
-    let g = painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE);
+    // 颜色必须直接写进布局 job：`painter.galley(pos, galley, fallback)` 的
+    // fallback 只给没带颜色的占位段兜底，不会覆盖 job 里已经烘进去的颜色。
+    // 以前这里固定用 WHITE 排版，弹窗里两个走 fit_galley 的文案（目标文档
+    // 下拉按钮、目标标题列表行）在白底/浅灰底上就成了几乎看不见的白字。
+    let g = painter.layout_no_wrap(text.to_string(), font.clone(), color);
     if g.size().x <= max_w || text.is_empty() {
         return g;
     }
@@ -690,7 +695,7 @@ fn fit_galley(
     for ch in text.chars() {
         let candidate = format!("{out}{ch}…");
         let cw = painter
-            .layout_no_wrap(candidate.clone(), font.clone(), Color32::WHITE)
+            .layout_no_wrap(candidate.clone(), font.clone(), color)
             .size()
             .x;
         if cw > max_w {
@@ -702,7 +707,7 @@ fn fit_galley(
     if out.is_empty() {
         out.push('…');
     }
-    painter.layout_no_wrap(out, font, Color32::WHITE)
+    painter.layout_no_wrap(out, font, color)
 }
 
 /// `.an-label`：左侧 12px 半粗标题，右侧 `em` 小标签（10.5px muted）。
@@ -812,6 +817,7 @@ fn target_doc_control(
         label,
         egui::FontId::proportional(12.5),
         max_w.max(20.0),
+        pal.ink,
     );
     ui.painter().galley(
         egui::pos2(text_x, ctrl_rect.center().y - galley.size().y * 0.5),
@@ -1168,13 +1174,14 @@ fn anchor_list(
                 };
                 let text_x = badge_rect.right() + 9.0;
                 let max_text_w = (r.right() - 28.0) - text_x;
+                let tcolor = if on || hov { pal.primary } else { pal.ink_soft };
                 let tgalley = fit_galley(
                     ui.painter(),
                     &title,
                     font_of(12.5, on),
                     max_text_w.max(16.0),
+                    tcolor,
                 );
-                let tcolor = if on || hov { pal.primary } else { pal.ink_soft };
                 ui.painter().galley(
                     egui::pos2(text_x, r.center().y - tgalley.size().y * 0.5),
                     tgalley,

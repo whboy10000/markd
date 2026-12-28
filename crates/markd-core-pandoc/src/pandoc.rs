@@ -159,7 +159,7 @@ pub const FORMATS: &[ExportFormat] = &[
         ext: "pdf",
         standalone: false,
         group: FormatGroup::Documents,
-        hint: "PDF 由 LaTeX/Typst 等引擎渲染，内置 Pandoc 不含这些引擎；不想装引擎请用工具页「PDF 导出」。",
+        hint: "PDF 由 Typst / XeLaTeX / WeasyPrint 等引擎排版；未检测到时可选择一键安装 Typst，或用工具页「PDF 导出」走浏览器打印。",
     },
     // 网页
     ExportFormat {
@@ -538,6 +538,9 @@ pub struct PandocRequest {
     pub format: ExportFormat,
     /// 从设置里透传的额外参数（如 `--pdf-engine=xelatex`）；空行已过滤。
     pub extra_args: Vec<String>,
+    /// PDF 排版引擎的绝对路径；导出 PDF 时显式追加 `--pdf-engine=<path>`。
+    /// 由调用方先做运行时检测 / 一键安装，避免依赖 PATH 是否刷新。
+    pub pdf_engine: Option<String>,
 }
 
 /// 按目标格式生成落盘路径；与原 `export_html` 的规则一致，只换扩展名。
@@ -598,8 +601,27 @@ fn build_command(req: &PandocRequest) -> Command {
     }
     // 二进制格式（docx/odt/epub/pdf/pptx）必须 -o，不能靠 stdout 捕获。
     cmd.arg("-o").arg(&req.target);
+    // 自动检测/一键安装的引擎优先级高于设置里的手写 extra_args，
+    // 因此先滤掉旧的手写 --pdf-engine，避免重复参数或路径冲突。
+    let engine_override = if req.format.id == "pdf" {
+        req.pdf_engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(crate::engine::pdf_engine_arg)
+    } else {
+        None
+    };
     for arg in &req.extra_args {
+        if engine_override.is_some()
+            && (arg.starts_with("--pdf-engine") || arg.starts_with("-pdf-engine"))
+        {
+            continue;
+        }
         cmd.arg(arg);
+    }
+    if let Some(engine_arg) = engine_override {
+        cmd.arg(engine_arg);
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -704,6 +726,7 @@ mod tests {
             executable: executable.to_string(),
             format: *format_by_id("html5").unwrap(),
             extra_args: Vec::new(),
+            pdf_engine: None,
         }
     }
 
@@ -758,6 +781,22 @@ mod tests {
         let cmd = build_command(&req);
         let args: Vec<&OsStr> = cmd.get_args().collect();
         assert!(args.contains(&OsStr::new("--pdf-engine=xelatex")));
+    }
+
+    #[test]
+    fn pdf_engine_absolute_path_overrides_extra_args() {
+        let mut req = request("pandoc-custom");
+        req.format = *format_by_id("pdf").unwrap();
+        req.extra_args.push("--pdf-engine=xelatex".to_string());
+        req.extra_args.push("--toc".to_string());
+        req.pdf_engine = Some("/Users/me/Library/Application Support/Typst/bin/typst".to_string());
+        let cmd = build_command(&req);
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert!(args.contains(&OsStr::new(
+            "--pdf-engine=/Users/me/Library/Application Support/Typst/bin/typst"
+        )));
+        assert!(!args.contains(&OsStr::new("--pdf-engine=xelatex")));
+        assert!(args.contains(&OsStr::new("--toc")), "其余额外参数应保留");
     }
 
     #[test]

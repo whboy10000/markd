@@ -2367,6 +2367,147 @@ fn toolbar_tools_tab_pdf_button_dispatches_export() {
     );
 }
 
+/// 没有安装可用浏览器时：不启动后台任务，改为弹出窗口居中的阻塞式提示，
+/// 文案明确要求安装谷歌浏览器或 IE 浏览器；点「知道了」可关闭。
+#[test]
+fn pdf_export_missing_browser_shows_blocking_centered_prompt() {
+    fn text_rect(shapes: &[egui::epaint::ClippedShape], pred: impl Fn(&str) -> bool) -> Option<egui::Rect> {
+        shapes.iter().rev().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if pred(t.galley.text()) => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("正文", None);
+    let mut frame = eframe::Frame::_new_kittest();
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    app.export_pdf_resolved(&ctx, None);
+    assert!(app.pdf_browser_prompt, "找不到浏览器时应弹出阻塞式提示");
+    assert!(!app.pdf.is_busy(), "找不到浏览器时不应启动后台导出");
+    assert!(
+        app.status.contains("谷歌浏览器") && app.status.contains("IE"),
+        "提示文案应包含谷歌浏览器或 IE 浏览器，实际：{}",
+        app.status
+    );
+
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    assert!(text_rect(&shapes, |t| t == "无法导出 PDF").is_some());
+    let msg = text_rect(&shapes, |t| t.contains("谷歌浏览器") && t.contains("IE 浏览器"))
+        .expect("提示正文应明确提到谷歌浏览器或 IE 浏览器");
+    let ok = text_rect(&shapes, |t| t == "知道了").expect("提示框应有「知道了」按钮");
+    // 提示卡片围绕窗口中心：正文与按钮的并集中心应贴近视口中心。
+    let card_like = msg.union(ok);
+    let center = ctx.content_rect().center();
+    assert!(
+        (card_like.center().x - center.x).abs() < 120.0
+            && (card_like.center().y - center.y).abs() < 120.0,
+        "缺少浏览器提示应位于窗口中心，实际 {:?} vs 中心 {center:?}",
+        card_like.center()
+    );
+    assert!(app.editor.read_only, "提示显示期间编辑区应只读（窗口阻塞）");
+    let before = app.doc.source();
+    app.execute(Command::ToggleSource, &ctx);
+    assert!(!app.config.source_mode, "阻塞期间不应执行菜单/快捷键命令");
+    assert_eq!(app.doc.source(), before);
+
+    // 点「知道了」关闭提示。
+    let p = ok.center();
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(!app.pdf_browser_prompt, "点「知道了」应关闭提示弹窗");
+    let shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    assert!(text_rect(&shapes, |t| t == "无法导出 PDF").is_none());
+}
+
+/// 导出期间：窗口居中显示阻塞式进度卡片（标题、文件名、百分比、进度条），
+/// 编辑区只读、命令被拦截；导出完成后卡片自动收起。
+#[cfg(unix)]
+#[test]
+fn pdf_export_shows_blocking_centered_progress_modal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn text_rect(shapes: &[egui::epaint::ClippedShape], pred: impl Fn(&str) -> bool) -> Option<egui::Rect> {
+        shapes.iter().rev().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if pred(t.galley.text()) => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+    }
+
+    let dir = std::env::temp_dir().join(format!("markd-pdf-progress-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("slow-browser.sh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 0.7\nexit 1\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let doc_path = dir.join("report.md");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("正文", Some(doc_path));
+    app.config.pdf_browser_path = script.to_string_lossy().to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    app.export_pdf(&ctx);
+    assert!(app.pdf.is_busy(), "点导出后应进入阻塞导出状态");
+    assert_eq!(app.pdf.file_name(), "report.pdf");
+
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    let title = text_rect(&shapes, |t| t == "正在导出 PDF").expect("应显示导出进度卡片");
+    let pct = text_rect(&shapes, |t| t.ends_with('%')).expect("进度卡片应显示百分比");
+    let stage = text_rect(&shapes, |t| t.contains("正在生成 PDF")).expect("应显示导出状态文案");
+    let has_progress_rect = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => (r.rect.height() - 6.0).abs() < 0.5 && r.rect.width() > 100.0,
+        _ => false,
+    });
+    assert!(has_progress_rect, "进度卡片应绘制横向进度条");
+    let card_box = title.union(pct).union(stage);
+    let center = ctx.content_rect().center();
+    assert!(
+        (card_box.center().x - center.x).abs() < 120.0
+            && (card_box.center().y - center.y).abs() < 120.0,
+        "导出进度卡片应位于窗口中心，实际 {:?} vs 中心 {center:?}",
+        card_box.center()
+    );
+    assert!(app.editor.read_only, "导出期间编辑区应只读（窗口阻塞）");
+    let before = app.doc.source();
+    app.execute(Command::ToggleSource, &ctx);
+    assert!(!app.config.source_mode, "导出期间不应执行命令");
+    assert_eq!(app.doc.source(), before);
+
+    let start = std::time::Instant::now();
+    while app.pdf.is_busy() && start.elapsed() < std::time::Duration::from_secs(4) {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(!app.pdf.is_busy(), "导出结束后应解除阻塞状态");
+    let shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    assert!(
+        text_rect(&shapes, |t| t == "正在导出 PDF").is_none(),
+        "导出结束后进度卡片应消失"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 点击工具条的选项卡 / 折叠 / 撤销 / 格式按钮，正文焦点与光标都不能被带走。
 /// 用户报的症状：点完按钮正文视图跳回文档开头，光标不再闪烁。
 #[test]

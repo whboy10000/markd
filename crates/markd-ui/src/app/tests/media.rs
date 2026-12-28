@@ -877,6 +877,84 @@ fn toolbar_file_box_opens_dialog_and_inserts_attachment_link() {
     );
 }
 
+/// 插入文件弹窗：主题化卡片应渲染出标题/副标题、地址与显示名输入框、
+/// 内嵌「选择文件」按钮、状态提示与底部按钮；提交失败时行内错误条可见。
+#[test]
+fn attachment_dialog_renders_themed_card_and_inline_error() {
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.open_attachment_dialog();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    for want in [
+        "PDF · Office · 电子书 · 压缩包",
+        "文件链接或本地路径",
+        "选择文件",
+        "显示名（可选）",
+        "支持 PDF、Word、Excel、PPT、电子书、压缩包等常见文件",
+        "本地文件只写引用，不复制进文档目录；移动文档时请一并带走文件。",
+        "取消",
+        "插入文件",
+    ] {
+        assert!(
+            all.iter().any(|t| t == want),
+            "文件弹窗应显示「{want}」，实际文本：{all:?}"
+        );
+    }
+
+    // 无扩展名的地址：提交失败后行内错误条出现，弹窗保持打开。
+    app.attachment_dialog.url = "https://example.com/download".to_string();
+    app.confirm_attachment_dialog();
+    assert!(app.attachment_dialog.open);
+    assert!(app.attachment_dialog.error.is_some());
+    for _ in 0..2 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    assert!(
+        all.iter().any(|t| t == "认不出文件类型，请确认地址带 .pdf / .docx 等扩展名"),
+        "弹窗内应完整显示错误提示：{all:?}"
+    );
+
+    // 填一个有效本地路径：显示名推断、附件类型与扩展名徽标自动出现；手填显示名后立刻更新。
+    app.attachment_dialog.url = "/tmp/季度 报告 (最终).xlsx".to_string();
+    app.attachment_dialog.error = None;
+    for _ in 0..2 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    for want in ["已识别 · 电子表格", "季度 报告 (最终).xlsx", "XLSX"] {
+        assert!(
+            all.iter().any(|t| t == want),
+            "有效附件应显示「{want}」，实际文本：{all:?}"
+        );
+    }
+    app.attachment_dialog.name = "季度报告".to_string();
+    for _ in 0..2 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        all = texts(&shapes);
+    }
+    assert!(
+        all.iter().any(|t| t == "季度报告"),
+        "手填显示名应替换预览里的文件名：{all:?}"
+    );
+}
+
 /// 点卡片预览不存在的本地附件：如实提示，不去起外部程序、也不动文档。
 #[test]
 fn preview_missing_local_attachment_reports() {

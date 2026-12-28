@@ -3,13 +3,14 @@
 //! 活动块补色、按下锚点、拖拽上报与焦点收敛。
 
 use super::super::*;
+use super::edit_text::line_content_inset;
 
 pub(in crate::editor) struct ActiveOverlayArgs<'a> {
     pub ui: &'a mut egui::Ui,
     pub theme: &'a Theme,
     pub state: &'a mut EditorState,
     pub edit_kind: &'a EditKind,
-    pub active_buf: &'a String,
+    pub active_buf: &'a mut String,
     pub block: &'a Block,
     pub idx: usize,
     pub id: egui::Id,
@@ -29,6 +30,8 @@ pub(in crate::editor) struct ActiveOverlayArgs<'a> {
     pub selection: Option<(usize, usize)>,
     /// 活动块是文档最后一块空行（续写位置）：当前行高亮按落字后的整行高度铺。
     pub blank_trailing: bool,
+    /// 当前编辑文本的字号，用于把高亮带向内收到文字实际行框。
+    pub text_size: f32,
 }
 
 pub(in crate::editor) struct ActiveOverlayOut {
@@ -213,6 +216,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         mut cursor_idx,
         mut selection,
         blank_trailing,
+        text_size,
     } = args;
     // 编辑态书签标记：按 galley 里的标签位置叠画，点击打开书签弹窗。
     if !matches!(
@@ -281,6 +285,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         && bi == idx
     {
         state.select_req = None;
+        let keep_focus = std::mem::take(&mut state.select_no_focus);
         let len = active_buf.chars().count();
         let (a, b) = (a.min(len), b.min(len));
         store_cursor_range(
@@ -289,7 +294,9 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
             out,
             egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b)),
         );
-        out.response.request_focus();
+        if !keep_focus {
+            out.response.request_focus();
+        }
         cursor_idx = a;
     }
     // 原生 TextEdit 落光标/双击后，把光标收束到完整字素簇上；再覆盖双击选词。
@@ -383,8 +390,33 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
             })
         };
         if let Some((top, h)) = band {
-            let left = clip.left() + gutter_w + pad;
-            let right = (left + body_w).min(clip.right() - 4.0).max(left + 1.0);
+            // 行距留白不铺进当前行高亮带：上缘离开上一行墨迹一点距离，
+            // 空行刚换行还没输入文字时也不会看起来贴着上一行；与光标用同一内缩。
+            let inset = line_content_inset(ui, h, text_size).min(h * 0.22);
+            let top = top + inset;
+            let h = (h - inset * 2.0).max(1.0);
+            // 正文列左缘（也是普通段落当前行的起点）。
+            let column_left = clip.left() + gutter_w + pad;
+            let column_right = (column_left + body_w)
+                .min(clip.right() - 4.0)
+                .max(column_left + 1.0);
+            // 代码块 / 代码组 / 内容提示：浅蓝当前行底色的起点固定在正文文本
+            // 首字母列（与光标左右移动无关），输入时不会跟着光标来回伸缩。
+            // 代码块从代码首列起，内容提示从图标盒右侧的正文首列起，绝不顶到
+            // 卡片最左边把左侧图标小盒子也盖住；右缘仍锚定正文列右缘。
+            let anchored_to_text = matches!(
+                edit_kind,
+                EditKind::Code { .. } | EditKind::CodeGroup { .. } | EditKind::Callout { .. }
+            );
+            let left = if anchored_to_text {
+                let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
+                origin
+                    .x
+                    .clamp(column_left, (column_right - 1.0).max(column_left))
+            } else {
+                column_left
+            };
+            let right = column_right.max(left + 1.0);
             // 当前行底色用圆角矩形，比通栏直角块更清爽，和引用/代码块的
             // 圆角语言一致；高度贴合行框，圆角 6px 不吞掉首尾字符。
             ui.painter().rect_filled(
@@ -591,6 +623,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 在编辑态块内按下鼠标 → 记下按下位置，作为从本块
     // 拖出时的跨块选区锚点（否则锚点会变成拖出时已到行尾的光标）。
     let pressed_now = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+
     // 纯图片段落的编辑态缓冲是完整 `![alt](url)` 源码，`plain()` 却只有 alt：
     // 两者长度/下标完全不同，不能拿源码上的按下点去算 plain 字符格并记 press_hit。
     // 否则从源码中部起拖、指针拖出块外时会由兜底逻辑生成一个错位的 cross_sel，
@@ -654,6 +687,57 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         // 否则按在字符右半边时「第一个字」选不上。
         actions.push(Action::CrossDrag(idx, hit.anchor(ci, plain_len), true));
         actions.push(Action::CrossDrag(idx, ci, false));
+    }
+    // 鼠标点标签右侧空白：行尾标签后面没有任何字符，TextEdit 会把光标钳在
+    // 标签末尾（视觉上仍落在胶囊右下角的内边距里），之后直接打字还会继续接进标签。
+    // 这里把这次「点击空白」当成提交标签：补一个尾随空格，把光标放到标签胶囊外，
+    // 后续输入才是标签外的正文。
+    let pressed_now = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+    if pressed_now
+        && selection.is_none()
+        && state.cross_sel.is_none()
+        // 代码块 / 代码组 / Front Matter / 图表不是行内标签场景（代码里的
+        // `#include` 之类不能被误判成井号标签）。
+        && !matches!(
+            edit_kind,
+            EditKind::Code { .. }
+                | EditKind::CodeGroup { .. }
+                | EditKind::FrontMatter
+                | EditKind::Diagram(_)
+        )
+        && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        && row_hit.contains(p)
+    {
+        let chars: Vec<char> = active_buf.chars().collect();
+        let spans = crate::ast::wiki_spans(&chars);
+        let at_line_end = |at: usize| -> bool {
+            at >= chars.len() || chars.get(at) == Some(&'\n')
+        };
+        if let Some(sp) = spans.iter().find(|sp| {
+            cursor_idx == sp.end
+                && at_line_end(sp.end)
+                && {
+                    let end_x = out.galley_pos.x
+                        + out
+                            .galley
+                            .pos_from_cursor(egui::text::CCursor::new(sp.end))
+                            .left();
+                    // 点在标签右缘外侧的空白（留 3px 容差，点胶囊本身不触发）。
+                    p.x > end_x + 3.0
+                }
+        }) {
+            let insert_at = sp.end;
+            let mut next: String = chars[..insert_at].iter().collect();
+            next.push(' ');
+            next.extend(chars[insert_at..].iter());
+            *active_buf = next;
+            let new_cursor = insert_at + 1;
+            let range = egui::text::CCursorRange::one(egui::text::CCursor::new(new_cursor));
+            store_cursor_range(ui.ctx(), id, out, range);
+            cursor_idx = new_cursor;
+            changed = true;
+            ui.ctx().request_repaint();
+        }
     }
     // 格式按钮（加粗/斜体等）用完选区后，把文本框里存的
     // 旧选区收敛成单点光标，不然那段文字会一直保持选中。

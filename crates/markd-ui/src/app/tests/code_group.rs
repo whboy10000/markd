@@ -2940,3 +2940,250 @@ fn block_formula_template_grid_wraps_six_per_row() {
         "第三行第一个模板应与第二行第一列对齐：x2={second_x:.1} x3={third_x:.1}"
     );
 }
+
+/// 化学公式弹窗的模板条同样按每行 6 个排列：初中默认 9 个模板，
+/// 前 6 个同行，第 7 个换到第二行并与第一行第一列对齐。
+#[test]
+fn chem_formula_template_grid_wraps_six_per_row() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Chem);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let find = |name: &str| -> (f32, f32) {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some((
+                    t.pos.x + t.galley.rect.left(),
+                    t.pos.y + t.galley.rect.center().y,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("化学模板「{name}」应显示在弹窗里"))
+    };
+    let first_row = [
+        "水的合成",
+        "石灰石分解",
+        "碳酸钠与盐酸",
+        "光合作用",
+        "甲烷燃烧",
+        "过氧化氢分解",
+    ];
+    let (first_x, row_y) = find(first_row[0]);
+    let mut prev_x = f32::NEG_INFINITY;
+    for name in first_row {
+        let (x, y) = find(name);
+        assert!(
+            (y - row_y).abs() <= 1.0,
+            "同一行化学模板的 y 应一致：{name} y={y:.1} row_y={row_y:.1}"
+        );
+        assert!(
+            x > prev_x,
+            "同一行化学模板应从左到右排列：{name} x={x:.1} prev={prev_x:.1}"
+        );
+        prev_x = x;
+    }
+    let (second_x, second_y) = find("铁与硫酸铜");
+    assert!(
+        second_y > row_y + 20.0,
+        "第 7 个化学模板应换到第二行：row1 y={row_y:.1} row2 y={second_y:.1}"
+    );
+    assert!(
+        (second_x - first_x).abs() <= 1.0,
+        "第二行第一个化学模板应与第一行第一列对齐：x1={first_x:.1} x2={second_x:.1}"
+    );
+    // 第 9 个模板也应在第二行（第二行共 3 个），不会多出第三行。
+    let (_, ninth_y) = find("碳还原氧化铜");
+    assert!(
+        (ninth_y - second_y).abs() <= 1.0,
+        "第 9 个化学模板应仍在第二行：y7={second_y:.1} y9={ninth_y:.1}"
+    );
+}
+
+/// 回归：数学公式弹窗的快捷符号条横向滚动时，绘制必须被裁剪在左栏符号条内，
+/// 不能溢进右侧实时预览区。
+#[test]
+fn formula_symbol_strip_is_clipped_inside_editor_pane() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame_ext_with_width(&ctx, &mut app, &mut frame, vec![], 780.0);
+    }
+    let (shapes, _) = run_real_frame_ext_with_width(&ctx, &mut app, &mut frame, vec![], 780.0);
+    let sym_clip = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "\\frac" => Some(cs.clip_rect),
+            _ => None,
+        })
+        .expect("快捷符号 \\frac 应显示在弹窗里");
+    let preview_title_x = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "实时预览" => {
+                Some(t.pos.x + t.galley.rect.left())
+            }
+            _ => None,
+        })
+        .expect("预览栏标题应显示在弹窗里");
+    assert!(
+        sym_clip.right() <= preview_title_x,
+        "快捷符号绘制裁剪应止于左栏，不能进入预览区：clip.right={:.1} preview_x={:.1}",
+        sym_clip.right(),
+        preview_title_x
+    );
+}
+
+/// 回归：关闭数学公式弹窗后再次打开，遮罩必须仍位于卡片下方，
+/// 不能反过来把整张弹窗蒙上一层半透明背景。
+#[test]
+fn reopening_math_formula_studio_keeps_mask_under_card() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 真实地点击遮罩空白处关闭弹窗（这会把遮罩 Area 置顶）。
+    let p = egui::pos2(4.0, 4.0);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        !app.formula_studio.is_open(),
+        "点击遮罩空白处应关闭数学公式弹窗"
+    );
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mask_idx = shapes
+        .iter()
+        .position(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => {
+                r.rect.width() >= 1279.0
+                    && r.rect.height() >= 799.0
+                    && r.fill.a() > 0
+                    && r.fill.a() < 255
+            }
+            _ => false,
+        })
+        .expect("弹窗遮罩应存在");
+    let title_idx = shapes
+        .iter()
+        .position(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == "数学公式",
+            _ => false,
+        })
+        .expect("数学公式标题应存在");
+    assert!(
+        mask_idx < title_idx,
+        "遮罩应在弹窗卡片下方绘制：mask_idx={mask_idx} title_idx={title_idx}"
+    );
+}
+
+/// 回归：真实走「打开化学公式 → 插入化学式关闭 → 再次点击工具栏打开」的流程，
+/// 第二次打开时遮罩仍必须位于卡片下方，不能把弹窗蒙灰。
+#[test]
+fn reopening_chem_formula_studio_keeps_mask_under_card() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    let map_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..3 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let chem_btn = map_text(&shapes, "化学公式").expect("高级页应有「化学公式」按钮");
+    click(&mut app, &ctx, &mut frame, chem_btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let insert = map_text(&shapes, "插入化学式").expect("化学弹窗应有「插入化学式」按钮");
+    click(&mut app, &ctx, &mut frame, insert);
+    assert!(
+        !app.formula_studio.is_open(),
+        "点击「插入化学式」后弹窗应关闭"
+    );
+    // 再次从工具栏打开化学公式弹窗。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let chem_btn = map_text(&shapes, "化学公式").expect("关闭后高级页仍有「化学公式」按钮");
+    click(&mut app, &ctx, &mut frame, chem_btn);
+    assert!(
+        app.formula_studio.is_open(),
+        "第二次点击应重新打开化学公式弹窗"
+    );
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mask_idx = shapes
+        .iter()
+        .position(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => {
+                r.rect.width() >= 1279.0
+                    && r.rect.height() >= 799.0
+                    && r.fill.a() > 0
+                    && r.fill.a() < 255
+            }
+            _ => false,
+        })
+        .expect("第二次打开时弹窗遮罩应存在");
+    let title_idx = shapes
+        .iter()
+        .position(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == "CHEMISTRY REACTION STUDIO",
+            _ => false,
+        })
+        .expect("第二次打开时化学弹窗标题应存在");
+    assert!(
+        mask_idx < title_idx,
+        "化学弹窗遮罩应在卡片下方绘制：mask_idx={mask_idx} title_idx={title_idx}"
+    );
+}

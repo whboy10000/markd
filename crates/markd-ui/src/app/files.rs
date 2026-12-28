@@ -313,6 +313,7 @@ impl MarkdApp {
             Some(p) => {
                 self.attachment_dialog.url = p.to_string_lossy().to_string();
                 self.attachment_dialog.focus_url = false;
+                self.attachment_dialog.error = None;
                 self.status = format!("已选择 {}，点「插入」写进文档", p.display());
             }
             None => self.status = "已取消选择文件".to_string(),

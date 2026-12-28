@@ -1095,15 +1095,28 @@ fn inline_style_after_drag_selection_keeps_scroll() {
             .expect("滚动后应能看到至少一段文字");
         let start = rect.left_center() + egui::vec2(2.0, 0.0);
         let end = rect.right_center() - egui::vec2(2.0, 0.0);
-        let y_before = rect.center().y;
         drag_select(&ctx, &mut app, &mut frame, start, end);
         for _ in 0..3 {
             run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
         }
         assert!(app.editor.cross_sel.is_some(), "{label}：拖选应建立选区");
 
-        // 点工具条按钮：只改文字，画面不能动。
+        // 点工具条按钮：只改文字，画面不能动。先记录拖选稳定后的目标行与
+        // 真实滚动偏移，不能用文字 y 坐标当滚动判据（段落高度/编辑态排版
+        // 差几像素会打成假阳性，见 AGENTS.md「拖选选区」回归口径）。
+        let needle = format!("第{para}段文字内容");
         let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let y_before = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == needle && t.pos.y > EDITOR_TOP => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label}：拖选后应仍能看到目标段落"))
+            .y;
+        let scroll_before = app.editor.scroll_offset;
         let button = shapes
             .iter()
             .find_map(|cs| match &cs.shape {
@@ -1128,7 +1141,6 @@ fn inline_style_after_drag_selection_keeps_scroll() {
             run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
         }
         let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-        let needle = format!("第{para}段文字内容");
         let y_after = shapes
             .iter()
             .find_map(|cs| match &cs.shape {
@@ -1140,6 +1152,11 @@ fn inline_style_after_drag_selection_keeps_scroll() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{label}：应用后应仍能看到目标段落"));
+        let scroll_after = app.editor.scroll_offset;
+        assert!(
+            (scroll_after - scroll_before).abs() < 0.5,
+            "{label}：点工具条按钮不应改变滚动偏移：{scroll_before} → {scroll_after}"
+        );
         // 编辑态比渲染态可能差 1~2pt 的排版高度，这不算滚；旧 bug 是整屏
         // 往上拽一块（实测 30pt 以上）。
         assert!(

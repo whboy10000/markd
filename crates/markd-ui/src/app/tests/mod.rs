@@ -20,6 +20,8 @@ mod harness;
 mod interaction;
 mod media;
 mod misc;
+mod pdf_engine;
 mod recovery;
 mod tabs;
+mod tag;
 mod toolbar;

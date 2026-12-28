@@ -12,14 +12,13 @@ impl MarkdApp {
             self.editor.scroll_req = Some(h.block);
             self.editor.scroll_top = false;
             if let Some((a, b)) = self.find.hit_chars(&self.doc, h) {
+                // 查找框仍要保持输入焦点：命中只做选中预览，不把焦点抢回编辑区。
+                self.editor.select_no_focus = true;
                 self.editor.select_req = Some((h.block, a, b));
             }
         }
         if fr.changed {
             self.on_changed();
-        }
-        if let Some(cmd) = fr.command {
-            self.execute(cmd, ctx);
         }
 
         if self.recovery_prompt.is_some() {

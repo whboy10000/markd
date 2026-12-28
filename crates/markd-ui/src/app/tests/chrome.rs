@@ -644,6 +644,16 @@ fn home_view_only_has_actions_search_and_recent_table() {
     ] {
         assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
     }
+    // 底部汇总提示栏已移除：最近页不再显示数量汇总和操作提示。
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t)
+                if t.galley.text().contains("篇 · 星标")
+                    || t.galley.text() == "点文件名打开 · ☆ 收藏 · ＋ 标签 归档"
+        )),
+        "主界面底部不应再显示汇总提示栏"
+    );
     // 云盘/本地默认折叠：子项与默认标签都不渲染，只露出分组头。
     for text in [
         "我的云文档",
@@ -1604,7 +1614,70 @@ fn outline_sidebar_card_has_rounded_corners() {
     );
 }
 
-/// 主编辑区容器四角应为 8pt 圆角卡片，与左侧大纲/文件侧栏保持同一套圆角语言。
+/// 大纲悬浮滚动条应贴住导航窗格圆角卡片的右缘，不再缩在列表内容右缘（左偏约 9px）。
+#[test]
+fn outline_scrollbar_hugs_sidebar_card_right_edge() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    let mut text = String::new();
+    for i in 0..90 {
+        text.push_str(&format!("# 标题 {i}\n\n正文 {i}\n\n"));
+    }
+    app.doc = Document::new(&text, None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Outline;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rects(&cs.shape, &mut rects);
+    }
+    let sidebar = rects
+        .iter()
+        .find(|r| {
+            r.stroke.width > 0.5
+                && r.rect.height() > 400.0
+                && r.rect.left() < 20.0
+                && r.rect.width() < 500.0
+                && r.corner_radius.nw >= 10
+        })
+        .expect("应画出左侧大纲圆角卡片");
+    let handle = rects
+        .iter()
+        .filter(|r| {
+            (1.0..=7.5).contains(&r.rect.width())
+                && r.rect.height() > 24.0
+                && r.rect.left() > sidebar.rect.right() - 40.0
+                && r.rect.right() <= sidebar.rect.right() + 1.0
+                && r.rect.top() > sidebar.rect.top() + 40.0
+                && r.rect.bottom() < sidebar.rect.bottom() - 4.0
+        })
+        .max_by(|a, b| a.rect.height().total_cmp(&b.rect.height()));
+    let handle = handle.expect("应画出左侧大纲滚动条滑块");
+    let gap = sidebar.rect.right() - handle.rect.right();
+    assert!(
+        (0.0..=4.5).contains(&gap),
+        "大纲滚动条应紧贴导航窗格卡片右缘（差距 ≤4.5pt），实际 gap={gap}，sidebar={:?} handle={:?}",
+        sidebar.rect,
+        handle.rect
+    );
+}
+
+/// 主编辑区容器四角应为 8pt 圆角卡片，与左侧大纲/文件侧栏保持同一套圆角语言。/// 主编辑区容器四角应为 8pt 圆角卡片，与左侧大纲/文件侧栏保持同一套圆角语言。
 #[test]
 fn main_editor_card_has_rounded_corners() {
     let ctx = egui::Context::default();

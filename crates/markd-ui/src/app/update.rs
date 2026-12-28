@@ -110,6 +110,8 @@ impl eframe::App for MarkdApp {
                 self.status = format!("已打开 {name}");
             }
         }
+        // Typst 一键安装：安装完成后自动记住绝对路径、复验并重试挂起的 PDF 导出。
+        self.poll_pdf_engine_install(&ctx);
         // Pandoc 导出完成：进程在后台跑，完成时会主动 request_repaint 唤醒这一帧。
         if let Some(result) = self.pandoc.poll(&ctx) {
             match result {
@@ -139,6 +141,27 @@ impl eframe::App for MarkdApp {
                 Err(e) if e == crate::pdf::CANCELLED => self.status.clear(),
                 Err(e) => self.status = format!("PDF 导出失败：{e}"),
             }
+        }
+        // PDF 导出进度 / 缺少浏览器提示显示时整窗阻塞：屏蔽键盘、文本、滚轮与拖放事件，
+        // 只保留指针事件交给遮罩与提示上的按钮。Esc / Enter 用来关闭「缺少浏览器」提示。
+        if self.pdf_modal_active() {
+            if self.pdf_browser_prompt
+                && ctx
+                    .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+            {
+                self.pdf_browser_prompt = false;
+                ctx.request_repaint();
+            }
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    matches!(
+                        e,
+                        egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+                    )
+                });
+                i.raw.dropped_files.clear();
+                i.raw.hovered_files.clear();
+            });
         }
         // 设置里的编辑器选项每帧同步到编辑器状态
         self.editor.tab_size = self.config.tab_size.max(1);
@@ -457,7 +480,9 @@ impl eframe::App for MarkdApp {
         self.editor.read_only = self.config.reading_view
             || self.terminal.has_focus()
             || self.mindmap_dialog.open
-            || self.git_graph_dialog.open;
+            || self.git_graph_dialog.open
+            || self.pdf.is_busy()
+            || self.pdf_browser_prompt;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
@@ -1452,6 +1477,8 @@ impl eframe::App for MarkdApp {
         }
         // 加载进度浮层放在最上层：盖住全部面板并拦截点击。
         self.show_document_loading_overlay(&ctx);
+        // PDF 导出进度 / 缺少浏览器提示同样置于最上层并阻塞主窗口。
+        self.show_pdf_export_overlay(&ctx);
     }
 }
 

@@ -1404,6 +1404,15 @@ pub fn outline_panel_ex(
             (list_outer.bottom() - 12.0).max(list_outer.top() + 2.0),
         ),
     );
+    // 滚动区本身向右扩到卡片边缘内侧 1px，让悬浮滚动条贴着导航窗格盒子右缘；
+    // 列表内容仍按 `list_inner`（右缘留 10px）排版，行悬停/选中底色与文字宽度不变。
+    let scroll_rect = egui::Rect::from_min_max(
+        list_inner.min,
+        egui::pos2(
+            (outer.right() - 1.0).max(list_inner.left() + 1.0),
+            list_inner.bottom(),
+        ),
+    );
     // 每行槽位高度按标题实际行数定：长标题占两行，短标题仍是单行。
     let heights = outline_row_heights(
         &ctx,
@@ -1451,15 +1460,17 @@ pub fn outline_panel_ex(
             .and_then(|b| outline.iter().position(|it| it.block == b));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(list_inner)
+                .max_rect(scroll_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         apply_outline_scroll_style(&mut child, &pal);
-        child.set_width(list_inner.width());
         egui::ScrollArea::vertical()
+            // 横向不按内容宽度收缩视口，否则悬浮滚动条会贴到内容右缘而不是滚动区右缘。
+            .auto_shrink([false, false])
             .id_salt("outline_list_scroll")
             .show_viewport(&mut child, |ui, view| {
+                // 内容宽度保持原列表宽度（右侧 10px 内边距留给滑块，不与行底色重叠）。
                 let (full_rect, _) = ui.allocate_exact_size(
                     egui::vec2(list_inner.width(), total_h.max(1.0)),
                     Sense::hover(),

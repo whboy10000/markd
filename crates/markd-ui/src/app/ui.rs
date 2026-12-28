@@ -1661,7 +1661,7 @@ impl MarkdApp {
                                         ui,
                                         "pandoc",
                                         "Pandoc 导出",
-                                        "选择导出格式与保存位置（Word / PPT / HTML / PDF 等）",
+                                        "选择导出格式与保存位置（Word / PPT / HTML / PDF 等；PDF 缺失引擎时可一键安装 Typst）",
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::ExportWithPandoc);

@@ -781,11 +781,11 @@ fn hover_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<(Rec
     // 滚出视口时贴到视口内缘，保证控件仍然可见。只有悬停块切换时才由动画
     // `grip_anim` 平滑过渡到新块中心。
     // 注意：这里按「实际绘制的视觉盒」而不是 32px 点击区贴边。点击区比
-    // 加号视觉盒（26px）上下各多出 3px，之前直接按点击区贴到
-    // `viewport.top()+8`，会把新建空白页/文档首行（块中心就在视口上缘）
-    // 的加号与六点手柄整体往下推约 10px，和首行光标错开；按视觉盒贴边后
-    // 首行仍能贴住视口且控件中心与光标/段落中心对齐。
-    let grip_min_top = viewport.top() + 1.0 - GRIP_PAINT_INSET;
+    // 加号视觉盒（26px）上下各多出 3px；**加号视觉盒允许比视口上缘多露出 1px**，
+    // 这样首行空块（块高 9px、光标中心在 top + 24/2 = top+12）的手柄中心
+    // 能严格对齐光标中心（视觉盒 top = top-1，六点手柄 top = top）；
+    // 若强行把视觉盒完全钳在视口内，首行手柄会被推低 2px。
+    let grip_min_top = viewport.top() - 1.0 - GRIP_PAINT_INSET;
     let grip_max_top = (viewport.bottom() - 1.0 - (GRIP_H - GRIP_PAINT_INSET)).max(grip_min_top);
     let top = (block.center().y - GRIP_H * 0.5).clamp(grip_min_top, grip_max_top);
     let grip = Rect::from_min_size(
@@ -1876,17 +1876,17 @@ mod hover_center_tests {
             grip.center().y,
             line.center().y
         );
-        // 视觉加号盒也不能越过视口上缘。
+        // 视觉盒最多允许比视口上缘多露出 1px，以换取首行光标中心严格对齐。
         let (plus, _) = grip_visual_rects(grip);
         assert!(
-            plus.top() >= viewport.top() - 0.01,
-            "加号盒不应溢出视口上缘"
+            plus.top() >= viewport.top() - 1.01,
+            "加号盒最多溢出视口上缘 1px"
         );
-        // 紧凑空块（9px）在首行时手柄中心也不能被推到视口顶部下方太深，
-        // 应与空行光标中心（block.top + blank_edit_height/2）大致一致。
+        // 紧凑空块（9px）在首行时手柄中心应与空行光标中心
+        // （block.top + blank_edit_height/2，默认 16×1.5/2 = 12px）对齐。
         let blank = Rect::from_min_size(Pos2::new(52.8, 168.0), Vec2::new(1143.0, 9.0));
         let (blank_grip, _) = hover_geometry(blank, viewport, 52.8).expect("应有手柄");
-        let cursor_cy = blank.top() + 28.675 * 0.5;
+        let cursor_cy = blank.top() + 12.0;
         assert!(
             (blank_grip.center().y - cursor_cy).abs() < 1.0,
             "空白首行手柄中心应对齐光标中心：grip={}, cursor={}",

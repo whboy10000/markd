@@ -319,37 +319,46 @@ fn wrap_impl(
 /// 只处理文字块（段落 / 标题 / 引用 / 列表项 / 脚注）：代码、图表、表格等块
 /// 没有可映射的「光标所在行」编辑缓冲。返回 true 表示文档已改动。
 pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<String> {
-    let idx = state.active;
-    let Some(b) = doc.blocks.get(idx) else {
-        // 空文档（还没有任何块）：新建一个只含书签标记的段落，光标落在标记后，
-        // 用户接着打字就是这一行的正文。
-        if doc.blocks.is_empty() {
-            let id = format!("{}{}", crate::anchor::BOOKMARK_ID_PREFIX, 1);
-            let tag = format!("<a id=\"{id}\"></a>");
-            let tag_len = tag.chars().count();
-            doc.record();
-            doc.insert_block_after(usize::MAX, &tag);
-            state.active = 0;
-            state.sel = None;
-            state.last_sel = None;
-            state.last_cursor = tag_len;
-            state.caret_req = Some((0, tag_len));
-            state.focus_req = Some(0);
-            return Some(id);
-        }
+    let next_id = next_bookmark_number(doc);
+    let id = format!("{}{}", crate::anchor::BOOKMARK_ID_PREFIX, next_id);
+    let tag = format!("<a id=\"{id}\"></a>");
+    let tag_len = tag.chars().count();
+
+    // 空文档（还没有任何块）：新建一个只含书签标记的段落，光标落在标记后，
+    // 用户接着打字就是这一行的正文。
+    if doc.blocks.is_empty() {
+        doc.record();
+        doc.insert_block_after(usize::MAX, &tag);
+        state.active = 0;
+        state.sel = None;
+        state.last_sel = None;
+        state.last_cursor = tag_len;
+        state.caret_req = Some((0, tag_len));
+        state.focus_req = Some(0);
+        return Some(id);
+    }
+
+    // active 偶尔会停在旧文档留下的越界下标（切标签/删块之后）：退回最后一个块，
+    // 不要因为取不到块就静默无反应。
+    let target = state.active.min(doc.blocks.len() - 1);
+    let Some(b) = doc.blocks.get(target) else {
         return None;
     };
-    if !matches!(
-        b,
-        Block::Paragraph { .. }
-            | Block::Heading { .. }
-            | Block::Quote { .. }
-            | Block::List { .. }
-            | Block::Footnote { .. }
-            | Block::Blank { .. }
-    ) {
-        return None;
+    // 代码块 / 代码组 / 公式 / 图表 / 表格 / 图片等非文字块没有可映射的行内光标：
+    // 把书签单独放到它后面一段，仍然立即可见，绝不让按钮点了毫无动静。
+    if !is_bookmark_text_block(b) {
+        let at = (target + 1).min(doc.blocks.len());
+        doc.record();
+        doc.insert_block_after(target, &tag);
+        state.active = at;
+        state.sel = None;
+        state.last_sel = None;
+        state.last_cursor = tag_len;
+        state.caret_req = Some((at, tag_len));
+        state.focus_req = Some(at);
+        return Some(id);
     }
+
     let text = block_buffer(b);
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -361,10 +370,6 @@ pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<St
             pos = span.char_end;
         }
     }
-    let next_id = next_bookmark_number(doc);
-    let id = format!("{}{}", crate::anchor::BOOKMARK_ID_PREFIX, next_id);
-    let tag = format!("<a id=\"{id}\"></a>");
-    let tag_len = tag.chars().count();
     let mut out = String::with_capacity(text.len() + tag.len());
     out.extend(&chars[..pos]);
     out.push_str(&tag);
@@ -374,14 +379,29 @@ pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<St
         return None;
     }
     doc.record();
-    doc.edit_block(idx, &src_out);
+    doc.edit_block(target, &src_out);
+    state.active = target;
     state.sel = None;
     state.last_sel = None;
     // 标记插在光标处（所在的字前），光标后移一个槽位，视觉上仍停在原来的字前面。
     let caret = (pos + tag_len).min(out.chars().count());
     state.last_cursor = caret;
-    state.caret_req = Some((idx, caret));
+    state.caret_req = Some((target, caret));
     Some(id)
+}
+
+/// 书签要贴在某一行文字上：段落 / 标题 / 引用 / 列表 / 脚注 / 空行，以及正文可编辑的提示框。
+fn is_bookmark_text_block(b: &Block) -> bool {
+    match b {
+        Block::Paragraph { .. }
+        | Block::Heading { .. }
+        | Block::Quote { .. }
+        | Block::List { .. }
+        | Block::Footnote { .. }
+        | Block::Blank { .. } => true,
+        Block::Div { tag, .. } => crate::ast::callout_kind(tag).is_some(),
+        _ => false,
+    }
 }
 
 /// 从文档里移除指定书签标签，返回它原来所在的块下标。
@@ -1281,7 +1301,8 @@ pub fn insert_wiki_tag(
     if a > z {
         std::mem::swap(&mut a, &mut z);
     }
-    let spans = crate::ast::wiki_spans(&chars);
+    // 编辑态扫描：孤立 `#` 也算已有空标签，ordinal 才能和后续改色/弹窗校验对齐。
+    let spans = crate::ast::wiki_spans_allow_empty(&chars);
     // 选区起点落在已有标签里：先把落点挪到该标签之后（与参考页一致）。
     if let Some(sp) = spans.iter().find(|s| a >= s.open && a < s.end) {
         a = sp.end;
@@ -1334,7 +1355,10 @@ pub fn set_wiki_tag_color(
     }
     let text = block_buffer(b);
     let chars: Vec<char> = text.chars().collect();
-    let Some(sp) = crate::ast::wiki_spans(&chars).into_iter().nth(ordinal) else {
+    let Some(sp) = crate::ast::wiki_spans_allow_empty(&chars)
+        .into_iter()
+        .nth(ordinal)
+    else {
         return false;
     };
     // 后缀没变就不写：避免连点同一个色块时记一堆无意义撤销。
@@ -1378,7 +1402,9 @@ pub fn wiki_tag_info(
     let b = doc.blocks.get(block)?;
     let text = block_buffer(b);
     let chars: Vec<char> = text.chars().collect();
-    let sp = crate::ast::wiki_spans(&chars).into_iter().nth(ordinal)?;
+    let sp = crate::ast::wiki_spans_allow_empty(&chars)
+        .into_iter()
+        .nth(ordinal)?;
     let inner: String = chars[sp.content_start..sp.end].iter().collect();
     let (content, spec) = crate::ast::wiki_parts(&inner);
     Some((content.to_string(), spec.map(|s| s.to_string())))
@@ -1682,6 +1708,29 @@ mod wiki_tag_tests {
         // 换自定义 hex。
         assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "{#ff8800}"));
         assert_eq!(doc.source(), "前#重点{#ff8800}，后");
+    }
+
+    /// 默认紫罗兰标签刚插入时源码就是孤立 `#`：弹窗校验和改色必须能认出这枚
+    /// 还没输入正文的空标签，否则弹窗会因 target 失配闪一下就自动关闭。
+    #[test]
+    fn default_violet_empty_tag_stays_recognized_for_popup() {
+        let mut doc = Document::new("正文", None);
+        let mut st = state_in_block(&doc, 0);
+        st.last_cursor = 2;
+        let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
+        assert!(!info.wrapped);
+        assert_eq!(doc.source(), "正文#");
+        assert_eq!(wiki_tag_info(&doc, 0, info.ordinal), Some((String::new(), None)));
+        // 正式解析仍不把孤立的 # 当标签（Markdown 标题/普通井号不受影响）。
+        let chars: Vec<char> = doc.source().chars().collect();
+        assert!(crate::ast::wiki_spans(&chars).is_empty());
+        // 在弹窗里选蓝色：把颜色后缀补到孤立 # 后面，仍然认得出这枚空标签。
+        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, info.ordinal, "{blue}"));
+        assert_eq!(doc.source(), "正文#{blue}");
+        assert_eq!(
+            wiki_tag_info(&doc, 0, info.ordinal),
+            Some((String::new(), Some("blue".to_string())))
+        );
     }
 
     #[test]

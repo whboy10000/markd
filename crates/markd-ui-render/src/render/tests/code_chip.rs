@@ -220,6 +220,8 @@ fn heading_style_is_consumed_by_rendering() {
         underline: true,
         align: HeadingAlign::Center,
         lh: 1.8,
+        space_before: 24.0,
+        space_after: 16.0,
     };
     let ctx = ctx_with_fonts();
     let doc = Document::new("# 标题 Heading", None);

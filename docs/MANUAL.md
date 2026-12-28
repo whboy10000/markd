@@ -424,7 +424,7 @@ Markdown 能写的样式有限（颜色、字号、背景框都没有语法）�
 
 - 偏好设置 → 导出 → 「导出 HTML 时内嵌图片」把本地图片转成 data URI 塞进 HTML（默认开）；关掉则保留相对路径引用。
 - 「导出完成后打开文件」用系统默认浏览器打开结果。
-- **PDF**：用浏览器打开导出的 HTML 后 `打印 → 存为 PDF`。设置面板里有这句提示，Markd 不内置 PDF 引擎。
+- **PDF**：工具页有两条链路——「PDF 导出」直接把自己渲染的自包含 HTML 交给本机 Chrome / Edge / Chromium 无头打印；「Pandoc 导出」选 PDF 则由 Pandoc 生成中间格式，再交给外部排版引擎编译。引擎优先级为 **Typst > XeLaTeX > WeasyPrint**：点「导出」时先做 `--version` 运行时检测，缺失时弹出引导（**立即自动安装 / 稍后再说 / 查看手动安装方法**）。自动安装从 Typst 官方 Releases 下载对应平台包（国内可走备用镜像，也支持 `MARKD_TYPST_MIRROR` 自定义镜像），按固定 SHA-256 校验后解压到用户目录（Windows `%LOCALAPPDATA%\Programs\Typst\bin`、macOS `~/Library/Application Support/Typst/bin`、Linux `~/.local/bin`），把绝对路径写入「偏好设置 → 导出 → PDF 排版引擎路径」，并通过 `--pdf-engine=<绝对路径>` 显式传给 Pandoc，装完自动继续之前的导出。也可在手动安装面板里选择本地 XeLaTeX / WeasyPrint / Typst 可执行文件；或用浏览器打开导出的 HTML 后 `打印 → 存为 PDF`。
 - ` ```video ` 围栏导出成 `player.bilibili.com` 的 `<iframe>`（[§6.9](#69-视频哔哩哔哩)），画面由 B 站页面自己出，导出的 HTML 不含视频文件；无脚本环境退化成 B 站页面链接。
 - 独占一段的附件链接导出成 `<div class="file-embed">` 附件条（[§6.10](#610-文件附件)）：远程地址给「下载」+「新标签页打开」，本地绝对路径转成 `file://`、相对路径保持相对，导出的 HTML 放在文档旁边就能直接点开同级文件。
 - 图片要长期外链，先配好图床（[§6.8](#68-图床把图片传到远端文档里写公网-url)），再用命令「上传本地图片到图床」替换路径，导出的 HTML 体积也就不会膨胀。
@@ -506,6 +506,11 @@ Markdown 能写的样式有限（颜色、字号、背景框都没有语法）�
 |---|---|---|
 | 导出 HTML 时内嵌图片 | 开关 | 开 |
 | 导出完成后打开文件 | 开关 | 关 |
+| Pandoc 输出格式 | 下拉（全部 Pandoc writer） | HTML5 |
+| Pandoc 可执行文件路径 | 文本框 | 留空（优先用内置副本，再回退 PATH） |
+| Pandoc 额外参数 | 文本框 | 空 |
+| PDF 排版引擎路径 | 文本框 | 留空（自动检测 Typst > XeLaTeX > WeasyPrint） |
+| PDF 打印浏览器路径 | 文本框 | 留空（自动检测 Chrome / Edge / Chromium） |
 
 > 侧栏 / 大纲的显隐、双向链接图、关系图、统计、快照等**不在**偏好设置里，走「视图」菜单、状态栏入口、工具条「高级」选项卡或快捷键。
 

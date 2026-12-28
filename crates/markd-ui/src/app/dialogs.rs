@@ -22,6 +22,7 @@ pub(crate) mod link_dialog;
 pub(crate) mod media_dialogs;
 pub(crate) mod mindmap;
 pub(crate) mod pandoc_dialog;
+pub(crate) mod pdf_engine_dialog;
 pub(crate) mod pickers;
 pub(crate) mod table_dialog;
 pub(crate) mod window_shell;
@@ -46,6 +47,7 @@ impl MarkdApp {
         self.mindmap_dialog_window(ctx);
         // 6. 导出与其余插入选择器。
         self.pandoc_dialog_window(ctx);
+        self.pdf_engine_install_dialog(ctx);
         self.table_insert_dialog(ctx);
         self.yfm_modal_dialog(ctx);
         self.callout_picker_dialog(ctx);

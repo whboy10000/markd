@@ -133,6 +133,17 @@ pub fn heading_family_name(cjk: &str, latin: &str, bold: bool) -> String {
     )
 }
 
+/// 标题默认段前距（px）。
+pub const DEFAULT_HEADING_SPACE_BEFORE: f32 = 24.0;
+/// 标题默认段后距（px）。
+pub const DEFAULT_HEADING_SPACE_AFTER: f32 = 16.0;
+pub fn default_heading_space_before() -> f32 {
+    DEFAULT_HEADING_SPACE_BEFORE
+}
+pub fn default_heading_space_after() -> f32 {
+    DEFAULT_HEADING_SPACE_AFTER
+}
+
 /// 单个标题级别的用户样式（存配置、由渲染层消费，不写进 Markdown 源文）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeadingStyle {
@@ -143,6 +154,12 @@ pub struct HeadingStyle {
     pub underline: bool,
     pub align: HeadingAlign,
     pub lh: f32,
+    /// 段前距 px（标题上方的垂直留白，0–96）。
+    #[serde(default = "default_heading_space_before")]
+    pub space_before: f32,
+    /// 段后距 px（标题下方的垂直留白，0–96）。
+    #[serde(default = "default_heading_space_after")]
+    pub space_after: f32,
 }
 
 impl HeadingStyle {
@@ -151,7 +168,7 @@ impl HeadingStyle {
     }
     pub fn clamp_num(v: f32, is_size: bool) -> f32 {
         if !v.is_finite() {
-            return if is_size { 29.0 } else { 1.35 };
+            return if is_size { 16.0 } else { 1.35 };
         }
         if is_size {
             ((v * 2.0).round() / 2.0).clamp(10.0, 96.0)
@@ -159,9 +176,23 @@ impl HeadingStyle {
             ((v * 100.0).round() / 100.0).clamp(1.0, 3.0)
         }
     }
+    /// 段前 / 段后距统一限幅：整数 px，范围 0–96。
+    pub fn clamp_spacing(v: f32, fallback: f32) -> f32 {
+        if !v.is_finite() {
+            return fallback.round().clamp(0.0, 96.0);
+        }
+        v.round().clamp(0.0, 96.0)
+    }
+    pub fn margin_before(&self) -> f32 {
+        Self::clamp_spacing(self.space_before, DEFAULT_HEADING_SPACE_BEFORE)
+    }
+    pub fn margin_after(&self) -> f32 {
+        Self::clamp_spacing(self.space_after, DEFAULT_HEADING_SPACE_AFTER)
+    }
 }
 
-/// 参考页 `HEADING_DEFAULTS`：H1–H6 默认样式。
+/// 参考页 `HEADING_DEFAULTS`：H1–H6 默认分学段字号（32 / 24 / 20 / 16 / 14 / 14px）
+/// 与默认段前 24px、段后 16px。
 pub fn default_heading_styles() -> [HeadingStyle; 6] {
     let mk = |size: f32, lh: f32| HeadingStyle {
         size,
@@ -173,14 +204,16 @@ pub fn default_heading_styles() -> [HeadingStyle; 6] {
         underline: false,
         align: HeadingAlign::Left,
         lh,
+        space_before: DEFAULT_HEADING_SPACE_BEFORE,
+        space_after: DEFAULT_HEADING_SPACE_AFTER,
     };
     [
-        mk(29.0, 1.35),
-        mk(21.0, 1.35),
-        mk(17.0, 1.35),
-        mk(15.0, 1.35),
-        mk(13.5, 1.35),
-        mk(12.5, 1.35),
+        mk(32.0, 1.35),
+        mk(24.0, 1.35),
+        mk(20.0, 1.35),
+        mk(16.0, 1.35),
+        mk(14.0, 1.35),
+        mk(14.0, 1.35),
     ]
 }
 
@@ -237,20 +270,20 @@ impl ParagraphStyle {
     }
 }
 
-/// 参考页 `PARA_DEFAULTS`：普通正文段落默认样式。
+/// 普通正文段落默认样式。
 pub fn default_paragraph_style() -> ParagraphStyle {
     ParagraphStyle {
         indent: 0.0,
         cjk: "阿里巴巴普惠体".to_string(),
         latin: "阿里巴巴普惠体".to_string(),
-        size: 15.5,
+        size: 16.0,
         bold: false,
         underline: false,
         italic: false,
         align: HeadingAlign::Left,
-        // 对齐参考页 `.paper > p`：行高 1.85、段距 11px（与网页 1:1）。
-        lh: 1.85,
-        spacing: 11.0,
+        // 默认值：字号 16px、行高 1.5 倍、段距 12px。
+        lh: 1.5,
+        spacing: 12.0,
     }
 }
 
@@ -858,6 +891,21 @@ impl Theme {
         self.heading_style(level).size
     }
 
+    /// 标题文字色：H1–H5 用主题标题色，H6 默认偏灰（与次要灰混合 50%），
+    /// 浅色/深色主题都保持可读且与正文形成层级。
+    pub fn heading_text_color(&self, level: u8) -> Color32 {
+        if level.clamp(1, 6) != 6 {
+            return self.heading;
+        }
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * 0.5).round() as u8;
+        Color32::from_rgba_unmultiplied(
+            mix(self.heading.r(), self.dim.r()),
+            mix(self.heading.g(), self.dim.g()),
+            mix(self.heading.b(), self.dim.b()),
+            mix(self.heading.a(), self.dim.a()),
+        )
+    }
+
     /// 光标所在行的整行底色：主题强调色的低透明度版本（约 5%），
     /// 浅色主题下接近 VS Code 的 editor.lineHighlightBackground，不遮挡文字。
     /// 浓度刻意压得很淡：这条带子铺在正文下面，颜色一深就像一条糊在纸面上的色带。
@@ -1124,13 +1172,18 @@ mod override_tests {
     fn paragraph_defaults_are_compact_and_drive_line_height() {
         let p = default_paragraph_style();
         assert!(
-            (p.lh - 1.85).abs() < 0.001,
-            "正文默认行高应为 1.85，实际 {}",
+            (p.size - 16.0).abs() < 0.001,
+            "正文默认字号应为 16px，实际 {}",
+            p.size
+        );
+        assert!(
+            (p.lh - 1.5).abs() < 0.001,
+            "正文默认行高应为 1.5，实际 {}",
             p.lh
         );
         assert!(
-            (p.spacing - 11.0).abs() < 0.001,
-            "正文默认段距应为 11，实际 {}",
+            (p.spacing - 12.0).abs() < 0.001,
+            "正文默认段距应为 12px，实际 {}",
             p.spacing
         );
         let theme = Theme::get(ThemeKind::Light);
@@ -1140,17 +1193,51 @@ mod override_tests {
         );
     }
 
-    /// 一至六级标题默认中英文都用普惠体。
+    /// 一至六级标题默认中英文都用普惠体，字号按 32 / 24 / 20 / 16 / 14 / 14px，
+    /// 段前 24px、段后 16px；H6 默认偏灰。
     #[test]
     fn heading_defaults_use_puhuiti_for_cjk_and_latin() {
+        let expected_sizes = [32.0, 24.0, 20.0, 16.0, 14.0, 14.0];
         for (i, st) in default_heading_styles().iter().enumerate() {
             assert_eq!(st.cjk, "阿里巴巴普惠体", "H{} 默认中文字体", i + 1);
             assert_eq!(st.latin, "阿里巴巴普惠体", "H{} 默认英文字体", i + 1);
+            assert!(
+                (st.size - expected_sizes[i]).abs() < 0.001,
+                "H{} 默认字号应为 {}px，实际 {}",
+                i + 1,
+                expected_sizes[i],
+                st.size
+            );
+            assert!(
+                (st.space_before - 24.0).abs() < 0.001,
+                "H{} 默认段前距应为 24px",
+                i + 1
+            );
+            assert!(
+                (st.space_after - 16.0).abs() < 0.001,
+                "H{} 默认段后距应为 16px",
+                i + 1
+            );
             assert_eq!(
                 heading_family_name(&st.cjk, &st.latin, st.bold),
                 "markd-hb-ali-ali",
                 "H{} 默认字族名",
                 i + 1
+            );
+        }
+        for kind in ThemeKind::ALL {
+            let theme = Theme::get(kind);
+            for level in 1..=5 {
+                assert_eq!(
+                    theme.heading_text_color(level),
+                    theme.heading,
+                    "H{level} 应使用主题标题色"
+                );
+            }
+            assert_ne!(
+                theme.heading_text_color(6),
+                theme.heading,
+                "H6 默认应偏灰，与 H1–H5 区分"
             );
         }
     }

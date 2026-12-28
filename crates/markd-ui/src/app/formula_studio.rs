@@ -599,6 +599,13 @@ pub(crate) fn show(
 
     // 遮罩：径向紫 / 深色 + 模糊感，点遮罩关闭。
     let mask_rect = screen;
+    // 遮罩和卡片都是可交互的 Foreground Area。点击遮罩关闭时 egui 会把遮罩
+    // 记为「置顶」，而同层级 Area 的先后顺序会跨帧保留，导致第二次打开时
+    // 遮罩压在卡片上面、整张弹窗蒙上一层灰。每帧显式把卡片设为遮罩的
+    // sublayer，保证帧末排序固定为「遮罩在下、卡片在上」。
+    let mask_layer = egui::LayerId::new(Order::Foreground, egui::Id::unique("fx_studio_mask"));
+    let card_layer = egui::LayerId::new(Order::Foreground, egui::Id::unique("fx_studio_card"));
+    ctx.set_sublayer(mask_layer, card_layer);
     egui::Area::new(egui::Id::unique("fx_studio_mask"))
         .order(Order::Foreground)
         .fixed_pos(mask_rect.min)
@@ -1668,7 +1675,7 @@ fn show_block_like(
     draw_kbd(&p, sx, key_ws[keys.len() - 1], keys[keys.len() - 1]);
     y += ribbon_h + 6.0;
 
-    // 模板条：化学保持单行横向滚动；数学按每行 6 个的网格换行排列，
+    // 模板条：化学与数学统一按每行 6 个的网格换行排列，
     // 超过 6 个模板时自动接第二行（更多则继续按 6 列往下排），不再把右侧模板裁掉。
     let anim_t = (((ctx.input(|i| i.time) - state.list_anim_at) as f32) / 0.26).clamp(0.0, 1.0);
     if anim_t < 1.0 {
@@ -1676,23 +1683,22 @@ fn show_block_like(
     }
     let anim = ease_out(anim_t);
     let tpl_row_h = 32.0;
-    let tpl_gap_y = 6.0;
-    let math_cols = 6usize;
+    // 模板胶囊本身 28px 高、点击热区上下各扩 2px；行间距收紧到 2px，
+    // 让多行模板看起来更紧凑，避免行与行之间出现明显空档。
+    let tpl_gap_y = 2.0;
+    let tpl_cols = 6usize;
     let math_list = if chem {
         Vec::new()
     } else {
         crate::render::templates_in_topic(state.stage, state.topic.as_deref())
     };
-    let math_rows = if chem {
-        1
+    let tpl_count = if chem {
+        chem_templates(state.chem_cat).len()
     } else {
-        math_list.len().div_ceil(math_cols).max(1)
+        math_list.len()
     };
-    let tpl_total_h = if chem {
-        tpl_row_h
-    } else {
-        math_rows as f32 * tpl_row_h + math_rows.saturating_sub(1) as f32 * tpl_gap_y
-    };
+    let tpl_rows = tpl_count.div_ceil(tpl_cols).max(1);
+    let tpl_total_h = tpl_rows as f32 * tpl_row_h + tpl_rows.saturating_sub(1) as f32 * tpl_gap_y;
     draw_layers_icon(
         &p,
         Pos2::new(card.left() + 30.0, y + tpl_row_h * 0.5),
@@ -1711,40 +1717,52 @@ fn show_block_like(
     );
     let saved_opacity = ui.opacity();
     ui.set_opacity(saved_opacity * (0.35 + 0.65 * anim));
+    let gap_x = 6.0;
+    let cell_w = ((tpl_rect.width() - gap_x * (tpl_cols as f32 - 1.0)) / tpl_cols as f32).max(24.0);
     if chem {
         let list = chem_templates(state.chem_cat);
-        scroll_strip(
-            ui,
-            tpl_rect.expand2(Vec2::new(0.0, 3.0)),
-            tpl_row_h + 4.0,
-            egui::Id::unique(("fx_chem_tpls", state.chem_cat.label())),
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for item in list {
-                        let active = normalize_chem(&state.chem_tex) == normalize_chem(item.raw);
-                        if tpl_pill(
-                            ui, ctx, &p, pal, accent, item.icon, item.name, active, true,
-                            item.note, None,
-                        ) {
-                            state.chem_tex = item.raw.to_string();
-                            state.chem_num = false;
-                            state.chem_beat_at = now_secs(ctx);
-                            state.editor_focus = true;
-                        }
-                    }
-                });
-            },
-        );
-    } else {
-        let gap_x = 6.0;
-        let cell_w =
-            ((tpl_rect.width() - gap_x * (math_cols as f32 - 1.0)) / math_cols as f32).max(24.0);
         ui.scope_builder(
             UiBuilder::new().max_rect(tpl_rect.expand2(Vec2::new(0.0, 3.0))),
             |ui| {
                 ui.set_clip_rect(tpl_rect.expand2(Vec2::new(0.0, 3.0)));
-                for (row_idx, row) in math_list.chunks(math_cols).enumerate() {
+                for (row_idx, row) in list.chunks(tpl_cols).enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap_x;
+                        for item in row {
+                            let active =
+                                normalize_chem(&state.chem_tex) == normalize_chem(item.raw);
+                            if tpl_pill(
+                                ui,
+                                ctx,
+                                &p,
+                                pal,
+                                accent,
+                                item.icon,
+                                item.name,
+                                active,
+                                true,
+                                item.note,
+                                Some(cell_w),
+                            ) {
+                                state.chem_tex = item.raw.to_string();
+                                state.chem_num = false;
+                                state.chem_beat_at = now_secs(ctx);
+                                state.editor_focus = true;
+                            }
+                        }
+                    });
+                    if row_idx + 1 < tpl_rows {
+                        ui.add_space(tpl_gap_y);
+                    }
+                }
+            },
+        );
+    } else {
+        ui.scope_builder(
+            UiBuilder::new().max_rect(tpl_rect.expand2(Vec2::new(0.0, 3.0))),
+            |ui| {
+                ui.set_clip_rect(tpl_rect.expand2(Vec2::new(0.0, 3.0)));
+                for (row_idx, row) in math_list.chunks(tpl_cols).enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap_x;
                         for item in row {
@@ -1768,7 +1786,7 @@ fn show_block_like(
                             }
                         }
                     });
-                    if row_idx + 1 < math_rows {
+                    if row_idx + 1 < tpl_rows {
                         ui.add_space(tpl_gap_y);
                     }
                 }
@@ -1930,6 +1948,9 @@ fn show_block_like(
     let sym_font = FontId::proportional(12.5);
     let lb_font = bold(10.5);
     scroll_strip(ui, sym_rect, 30.0, egui::Id::unique(sym_area_id), |ui| {
+        // 必须使用 ScrollArea 子 Ui 的 painter（带 sym_rect 裁剪后的 clip rect），
+        // 不能复用外层无边界的 `p`，否则横向滚动的符号会画进右侧预览区。
+        let p = ui.painter().clone();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
             // 左侧标题：强调色短竖条 + 加粗标题，像一条真正的工具分区标题。

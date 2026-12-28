@@ -1893,21 +1893,11 @@ impl MarkdApp {
             });
 
         // ---------------- 下半部分右侧：显示区 ----------------
-        // 只有「最近」页在卡片底部带一条汇总栏；其余页面把整块高度留给内容。
-        let is_recent_page = folder_view.is_none()
-            && !matches!(
-                nav,
-                HOME_NAV_STAR | HOME_NAV_SHARE | HOME_NAV_CLOUD | HOME_NAV_TEAM | HOME_NAV_TAG
-            )
-            && !(HOME_NAV_DRIVE_FIRST..=HOME_NAV_DRIVE_LAST).contains(&nav);
+        // 整个右侧区域都留给文件列表 / 内容，底部不再保留汇总提示栏。
         let right_inner = right_rect.shrink2(egui::vec2(12.0, 8.0));
-        let footer_h = if is_recent_page { 34.0 } else { 0.0 };
         let mut right_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(egui::Rect::from_min_max(
-                    right_inner.min,
-                    egui::pos2(right_inner.right(), right_inner.bottom() - footer_h),
-                ))
+                .max_rect(right_inner)
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
         apply_home_scroll_style(&mut right_ui, theme);
@@ -2096,55 +2086,6 @@ impl MarkdApp {
                     );
                 }
             });
-
-        // 「最近」页卡片底部的汇总栏：左边是数量汇总，右边是一句操作提示。
-        if is_recent_page {
-            let tag_count = {
-                let mut set: std::collections::HashSet<&str> = std::collections::HashSet::new();
-                for tags in file_tags.values() {
-                    for t in tags {
-                        let t = t.trim();
-                        if !t.is_empty() {
-                            set.insert(t);
-                        }
-                    }
-                }
-                set.len()
-            };
-            let summary = format!(
-                "最近 {} 篇 · 星标 {} · 标签 {}",
-                recent.len(),
-                starred.len(),
-                tag_count
-            );
-            let footer_rect = egui::Rect::from_min_max(
-                egui::pos2(right_inner.left(), right_inner.bottom() - footer_h),
-                right_inner.max,
-            );
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(right_inner.left(), footer_rect.top()),
-                    egui::pos2(right_inner.right(), footer_rect.top() + 1.0),
-                ),
-                0.0,
-                pal.hairline,
-            );
-            let mut foot_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(footer_rect.shrink2(egui::vec2(4.0, 0.0)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            foot_ui.horizontal(|ui| {
-                ui.label(RichText::new(summary).size(12.5).color(pal.muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("点文件名打开 · ☆ 收藏 · ＋ 标签 归档")
-                            .size(12.5)
-                            .color(pal.muted),
-                    );
-                });
-            });
-        }
 
         // 左栏与右栏之间的分隔条：拖动调整功能栏宽度。
         let resize_rect = egui::Rect::from_min_max(

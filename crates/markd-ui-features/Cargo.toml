@@ -8,3 +8,4 @@ description = "Markd 特色功能：专注模式、打字机模式等"
 [dependencies]
 egui.workspace = true
 markd-core.workspace = true
+chrono.workspace = true

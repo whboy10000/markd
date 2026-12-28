@@ -604,6 +604,48 @@ fn names(items: &[(String, egui::Pos2, usize)]) -> Vec<&str> {
     items.iter().map(|(t, _, _)| t.as_str()).collect()
 }
 
+/// 脚注定义块应是主题色卡片 + 圆角序号徽标，不再把 `[^1]` 源码当文字画出来。
+#[test]
+fn footnote_renders_theme_card_with_badge_not_raw_markup() {
+    let blocks = crate::ast::parse("[^1]: 脚注内容");
+    let block = blocks
+        .iter()
+        .find(|b| matches!(b, Block::Footnote { .. }))
+        .expect("应解析出脚注块");
+    let (texts, rects) = render_texts_and_rects(block);
+    assert!(
+        !texts.iter().any(|t| t.contains("[^")),
+        "脚注不应再显示 Markdown 源码标记：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.trim() == "1"),
+        "应显示序号徽标 1：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "脚注内容"),
+        "应显示脚注正文：{texts:?}"
+    );
+    let theme = Theme::get(ThemeKind::Light);
+    let accent = theme.accent;
+    let tinted = |a: u8| {
+        egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a)
+    };
+    assert!(
+        rects.iter().any(|(c, _)| *c == tinted(12)),
+        "应画出很淡的 accent 底色卡片：{rects:?}"
+    );
+    assert!(
+        rects.iter().any(|(c, r)| *c == tinted(28) && (r.width() - 24.0).abs() < 0.5),
+        "应有 24px 的圆角序号徽标：{rects:?}"
+    );
+    assert!(
+        rects
+            .iter()
+            .any(|(c, r)| *c == tinted(12) && r.width() > 600.0),
+        "脚注卡片应占满可用宽度：{rects:?}"
+    );
+}
+
 /// 渲染一帧，回传所有文字与所有有底色的矩形（含矩形填充色与屏幕矩形）。
 /// 用来验证 Front Matter 面板占满整行、内层输入槽确实画了出来。
 fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, egui::Rect)>) {

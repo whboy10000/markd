@@ -336,11 +336,15 @@ impl Pal {
 }
 
 fn rgba(c: Color32, a: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(
-        c.r(),
-        c.g(),
-        c.b(),
-        (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    // Color32 内部是预乘 alpha 的 RGBA。给颜色叠加透明度时必须四个通道一起乘，
+    // 否则像遮罩这种本身就带透明度的颜色（from_rgba_unmultiplied）会被当成
+    // 不透明色重新烘焙，遮罩直接变成一块纯黑不透明板，把整个主窗口盖黑。
+    let k = a.clamp(0.0, 1.0);
+    Color32::from_rgba_premultiplied(
+        (c.r() as f32 * k).round() as u8,
+        (c.g() as f32 * k).round() as u8,
+        (c.b() as f32 * k).round() as u8,
+        (c.a() as f32 * k).round() as u8,
     )
 }
 
@@ -3055,6 +3059,40 @@ mod tests {
                 prepared.tensor.len(),
                 3 * 384 * 384,
                 "{name} 应能预处理为 3x384x384 张量"
+            );
+        }
+    }
+
+    #[test]
+    fn backdrop_is_semitransparent_and_does_not_black_out_editor() {
+        for kind in [ThemeKind::Light, ThemeKind::Dark] {
+            let ctx = egui::Context::default();
+            let mut cache = FormulaCache::default();
+            let theme = Theme::get(kind);
+            let mut state = ready_state();
+            // Area 默认有 fade_in 动画，多跑几帧等透明度稳定到 1。
+            let out = warm(&ctx, &mut state, &theme, &mut cache, 24);
+            let fill = out
+                .shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.width() >= 1299.0 && r.rect.height() >= 759.0 =>
+                    {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .expect("公式识别弹窗应绘制全屏遮罩");
+            let expected_alpha = if kind == ThemeKind::Light { 112 } else { 176 };
+            assert!(
+                (fill.a() as i32 - expected_alpha).abs() <= 2,
+                "{kind:?} 遮罩应保持半透明（alpha≈{expected_alpha}），不能是不透明黑板：{fill:?}"
+            );
+            assert!(fill.a() < 255, "遮罩不能完全不透明，否则主窗口会变黑");
+            assert!(
+                fill.r() > 0 || fill.g() > 0 || fill.b() > 0,
+                "遮罩应保留主题底色，不应被重新预乘成纯黑：{fill:?}"
             );
         }
     }

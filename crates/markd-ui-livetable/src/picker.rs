@@ -1212,10 +1212,11 @@ pub(super) fn show_picker(state: &mut PickerState, ctx: &Context, theme: &Theme)
                 m.muted,
             );
 
-            // 搜索框
+            // 搜索框：宽 224、高 36，给图标与占位文字留出呼吸空间；
+            // 此前 196×34 的盒子配 2px 水平边距，文字与放大镜/左框贴得太紧。
             let search_rect = Rect::from_min_size(
-                pos2(main.right() - 20.0 - 196.0, main_head.top() + 16.5),
-                vec2(196.0, 34.0),
+                pos2(main.right() - 20.0 - 224.0, main_head.top() + 15.5),
+                vec2(224.0, 36.0),
             );
             let search_id = picker_id.with("search");
             let search_focused = ui.memory(|mem| mem.has_focus(search_id));
@@ -1248,23 +1249,28 @@ pub(super) fn show_picker(state: &mut PickerState, ctx: &Context, theme: &Theme)
                 Stroke::new(1.0, border_c),
                 StrokeKind::Inside,
             );
-            // 搜索图标
+            // 搜索图标：距左框 13px，与文字之间再留 15px 间距。
             paint_icon(
                 &p,
                 "search",
-                Rect::from_min_size(pos2(search_rect.left() + 10.0, search_rect.center().y - 6.5), vec2(13.0, 13.0)),
+                Rect::from_min_size(
+                    pos2(search_rect.left() + 13.0, search_rect.center().y - 7.0),
+                    vec2(14.0, 14.0),
+                ),
                 if search_focused { m.primary } else { m.muted },
                 2.0,
             );
-            // 输入框本体（透明边框，内缩避开左右图标）
+            // 输入框本体（透明边框）：左侧避开图标、右侧给清空按钮留位，
+            // 文本内边距 6px，并在整行高度内垂直居中，避免占位文字顶到边框。
             let te_rect = Rect::from_min_max(
-                pos2(search_rect.left() + 28.0, search_rect.top() + 1.0),
-                pos2(search_rect.right() - 26.0, search_rect.bottom() - 1.0),
+                pos2(search_rect.left() + 36.0, search_rect.top() + 1.0),
+                pos2(search_rect.right() - 30.0, search_rect.bottom() - 1.0),
             );
             let te = TextEdit::singleline(&mut state.q)
                 .id(search_id)
                 .frame(egui::Frame::NONE)
-                .margin(Margin::symmetric(2, 0))
+                .margin(Margin::symmetric(6, 0))
+                .align(egui::Align2::LEFT_CENTER)
                 .font(s.font(11.5, 500))
                 .text_color(m.ink)
                 .hint_text(
@@ -2016,5 +2022,72 @@ impl S {
             },
         );
         ui.fonts_mut(|f| f.layout_job(job))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 搜索框里的放大镜、占位文字与框线之间必须留出呼吸空间，
+    /// 且占位文字在 36px 高的输入框内垂直居中（之前紧贴左边框 / 偏上）。
+    #[test]
+    fn search_hint_has_breathing_room_inside_box() {
+        let ctx = Context::default();
+        let theme = Theme::get(ThemeKind::Light);
+        let mut state = PickerState::default();
+        state.open();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0));
+        let mut shapes = Vec::new();
+        for i in 0..6 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(i as f64 * 0.05),
+                    ..Default::default()
+                },
+                |root| {
+                    let _ = state.show(root, &theme);
+                },
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+
+        let mut hint: Option<(Pos2, egui::Vec2)> = None;
+        let mut box_rect: Option<Rect> = None;
+        for cs in &shapes {
+            match &cs.shape {
+                Shape::Text(t) if t.galley.text().contains("搜索模板") => {
+                    hint = Some((t.pos, t.galley.size()));
+                }
+                Shape::Rect(r)
+                    if (r.rect.width() - 224.0).abs() < 0.6
+                        && (r.rect.height() - 36.0).abs() < 0.6 =>
+                {
+                    box_rect = Some(r.rect);
+                }
+                _ => {}
+            }
+        }
+        let (pos, size) = hint.expect("应渲染出搜索占位文字");
+        let box_rect = box_rect.expect("应渲染出 224×36 的搜索框");
+        let left_gap = pos.x - box_rect.left();
+        let right_gap = box_rect.right() - (pos.x + size.x);
+        let top_gap = pos.y - box_rect.top();
+        let bottom_gap = box_rect.bottom() - (pos.y + size.y);
+        assert!(
+            left_gap >= 36.0,
+            "占位文字距左边框应至少 36px（放大镜 + 间距），实际 {left_gap:.1}px"
+        );
+        assert!(
+            right_gap >= 30.0,
+            "占位文字距右边框应至少 30px，实际 {right_gap:.1}px"
+        );
+        assert!(
+            top_gap >= 6.0 && bottom_gap >= 6.0 && (top_gap - bottom_gap).abs() <= 2.5,
+            "占位文字应垂直居中且不贴边：上 {top_gap:.1}px / 下 {bottom_gap:.1}px"
+        );
     }
 }

@@ -58,13 +58,54 @@ fn bookmark_number_increments() {
     assert!(src.contains("markd-bookmark-2"), "{src}");
 }
 
-/// 代码块等非文字块不插入书签（书签标签在代码里会变成可见文本）。
+/// 代码块等非文字块：书签标签不能写进代码正文，改为在后面补一个独立书签段，
+/// 光标移过去；不能返回 None 让按钮点了毫无反应。
 #[test]
-fn bookmark_skips_code_block() {
+fn bookmark_after_code_block_gets_own_paragraph() {
     let mut doc = Document::new("```rust\nlet x = 1;\n```", None);
     let mut st = EditorState::default();
-    assert!(insert_bookmark(&mut doc, &mut st).is_none());
-    assert_eq!(doc.source(), "```rust\nlet x = 1;\n```");
+    let id = insert_bookmark(&mut doc, &mut st).expect("非文字块也要有可见反馈");
+    assert_eq!(id, "markd-bookmark-1");
+    assert_eq!(doc.blocks.len(), 2, "应在代码块后新增独立书签段");
+    assert_eq!(doc.blocks[0].source(), "```rust\nlet x = 1;\n```");
+    let tag = "<a id=\"markd-bookmark-1\"></a>";
+    assert_eq!(doc.blocks[1].source(), tag);
+    assert_eq!(st.active, 1);
+    assert_eq!(st.last_cursor, tag.chars().count());
+    assert_eq!(st.caret_req, Some((1, tag.chars().count())));
+    assert_eq!(st.focus_req, Some(1));
+}
+
+/// active 停在旧文档遗留的越界下标时，退回最后一个文字块插入，不要静默失败。
+#[test]
+fn bookmark_stale_active_falls_back_to_last_text_block() {
+    let mut doc = Document::new("第一段\n\n第二段", None);
+    let mut st = EditorState {
+        active: 99,
+        last_cursor: 1,
+        ..Default::default()
+    };
+    assert!(insert_bookmark(&mut doc, &mut st).is_some());
+    let tag = "<a id=\"markd-bookmark-1\"></a>";
+    assert_eq!(doc.source(), format!("第一段\n\n第{tag}二段"));
+    assert_eq!(st.active, doc.blocks.len() - 1);
+    assert_eq!(st.caret_req, Some((st.active, 1 + tag.chars().count())));
+}
+
+/// 内容提示框的正文可编辑：书签插进提示框正文，不破坏 `> [!NOTE]` 头。
+#[test]
+fn bookmark_inside_callout_keeps_callout_header() {
+    let mut doc = Document::new("> [!NOTE]\n> 正文", None);
+    let mut st = EditorState {
+        active: 0,
+        last_cursor: 1,
+        ..Default::default()
+    };
+    assert!(insert_bookmark(&mut doc, &mut st).is_some());
+    assert_eq!(
+        doc.source(),
+        "> [!NOTE]\n> 正<a id=\"markd-bookmark-1\"></a>文"
+    );
 }
 
 /// 删除书签：只摘掉指定 id 的标签，其它书签保留。
