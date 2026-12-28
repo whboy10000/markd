@@ -679,14 +679,16 @@ pub(crate) fn show(
         .pivot(Align2::CENTER_CENTER)
         .show(ctx, |ui| {
             ui.set_opacity(0.25 + 0.75 * anim);
+            // 与其他弹窗保持同一档柔和阴影：此前的 blur 90 + offset 34 +
+            // 偏蓝紫的高不透明度在浅色遮罩上会拖出一大块紫色光晕。
             let shadow = egui::epaint::Shadow {
-                offset: [0, 34],
-                blur: 90,
+                offset: [0, 22],
+                blur: 44,
                 spread: 0,
                 color: if dark {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 210)
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 140)
                 } else {
-                    Color32::from_rgba_unmultiplied(24, 34, 80, 100)
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 56)
                 },
             };
             let frame = egui::Frame::new()
