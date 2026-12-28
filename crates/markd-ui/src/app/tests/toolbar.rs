@@ -4742,8 +4742,11 @@ fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
     let mut frame = eframe::Frame::_new_kittest();
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
+            // macOS 用原生菜单栏，Linux / Windows 在标题栏下方还有应用内「文件」菜单；
+            // 只认工具条区域（y > 45）里的文字，避免命中菜单项。
             egui::Shape::Text(t) if t.galley.text() == label => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > 45.0).then_some(p)
             }
             _ => None,
         })
@@ -4813,8 +4816,11 @@ fn toolbar_insert_groups_link_refs_together_and_file_follows_video() {
     let mut frame = eframe::Frame::_new_kittest();
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
+            // macOS 用原生菜单栏，Linux / Windows 在标题栏下方还有应用内「文件」菜单；
+            // 只认工具条区域（y > 45）里的文字，避免命中菜单项。
             egui::Shape::Text(t) if t.galley.text() == label => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > 45.0).then_some(p)
             }
             _ => None,
         })
