@@ -415,3 +415,52 @@ fn paragraph_style_is_consumed_by_rendering() {
         first.leading_space
     );
 }
+
+/// 连续多个行内代码（如 `` `Infinity` `-Infinity` `NaN` ``）在任何绘制路径下
+/// 都不能互相压住圆角边框：编辑态 `inline_job`（含段落样式）、渲染态
+/// `build_layout` 都要留出可见间隙。
+#[test]
+fn adjacent_legacy_inline_codes_keep_visible_gap() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let ctx = ctx_with_fonts();
+    let src = "`Infinity` `-Infinity` `NaN`";
+    let inlines = inlines_of(src);
+    let styles = crate::ast::inline_code_styles(&inlines);
+    let bg = theme.inline_code_bg();
+
+    let collect = |galley: &egui::Galley| -> Vec<egui::Rect> {
+        crate::render::inline_code_bg_shapes_styled(galley, egui::Pos2::ZERO, &theme, &styles)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill == bg => Some(r.rect),
+                _ => None,
+            })
+            .collect()
+    };
+    let assert_gaps = |label: &str, mut rects: Vec<egui::Rect>| {
+        assert_eq!(
+            rects.len(),
+            3,
+            "{label} 应画出 3 个独立代码片，实际 {rects:?}"
+        );
+        rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        for pair in rects.windows(2) {
+            let gap = pair[1].left() - pair[0].right();
+            assert!(
+                gap >= 2.0,
+                "{label} 相邻行内代码片重叠/贴边：{rects:?}，间隙 {gap:.2}"
+            );
+        }
+    };
+
+    // 编辑态（普通段落：inline_job + 段落样式）
+    let mut job = crate::render::inline_job(src, &theme, theme.body, theme.text, 800.0, None, None);
+    crate::render::apply_paragraph_layout(&mut job, &theme.paragraph, theme.text);
+    let g_edit = ctx.fonts_mut(|f| f.layout_job(job));
+    assert_gaps("编辑态", collect(&g_edit));
+
+    // 渲染态
+    let job = crate::render::build_layout(&inlines, &theme, theme.body, theme.text, false);
+    let g_render = ctx.fonts_mut(|f| f.layout_job(job));
+    assert_gaps("渲染态", collect(&g_render));
+}

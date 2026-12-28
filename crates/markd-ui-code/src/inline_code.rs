@@ -682,35 +682,60 @@ pub fn inline_code_bg_shapes_styled(
             let rs_char = rs;
             let glo = lo.saturating_sub(rs_char).min(row.glyphs.len());
             let ghi = hi.saturating_sub(rs_char).min(row.glyphs.len());
+            // 字形坐标相对所在行，必须补上 `row.pos.x`：列表编辑态的整体平移、
+            // 居中/右对齐段落的行偏移都在 `row.pos.x` 上，漏加会让芯片底框
+            // 整体偏到文字左边。
+            let row_x = row.pos.x;
             let (x0, x1) = if glo < ghi {
                 let first = &row.glyphs[glo];
                 let last = &row.glyphs[ghi - 1];
-                (first.pos.x, last.pos.x + last.advance_width)
+                (row_x + first.pos.x, row_x + last.pos.x + last.advance_width)
             } else {
                 (
                     galley.pos_from_cursor(egui::text::CCursor::new(lo)).left(),
                     galley.pos_from_cursor(egui::text::CCursor::new(hi)).left(),
                 )
             };
-            let (pad_l, pad_r) = if legacy {
-                // 旧紧凑样式：内边距不能越过相邻字形边界（见 `code_chip_does_not_overlap_neighbors_when_no_space`）。
-                let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
-                    .iter()
-                    .rev()
-                    .find(|g| !g.chr.is_whitespace())
-                    .map(|g| g.pos.x + g.advance_width);
-                let next_edge = row.glyphs[hi.saturating_sub(rs).min(row.glyphs.len())..]
-                    .iter()
-                    .find(|g| !g.chr.is_whitespace())
-                    .map(|g| g.pos.x);
-                (
-                    PAD_X.min(prev_edge.map(|e| (x0 - e).max(0.0)).unwrap_or(PAD_X)),
-                    PAD_X.min(next_edge.map(|e| (e - x1).max(0.0)).unwrap_or(PAD_X)),
-                )
-            } else {
-                // 芯片样式的左右内边距已由 reserve_inline_code_padding 在排版时让出。
-                (visual.pad_x, visual.pad_x)
+            // 相邻字形边界：先找左右最近的非空白字形（空白字符是代码片之间
+            // 的正常间隔，不能当成邻居）。
+            let prev_idx = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, g)| !g.chr.is_whitespace())
+                .map(|(i, _)| i);
+            let next_idx = row.glyphs[hi.saturating_sub(rs).min(row.glyphs.len())..]
+                .iter()
+                .enumerate()
+                .find(|(_, g)| !g.chr.is_whitespace())
+                .map(|(i, _)| i + hi.saturating_sub(rs).min(row.glyphs.len()));
+            let prev_edge =
+                prev_idx.map(|i| row_x + row.glyphs[i].pos.x + row.glyphs[i].advance_width);
+            let next_edge = next_idx.map(|i| row_x + row.glyphs[i].pos.x);
+            // 判断左右邻居是否也是代码片：两个芯片共享同一段间隙时，各自最多
+            // 只能占「间隙减最小留白」的一半，否则排版没让足（列表重建 section、
+            // 表格/对齐重排等）时两个圆角框会互相压住。普通正文邻居只要求
+            // 不越过字形边界，不抢它的空间。
+            let in_chip = |gi: usize| -> bool {
+                let k = rs + gi;
+                ranges.iter().any(|&(a, b)| k >= a && k < b)
             };
+            let prev_is_chip = prev_idx.is_some_and(in_chip);
+            let next_is_chip = next_idx.is_some_and(in_chip);
+            let desired_l = if legacy { PAD_X } else { visual.pad_x };
+            let desired_r = if legacy { PAD_X } else { visual.pad_x };
+            let gap_l = prev_edge.map(|e| (x0 - e).max(0.0));
+            let gap_r = next_edge.map(|e| (e - x1).max(0.0));
+            const CHIP_MIN_GAP: f32 = 2.0;
+            let cap_for = |gap: Option<f32>, neighbor_is_chip: bool, desired: f32| -> f32 {
+                match gap {
+                    Some(g) if neighbor_is_chip => desired.min(((g - CHIP_MIN_GAP).max(0.0)) * 0.5),
+                    Some(g) => desired.min(g),
+                    None => desired,
+                }
+            };
+            let pad_l = cap_for(gap_l, prev_is_chip, desired_l);
+            let pad_r = cap_for(gap_r, next_is_chip, desired_r);
             // 竖向贴着等宽字形自己的字身框（基线 ± 该字号的上伸/下延），不再撑满整行。
             let mut top = f32::INFINITY;
             let mut bottom = f32::NEG_INFINITY;

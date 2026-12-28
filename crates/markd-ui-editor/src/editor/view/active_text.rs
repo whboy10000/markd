@@ -131,12 +131,21 @@ fn apply_list_block_layout(
     for sec in job.sections.drain(..) {
         let mut a = sec.byte_range.start.0;
         let end = sec.byte_range.end.0;
+        let first_start = a;
         while a < end {
             let li = line_for_byte(a);
             let (_, le) = bounds[li];
             let seg_end = end.min(le + 1);
             sections.push(egui::text::LayoutSection {
-                leading_space: 0.0,
+                // 只有原 section 拆出的第一段继承 leading_space：行内代码前后预留的
+                // 芯片内边距正是挂在这里，全部清零会让相邻行内代码的圆角边框互相重叠
+                // （列表编辑态用户反馈的「几个行内代码放一起重合」）。同一 section
+                // 跨行拆出的后续段本来就不该再吃一次缩进/内边距。
+                leading_space: if a == first_start {
+                    sec.leading_space
+                } else {
+                    0.0
+                },
                 format: make_format(li, &sec.format),
                 byte_range: egui::text::ByteIndex(a)..egui::text::ByteIndex(seg_end),
             });
@@ -1395,5 +1404,84 @@ mod list_wrap_tests {
             }
             assert!(first_x.is_some());
         }
+    }
+
+    /// 列表编辑态会按行重建 `LayoutSection`：必须保留行内代码前后预留的
+    /// `leading_space`，同时芯片底图要跟随 `shift_list_galley_rows` 的行偏移。
+    /// 否则相邻行内代码的圆角边框会互相重叠（用户反馈的「几个行内代码放一起重合」）。
+    #[test]
+    fn active_list_adjacent_inline_codes_keep_gap_and_alignment() {
+        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let text = "`Infinity` `-Infinity` `NaN`";
+        let items = vec![list_item(0, "-", None)];
+        let ctx = egui::Context::default();
+        markd_core_font::fonts::install(&ctx);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 300.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let mut job =
+                        render::inline_job(text, &theme, theme.body, theme.text, 400.0, None, None);
+                    apply_list_block_layout(
+                        &mut job,
+                        text,
+                        &items,
+                        &theme,
+                        0.0,
+                        0.0,
+                        theme.body * theme.paragraph.lh.max(1.0),
+                    );
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let galley = shift_list_galley_rows(galley, text, &items, &theme, 0.0);
+                    let row = galley.rows.first().expect("单行列表");
+                    let expect_x = {
+                        let plan = render::list_marker_plan(&theme, 0, "-", None);
+                        plan.marker_left + plan.slot_w
+                    };
+                    assert!(
+                        (row.pos.x - expect_x).abs() <= 0.6,
+                        "列表正文列应平移到 {expect_x}，实际 {}",
+                        row.pos.x
+                    );
+                    let styles = crate::ast::inline_code_styles_in_source(text);
+                    let bg = theme.inline_code_bg();
+                    let mut rects: Vec<egui::Rect> = render::inline_code_bg_shapes_styled(
+                        &galley,
+                        egui::Pos2::ZERO,
+                        &theme,
+                        &styles,
+                    )
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        egui::Shape::Rect(r) if r.fill == bg => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect();
+                    assert_eq!(rects.len(), 3, "应画出 3 个行内代码片：{rects:?}");
+                    rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                    for pair in rects.windows(2) {
+                        let gap = pair[1].left() - pair[0].right();
+                        assert!(
+                            gap >= 2.0,
+                            "列表编辑态相邻行内代码片重叠/贴边：{rects:?}，间隙 {gap:.2}"
+                        );
+                    }
+                    // 芯片底图必须跟着列表正文列平移，不能落在行首标记槽上。
+                    assert!(
+                        rects[0].left() >= row.pos.x + 1.0,
+                        "芯片底图没有跟随列表缩进平移：chip={:?} body_x={:.1}",
+                        rects[0],
+                        row.pos.x
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
     }
 }
