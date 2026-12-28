@@ -699,6 +699,7 @@ impl MarkdApp {
                                                     target: path.clone(),
                                                     base_dir: None,
                                                     engine: engine.to_string_lossy().into_owned(),
+                                                    options: crate::pdf::PdfOptions::plain(),
                                                 };
                                                 export_status = Some(
                                                     match crate::pdf::convert(request, || false) {

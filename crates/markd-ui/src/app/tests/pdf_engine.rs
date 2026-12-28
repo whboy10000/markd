@@ -52,10 +52,10 @@ fn pdf_engine_guide_shows_three_options_and_later_cancels() {
     let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
     let labels = texts(&shapes);
     for expected in [
-        "导出 PDF 需要排版引擎 Typst，当前系统未检测到。",
-        "立即自动安装",
-        "稍后再说",
-        "查看手动安装方法",
+        "当前系统未检测到可用的排版引擎",
+        "一键安装 Typst",
+        "手动安装",
+        "暂不安装",
     ] {
         assert!(
             labels.iter().any(|t| t == expected),
@@ -63,9 +63,9 @@ fn pdf_engine_guide_shows_three_options_and_later_cancels() {
         );
     }
 
-    let p = widget_pos(&shapes, "稍后再说").expect("应有「稍后再说」按钮");
+    let p = widget_pos(&shapes, "暂不安装").expect("应有「暂不安装」按钮");
     click(&ctx, &mut app, p);
-    assert!(!app.pdf_engine_dialog.open, "「稍后再说」应关窗");
+    assert!(!app.pdf_engine_dialog.open, "「暂不安装」应关窗");
     assert!(
         app.pdf_engine_dialog.pending_target.is_none(),
         "取消后应清掉挂起的导出目标"
@@ -87,18 +87,18 @@ fn manual_install_option_reveals_guide_and_picker() {
 
     run_frame_with_windows(&ctx, &mut app, vec![]);
     let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
-    let p = widget_pos(&shapes, "查看手动安装方法").expect("应有手动安装按钮");
+    let p = widget_pos(&shapes, "手动安装").expect("应有手动安装按钮");
     click(&ctx, &mut app, p);
     assert!(app.pdf_engine_dialog.show_manual, "应展开手动安装面板");
 
     let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
     let labels = texts(&shapes);
     assert!(
-        labels.iter().any(|t| t.contains("手动安装方法")),
+        labels.iter().any(|t| t.contains("手动安装")),
         "应显示手动安装说明：{labels:?}"
     );
     assert!(
-        labels.iter().any(|t| t == "选择本地排版引擎…"),
+        labels.iter().any(|t| t == "选择本地引擎…"),
         "应保留手动选择本地可执行文件入口"
     );
 }

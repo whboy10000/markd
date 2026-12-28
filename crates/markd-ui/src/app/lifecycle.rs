@@ -37,8 +37,6 @@ impl MarkdApp {
         let first_run = !Config::dir().join("config.json").is_file();
         // 后台预热 syntect 语法 dump 与 VS Code 主题，首帧代码块高亮不再等一次性初始化。
         markd_ui_code::warm_up_async();
-        // 后台预热 syntect 语法 dump 与 VS Code 主题，首帧代码块高亮不再等一次性初始化。
-        markd_ui_code::warm_up_async();
         let mut config = Config::load();
         // 安装后首次启动：自动把 .md / .markdown 关联到 Markd。成功后落盘标记，
         // 之后用户在系统里改回其他应用不会被反复覆盖；开发模式等失败场景不落盘，
@@ -112,6 +110,8 @@ impl MarkdApp {
         });
         // macOS 原生系统菜单栏（屏幕最左上角），事件通过队列转发。
         let menu_queue = crate::native_menu::install(&cc.egui_ctx);
+        crate::macos_open::install();
+        crate::macos_open::register_repaint_ctx(&cc.egui_ctx);
 
         let initial = initial.filter(|p| p.is_file());
         // 没有指定要打开的文件时先亮首页（欢迎页 + 最近打开），像 VS Code 那样。
@@ -284,6 +284,7 @@ impl MarkdApp {
             find: FindPanel::default(),
             graph: GraphPanel::default(),
             backup: crate::app::dialogs::backup::BackupUi::default(),
+            local_backup_settings: Default::default(),
             status: String::new(),
             toast: None,
             about: false,
@@ -317,17 +318,22 @@ impl MarkdApp {
             tag_pop: tag_pop::TagPopState::default(),
             inline_code_popup: inline_code_popup::InlineCodePopupState::default(),
             comment_dialog: super::dialogs::comment::CommentManager::default(),
-            pandoc_dialog: PandocExportDialog::default(),
+            pandoc_dialog: PandocExportDialog::load(),
+            pdf_export_dialog: PdfExportDialog::load(),
             pdf_engine_dialog: PdfEngineInstallDialog::default(),
             file_downloads: Vec::new(),
             pandoc: pandoc_export::PandocExport::new(),
             pdf_engine_install: pdf_engine_install::PdfEngineInstall::new(),
             pdf: pdf_export::PdfExport::new(),
+            self_pdf: self_pdf::SelfPdfExport::new(),
             pdf_browser_prompt: false,
             link_docs,
             link_rx: None,
             last_autosave: now_secs(),
             last_backup: now_secs(),
+            backup_seen_rev: 0,
+            backup_pending_at: 0,
+            backup_last_auto_at: 0,
             recovery,
             recovery_at: HashMap::new(),
             recovery_prompt,
@@ -420,6 +426,9 @@ impl MarkdApp {
         }
         // 启动后台预热一次公式识别引擎（只读本地缓存，不联网；模型缺失时等打开弹窗再下载）。
         app.formula_ocr.prewarm(&cc.egui_ctx);
+        // 按用户设置的「保存周期」清理过期本地备份版本。
+        app.backup
+            .prune_old_versions(app.config.backup_retention_days.clamp(7, 120) as u32);
         app
     }
 
@@ -590,10 +599,13 @@ impl MarkdApp {
         for key in saved_keys {
             let _ = self.recovery.remove(&key);
         }
-        // 自动保存写盘成功不代表要立刻记一个新版本：只有达到用户设置的
-        // 「自动备份间隔」才写入历史，避免默认 20 秒自动保存把版本库刷爆。
-        // 手动保存（save_to / 退出保存）不受这个节流影响，始终立即生成版本。
-        if saved && backup_due(n, self.last_backup, self.config.backup_interval_mins) {
+        // 自动保存写盘成功不代表要立刻记一个新版本：定时模式下只有达到用户设置的
+        // 时间间隔才写入历史；自动模式由 `auto_backup` 在文档修改后按智能节流备份；
+        // 关闭备份时不写入。手动保存（save_to）在非关闭模式下始终立即生成版本。
+        if saved
+            && self.config.backup_mode == markd_core::workspace::BackupMode::Timed
+            && backup_due(n, self.last_backup, self.config.backup_interval_mins)
+        {
             self.last_backup = n;
             for (path, content) in saved_docs {
                 let _ = self.backup.record_saved(&path, &content);
@@ -607,18 +619,67 @@ impl MarkdApp {
     /// 定时自动备份：按用户设置的间隔把已落盘文档的当前缓冲区内容记入版本库。
     /// 即使自动保存关闭或文档有未保存修改，也能在这里留下可恢复版本。
     pub(super) fn auto_backup(&mut self, ctx: &egui::Context) {
-        let mins = self.config.backup_interval_mins.min(120);
+        let n = now_secs();
+        let mode = self.config.backup_mode;
+        match mode {
+            markd_core::workspace::BackupMode::Off => {
+                self.backup_pending_at = 0;
+                self.backup_seen_rev = self.doc.rev;
+                return;
+            }
+            markd_core::workspace::BackupMode::Auto => {
+                // 自动备份：文档修改后等待短暂静止（防抖）生成版本；两次真实写入之间
+                // 至少间隔 3 秒，连续敲字不会把版本库刷爆，停下来就留下可恢复版本。
+                const QUIET_SECS: u64 = 3;
+                const MIN_GAP_SECS: u64 = 3;
+                if self.doc.path.is_none() {
+                    self.backup_seen_rev = self.doc.rev;
+                    self.backup_pending_at = 0;
+                    return;
+                }
+                if self.doc.rev != self.backup_seen_rev {
+                    self.backup_seen_rev = self.doc.rev;
+                    if self.doc.dirty {
+                        self.backup_pending_at = n;
+                    }
+                }
+                if self.backup_pending_at == 0 {
+                    return;
+                }
+                let quiet_left = (self.backup_pending_at + QUIET_SECS).saturating_sub(n);
+                let gap_left = (self.backup_last_auto_at + MIN_GAP_SECS).saturating_sub(n);
+                let wait = quiet_left.max(gap_left);
+                if wait > 0 {
+                    ctx.request_repaint_after(std::time::Duration::from_secs(wait.max(1)));
+                    return;
+                }
+                if let Some(path) = self.doc.path.clone() {
+                    let content = self.doc.source();
+                    self.backup_pending_at = 0;
+                    self.backup_last_auto_at = n;
+                    self.last_backup = n;
+                    let _ = self.backup.record_saved(&path, &content);
+                    let days = self.config.backup_retention_days.clamp(7, 120) as u32;
+                    self.backup.prune_old_versions(days);
+                }
+                return;
+            }
+            markd_core::workspace::BackupMode::Timed => {}
+        }
+        // 定时备份：按用户设置的小时/分钟间隔把已落盘文档的当前缓冲区内容记入版本库。
+        // 即使自动保存关闭或文档有未保存修改，也能在这里留下可恢复版本（小于 12 小时）。
+        let mins = self.config.backup_interval_mins.min(719);
         if mins == 0 {
             return;
         }
         let interval = mins.saturating_mul(60);
-        let n = now_secs();
         if !backup_due(n, self.last_backup, mins) {
             let remain = interval.saturating_sub(n.saturating_sub(self.last_backup));
             ctx.request_repaint_after(std::time::Duration::from_secs(remain.max(1)));
             return;
         }
         self.last_backup = n;
+        self.backup_last_auto_at = n;
         ctx.request_repaint_after(std::time::Duration::from_secs(interval));
 
         let mut docs: Vec<(PathBuf, String)> = Vec::new();
@@ -635,6 +696,8 @@ impl MarkdApp {
         for (path, content) in docs {
             let _ = self.backup.record_saved(&path, &content);
         }
+        let days = self.config.backup_retention_days.clamp(7, 120) as u32;
+        self.backup.prune_old_versions(days);
     }
 
     /// 崩溃恢复草稿：按标签大小自适应节流（3–30 秒）把所有有修改的标签
@@ -853,9 +916,11 @@ impl MarkdApp {
         if active < self.tabs.len() {
             self.load_tab(active);
         }
-        // 退出批量保存同样写入版本库；失败不影响退出，错误留在备份窗口里可查。
-        for (path, content) in saved_docs {
-            let _ = self.backup.record_saved(&path, &content);
+        // 退出批量保存同样写入版本库（关闭备份时不写入）；失败不影响退出，错误留在备份窗口里可查。
+        if self.config.backup_mode != markd_core::workspace::BackupMode::Off {
+            for (path, content) in saved_docs {
+                let _ = self.backup.record_saved(&path, &content);
+            }
         }
         // 正常退出已把有路径的修改全部落盘，清掉崩溃恢复草稿；
         // 取消保存路径或写盘失败时保留草稿，防止下次启动丢失现场。

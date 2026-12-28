@@ -6,6 +6,7 @@ license.workspace = true
 description = "egui 应用外壳：窗口、菜单、标签、工具条与对话框"
 
 [dependencies]
+markd-core-pdf = { workspace = true }
 egui.workspace = true
 eframe.workspace = true
 rfd.workspace = true

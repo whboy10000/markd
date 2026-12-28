@@ -266,6 +266,43 @@ pub fn detect_engine_uncached(configured: &str) -> Option<DetectedEngine> {
     None
 }
 
+/// 按指定种类检测引擎：用于用户在导出弹窗里显式选择 Typst / XeLaTeX / WeasyPrint。
+pub fn detect_engine_kind(configured: &str, kind: PdfEngineKind) -> Option<DetectedEngine> {
+    let configured = configured.trim();
+    if !configured.is_empty()
+        && kind_from_path(configured) == kind
+        && let Some(version) = probe_version(configured)
+    {
+        return Some(DetectedEngine {
+            kind,
+            path: configured.to_string(),
+            source: EngineSource::Configured,
+            version: Some(version),
+        });
+    }
+    if kind == PdfEngineKind::Typst {
+        let managed = managed_typst_path();
+        if let Some(version) = probe_version(&managed.to_string_lossy()) {
+            return Some(DetectedEngine {
+                kind,
+                path: managed.to_string_lossy().to_string(),
+                source: EngineSource::Managed,
+                version: Some(version),
+            });
+        }
+    }
+    let cmd = kind.command();
+    if let Some(version) = probe_version(cmd) {
+        return Some(DetectedEngine {
+            kind,
+            path: resolve_in_path(cmd),
+            source: EngineSource::Path,
+            version: Some(version),
+        });
+    }
+    None
+}
+
 /// 生成传给 pandoc 的 `--pdf-engine=<绝对路径>`。
 pub fn pdf_engine_arg(path: &str) -> String {
     format!("--pdf-engine={}", path.trim())

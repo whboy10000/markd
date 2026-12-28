@@ -1818,3 +1818,57 @@ fn clear_inline_format_range_skips_hidden_anchors_and_keeps_breaks() {
         "<a id=\"pin\"></a>甲\n乙"
     );
 }
+
+/// CommonMark 允许围栏开闭行带 0–3 个前导空格；带反斜杠续行的 shell 代码块
+/// 若因缩进退化成段落，三反引号会被行内解析成大片行内代码（洋红色文字）。
+#[test]
+fn indented_fence_with_backslash_continuation_parses_as_code_block() {
+    let src = "  ```bash\nchrome --headless=new --print-to-pdf=output.pdf \\\n  --print-to-pdf-no-header \\\n  --user-style-sheet=print.css \\\n  file:///path/to/rendered.html\n  ```\n";
+    let blocks = crate::ast::parse(src);
+    assert_eq!(blocks.len(), 2, "应只有代码块和末尾空块：{blocks:?}");
+    match &blocks[0] {
+        crate::ast::Block::Code { lang, code, .. } => {
+            assert_eq!(lang, "bash");
+            assert!(code.contains("--print-to-pdf=output.pdf \\"));
+            assert!(code.contains("  --print-to-pdf-no-header \\"));
+            assert!(code.contains("file:///path/to/rendered.html"));
+        }
+        other => panic!("缩进围栏应解析为代码块，实际：{other:?}"),
+    }
+    assert_eq!(blocks[0].source(), src.trim_end_matches('\n'));
+    assert_eq!(crate::ast::parse_parallel(src).len(), blocks.len());
+}
+
+#[test]
+fn fence_indent_limit_is_three_spaces() {
+    // 3 空格仍是围栏；4 空格是缩进代码块，不能当围栏。
+    let three = "   ```rust\nfn main() {}\n   ```\n";
+    assert!(matches!(
+        crate::ast::parse(three).first(),
+        Some(crate::ast::Block::Code { lang, .. }) if lang == "rust"
+    ));
+    let four = "    ```rust\n    fn main() {}\n    ```\n";
+    assert!(!matches!(
+        crate::ast::parse(four).first(),
+        Some(crate::ast::Block::Code { lang, .. }) if lang == "rust"
+    ));
+
+    // 闭合行同样允许 0–3 空格；4 空格缩进的闭合行仍在代码块正文里。
+    let close3 = "```bash\necho hi\n   ```\n";
+    assert!(matches!(
+        crate::ast::parse(close3).first(),
+        Some(crate::ast::Block::Code { code, .. }) if code == "echo hi"
+    ));
+    let close4 = "```bash\necho hi\n    ```\n";
+    assert!(matches!(
+        crate::ast::parse(close4).first(),
+        Some(crate::ast::Block::Code { code, .. }) if code.contains("    ```")
+    ));
+
+    // ~~~ 围栏同样支持缩进。
+    let tilde = "  ~~~python\nprint(1)\n  ~~~\n";
+    assert!(matches!(
+        crate::ast::parse(tilde).first(),
+        Some(crate::ast::Block::Code { lang, code, .. }) if lang == "python" && code == "print(1)"
+    ));
+}

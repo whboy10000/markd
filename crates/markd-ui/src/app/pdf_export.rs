@@ -179,7 +179,7 @@ impl MarkdApp {
         }
     }
 
-    fn pdf_modal_frame(&self, inner: egui::Margin) -> egui::Frame {
+    pub(super) fn pdf_modal_frame(&self, inner: egui::Margin) -> egui::Frame {
         let dark = matches!(self.theme.kind, ThemeKind::Dark);
         let card_bg = if dark {
             Color32::from_rgb(0x23, 0x1e, 0x33)
@@ -203,7 +203,7 @@ impl MarkdApp {
             })
     }
 
-    fn pdf_modal_backdrop(&self) -> Color32 {
+    pub(super) fn pdf_modal_backdrop(&self) -> Color32 {
         if matches!(self.theme.kind, ThemeKind::Dark) {
             Color32::from_rgba_unmultiplied(5, 4, 12, 150)
         } else {

@@ -437,7 +437,12 @@ impl MarkdApp {
                 let _ = self.recovery.remove(&new_key);
                 self.recovery_at.remove(&old_key);
                 self.recovery_at.remove(&new_key);
-                let backup_err = self.backup.record_saved(&path, &self.doc.source()).err();
+                let backup_err =
+                    if self.config.backup_mode == markd_core::workspace::BackupMode::Off {
+                        None
+                    } else {
+                        self.backup.record_saved(&path, &self.doc.source()).err()
+                    };
                 self.last_backup = now_secs();
                 self.config.last_file = Some(path.to_string_lossy().to_string());
                 self.push_recent(&path);
@@ -551,12 +556,7 @@ impl MarkdApp {
             ),
             None => (String::new(), self.doc.title()),
         };
-        self.pandoc_dialog = PandocExportDialog {
-            open: true,
-            format_id: format.id.to_string(),
-            dir,
-            name,
-        };
+        self.pandoc_dialog.open_with_document(format.id, dir, name);
     }
 
     /// 弹窗里填写的目录/文件名 → 实际落盘路径。扩展名始终由格式决定，
@@ -585,59 +585,89 @@ impl MarkdApp {
     ///
     /// 导出 PDF 时先做运行时引擎检测：缺失则弹出安装引导，绝不把 pandoc 的
     /// 原始报错（如 `pdflatex not found`）直接甩给用户。
+    #[cfg(test)]
     pub(super) fn export_with_pandoc(
         &mut self,
         ctx: &egui::Context,
         format: crate::pandoc::ExportFormat,
         target: PathBuf,
     ) {
+        self.export_with_pandoc_options(
+            ctx,
+            format,
+            target,
+            crate::pandoc::PandocExportOptions::default(),
+            None,
+        );
+    }
+
+    /// 带本次导出属性的 Pandoc 导出；PDF 格式按弹窗的首选引擎检测，缺失时弹安装引导。
+    pub(super) fn export_with_pandoc_options(
+        &mut self,
+        ctx: &egui::Context,
+        format: crate::pandoc::ExportFormat,
+        target: PathBuf,
+        options: crate::pandoc::PandocExportOptions,
+        engine_override: Option<String>,
+    ) {
         let pdf_engine = if format.id == "pdf" {
-            match crate::engine::detect_engine(&self.config.pdf_engine_path) {
-                Some(engine) => {
-                    if engine.source != crate::engine::EngineSource::Configured {
-                        // 记住绝对路径，避开「装好了但 PATH 没刷新」的坑。
-                        self.config.pdf_engine_path = engine.path.clone();
-                        self.config.save();
+            if let Some(path) = engine_override {
+                Some(path)
+            } else {
+                let detected = match engine_kind_from_choice(&self.pandoc_dialog.engine_choice) {
+                    Some(kind) => {
+                        crate::engine::detect_engine_kind(&self.config.pdf_engine_path, kind)
                     }
-                    Some(engine.path)
-                }
-                None => {
-                    self.pdf_engine_dialog = PdfEngineInstallDialog {
-                        open: true,
-                        pending_target: Some(target),
-                        ..Default::default()
-                    };
-                    self.status = "导出 PDF 需要排版引擎 Typst，请先安装或指定引擎".to_string();
-                    return;
+                    None => crate::engine::detect_engine(&self.config.pdf_engine_path),
+                };
+                match detected {
+                    Some(engine) => {
+                        if engine.source != crate::engine::EngineSource::Configured {
+                            // 记住绝对路径，避开「装好了但 PATH 没刷新」的坑。
+                            self.config.pdf_engine_path = engine.path.clone();
+                            self.config.save();
+                        }
+                        Some(engine.path)
+                    }
+                    None => {
+                        self.pdf_engine_dialog = PdfEngineInstallDialog {
+                            open: true,
+                            pending_target: Some(target),
+                            pending_options: Some(options),
+                            ..Default::default()
+                        };
+                        self.status = "导出 PDF 需要排版引擎，请选择安装方式".to_string();
+                        return;
+                    }
                 }
             }
         } else {
             None
         };
-        self.start_pandoc_request(ctx, format, target, pdf_engine);
+        self.start_pandoc_request_with_options(ctx, format, target, pdf_engine, options);
     }
 
     /// 真正把转换投入后台线程；`pdf_engine` 为绝对路径时通过
-    /// `--pdf-engine=<绝对路径>` 显式传给 pandoc。
-    pub(super) fn start_pandoc_request(
+    /// `--pdf-engine=<绝对路径>` 显式传给 pandoc，并携带本次导出属性。
+    pub(super) fn start_pandoc_request_with_options(
         &mut self,
         ctx: &egui::Context,
         format: crate::pandoc::ExportFormat,
         target: PathBuf,
         pdf_engine: Option<String>,
+        options: crate::pandoc::PandocExportOptions,
     ) {
+        let extra_args = self
+            .pandoc_dialog
+            .merged_extra_args(&self.config.pandoc_extra_args);
         let request = crate::pandoc::PandocRequest {
             source: self.doc.source(),
             target: target.clone(),
             executable: crate::pandoc::resolve_executable(&self.config.pandoc_path),
             format,
-            extra_args: self
-                .config
-                .pandoc_extra_args
-                .split_whitespace()
-                .map(str::to_string)
-                .collect(),
+            extra_args,
             pdf_engine,
+            options,
         };
         self.pandoc.start(request, ctx);
         self.status = format!("正在用 Pandoc 导出 {}…", format.label);
@@ -667,11 +697,17 @@ impl MarkdApp {
                             self.status =
                                 format!("已安装 {}，正在继续导出 PDF…", engine.kind.label());
                             if let Some(target) = target {
-                                self.start_pandoc_request(
+                                let options = self
+                                    .pdf_engine_dialog
+                                    .pending_options
+                                    .take()
+                                    .unwrap_or_default();
+                                self.start_pandoc_request_with_options(
                                     ctx,
                                     *crate::pandoc::format_by_id("pdf").unwrap(),
                                     target,
                                     Some(engine.path),
+                                    options,
                                 );
                             }
                         }
@@ -704,11 +740,17 @@ impl MarkdApp {
                 self.pdf_engine_dialog.open = false;
                 self.pdf_engine_dialog.error.clear();
                 if let Some(target) = target {
-                    self.start_pandoc_request(
+                    let options = self
+                        .pdf_engine_dialog
+                        .pending_options
+                        .take()
+                        .unwrap_or_default();
+                    self.start_pandoc_request_with_options(
                         ctx,
                         *crate::pandoc::format_by_id("pdf").unwrap(),
                         target,
                         Some(engine.path),
+                        options,
                     );
                 } else {
                     self.status = format!("已设置 PDF 排版引擎：{}", engine.kind.label());
@@ -721,33 +763,49 @@ impl MarkdApp {
         }
     }
 
-    /// 导出 PDF：复用项目自己的 HTML 渲染，再交给本机浏览器无头打印。
-    /// 浏览器检测不到时不启动后台线程，改为弹出提示要求安装谷歌浏览器或 IE 浏览器。
+    /// 工具页「PDF 导出」：先打开配置弹窗，让用户设置页面与排版并填写导出路径。
     pub(super) fn export_pdf(&mut self, ctx: &egui::Context) {
         if self.pdf.is_busy() {
             return;
         }
+        let target = PdfExportDialog::default_target(&self.doc);
+        self.pdf_export_dialog.open_with_target(target);
+        ctx.request_repaint();
+    }
+
+    /// 保存对话框里的默认文件名（不含扩展名）。
+    pub(super) fn pdf_default_file_stem(doc: &crate::document::Document) -> String {
+        doc.path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| doc.title())
+    }
+
+    /// 配置弹窗确认后发起导出：先探测本机浏览器，再构造打印请求。
+    pub(super) fn export_pdf_to(
+        &mut self,
+        ctx: &egui::Context,
+        target: PathBuf,
+        options: crate::pdf::PdfOptions,
+    ) {
         let engine = crate::pdf::resolve_engine(&self.config.pdf_browser_path);
-        self.export_pdf_resolved(ctx, engine);
+        self.export_pdf_resolved(ctx, engine, target, options);
     }
 
     /// 按已探测到的浏览器继续发起导出；`None` 表示本机没有可用浏览器。
-    pub(super) fn export_pdf_resolved(&mut self, ctx: &egui::Context, engine: Option<PathBuf>) {
+    pub(super) fn export_pdf_resolved(
+        &mut self,
+        ctx: &egui::Context,
+        engine: Option<PathBuf>,
+        target: PathBuf,
+        options: crate::pdf::PdfOptions,
+    ) {
         let Some(engine) = engine else {
             self.pdf_browser_prompt = true;
             self.status = crate::pdf::MISSING_BROWSER_MESSAGE.to_string();
             ctx.request_repaint();
             return;
-        };
-        let target = match self.doc.path.as_deref() {
-            Some(p) => p.with_extension("pdf"),
-            None => match std::env::current_dir() {
-                Ok(d) => d.join("untitled.pdf"),
-                Err(e) => {
-                    self.status = format!("确定 PDF 导出路径失败：{e}");
-                    return;
-                }
-            },
         };
         let request = crate::pdf::PdfRequest {
             source: self.doc.source(),
@@ -760,6 +818,7 @@ impl MarkdApp {
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf()),
             engine: engine.to_string_lossy().to_string(),
+            options,
         };
         self.pdf_browser_prompt = false;
         self.pdf.start(request, ctx);
@@ -1082,8 +1141,7 @@ impl MarkdApp {
         let raw = self.attachment_dialog.url.trim().to_string();
         if raw.is_empty() {
             self.status = "请先粘贴文件链接，或点「选择本地文件」".to_string();
-            self.attachment_dialog.error =
-                Some("请先粘贴文件链接，或选择一个本地文件".to_string());
+            self.attachment_dialog.error = Some("请先粘贴文件链接，或选择一个本地文件".to_string());
             self.attachment_dialog.focus_url = true;
             return;
         }

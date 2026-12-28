@@ -527,6 +527,51 @@ pub fn format_by_id(id: &str) -> Option<&'static ExportFormat> {
     FORMATS.iter().find(|f| f.id == id)
 }
 
+/// 折行方式，对应 pandoc 的 `--wrap`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapMode {
+    #[default]
+    Auto,
+    None,
+    Preserve,
+}
+
+impl WrapMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::None, Self::Preserve];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动折行",
+            Self::None => "不折行",
+            Self::Preserve => "保留原样",
+        }
+    }
+
+    /// `Auto` 是 pandoc 默认行为，无需重复传参。
+    pub fn arg(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::None => Some("--wrap=none"),
+            Self::Preserve => Some("--wrap=preserve"),
+        }
+    }
+}
+
+/// 本次导出的排版属性，可在 Pandoc 导出弹窗里配置并记住。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PandocExportOptions {
+    /// `--toc`：生成目录。
+    pub toc: bool,
+    /// `--number-sections`：标题自动编号。
+    pub number_sections: bool,
+    /// `--wrap`：文本折行策略。
+    pub wrap: WrapMode,
+    /// `--resource-path`：图片等相对资源的额外搜索路径。
+    pub resource_path: String,
+}
+
 /// 一次转换所需的全部输入。所有字符串在进后台线程前就已克隆好。
 #[derive(Clone, Debug)]
 pub struct PandocRequest {
@@ -536,11 +581,13 @@ pub struct PandocRequest {
     pub executable: String,
     /// 选定的输出格式（静态表项，Copy）。
     pub format: ExportFormat,
-    /// 从设置里透传的额外参数（如 `--pdf-engine=xelatex`）；空行已过滤。
+    /// 从设置和本次弹窗透传的额外参数；空行已过滤。
     pub extra_args: Vec<String>,
     /// PDF 排版引擎的绝对路径；导出 PDF 时显式追加 `--pdf-engine=<path>`。
     /// 由调用方先做运行时检测 / 一键安装，避免依赖 PATH 是否刷新。
     pub pdf_engine: Option<String>,
+    /// 本次导出的排版属性。
+    pub options: PandocExportOptions,
 }
 
 /// 按目标格式生成落盘路径；与原 `export_html` 的规则一致，只换扩展名。
@@ -559,6 +606,7 @@ pub fn output_path(path: Option<&Path>, format: &ExportFormat) -> std::io::Resul
 /// - macOS .app: `Contents/MacOS/markd` → `Contents/Resources/vendor/pandoc`
 /// - Windows: exe 同目录 `vendor/pandoc.exe`
 /// - Linux 包: `/usr/share/markd/vendor/pandoc`
+///
 /// 以及仓库里直接 `cargo run` 时的 `vendor/pandoc`。
 pub fn bundled_executable() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -591,6 +639,49 @@ pub fn resolve_executable(configured: &str) -> String {
     "pandoc".to_string()
 }
 
+/// Typst 把以 `/` 开头的路径解释为「项目根目录相对路径」（默认 CWD）。
+/// 而 pandoc 的 Typst writer 抽取文档图片后会生成 `/private/var/...` 这类绝对路径，
+/// 若不给 Typst 指定 `--root=/`，它就会去 `<CWD>/private/var/...` 找图片，
+/// 报 `error: file not found (searched at ...)`。
+const TYPST_ROOT_OPT: &str = "--pdf-engine-opt=--root=/";
+
+/// 从额外参数里取出用户手写的 `--pdf-engine=<path>`（取最后一个，和命令行覆盖顺序一致）。
+fn pdf_engine_from_args(extra_args: &[String]) -> Option<String> {
+    extra_args.iter().rev().find_map(|arg| {
+        arg.strip_prefix("--pdf-engine=")
+            .or_else(|| arg.strip_prefix("-pdf-engine="))
+            .map(str::to_string)
+    })
+}
+
+fn is_typst_engine(engine: &str) -> bool {
+    Path::new(engine)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("typst"))
+}
+
+/// 用户是否已经在额外参数里自定义过 Typst 的 `--root`，避免重复传参。
+fn has_explicit_typst_root(extra_args: &[String]) -> bool {
+    let mut expect_value = false;
+    for arg in extra_args {
+        if let Some(opt) = arg.strip_prefix("--pdf-engine-opt=") {
+            if opt.contains("--root") {
+                return true;
+            }
+            expect_value = false;
+        } else if arg == "--pdf-engine-opt" {
+            expect_value = true;
+        } else if expect_value {
+            if arg.contains("--root") {
+                return true;
+            }
+            expect_value = false;
+        }
+    }
+    false
+}
+
 /// 命令构造单独拆出来：本机没装 pandoc 也能对参数做断言。
 fn build_command(req: &PandocRequest) -> Command {
     let mut cmd = Command::new(&req.executable);
@@ -598,6 +689,19 @@ fn build_command(req: &PandocRequest) -> Command {
         .arg(format!("--to={}", req.format.id));
     if req.format.standalone {
         cmd.arg("--standalone");
+    }
+    if req.options.toc {
+        cmd.arg("--toc");
+    }
+    if req.options.number_sections {
+        cmd.arg("--number-sections");
+    }
+    if let Some(wrap) = req.options.wrap.arg() {
+        cmd.arg(wrap);
+    }
+    let resource_path = req.options.resource_path.trim();
+    if !resource_path.is_empty() {
+        cmd.arg(format!("--resource-path={resource_path}"));
     }
     // 二进制格式（docx/odt/epub/pdf/pptx）必须 -o，不能靠 stdout 捕获。
     cmd.arg("-o").arg(&req.target);
@@ -613,15 +717,29 @@ fn build_command(req: &PandocRequest) -> Command {
         None
     };
     for arg in &req.extra_args {
-        if engine_override.is_some()
-            && (arg.starts_with("--pdf-engine") || arg.starts_with("-pdf-engine"))
-        {
+        // 只滤掉引擎本身，不能误伤 `--pdf-engine-opt=...` 等引擎选项。
+        let is_engine_selector = arg == "--pdf-engine"
+            || arg == "-pdf-engine"
+            || arg.starts_with("--pdf-engine=")
+            || arg.starts_with("-pdf-engine=");
+        if engine_override.is_some() && is_engine_selector {
             continue;
         }
         cmd.arg(arg);
     }
+    let effective_engine = engine_override
+        .as_deref()
+        .and_then(|arg| arg.strip_prefix("--pdf-engine="))
+        .map(str::to_string)
+        .or_else(|| pdf_engine_from_args(&req.extra_args));
     if let Some(engine_arg) = engine_override {
         cmd.arg(engine_arg);
+    }
+    if req.format.id == "pdf"
+        && effective_engine.as_deref().is_some_and(is_typst_engine)
+        && !has_explicit_typst_root(&req.extra_args)
+    {
+        cmd.arg(TYPST_ROOT_OPT);
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -650,10 +768,10 @@ pub fn convert(req: PandocRequest, is_cancelled: impl Fn() -> bool) -> Result<Pa
     if is_cancelled() {
         return Err(CANCELLED.to_string());
     }
-    if let Some(parent) = req.target.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败：{e}"))?;
-        }
+    if let Some(parent) = req.target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败：{e}"))?;
     }
 
     let mut child = build_command(&req).spawn().map_err(|e| {
@@ -727,6 +845,7 @@ mod tests {
             format: *format_by_id("html5").unwrap(),
             extra_args: Vec::new(),
             pdf_engine: None,
+            options: PandocExportOptions::default(),
         }
     }
 
@@ -797,6 +916,132 @@ mod tests {
         )));
         assert!(!args.contains(&OsStr::new("--pdf-engine=xelatex")));
         assert!(args.contains(&OsStr::new("--toc")), "其余额外参数应保留");
+    }
+
+    #[test]
+    fn typst_pdf_sets_root_for_absolute_extracted_images() {
+        let mut req = request("pandoc-custom");
+        req.format = *format_by_id("pdf").unwrap();
+        req.pdf_engine = Some("/Users/me/Library/Application Support/Typst/bin/typst".to_string());
+        let cmd = build_command(&req);
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert!(args.contains(&OsStr::new(TYPST_ROOT_OPT)));
+    }
+
+    #[test]
+    fn non_typst_pdf_does_not_receive_typst_root() {
+        let mut req = request("pandoc-custom");
+        req.format = *format_by_id("pdf").unwrap();
+        req.pdf_engine = Some("/usr/local/bin/xelatex".to_string());
+        let cmd = build_command(&req);
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert!(!args.contains(&OsStr::new(TYPST_ROOT_OPT)));
+
+        let mut req = request("pandoc-custom");
+        req.format = *format_by_id("pdf").unwrap();
+        req.extra_args.push("--pdf-engine=weasyprint".to_string());
+        let cmd = build_command(&req);
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert!(!args.contains(&OsStr::new(TYPST_ROOT_OPT)));
+    }
+
+    #[test]
+    fn typst_root_from_extra_args_detected_for_both_forms() {
+        let mut req = request("pandoc-custom");
+        req.format = *format_by_id("pdf").unwrap();
+        req.extra_args.push("--pdf-engine=typst".to_string());
+        let cmd = build_command(&req);
+        assert!(cmd.get_args().any(|a| a == TYPST_ROOT_OPT));
+
+        let mut req = request("pandoc-custom");
+        req.format = *format_by_id("pdf").unwrap();
+        req.pdf_engine = Some("typst".to_string());
+        req.extra_args
+            .push("--pdf-engine-opt=--root=/tmp/typst-root".to_string());
+        let cmd = build_command(&req);
+        assert!(!cmd.get_args().any(|a| a == TYPST_ROOT_OPT));
+        assert!(
+            cmd.get_args()
+                .any(|a| a == "--pdf-engine-opt=--root=/tmp/typst-root")
+        );
+    }
+
+    #[test]
+    fn non_pdf_formats_do_not_receive_typst_root() {
+        let mut req = request("pandoc-custom");
+        req.pdf_engine = Some("typst".to_string());
+        let cmd = build_command(&req);
+        assert!(!cmd.get_args().any(|a| a == TYPST_ROOT_OPT));
+    }
+
+    /// 端到端回归：含绝对路径图片、表格、公式、代码块的压测文档用 Typst 排成 PDF。
+    /// pandoc 的 Typst writer 会把图片抽到临时目录并写绝对路径，缺 `--root=/` 时必现
+    /// `error: file not found (searched at ...)`。
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "需要本机 pandoc、Typst 与 test_docs/markd-1万字.md"]
+    fn typst_pdf_with_images_and_styles_converts_real_document() {
+        let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_docs/markd-1万字.md");
+        if !doc.is_file() {
+            eprintln!("跳过：找不到 {}", doc.display());
+            return;
+        }
+        let Some(engine) = crate::engine::detect_engine("") else {
+            eprintln!("跳过：未检测到 PDF 排版引擎");
+            return;
+        };
+        if engine.kind != crate::engine::PdfEngineKind::Typst {
+            eprintln!("跳过：当前引擎是 {}", engine.kind.label());
+            return;
+        }
+        let target = std::env::temp_dir().join("markd-pandoc-typst-stress.pdf");
+        let req = PandocRequest {
+            source: std::fs::read_to_string(&doc).unwrap(),
+            target: target.clone(),
+            executable: resolve_executable(""),
+            format: *format_by_id("pdf").unwrap(),
+            extra_args: Vec::new(),
+            pdf_engine: Some(engine.path),
+            options: PandocExportOptions {
+                toc: true,
+                ..Default::default()
+            },
+        };
+        let out = convert(req, || false).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(
+            bytes.len() > 100_000,
+            "PDF 应包含正文与图片：{} 字节",
+            bytes.len()
+        );
+        let has_image = bytes.windows(14).any(|w| w == b"/Subtype/Image")
+            || bytes.windows(15).any(|w| w == b"/Subtype /Image");
+        assert!(has_image, "导出的 PDF 应嵌入图片");
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
+    fn export_options_map_to_pandoc_flags() {
+        let mut req = request("pandoc-custom");
+        req.options = PandocExportOptions {
+            toc: true,
+            number_sections: true,
+            wrap: WrapMode::None,
+            resource_path: "/tmp/images:/Users/me/assets".to_string(),
+        };
+        let cmd = build_command(&req);
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert!(args.contains(&OsStr::new("--toc")));
+        assert!(args.contains(&OsStr::new("--number-sections")));
+        assert!(args.contains(&OsStr::new("--wrap=none")));
+        assert!(args.contains(&OsStr::new("--resource-path=/tmp/images:/Users/me/assets")));
+
+        // 默认选项不注入任何额外参数，保持原有命令不变。
+        let default_cmd = build_command(&request("pandoc-custom"));
+        let default_args: Vec<&OsStr> = default_cmd.get_args().collect();
+        assert!(!default_args.iter().any(|a| *a == "--toc"));
+        assert!(!default_args.iter().any(|a| *a == "--wrap=none"));
     }
 
     #[test]

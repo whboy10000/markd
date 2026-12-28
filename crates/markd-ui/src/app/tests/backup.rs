@@ -481,3 +481,140 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+fn all_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::Pos2> {
+    shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t),
+            _ => None,
+        })
+        .last()
+        .map(|t| t.pos + t.galley.rect.center().to_vec2())
+}
+
+#[test]
+fn statusbar_local_backup_pill_opens_settings_and_switches_off() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pill = all_text_center(&shapes, "本地备份开").expect("状态栏应显示「本地备份开」");
+    click_at(&ctx, &mut app, &mut frame, pill);
+    assert!(app.local_backup_settings.open, "点状态栏胶囊应打开本地备份设置");
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in [
+        "本地备份设置",
+        "备份方式",
+        "自动备份",
+        "定时备份",
+        "关闭备份",
+        "保存周期",
+        "仅保存最近",
+        "立即备份",
+    ] {
+        assert!(
+            all_text_center(&shapes, label).is_some(),
+            "设置弹窗缺少文字：{label}"
+        );
+    }
+    let off = all_text_center(&shapes, "关闭备份").expect("关闭备份选项");
+    click_at(&ctx, &mut app, &mut frame, off);
+    assert_eq!(
+        app.config.backup_mode,
+        markd_core::workspace::BackupMode::Off,
+        "点「关闭备份」应切换到 Off"
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        all_text_center(&shapes, "本地备份关").is_some(),
+        "关闭备份后状态栏胶囊应显示「本地备份关」"
+    );
+}
+
+#[test]
+fn timed_backup_mode_records_versions_and_auto_mode_batches_idle_edits() {
+    use markd_core::workspace::BackupMode;
+    let dir = temp_backup_dir("modes");
+    let backup_root = dir.join("backup-root");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "初始\n").unwrap();
+    let mut app = test_app();
+    app.backup.enable_with_root(&backup_root).unwrap();
+    app.doc = Document::new("初始\n", Some(file.clone()));
+    app.config.backup_mode = BackupMode::Timed;
+    app.config.backup_interval_mins = 610;
+    app.last_backup = 0;
+    let ctx = egui::Context::default();
+    app.auto_backup(&ctx);
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![1],
+        "定时备份到点应向版本库写入版本"
+    );
+
+    // 自动备份：文档修改后待静止窗口过去即生成版本。
+    app.config.backup_mode = BackupMode::Auto;
+    app.doc.set_source("自动备份内容\n");
+    app.backup_seen_rev = app.doc.rev;
+    app.backup_pending_at = now_secs().saturating_sub(30);
+    app.backup_last_auto_at = 0;
+    app.auto_backup(&ctx);
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![2, 1],
+        "自动备份应在修改静止后写入新版本"
+    );
+
+    // 关闭备份后，自动备份与手动保存都不再写版本；手动立即备份仍可用。
+    app.config.backup_mode = BackupMode::Off;
+    app.doc.set_source("关闭后的修改\n");
+    app.backup_seen_rev = app.doc.rev;
+    app.backup_pending_at = now_secs().saturating_sub(30);
+    app.auto_backup(&ctx);
+    app.save_to(file.clone());
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![2, 1],
+        "关闭备份后自动/保存链路都不应新增版本"
+    );
+    app.manual_local_backup(&ctx);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![3, 2, 1],
+        "手动备份不受「关闭备份」影响"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn local_backup_dialog_timed_interval_and_retention_fields_are_editable() {
+    use markd_core::workspace::BackupMode;
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.config.backup_mode = BackupMode::Timed;
+    app.config.backup_interval_mins = 610;
+    app.config.backup_retention_days = 90;
+    app.local_backup_settings.open_with(&app.config);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(all_text_center(&shapes, "时间间隔").is_some());
+    assert!(all_text_center(&shapes, "小时").is_some());
+    assert!(all_text_center(&shapes, "分钟（小于12小时）").is_some());
+    assert!(all_text_center(&shapes, "天").is_some());
+    assert!(all_text_center(&shapes, "（范围7–120）").is_some());
+    assert!(all_text_center(&shapes, "10").is_some(), "定时 610 分钟应拆成 10 小时 10 分钟");
+    assert!(all_text_center(&shapes, "90").is_some(), "保存周期应显示 90 天");
+}

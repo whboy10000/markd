@@ -1916,15 +1916,15 @@ fn toolbar_button_boxes_are_centered() {
         );
     }
 
-    // 工具页：两个导出 + 图片上云 + 图片瘦身 + Base64 内联 + 链接检查 + 两个比对占位 + 查找和替换 + 简繁/中英切换 + 出版排版/A4打印视图 + 文档加密，共 14 个盒子。
+    // 工具页：PDF 导出 + 自研PDF + Pandoc 导出 + 图片上云 + 图片瘦身 + Base64 内联 + 链接检查 + 两个比对占位 + 查找和替换 + 简繁/中英切换 + 出版排版/A4打印视图 + 文档加密，共 15 个盒子。
     app.toolbar_tab = ToolbarTab::Tools;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let tools_rects = box_rects(&shapes);
     assert_bottom_gap(&tools_rects, "工具页");
     assert_eq!(
         tools_rects.len(),
-        14,
-        "工具页应有 14 个盒子，实际 {}",
+        15,
+        "工具页应有 15 个盒子，实际 {}",
         tools_rects.len()
     );
     let tools_center = center(&tools_rects);
@@ -2317,9 +2317,9 @@ fn toolbar_html_embed_box_is_removed() {
     );
 }
 
-/// 工具页「PDF 导出」盒子：点击后直接派发后台打印任务，不弹格式选择窗。
+/// 工具页「PDF 导出」盒子：点击后先打开配置弹窗，确认再派发后台打印任务。
 #[test]
-fn toolbar_tools_tab_pdf_button_dispatches_export() {
+fn toolbar_tools_tab_pdf_button_opens_config_and_dispatches_export() {
     const WIDTH: f32 = 1280.0;
 
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
@@ -2353,6 +2353,39 @@ fn toolbar_tools_tab_pdf_button_dispatches_export() {
         run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, ev, WIDTH);
     }
     assert!(!app.pandoc_dialog.open, "PDF 导出不该走 Pandoc 格式弹窗");
+    assert!(app.pdf_export_dialog.open, "点 PDF 导出应先打开配置弹窗");
+    assert!(
+        !app.pdf.is_busy(),
+        "用户在弹窗确认前不应启动后台打印"
+    );
+    // 指定临时输出路径后点弹窗里的「开始导出」。
+    app.pdf_export_dialog.target = std::env::temp_dir()
+        .join("markd-toolbar-pdf-export.pdf")
+        .to_string_lossy()
+        .to_string();
+    // 配置弹窗由 app.windows 绘制；预热几帧让窗口尺寸稳定后再取按钮坐标。
+    let mut dialog_shapes = Vec::new();
+    for _ in 0..3 {
+        dialog_shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    let confirm = dialog_shapes
+        .iter()
+        .rev()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "开始导出" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("配置弹窗应有「开始导出」按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(confirm)],
+        vec![pointer_button(confirm, true)],
+        vec![pointer_button(confirm, false)],
+    ] {
+        run_frame_with_windows(&ctx, &mut app, ev);
+    }
+    assert!(!app.pdf_export_dialog.open, "确认后应关闭配置弹窗");
     for _ in 0..20 {
         run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
         if app.status.contains("启动浏览器失败") {
@@ -2387,7 +2420,7 @@ fn pdf_export_missing_browser_shows_blocking_centered_prompt() {
     let mut frame = eframe::Frame::_new_kittest();
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
 
-    app.export_pdf_resolved(&ctx, None);
+    app.export_pdf_resolved(&ctx, None, PathBuf::from("/tmp/markd-missing-browser.pdf"), crate::pdf::PdfOptions::default());
     assert!(app.pdf_browser_prompt, "找不到浏览器时应弹出阻塞式提示");
     assert!(!app.pdf.is_busy(), "找不到浏览器时不应启动后台导出");
     assert!(
@@ -2464,7 +2497,7 @@ fn pdf_export_shows_blocking_centered_progress_modal() {
     let mut frame = eframe::Frame::_new_kittest();
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
 
-    app.export_pdf(&ctx);
+    app.export_pdf_to(&ctx, dir.join("report.pdf"), crate::pdf::PdfOptions::default());
     assert!(app.pdf.is_busy(), "点导出后应进入阻塞导出状态");
     assert_eq!(app.pdf.file_name(), "report.pdf");
 

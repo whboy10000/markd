@@ -377,6 +377,7 @@ fn run_export(
                 target: path.clone(),
                 base_dir: None,
                 engine: engine.to_string_lossy().into_owned(),
+                options: crate::pdf::PdfOptions::plain(),
             };
             return Some(match crate::pdf::convert(request, || false) {
                 Ok(_) => Ok(format!("已导出 {}：{}", kind.label(), path.display())),

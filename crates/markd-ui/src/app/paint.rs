@@ -2196,6 +2196,11 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             );
         }
         "pdf" => text("PDF", 12.0, c),
+        // 自研 PDF：PDF 字样右上加一颗小星点，区别于浏览器打印导出。
+        "self_pdf" => {
+            text("PDF", 12.0, c);
+            painter.circle_filled(c + egui::vec2(10.5, -8.5), 1.8, fg);
+        }
         "pandoc" => {
             // 一页纸 + 向下箭头：与 upload 的向上箭头对称，表示「导出成文件」。
             painter.rect_stroke(

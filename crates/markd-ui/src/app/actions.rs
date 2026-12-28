@@ -332,7 +332,7 @@ impl MarkdApp {
 
     pub(super) fn execute(&mut self, cmd: Command, ctx: &egui::Context) {
         // PDF 导出进度 / 缺少浏览器提示显示期间，主窗口处于阻塞态，不接受任何命令。
-        if self.pdf_modal_active() {
+        if self.pdf_modal_active() || self.self_pdf_modal_active() {
             return;
         }
         if self.config.reading_view && command_edits_document(&cmd) {
@@ -696,7 +696,7 @@ impl MarkdApp {
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // PDF 导出进度 / 缺少浏览器提示显示期间，所有快捷键让位给阻塞弹窗。
-        if self.pdf_modal_active() {
+        if self.pdf_modal_active() || self.self_pdf_modal_active() {
             return;
         }
         // 行内代码样式轻弹窗打开时：拦下按键交给弹窗（Esc / Enter / 方向键），
@@ -1080,9 +1080,38 @@ impl MarkdApp {
         }
     }
 
+    /// 处理 Finder「打开方式」/ 双击关联文件传来的 Apple Event 路径，
+    /// 与拖入 `.md` 文件走同一条即时渲染打开流程。
+    pub(super) fn handle_macos_open_files(&mut self, ctx: &egui::Context) {
+        let paths = crate::macos_open::take_pending_files();
+        if paths.is_empty() {
+            return;
+        }
+        for path in paths {
+            if !path.is_file() {
+                self.status = format!("打开失败: {}", path.display());
+                continue;
+            }
+            if self.config.source_mode {
+                self.config.source_mode = false;
+                self.config.save();
+            }
+            let target = path.clone();
+            self.open_file(path);
+            if self.doc.path.as_deref() == Some(target.as_path()) {
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.status = format!("已打开 {name}");
+            }
+        }
+        ctx.request_repaint();
+    }
+
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         // PDF 导出进度 / 缺少浏览器提示显示期间忽略拖放，保持窗口阻塞。
-        if self.pdf_modal_active() {
+        if self.pdf_modal_active() || self.self_pdf_modal_active() {
             return;
         }
         // 插入图片弹窗打开时，拖入的图片由弹窗本地页接收预览，不绕过弹窗直接插文档。

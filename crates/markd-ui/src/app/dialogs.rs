@@ -19,10 +19,12 @@ pub(crate) mod file_tree_menu;
 pub(crate) mod git_graph;
 pub(crate) mod image_insert;
 pub(crate) mod link_dialog;
+pub(crate) mod local_backup;
 pub(crate) mod media_dialogs;
 pub(crate) mod mindmap;
 pub(crate) mod pandoc_dialog;
 pub(crate) mod pdf_engine_dialog;
+pub(crate) mod pdf_export_dialog;
 pub(crate) mod pickers;
 pub(crate) mod table_dialog;
 pub(crate) mod window_shell;
@@ -32,6 +34,7 @@ impl MarkdApp {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         // 1. 窗口壳层：快速打开 / 搜索 / 关系图 / 备份恢复 / 统计 / 菜单 / 关于 / 设置。
         self.show_window_shell(ctx);
+        self.show_local_backup_settings_dialog(ctx);
         // 2. 文件树右键菜单与文件、工作区对话框。
         self.show_file_tree_menu(ctx);
         self.show_file_dialogs(ctx);
@@ -47,6 +50,7 @@ impl MarkdApp {
         self.mindmap_dialog_window(ctx);
         // 6. 导出与其余插入选择器。
         self.pandoc_dialog_window(ctx);
+        self.pdf_export_dialog_window(ctx);
         self.pdf_engine_install_dialog(ctx);
         self.table_insert_dialog(ctx);
         self.yfm_modal_dialog(ctx);

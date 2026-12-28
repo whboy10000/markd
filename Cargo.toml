@@ -37,6 +37,8 @@ vtracer = "1.0.0"
 muda = "0.21.2"
 # macOS 上查询显示器物理毫米数（CGDisplayScreenSize），用于「物理厘米」级 UI 尺寸换算。
 core-graphics = "0.23.2"
+# macOS Finder「打开方式」Apple Event 接收（NSAppleEventManager）。
+objc2 = "0.6.5"
 regex = "1.12.4"
 # 语法高亮引擎：与 VS Code 共用同一套 TextMate 语法 + Oniguruma 正则后端
 # （fancy-regex 不支持部分语法里的子程序调用 `(?1)`，遇到会直接 panic），
@@ -121,3 +123,4 @@ markd-ui-render = { path = "crates/markd-ui-render" }
 markd-ui-settings = { path = "crates/markd-ui-settings" }
 markd-ui-shared = { path = "crates/markd-ui-shared" }
 markd-ui-terminal = { path = "crates/markd-ui-terminal" }
+markd-core-pdf = { path = "crates/markd-core-pdf" }

@@ -54,6 +54,7 @@ mod pdf_engine_install;
 mod pdf_export;
 mod scroll_sync_popup;
 mod selection_bar;
+mod self_pdf;
 mod tabs;
 mod tag_pop;
 #[cfg(test)]
@@ -66,6 +67,8 @@ mod update;
 mod util;
 
 use self::{graph::*, menu::*, paint::*, util::*};
+pub(super) use dialogs::pandoc_dialog::{PandocExportDialog, engine_kind_from_choice};
+pub(super) use dialogs::pdf_export_dialog::PdfExportDialog;
 
 /// 直接 Ctrl+V 粘贴剪贴板图片的后台保存任务：先写入文档占位链接，
 /// 后台把 PNG 副本写进 `images/`；完成后（或回退路径时）回收结果。
@@ -886,27 +889,15 @@ struct FontColorEyedropper {
     image: std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>,
 }
 
-/// Pandoc 导出弹窗：左侧选输出格式，右侧定保存目录与文件名。
-/// 这里的格式选择是「本次导出」的独立设置，不改写偏好设置里的默认值。
-#[derive(Default)]
-struct PandocExportDialog {
-    open: bool,
-    /// 选中的格式 id（见 `crate::pandoc::FORMATS`）。
-    format_id: String,
-    /// 保存目录；空串表示用当前工作目录。
-    dir: String,
-    /// 不含扩展名的文件名。
-    name: String,
-}
-
 /// PDF 排版引擎安装引导弹窗：检测不到 Typst / XeLaTeX / WeasyPrint 时弹出。
-/// 保存待重试的 PDF 导出目标，安装成功后自动继续之前的导出，无需用户再点一次。
+/// 保存待重试的 PDF 导出目标与导出属性，安装成功后自动继续之前的导出，无需用户再点一次。
 #[derive(Default)]
 struct PdfEngineInstallDialog {
     open: bool,
     /// 是否展开「手动安装方法」与本地可执行文件选择。
     show_manual: bool,
     pending_target: Option<PathBuf>,
+    pending_options: Option<crate::pandoc::PandocExportOptions>,
     /// 安装进度文案与比例（0..=1）。
     progress_text: String,
     progress_ratio: f32,
@@ -1006,6 +997,8 @@ pub struct MarkdApp {
     graph: GraphPanel,
     stats: WritingStats,
     backup: crate::app::dialogs::backup::BackupUi,
+    /// 状态栏「本地备份」设置弹窗状态。
+    local_backup_settings: crate::app::dialogs::local_backup::LocalBackupDialog,
     status: String,
     /// 轻提示弹窗：(文案, 弹出时间)。复制代码等操作的浮动反馈，淡出后自动清除。
     toast: Option<(String, f64)>,
@@ -1078,6 +1071,8 @@ pub struct MarkdApp {
     comment_dialog: dialogs::comment::CommentManager,
     /// Pandoc 导出格式选择弹窗。
     pandoc_dialog: PandocExportDialog,
+    /// 工具页「PDF 导出」的排版与路径配置弹窗。
+    pdf_export_dialog: PdfExportDialog,
     /// PDF 排版引擎一键安装引导弹窗。
     pdf_engine_dialog: PdfEngineInstallDialog,
     /// 后台下载附件的结果通道：地址自己留着，通道断开（线程意外退出）时好把
@@ -1092,6 +1087,8 @@ pub struct MarkdApp {
     pdf_engine_install: pdf_engine_install::PdfEngineInstall,
     /// PDF 打印任务：浏览器无头转换 + 代际取消。
     pdf: pdf_export::PdfExport,
+    /// 自研 PDF 引擎任务：独立于浏览器导出。
+    pub(super) self_pdf: self_pdf::SelfPdfExport,
     /// 找不到可用浏览器时显示的阻塞式提示弹窗。
     pub(super) pdf_browser_prompt: bool,
     link_docs: HashMap<String, Vec<String>>,
@@ -1100,6 +1097,12 @@ pub struct MarkdApp {
     last_autosave: u64,
     /// 上次记录自动备份版本的时间戳（秒），由 `backup_interval_mins` 控制间隔。
     last_backup: u64,
+    /// 自动备份上次观察到的活动文档修订号（用于识别文档修改）。
+    backup_seen_rev: u64,
+    /// 最近一次检测到文档修改的时间戳（秒）；0 表示当前没有待备份修改。
+    backup_pending_at: u64,
+    /// 自动备份最近一次真正写入版本库的时间戳（秒），用于最小写入间隔。
+    backup_last_auto_at: u64,
     /// 崩溃恢复草稿：独立于自动保存与 `doc.path` 的旁路影子，覆盖未命名文档。
     recovery: markd_core::backup::RecoveryStore,
     /// 每个标签最近一次写恢复草稿的时间戳（秒），按标签 key 隔离。

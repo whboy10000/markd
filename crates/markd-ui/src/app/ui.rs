@@ -461,7 +461,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 30] {
+    fn focus_surfaces(&self) -> [bool; 31] {
         [
             self.find.open,
             self.palette.open,
@@ -474,6 +474,7 @@ impl MarkdApp {
             self.video_dialog.open,
             self.attachment_dialog.open,
             self.pandoc_dialog.open,
+            self.pdf_export_dialog.open,
             self.about,
             self.backup.open,
             self.graph.open,
@@ -506,7 +507,7 @@ impl MarkdApp {
         &mut self,
         ctx: &egui::Context,
         clicked: bool,
-        surfaces_before: [bool; 30],
+        surfaces_before: [bool; 31],
     ) {
         // 代码块语言/设置浮层打开时，它内部的输入框与控制按钮需要保留焦点，
         // 不能把焦点抢回正文编辑区，否则在浮层输入行数时回车会落进文档正文。
@@ -962,8 +963,8 @@ impl MarkdApp {
                                     // 第 1 组：源码/专注/打字机/即时渲染/全屏；第 2 组：边距 + 缩略图 + 状态栏 + 滚动同步
                                     &[5, 4]
                                 } else if tools {
-                                    // PDF/Pandoc/图片上云/图片瘦身/Base64 内联/链接检查；文档比对/英文比对；查找和替换；简繁/中英切换；出版排版/A4打印视图；文档加密
-                                    &[6, 2, 1, 2, 2, 1]
+                                    // PDF导出/自研PDF/Pandoc/图片上云/图片瘦身/Base64 内联/链接检查；文档比对/英文比对；查找和替换；简繁/中英切换；出版排版/A4打印视图；文档加密
+                                    &[7, 2, 1, 2, 2, 1]
                                 } else if ai {
                                     // AI 续写/润色/翻译/总结
                                     &[4]
@@ -1643,18 +1644,30 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「工具」页：6 / 2 / 1 / 2 / 2 / 1 六组胶囊。
+                                // 「工具」页：7 / 2 / 1 / 2 / 2 / 1 六组胶囊。
                                 if tools {
-                                    // 第 1 组：导出、图片上云、图片瘦身、Base64 内联与链接检查。
-                                    group_capsule(ui, 6);
+                                    // 第 1 组：导出（PDF 导出 / 自研PDF / Pandoc）、图片上云、图片瘦身、Base64 内联与链接检查。
+                                    group_capsule(ui, 7);
                                     let r = toolbar_box(
                                         ui,
                                         "pdf",
                                         "PDF 导出",
-                                        "把当前文档打印成 PDF（自动检测 Chrome / Edge）",
+                                        "配置页面、页边距、字号字体与页眉页脚，再导出 PDF（自动检测 Chrome / Edge）",
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::ExportPdf);
+                                    }
+                                    ui.add_space(inner_gap);
+                                    // 自研 PDF 引擎入口：不依赖外部浏览器，按编辑态样式直接排版导出。
+                                    if toolbar_box(
+                                        ui,
+                                        "self_pdf",
+                                        "自研PDF",
+                                        "自研 PDF 引擎：不依赖浏览器，按所见即所得样式直接排版导出 PDF",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.export_self_pdf(ctx);
                                     }
                                     ui.add_space(inner_gap);
                                     let r = toolbar_box(
@@ -2386,6 +2399,12 @@ impl MarkdApp {
             if super::paint::theme_switch_button(ui, &self.theme).clicked() {
                 chosen = Some(Command::ThemeNext);
             }
+            ui.add_space(8.0);
+            // 本地备份：状态胶囊，点击打开「本地备份设置」（备份方式 / 保存周期 / 手动备份）。
+            let backup_on = self.config.backup_mode != markd_core::workspace::BackupMode::Off;
+            if local_backup_pill(ui, &self.theme, &pal, backup_on).clicked() {
+                self.local_backup_settings.open_with(&self.config);
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
@@ -2458,7 +2477,7 @@ impl MarkdApp {
                     };
                     ui.label(RichText::new(status_txt).size(12.0).color(pal.tool_label));
                 }
-                if self.pandoc.is_busy() || self.pdf.is_busy() {
+                if self.pandoc.is_busy() || self.pdf.is_busy() || self.self_pdf.is_busy() {
                     ui.add_space(8.0);
                     ui.spinner();
                 }
@@ -2481,6 +2500,86 @@ fn file_encoding_label(doc: &Document) -> &'static str {
     } else {
         "UTF-8"
     }
+}
+
+/// 状态栏「本地备份开/关」胶囊：深色药丸 + 绿色开关圆点，点击打开本地备份设置。
+fn local_backup_pill(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    pal: &ToolbarPalette,
+    on: bool,
+) -> egui::Response {
+    let dark = theme.kind.is_dark();
+    let label = if on { "本地备份开" } else { "本地备份关" };
+    let font = egui::FontId::proportional(12.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), pal.tool_label)
+        .size()
+        .x;
+    let h = 24.0;
+    let w = 10.0 + 10.0 + 5.0 + text_w + 11.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let (bg, border, fg) = if dark {
+            (
+                Color32::from_rgb(29, 34, 31),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                if on {
+                    Color32::from_rgb(212, 218, 214)
+                } else {
+                    Color32::from_rgb(150, 158, 153)
+                },
+            )
+        } else if on {
+            (
+                Color32::from_rgb(236, 247, 240),
+                Color32::from_rgba_unmultiplied(22, 163, 74, 55),
+                Color32::from_rgb(31, 78, 52),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(pal.ink.r(), pal.ink.g(), pal.ink.b(), 10),
+                pal.pill_border,
+                pal.tool_label,
+            )
+        };
+        p.rect_filled(rect, 12.0, bg);
+        p.rect_stroke(
+            rect,
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let dot_c = egui::pos2(rect.left() + 15.0, rect.center().y);
+        if on {
+            p.circle_filled(dot_c, 4.8, Color32::from_rgb(34, 197, 94));
+            p.circle_filled(
+                dot_c,
+                2.0,
+                if dark {
+                    Color32::from_rgb(221, 226, 223)
+                } else {
+                    Color32::WHITE
+                },
+            );
+        } else {
+            p.circle_filled(dot_c, 4.4, Color32::from_rgb(128, 136, 132));
+            p.circle_filled(dot_c, 1.8, bg);
+        }
+        p.text(
+            egui::pos2(rect.left() + 25.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+    }
+    resp.on_hover_text("本地备份设置")
 }
 
 /// 状态栏里的竖向细分隔线：固定 19px 宽槽位（中间 1px 线，两侧各 9px 留白），

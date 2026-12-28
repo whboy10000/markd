@@ -7,4 +7,5 @@
 
 pub mod display;
 pub mod file_assoc;
+pub mod macos_open;
 pub mod native_menu;

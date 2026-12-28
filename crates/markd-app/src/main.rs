@@ -49,6 +49,9 @@ fn main() -> eframe::Result<()> {
             let _ = writeln!(f, "{}", std::backtrace::Backtrace::force_capture());
         }
     }));
+    // Finder 右键「打开方式 Markd」/ 双击关联文件不会走命令行参数，而是发送
+    // kAEOpenDocuments Apple Event；必须在创建 NSApplication / 进入事件循环前接管。
+    markd_ui::macos_open::install();
     let initial = std::env::args().nth(1).map(PathBuf::from);
     #[allow(unused_mut)]
     let mut viewport = egui::ViewportBuilder::default()

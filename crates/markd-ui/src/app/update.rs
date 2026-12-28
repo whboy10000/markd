@@ -43,6 +43,8 @@ impl eframe::App for MarkdApp {
         self.terminal.poll();
         // 超大文档后台加载：推进进度条，完成后把标签页挂进编辑器。
         self.poll_document_load(&ctx);
+        // macOS Finder「打开方式 Markd」/ 双击关联文件：Apple Event 路径在下一帧打开。
+        self.handle_macos_open_files(&ctx);
         // 消费 macOS 原生菜单栏产生的命令。
         let pending: Vec<Command> = match self.menu_queue.lock() {
             Ok(mut q) => q.drain(..).collect(),
@@ -142,14 +144,35 @@ impl eframe::App for MarkdApp {
                 Err(e) => self.status = format!("PDF 导出失败：{e}"),
             }
         }
+        // 自研 PDF 完成回收：成功写状态并按设置打开，失败弹居中提示。
+        if let Some(result) = self.self_pdf.poll(&ctx) {
+            match result {
+                Ok(path) => {
+                    self.status = format!("已用自研引擎导出 PDF：{}", path.display());
+                    if self.config.export_open_after {
+                        if let Err(e) = super::tabs::open_with_default_app(&path) {
+                            self.status = format!("已导出，但打开失败：{e}");
+                        }
+                    }
+                }
+                Err(e) => self.status = format!("自研 PDF 导出失败：{e}"),
+            }
+        }
         // PDF 导出进度 / 缺少浏览器提示显示时整窗阻塞：屏蔽键盘、文本、滚轮与拖放事件，
         // 只保留指针事件交给遮罩与提示上的按钮。Esc / Enter 用来关闭「缺少浏览器」提示。
-        if self.pdf_modal_active() {
+        if self.pdf_modal_active() || self.self_pdf_modal_active() {
             if self.pdf_browser_prompt
                 && ctx
                     .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
             {
                 self.pdf_browser_prompt = false;
+                ctx.request_repaint();
+            }
+            if self.self_pdf.error.is_some()
+                && ctx
+                    .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+            {
+                self.self_pdf.error = None;
                 ctx.request_repaint();
             }
             ctx.input_mut(|i| {
@@ -482,7 +505,9 @@ impl eframe::App for MarkdApp {
             || self.mindmap_dialog.open
             || self.git_graph_dialog.open
             || self.pdf.is_busy()
-            || self.pdf_browser_prompt;
+            || self.pdf_browser_prompt
+            || self.self_pdf_modal_active()
+            || self.pdf_export_dialog.open;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
@@ -1479,6 +1504,8 @@ impl eframe::App for MarkdApp {
         self.show_document_loading_overlay(&ctx);
         // PDF 导出进度 / 缺少浏览器提示同样置于最上层并阻塞主窗口。
         self.show_pdf_export_overlay(&ctx);
+        // 自研 PDF 进度 / 失败提示同样在最上层阻塞主窗口。
+        self.show_self_pdf_overlay(&ctx);
     }
 }
 

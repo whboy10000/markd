@@ -123,6 +123,46 @@ impl BackupUi {
         }
     }
 
+    /// 手动备份：立即把当前文档内容记为本地版本（不受自动/定时/关闭模式影响）。
+    /// 返回 `Ok(true)` 表示新建了版本，`Ok(false)` 表示内容与最新版本一致。
+    pub(crate) fn manual_backup(&mut self, path: &Path, content: &str) -> Result<bool, String> {
+        if self.enabled {
+            self.ensure_store()?;
+        }
+        let key = doc_key_for_path(path);
+        let Some(store) = self.store.as_mut() else {
+            return Ok(false);
+        };
+        match store.save_new_version(&key, content.as_bytes()) {
+            Ok(SaveOutcome::Saved(_)) => {
+                self.last_error = None;
+                if self.open {
+                    self.refresh(Some(path));
+                }
+                Ok(true)
+            }
+            Ok(SaveOutcome::AlreadySaved) => Ok(false),
+            Err(e) => {
+                let msg = format!("版本备份失败：{e}");
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    /// 按「仅保存最近 N 天」清理过期版本；失败只记录错误，不打断当前操作。
+    pub(crate) fn prune_old_versions(&mut self, days: u32) {
+        if !self.enabled {
+            return;
+        }
+        if self.ensure_store().is_ok()
+            && let Some(store) = self.store.as_mut()
+            && let Err(e) = store.prune_older_than_days(days)
+        {
+            self.last_error = Some(format!("清理过期备份失败：{e}"));
+        }
+    }
+
     /// 命令入口：打开窗口并加载当前文档的版本列表（不主动生成快照）。
     pub(crate) fn open_for_doc(&mut self, doc: &Document) {
         self.open = true;
@@ -1149,7 +1189,7 @@ fn paint_backup_interval_control(
         egui::Sense::click(),
     );
 
-    let cur = (*value).min(120);
+    let cur = (*value).min(719);
     let text = if cur == 0 {
         "关闭".to_string()
     } else {
@@ -1166,7 +1206,7 @@ fn paint_backup_interval_control(
     let mut changed = false;
     for (btn_rect, resp, glyph, enabled, delta) in [
         (minus_rect, &minus_resp, "−", cur > 0, -1_i32),
-        (plus_rect, &plus_resp, "+", cur < 120, 1_i32),
+        (plus_rect, &plus_resp, "+", cur < 719, 1_i32),
     ] {
         let hovered = enabled && resp.hovered();
         if hovered {

@@ -34,6 +34,26 @@ pub enum Language {
     Ja,
 }
 
+/// 本地备份方式：Auto（文档修改后按智能节流备份）、Timed（按时间间隔备份）、Off（关闭自动备份）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupMode {
+    #[default]
+    Auto,
+    Timed,
+    Off,
+}
+
+impl BackupMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            BackupMode::Auto => "自动备份",
+            BackupMode::Timed => "定时备份",
+            BackupMode::Off => "关闭备份",
+        }
+    }
+}
+
 impl Language {
     /// 下拉里的显示顺序，对齐参考页：简体中文 / 繁體中文 / English / 日本語。
     pub const ALL: [Language; 4] = [Language::ZhCn, Language::ZhTw, Language::En, Language::Ja];
@@ -255,10 +275,16 @@ pub struct Config {
     pub highlight_code: bool,
     #[serde(default = "default_auto_save_interval")]
     pub auto_save_interval: u64,
-    /// 自动备份间隔（分钟）：定时把当前文档内容记入本地版本库；0 表示关闭定时备份。
+    /// 定时备份间隔（分钟）：定时把当前文档内容记入本地版本库；0 表示不触发定时备份。
     /// 手动保存始终会立即产生版本，不受这个间隔限制。
     #[serde(default = "default_backup_interval_mins")]
     pub backup_interval_mins: u64,
+    /// 本地备份方式：自动备份 / 定时备份 / 关闭备份。
+    #[serde(default)]
+    pub backup_mode: BackupMode,
+    /// 本地版本保存周期（天，范围 7–120）：仅保留最近 N 天的备份版本。
+    #[serde(default = "default_backup_retention_days")]
+    pub backup_retention_days: u64,
     #[serde(default = "default_true")]
     pub restore_last_file: bool,
     /// 首次启动是否已经尝试把 `.md` / `.markdown` 关联到 Markd（安装后首次运行执行一次）。
@@ -601,6 +627,9 @@ fn default_auto_save_interval() -> u64 {
 fn default_backup_interval_mins() -> u64 {
     5
 }
+fn default_backup_retention_days() -> u64 {
+    90
+}
 fn default_ui_scale() -> f32 {
     1.0
 }
@@ -702,6 +731,8 @@ impl Default for Config {
             highlight_code: true,
             auto_save_interval: 20,
             backup_interval_mins: 5,
+            backup_mode: BackupMode::Auto,
+            backup_retention_days: 90,
             restore_last_file: true,
             file_assoc_initialized: false,
             last_file: None,

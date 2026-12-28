@@ -3851,6 +3851,35 @@ fn is_fence_close(line: &str, n: usize) -> bool {
     m >= n && t[m..].trim().is_empty()
 }
 
+/// CommonMark 允许围栏开闭行带 0–3 个前导空格（4 个及以上算缩进代码块）。
+/// 返回 `(前导空格数, 围栏字符, info 字符串)`。
+fn fence_open(line: &str) -> Option<(usize, &'static str, &str)> {
+    let indent = line.bytes().take_while(|b| *b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    if rest.starts_with("```") {
+        Some((indent, "```", &rest[3..]))
+    } else if rest.starts_with("~~~") {
+        Some((indent, "~~~", &rest[3..]))
+    } else {
+        None
+    }
+}
+
+/// 与 `fence_open` 配套的闭合行判定：最多 3 空格缩进，同类围栏字符 >= n，余下只有空白。
+fn fence_close(line: &str, fence: &str, n: usize) -> bool {
+    let indent = line.bytes().take_while(|b| *b == b' ').count();
+    if indent > 3 {
+        return false;
+    }
+    let t = line[indent..].trim_end();
+    let ch = fence.chars().next().unwrap_or('`');
+    let m = t.chars().take_while(|c| *c == ch).count();
+    m >= n && t[m..].trim().is_empty()
+}
+
 /// 解析代码组内部的 ```lang 段落；每个段落是一组「打开围栏 → 代码 → 关闭围栏」。
 fn parse_code_group_items(body: &[String]) -> Vec<CodeGroupItem> {
     let mut items = Vec::new();
@@ -4247,10 +4276,9 @@ fn safe_split_points(lines: &[&str]) -> Vec<usize> {
         let line = lines[i];
         let t = line.trim_end();
         // 围栏：用与块扫描器相同的判定，找到闭合行整体跳过。
-        if t.starts_with("```") || t.starts_with("~~~") {
-            let fence = &t[..3];
+        if let Some((_, fence, _)) = fence_open(t) {
             i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with(fence) {
+            while i < lines.len() && !fence_close(lines[i], fence, 3) {
                 i += 1;
             }
             i += 1; // 闭合行（未闭合时 i 已越界，下面循环自然结束）
@@ -4728,20 +4756,19 @@ fn parse_with_lines(
             continue;
         }
 
-        // 围栏代码块 / 图表 / 数学块
-        if t.starts_with("```") || t.starts_with("~~~") {
-            let fence3 = &t[..3];
-            let info = t[3..].trim().to_string();
+        // 围栏代码块 / 图表 / 数学块（允许 0–3 空格前导缩进）
+        if let Some((indent, fence3, info_raw)) = fence_open(t) {
+            let info = info_raw.trim().to_string();
             let mut j = i + 1;
             let mut body: Vec<String> = Vec::new();
-            while j < lines.len() && !lines[j].trim_start().starts_with(fence3) {
+            while j < lines.len() && !fence_close(lines[j], fence3, 3) {
                 body.push(lines[j].to_string());
                 j += 1;
             }
             let closing = lines
                 .get(j)
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| fence3.to_string());
+                .unwrap_or_else(|| format!("{}{}", " ".repeat(indent), fence3));
             let mut parts = vec![line.to_string()];
             parts.extend(body.iter().cloned());
             parts.push(closing);
@@ -4958,8 +4985,7 @@ fn parse_with_lines(
             let tt = l.trim_end();
             if tt.is_empty()
                 || is_rule(tt)
-                || tt.starts_with("```")
-                || tt.starts_with("~~~")
+                || fence_open(tt).is_some()
                 || tt.starts_with("$$")
                 || heading(tt).is_some()
                 || tt.starts_with('>')

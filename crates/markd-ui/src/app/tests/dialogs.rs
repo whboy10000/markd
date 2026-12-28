@@ -1369,9 +1369,11 @@ fn toolbar_tools_tab_opens_pandoc_export_dialog() {
     for label in [
         "Pandoc 导出",
         "导出格式",
+        "文字处理",
         "保存位置",
         "文件名称",
-        "Microsoft Word (.docx)",
+        "导出属性",
+        "导出预览",
         "导出",
     ] {
         assert!(
@@ -1380,8 +1382,11 @@ fn toolbar_tools_tab_opens_pandoc_export_dialog() {
         );
     }
 
-    // 选 Word：只改本次弹窗的格式，不写回偏好设置。
-    let word = widget(&shapes, "Microsoft Word (.docx)").expect("格式列表应有 Word");
+    // 切到「文字处理」分组，再选 Word：只改本次弹窗的格式，不写回偏好设置。
+    let documents = widget(&shapes, "文字处理").expect("应有文字处理分组胶囊");
+    click(&ctx, &mut app, documents);
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let word = widget(&shapes, "Microsoft Word (.docx)").expect("文字处理分组应有 Word");
     click(&ctx, &mut app, word);
     assert_eq!(
         app.pandoc_dialog.format_id, "docx",

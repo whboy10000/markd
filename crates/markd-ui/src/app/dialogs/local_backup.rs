@@ -1,0 +1,570 @@
+//! 状态栏「本地备份」设置弹窗：备份方式（自动 / 定时 / 关闭）、定时时间间隔、
+//! 保存周期（7–120 天）以及手动立即备份。
+
+use super::*;
+use egui::{CornerRadius, Margin, Stroke};
+use markd_core::workspace::BackupMode;
+
+/// 本帧在弹窗里触发的动作，交给调用方落到应用状态（保存配置、清理旧版本、手动备份）。
+#[derive(Default)]
+pub(crate) struct LocalBackupAction {
+    pub changed: bool,
+    pub manual_backup: bool,
+}
+
+pub(crate) struct LocalBackupDialog {
+    pub open: bool,
+    hours: String,
+    minutes: String,
+    days: String,
+    /// 手动备份后的简短反馈（弹窗底部显示）。
+    pub hint: String,
+}
+
+impl Default for LocalBackupDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            hours: String::new(),
+            minutes: String::new(),
+            days: String::new(),
+            hint: String::new(),
+        }
+    }
+}
+
+impl LocalBackupDialog {
+    /// 打开弹窗时按当前配置同步输入框。
+    pub(crate) fn open_with(&mut self, config: &Config) {
+        self.open = true;
+        self.hint.clear();
+        self.sync(config);
+    }
+
+    pub(crate) fn sync(&mut self, config: &Config) {
+        let total = config.backup_interval_mins.min(719);
+        self.hours = (total / 60).to_string();
+        self.minutes = (total % 60).to_string();
+        self.days = config.backup_retention_days.clamp(7, 120).to_string();
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &Theme,
+        config: &mut Config,
+    ) -> LocalBackupAction {
+        if !self.open {
+            return LocalBackupAction::default();
+        }
+        if self.hours.is_empty() && self.minutes.is_empty() && self.days.is_empty() {
+            self.sync(config);
+        }
+        let mut action = LocalBackupAction::default();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.open = false;
+            return action;
+        }
+        let dark = theme.kind.is_dark();
+        let bg = theme.bg;
+        let border = theme.border;
+        let text = theme.text;
+        let dim = theme.dim;
+        let accent = theme.accent;
+        let input_bg = if dark {
+            Color32::from_rgb(50, 50, 54)
+        } else {
+            Color32::from_rgb(244, 244, 247)
+        };
+        let input_border = if dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+        };
+        let shadow = if dark {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 36)
+        };
+        let frame = egui::Frame::new()
+            .fill(bg)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(0))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 12],
+                blur: 36,
+                spread: 0,
+                color: shadow,
+            });
+        let mut open = self.open;
+        let resp = egui::Window::new("本地备份设置")
+            .id(egui::Id::unique("markd_local_backup_settings"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .min_width(420.0)
+            .max_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.style_mut().interaction.selectable_labels = false;
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                ui.visuals_mut().override_text_color = Some(text);
+                ui.visuals_mut().extreme_bg_color = input_bg;
+                ui.visuals_mut().selection.bg_fill = Color32::from_rgba_unmultiplied(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    90,
+                );
+                ui.visuals_mut().selection.stroke = Stroke::new(1.0, accent);
+
+                // ---- 标题栏：左侧仿系统红绿灯（红点可关闭），居中标题 ----
+                egui::Frame::new()
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| {
+                        let (bar, bar_resp) =
+                            ui.allocate_exact_size(egui::vec2(392.0, 38.0), egui::Sense::hover());
+                        let p = ui.painter();
+                        let cy = bar.center().y;
+                        let dots = [
+                            (bar.left() + 8.0, Color32::from_rgb(255, 95, 87)),
+                            (bar.left() + 27.0, Color32::from_rgb(78, 78, 82)),
+                            (bar.left() + 46.0, Color32::from_rgb(78, 78, 82)),
+                        ];
+                        let mut red_rect = egui::Rect::NOTHING;
+                        for (i, (x, c)) in dots.iter().enumerate() {
+                            let r = egui::Rect::from_center_size(
+                                egui::pos2(*x, cy),
+                                egui::vec2(12.0, 12.0),
+                            );
+                            if i == 0 {
+                                red_rect = r.expand(4.0);
+                            }
+                            p.circle_filled(r.center(), 6.0, *c);
+                        }
+                        let title = p.layout_no_wrap(
+                            "本地备份设置".to_string(),
+                            egui::FontId::proportional(13.0),
+                            text,
+                        );
+                        p.galley(
+                            egui::pos2(bar.center().x - title.size().x * 0.5, cy - title.size().y * 0.5),
+                            title,
+                            text,
+                        );
+                        let close = ui.interact(
+                            red_rect,
+                            ui.make_persistent_id("local_backup_close"),
+                            egui::Sense::click(),
+                        );
+                        if close.clicked() {
+                            open = false;
+                        }
+                        let _ = bar_resp;
+                    });
+                // 标题栏下细分隔线
+                let (line, _) = ui.allocate_exact_size(egui::vec2(420.0, 1.0), egui::Sense::hover());
+                ui.painter().line_segment(
+                    [line.left_top(), line.right_top()],
+                    Stroke::new(1.0, border),
+                );
+
+                // ---- 内容区 ----
+                egui::Frame::new()
+                    .inner_margin(Margin {
+                        left: 18,
+                        right: 18,
+                        top: 14,
+                        bottom: 14,
+                    })
+                    .show(ui, |ui| {
+                        ui.style_mut().interaction.selectable_labels = false;
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        ui.label(RichText::new("备份方式").size(13.5).strong().color(text));
+                        ui.add_space(8.0);
+
+                        let mut mode = config.backup_mode;
+                        if radio_row(ui, theme, mode == BackupMode::Auto, "自动备份") {
+                            mode = BackupMode::Auto;
+                        }
+                        ui.add_space(1.0);
+                        desc_row(
+                            ui,
+                            "文档修改后生成备份，智能调整备份频率，备份速度快且更节约存储空间。",
+                            dim,
+                        );
+                        ui.add_space(8.0);
+
+                        if radio_row(ui, theme, mode == BackupMode::Timed, "定时备份") {
+                            mode = BackupMode::Timed;
+                        }
+                        ui.add_space(1.0);
+                        desc_row(
+                            ui,
+                            "文档修改后，按下方设置的时间间隔自动生成备份。",
+                            dim,
+                        );
+                        ui.add_space(5.0);
+                        let timed_enabled = mode == BackupMode::Timed;
+                        ui.horizontal(|ui| {
+                            ui.add_space(25.0);
+                            ui.label(RichText::new("时间间隔").size(12.2).color(dim));
+                            ui.add_space(10.0);
+                            ui.add_enabled_ui(timed_enabled, |ui| {
+                                let h_resp = num_box(
+                                    ui,
+                                    "local_backup_hours",
+                                    &mut self.hours,
+                                    48.0,
+                                    input_bg,
+                                    input_border,
+                                    if timed_enabled { text } else { dim },
+                                    13.0,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("小时").size(12.2).color(if timed_enabled { dim } else { dim.gamma_multiply(0.7) }),
+                                );
+                                ui.add_space(8.0);
+                                let m_resp = num_box(
+                                    ui,
+                                    "local_backup_minutes",
+                                    &mut self.minutes,
+                                    48.0,
+                                    input_bg,
+                                    input_border,
+                                    if timed_enabled { text } else { dim },
+                                    13.0,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("分钟（小于12小时）").size(12.2).color(dim));
+                                if timed_enabled {
+                                    let h_edited = normalize_hours_field(&mut self.hours, h_resp.changed());
+                                    let m_edited = normalize_minutes_field(&mut self.minutes, m_resp.changed());
+                                    if h_resp.lost_focus() {
+                                        self.hours = self.hours.trim().parse::<u64>().unwrap_or(0).min(11).to_string();
+                                    }
+                                    if m_resp.lost_focus() {
+                                        self.minutes = self.minutes.trim().parse::<u64>().unwrap_or(0).min(59).to_string();
+                                    }
+                                    if h_edited || m_edited || h_resp.lost_focus() || m_resp.lost_focus() {
+                                        let h = self.hours.trim().parse::<u64>().unwrap_or(0).min(11);
+                                        let m = self.minutes.trim().parse::<u64>().unwrap_or(0).min(59);
+                                        let total = (h * 60 + m).min(719);
+                                        if config.backup_interval_mins != total {
+                                            config.backup_interval_mins = total;
+                                            action.changed = true;
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+
+                        if radio_row(ui, theme, mode == BackupMode::Off, "关闭备份") {
+                            mode = BackupMode::Off;
+                        }
+                        if mode != config.backup_mode {
+                            config.backup_mode = mode;
+                            action.changed = true;
+                        }
+                        ui.add_space(12.0);
+
+                        ui.label(RichText::new("保存周期").size(13.5).strong().color(text));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("仅保存最近").size(12.8).color(text));
+                            ui.add_space(8.0);
+                            let d_resp = num_box(
+                                ui,
+                                "local_backup_days",
+                                &mut self.days,
+                                58.0,
+                                input_bg,
+                                input_border,
+                                text,
+                                13.0,
+                            );
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("天").size(12.8).color(text));
+                            ui.add_space(7.0);
+                            if d_resp.changed() {
+                                let cleaned = self.days.trim().parse::<u64>();
+                                if let Ok(v) = cleaned {
+                                    if (7..=120).contains(&v) && config.backup_retention_days != v {
+                                        config.backup_retention_days = v;
+                                        action.changed = true;
+                                    }
+                                }
+                            }
+                            if d_resp.lost_focus() {
+                                let v = self
+                                    .days
+                                    .trim()
+                                    .parse::<u64>()
+                                    .unwrap_or(90)
+                                    .clamp(7, 120);
+                                self.days = v.to_string();
+                                if config.backup_retention_days != v {
+                                    config.backup_retention_days = v;
+                                    action.changed = true;
+                                }
+                            }
+                            ui.label(RichText::new("（范围7–120）").size(12.2).color(dim));
+                        });
+                        ui.add_space(12.0);
+                        // 分隔线 + 手动备份
+                        let (sep, _) =
+                            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                        ui.painter().line_segment(
+                            [sep.left_top(), sep.right_top()],
+                            Stroke::new(1.0, border),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let hint = if self.hint.is_empty() {
+                                "手动备份：立即把当前文档记为本地版本".to_string()
+                            } else {
+                                self.hint.clone()
+                            };
+                            ui.label(RichText::new(hint).size(11.8).color(dim));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if action_button(ui, theme, "立即备份", input_bg, input_border) {
+                                    action.manual_backup = true;
+                                }
+                            });
+                        });
+                    });
+            });
+        if resp.is_none() && !self.open {
+            // 关闭后不再绘制
+        }
+        self.open = open;
+        action
+    }
+}
+
+fn desc_row(ui: &mut egui::Ui, text: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.add_space(25.0);
+        ui.add(
+            egui::Label::new(RichText::new(text).size(12.0).color(color))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    });
+}
+
+fn normalize_hours_field(buf: &mut String, changed: bool) -> bool {
+    if !changed {
+        return false;
+    }
+    let digits: String = buf.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+    *buf = digits;
+    true
+}
+
+fn normalize_minutes_field(buf: &mut String, changed: bool) -> bool {
+    if !changed {
+        return false;
+    }
+    let digits: String = buf.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+    *buf = digits;
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn num_box(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut String,
+    width: f32,
+    bg: Color32,
+    border: Color32,
+    text: Color32,
+    size: f32,
+) -> egui::Response {
+    let resp = egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .id(ui.make_persistent_id(id))
+                    .desired_width(width)
+                    .font(egui::FontId::proportional(size))
+                    .text_color(text)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .margin(Margin::symmetric(8, 5))
+                    .frame(egui::Frame::NONE),
+            )
+        })
+        .inner;
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, ui.visuals().selection.stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.hovered() && !resp.has_focus() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    resp
+}
+
+fn radio_row(ui: &mut egui::Ui, theme: &Theme, selected: bool, label: &str) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let c = egui::pos2(rect.left() + 8.0, rect.center().y);
+    if selected {
+        p.circle_filled(c, 7.0, theme.accent);
+        p.circle_filled(c, 3.1, theme.bg);
+    } else {
+        p.circle_stroke(
+            c,
+            6.2,
+            Stroke::new(1.4, theme.dim.gamma_multiply(0.85)),
+        );
+    }
+    p.text(
+        egui::pos2(rect.left() + 25.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.5),
+        theme.text,
+    );
+    resp.clicked()
+}
+
+fn action_button(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    bg: Color32,
+    border: Color32,
+) -> bool {
+    let font = egui::FontId::proportional(12.5);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme.accent)
+        .size()
+        .x;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(text_w + 26.0, 28.0),
+        egui::Sense::click(),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let r = if resp.hovered() {
+        rect.translate(egui::vec2(0.0, -0.5))
+    } else {
+        rect
+    };
+    let fill = Color32::from_rgba_unmultiplied(
+        theme.accent.r(),
+        theme.accent.g(),
+        theme.accent.b(),
+        if resp.hovered() {
+            if theme.kind.is_dark() { 46 } else { 30 }
+        } else if theme.kind.is_dark() {
+            30
+        } else {
+            18
+        },
+    );
+    ui.painter().rect_filled(r, 8.0, fill);
+    ui.painter().rect_stroke(
+        r,
+        CornerRadius::same(8),
+        Stroke::new(1.0, theme.accent.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    let _ = (bg, border);
+    ui.painter().text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        theme.accent,
+    );
+    resp.clicked()
+}
+
+
+impl MarkdApp {
+    /// 每帧绘制状态栏「本地备份」设置弹窗，并把用户改动落到配置/版本库。
+    pub(super) fn show_local_backup_settings_dialog(&mut self, ctx: &egui::Context) {
+        if !self.local_backup_settings.open {
+            return;
+        }
+        let action = self
+            .local_backup_settings
+            .show(ctx, &self.theme, &mut self.config);
+        if action.manual_backup {
+            self.manual_local_backup(ctx);
+        }
+        if action.changed {
+            self.config.backup_retention_days = self.config.backup_retention_days.clamp(7, 120);
+            self.config.backup_interval_mins = self.config.backup_interval_mins.min(719);
+            #[cfg(not(test))]
+            self.config.save();
+            // 切换方式/周期后从当前时刻重新计时，并立即按新周期清理过期版本。
+            let now = now_secs();
+            self.last_backup = now;
+            self.backup_pending_at = 0;
+            self.backup_seen_rev = self.doc.rev;
+            self.backup
+                .prune_old_versions(self.config.backup_retention_days as u32);
+            ctx.request_repaint();
+        }
+    }
+
+    /// 手动立即备份当前文档（不受自动备份关闭影响）。
+    pub(crate) fn manual_local_backup(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.doc.path.clone() else {
+            self.local_backup_settings.hint = "当前文档尚未保存，请先保存后再手动备份".to_string();
+            self.status = "请先保存文档，再手动备份".to_string();
+            ctx.request_repaint();
+            return;
+        };
+        let content = self.doc.source();
+        match self.backup.manual_backup(&path, &content) {
+            Ok(true) => {
+                let n = now_secs();
+                self.last_backup = n;
+                self.backup_last_auto_at = n;
+                self.backup_pending_at = 0;
+                self.backup_seen_rev = self.doc.rev;
+                self.local_backup_settings.hint = "已手动备份当前文档".to_string();
+                self.status = "已手动备份当前文档".to_string();
+            }
+            Ok(false) => {
+                self.local_backup_settings.hint = "内容未变化，已是最新备份".to_string();
+                self.status = "内容未变化，已是最新备份".to_string();
+            }
+            Err(e) => {
+                self.local_backup_settings.hint = format!("备份失败：{e}");
+                self.status = format!("手动备份失败：{e}");
+            }
+        }
+        self.backup
+            .prune_old_versions(self.config.backup_retention_days as u32);
+        ctx.request_repaint();
+    }
+}

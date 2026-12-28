@@ -273,6 +273,43 @@ impl Versioning {
     fn apply_retention(&mut self, doc_key: &str) -> Result<()> {
         let all = self.index.versions_asc(doc_key)?;
         let keep = select_kept(&all, &self.config);
+        self.apply_kept_versions(doc_key, &all, &keep)?;
+        Ok(())
+    }
+
+    /// 按「仅保存最近 N 天」清理过期版本：删除 timestamp 早于截止时间的版本，
+    /// 并像分层保留一样重排剩余版本的锚点/Delta 链、清理无引用 blob。
+    /// 返回删除的版本总数。`days` 会被限制在 1..=36500。
+    pub fn prune_older_than_days(&mut self, days: u32) -> Result<usize> {
+        let days = days.clamp(1, 36500) as i64;
+        let cutoff = now_unix_secs() - days * 86_400;
+        let all = self.index.all_versions()?;
+        let mut by_doc: HashMap<String, Vec<VersionMeta>> = HashMap::new();
+        for v in all {
+            by_doc.entry(v.doc_key.clone()).or_default().push(v);
+        }
+        let mut removed_total = 0usize;
+        for (doc_key, rows) in by_doc {
+            let keep: HashSet<u32> = rows
+                .iter()
+                .filter(|v| v.timestamp >= cutoff)
+                .map(|v| v.version_no)
+                .collect();
+            if keep.len() == rows.len() {
+                continue;
+            }
+            removed_total += rows.len() - keep.len();
+            self.apply_kept_versions(&doc_key, &rows, &keep)?;
+        }
+        Ok(removed_total)
+    }
+
+    fn apply_kept_versions(
+        &mut self,
+        doc_key: &str,
+        all: &[VersionMeta],
+        keep: &HashSet<u32>,
+    ) -> Result<()> {
         if keep.len() == all.len() {
             return Ok(());
         }
@@ -287,6 +324,10 @@ impl Versioning {
             .cloned()
             .collect();
         if kept.is_empty() {
+            // 全部过期：直接删除索引，再按引用计数清掉不再被任何版本引用的 blob。
+            let remove_ids: Vec<i64> = removed.iter().map(|v| v.id).collect();
+            self.index.delete_versions(&remove_ids)?;
+            self.prune_unreferenced_blobs()?;
             return Ok(());
         }
 
@@ -503,6 +544,55 @@ mod tests {
                 older_keep_per_day: 5,
             },
         }
+    }
+
+    #[test]
+    fn prune_older_than_days_removes_expired_versions_and_keeps_chain_restorable() {
+        let root = temp_root("age-prune");
+        let mut store = open_with_config(&root, make_config(2, 100, false));
+        let key_a = "doc-age-a";
+        let key_b = "doc-age-b";
+        let mut texts_a = Vec::new();
+        for i in 1..=4usize {
+            let text = doc(i, 3);
+            store.save_new_version(key_a, text.as_bytes()).unwrap();
+            texts_a.push(text);
+        }
+        for i in 1..=2usize {
+            let text = doc(10 + i, 2);
+            store.save_new_version(key_b, text.as_bytes()).unwrap();
+        }
+        let old_ts = now_unix_secs() - 100 * 86_400;
+        {
+            let conn = rusqlite::Connection::open(&store.paths().db_path).unwrap();
+            conn.execute(
+                "UPDATE versions SET timestamp = ?1 WHERE doc_key = ?2 AND version_no <= 2",
+                rusqlite::params![old_ts, key_a],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE versions SET timestamp = ?1 WHERE doc_key = ?2",
+                rusqlite::params![old_ts, key_b],
+            )
+            .unwrap();
+        }
+        let removed = store.prune_older_than_days(90).unwrap();
+        assert_eq!(removed, 4, "doc-a 的 2 个旧版本 + doc-b 的全部 2 个旧版本");
+        let kept = store.list_versions(key_a).unwrap();
+        assert_eq!(
+            kept.iter().map(|v| v.version_no).collect::<Vec<_>>(),
+            vec![4, 3]
+        );
+        assert_eq!(
+            store.restore_version(key_a, 3).unwrap(),
+            texts_a[2].as_bytes()
+        );
+        assert_eq!(
+            store.restore_version(key_a, 4).unwrap(),
+            texts_a[3].as_bytes()
+        );
+        assert!(store.list_versions(key_b).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
