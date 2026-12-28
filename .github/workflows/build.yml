@@ -32,7 +32,7 @@ jobs:
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev \
             libxcb-keysyms1-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev \
             libwayland-dev libgtk-3-dev \
-            fonts-noto-cjk
+            fonts-noto-cjk fonts-jetbrains-mono
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # 字体选择、测试 trace 等全局共享状态会让并行测试互相干扰（偶发布局/断言失败），
