@@ -130,13 +130,13 @@ impl View {
 
     /// 滚到文档结尾 / 开头：给一个足够大的滚轮量，再由 ScrollArea 夹到边界。
     fn scroll_to_end(&mut self) {
-        for _ in 0..4 {
+        for _ in 0..8 {
             self.frame(vec![], -1.0e7);
         }
     }
 
     fn scroll_to_top(&mut self) {
-        for _ in 0..4 {
+        for _ in 0..8 {
             self.frame(vec![], 1.0e7);
         }
     }
