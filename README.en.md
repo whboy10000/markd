@@ -308,7 +308,7 @@ A version is recorded after every successful manual save, Save As, auto-save or 
 
 ## Build & release
 
-GitHub Actions builds on macOS / Windows / Linux automatically (`.github/workflows/build.yml`): every push to `main` / `master` and every PR runs compile & tests with artifacts uploaded as Actions Artifacts; pushing a `v*` / `20*` tag creates a Release automatically — macOS produces Intel / Apple Silicon / universal DMGs (`scripts/package-macos.sh`, same logic locally and in CI), Linux produces `.deb` / `.rpm` / `.tar.gz`, and Windows produces an NSIS installer. All three platforms bundle Pandoc 3.14 via `scripts/fetch-pandoc.sh`. CI runners are pinned (`ubuntu-26.04` / `macos-latest` / `windows-latest`) — we don't chase `*-latest` to avoid migration banners.
+GitHub Actions builds on macOS / Windows / Linux automatically (`.github/workflows/build.yml`): every push to `main` / `master` and every PR runs compile & tests with artifacts uploaded as Actions Artifacts; pushing a `v*` / `20*` tag creates a Release automatically — macOS produces Intel / Apple Silicon / universal DMGs (`scripts/package-macos.sh`, same logic locally and in CI), Linux produces `.deb` / `.rpm` / `.tar.gz`, and Windows produces an NSIS installer. All three platforms bundle Pandoc 3.14 via `scripts/fetch-pandoc.sh`. CI runners are pinned (`ubuntu-26.04` / `macos-15` / `windows-latest`) — we don't chase `*-latest` to avoid migration banners.
 
 For detailed walkthroughs, recipes and known limitations, see the [User manual](docs/MANUAL.md) (Chinese).
 

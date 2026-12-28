@@ -46,7 +46,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             artifact: markd-macos
           - os: ubuntu-26.04
             artifact: markd-linux
