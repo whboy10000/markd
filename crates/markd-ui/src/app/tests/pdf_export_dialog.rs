@@ -27,7 +27,7 @@ fn widget_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui
 fn warm(ctx: &egui::Context, app: &mut MarkdApp) -> Vec<egui::epaint::ClippedShape> {
     markd_core_font::fonts::install(ctx);
     let mut shapes = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..6 {
         shapes = run_frame_with_windows(ctx, app, vec![]);
     }
     shapes
