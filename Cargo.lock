@@ -3039,6 +3039,7 @@ dependencies = [
  "markd-ui-selbar",
  "markd-ui-settings",
  "markd-ui-shared",
+ "markd-ui-table",
  "markd-ui-terminal",
  "resvg",
  "rfd",
@@ -3115,6 +3116,7 @@ dependencies = [
  "markd-ui-icons",
  "markd-ui-render",
  "markd-ui-shared",
+ "markd-ui-table",
  "regex",
  "serde_json",
 ]
@@ -3202,6 +3204,7 @@ dependencies = [
  "markd-ui-livetable",
  "markd-ui-mermaid",
  "markd-ui-shared",
+ "markd-ui-table",
 ]
 
 [[package]]
@@ -3234,6 +3237,16 @@ dependencies = [
  "lyon",
  "markd-core-ast",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "markd-ui-table"
+version = "2026.12.27"
+dependencies = [
+ "egui",
+ "markd-core",
+ "markd-core-math",
+ "markd-ui-shared",
 ]
 
 [[package]]

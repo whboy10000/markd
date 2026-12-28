@@ -608,7 +608,7 @@ impl eframe::App for MarkdApp {
                 self.editor.table_tab_nav_off = !self.config.table_tab_nav;
                 crate::render::set_table_display(
                     &ctx,
-                    crate::render::TableDisplayConfig {
+                    markd_ui_table::TableDisplayConfig {
                         zebra: self.config.table_zebra,
                         border: self.config.table_border,
                         smart_width: self.config.table_smart_width,
@@ -1114,7 +1114,7 @@ impl eframe::App for MarkdApp {
                     self.config.save();
                     crate::render::set_table_display(
                         &ctx,
-                        crate::render::TableDisplayConfig {
+                        markd_ui_table::TableDisplayConfig {
                             zebra: self.config.table_zebra,
                             border: self.config.table_border,
                             smart_width: self.config.table_smart_width,
@@ -1130,7 +1130,7 @@ impl eframe::App for MarkdApp {
                     self.config.save();
                     crate::render::set_table_display(
                         &ctx,
-                        crate::render::TableDisplayConfig {
+                        markd_ui_table::TableDisplayConfig {
                             zebra: self.config.table_zebra,
                             border: self.config.table_border,
                             smart_width: self.config.table_smart_width,

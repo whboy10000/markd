@@ -20,6 +20,7 @@ markd-ui-clipboard.workspace = true
 markd-ui-icons.workspace = true
 markd-ui-render.workspace = true
 markd-ui-shared.workspace = true
+markd-ui-table.workspace = true
 
 [dev-dependencies]
 # 测试用真实字体排版（`markd_core_font::fonts::install`）。

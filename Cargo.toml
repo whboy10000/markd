@@ -122,5 +122,6 @@ markd-ui-selbar = { path = "crates/markd-ui-selbar" }
 markd-ui-render = { path = "crates/markd-ui-render" }
 markd-ui-settings = { path = "crates/markd-ui-settings" }
 markd-ui-shared = { path = "crates/markd-ui-shared" }
+markd-ui-table = { path = "crates/markd-ui-table" }
 markd-ui-terminal = { path = "crates/markd-ui-terminal" }
 markd-core-pdf = { path = "crates/markd-core-pdf" }

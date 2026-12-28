@@ -527,7 +527,7 @@ impl MarkdApp {
         crate::render::set_table_bar_visible(ctx, self.config.table_quick_bar);
         crate::render::set_table_display(
             ctx,
-            crate::render::TableDisplayConfig {
+            markd_ui_table::TableDisplayConfig {
                 zebra: self.config.table_zebra,
                 border: self.config.table_border,
                 smart_width: self.config.table_smart_width,

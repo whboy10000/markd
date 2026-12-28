@@ -2338,7 +2338,7 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
     app.config.table_partial_display = false;
     app.config.table_partial_rows = 6;
     app.apply_config(&ctx);
-    let display = crate::render::table_display(&ctx);
+    let display = markd_ui_table::table_display(&ctx);
     assert!(!display.zebra);
     assert_eq!(display.border, crate::workspace::TableBorderStyle::Minimal);
     assert!(!display.smart_width);

@@ -192,12 +192,13 @@ sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
 
 ## 架构
 
-Cargo workspace（34 个 crate），依赖严格单向。下面按**职责分层**列出，表示各层角色而非严格的父子依赖树：
+Cargo workspace（35 个 crate），依赖严格单向。下面按**职责分层**列出，表示各层角色而非严格的父子依赖树：
 
 ```text
 markd (bin, markd-app)             入口、图标资源与系统事件
 └─ markd-ui                        app / 窗口编排 / 全局动作分发
-   ├─ 编辑与渲染   markd-ui-editor、markd-ui-render、markd-ui-code、markd-ui-shared
+   ├─ 编辑与渲染   markd-ui-editor、markd-ui-render、markd-ui-code、markd-ui-table、
+   │              markd-ui-shared
    ├─ 图形与图表   markd-ui-mindmap、markd-ui-chart、markd-ui-mermaid、
    │              markd-ui-architecture、markd-ui-livetable
    ├─ 功能面板     markd-ui-features、markd-ui-settings、markd-ui-terminal、
@@ -220,7 +221,7 @@ markd-core-pdf                     自研 PDF 排版引擎：由 markd-ui 直接
 | 层 | 职责 |
 | --- | --- |
 | `markd-app` / `markd-ui` | 入口、窗口与菜单、标签页、工具条、对话框与全局动作分发 |
-| `markd-ui-*` | 编辑器视口、Hybrid View、渲染、语法高亮、思维导图、图表、设置、终端、图床与功能面板 |
+| `markd-ui-*` | 编辑器视口、Hybrid View、渲染、语法高亮、表格工具条与图片导出、思维导图、图表、设置、终端、图床与功能面板 |
 | `markd-core-pdf` | 纯 Rust 自研 PDF 排版与绘制（文本、表格、代码块、公式、图片、水印），与 `markd-ui` 一样是 `markd-core` 的上层消费者 |
 | `markd-core` | 业务门面，聚合解析、文档模型、命令、导出、媒体、Pandoc、备份与主题子 crate |
 | `markd-core-*` 基础层 | `ast`（解析与无损往返）、`math` / `theme`（公式与配色）、`font`（字体）、`platform`（原生菜单栏与物理尺寸） |

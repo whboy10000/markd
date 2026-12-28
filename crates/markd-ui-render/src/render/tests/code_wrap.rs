@@ -693,3 +693,36 @@ fn folded_code_block_hides_corner_lang_button_on_hover() {
         assert!(!has_lang, "代码块折叠时右下角不应显示语言选择按钮");
     }
 }
+
+/// 代码块外壳与内卡不再叠两圈边框：内卡矩形无描边，描边只出现在外壳上。
+#[test]
+fn code_inner_card_has_no_border() {
+    let theme = Theme::get(ThemeKind::Light);
+    let empty = HashSet::new();
+    let mut actions = Vec::new();
+    let shapes = render_frame(
+        &egui::Context::default(),
+        &long_code_block(),
+        false,
+        &empty,
+        vec![],
+        &mut actions,
+    );
+    let mut shell_strokes = 0;
+    for cs in &shapes {
+        if let egui::Shape::Rect(r) = &cs.shape
+            && r.rect.width() > 200.0
+            && r.rect.height() > 20.0
+            && r.stroke.width > 0.0
+            && r.stroke.color.a() > 0
+        {
+            assert_ne!(
+                r.fill,
+                theme.code_bg_top,
+                "内卡底色矩形不应再叠加描边：{r:?}"
+            );
+            shell_strokes += 1;
+        }
+    }
+    assert!(shell_strokes >= 1, "外壳仍应保留一圈描边");
+}

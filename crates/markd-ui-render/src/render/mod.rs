@@ -25,15 +25,22 @@ mod lists;
 mod media;
 pub use self::embed::paint_embed_glyph;
 pub use markd_ui_chart::{diagram, frames::*};
-mod table_bar;
-mod table_image;
 #[cfg(test)]
 mod tests;
 mod video;
 mod yfm;
 
 pub use self::{attachment::*, diagram::*, video::*, yfm::*};
-pub use self::{block::*, inline::*, lists::*, media::*, table_bar::*, table_image::*};
+pub use self::{block::*, inline::*, lists::*, media::*};
+pub use markd_ui_table::{
+    TABLE_BAR_RECT_KEY, TABLE_MIN_COL_WIDTH, TableBarIcon, TableBarOut, TableBarParams, TableColDrag,
+    TableDisplayConfig, TablePalette, TableResizeOutcome, normalize_table_row_rects,
+    paint_table_grid_lines, paint_table_rounded_frame, paint_table_sticky_header, set_table_bar_visible,
+    set_table_display, table_bar, table_bar_rect_id, table_bar_visible, table_caption_ui, table_cell_fill,
+    table_col_drag_widths, table_col_resize_busy, table_column_resize_ui, table_column_widths,
+    table_column_widths_weighted, table_display, table_edge_plus_menu, table_fold_is_partial,
+    table_image_svg, table_palette, table_partial_footer, table_tsv, table_visible_data_rows_for,
+};
 
 // 代码域实现全部来自 `markd-ui-code`；这里把同名模块与公开项重新挂回 `render::*`，
 // 让 `markd-ui-render` / `markd-ui-editor` / `markd-ui` 的既有路径保持不变。

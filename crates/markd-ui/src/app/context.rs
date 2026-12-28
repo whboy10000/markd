@@ -148,9 +148,9 @@ impl MarkdApp {
             });
             if let Some(Block::Table { rows, .. }) = self.doc.blocks.get(idx) {
                 let folded = self.editor.folded.contains(&idx);
-                let visible = crate::render::table_visible_data_rows_for(
+                let visible = markd_ui_table::table_visible_data_rows_for(
                     folded,
-                    &crate::render::table_display(ctx),
+                    &markd_ui_table::table_display(ctx),
                     rows.len(),
                 );
                 if folded && fr > visible {

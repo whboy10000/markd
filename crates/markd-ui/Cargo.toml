@@ -36,6 +36,7 @@ markd-ui-render.workspace = true
 markd-ui-selbar.workspace = true
 markd-ui-settings.workspace = true
 markd-ui-shared.workspace = true
+markd-ui-table.workspace = true
 markd-ui-terminal.workspace = true
 
 [dev-dependencies]

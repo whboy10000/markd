@@ -18,6 +18,7 @@ markd-ui-architecture.workspace = true
 markd-ui-livetable.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-shared.workspace = true
+markd-ui-table.workspace = true
 markd-ui-code.workspace = true
 
 [dev-dependencies]

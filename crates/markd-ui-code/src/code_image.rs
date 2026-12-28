@@ -169,7 +169,6 @@ struct Palette {
     shell_stroke: Color32,
     inner_top: Color32,
     inner_bottom: Color32,
-    inner_stroke: Color32,
     header_line: Color32,
     pill_fill: Color32,
     pill_stroke: Color32,
@@ -194,11 +193,6 @@ fn palette(theme: &Theme) -> Palette {
         // 内外卡同色：直接跟随外壳底色，避免代码图片里出现白卡色差。
         inner_top: theme.code_bg_top,
         inner_bottom: theme.code_bg_bottom,
-        inner_stroke: if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 19)
-        } else {
-            Color32::from_rgba_unmultiplied(27, 34, 51, 22)
-        },
         header_line: if dark {
             Color32::from_rgba_unmultiplied(255, 255, 255, 22)
         } else {
@@ -391,11 +385,10 @@ pub fn code_image_svg(
         sy + HEADER_H
     );
 
-    // 内卡底 + 内描边
-    let (inner_stroke_hex, inner_stroke_a) = rgba_hex_alpha(cp.inner_stroke);
+    // 内卡只铺底色，不画内描边（避免外层 + 内层双框）。
     let _ = writeln!(
         out,
-        "  <rect x=\"{inner_x:.2}\" y=\"{inner_y:.2}\" width=\"{inner_w:.2}\" height=\"{inner_h:.2}\" rx=\"{INNER_RADIUS}\" fill=\"url(#innerGrad)\" stroke=\"{inner_stroke_hex}\" stroke-opacity=\"{inner_stroke_a:.3}\" stroke-width=\"1\"/>"
+        "  <rect x=\"{inner_x:.2}\" y=\"{inner_y:.2}\" width=\"{inner_w:.2}\" height=\"{inner_h:.2}\" rx=\"{INNER_RADIUS}\" fill=\"url(#innerGrad)\"/>"
     );
 
     // 行号 gutter 背景与分隔线

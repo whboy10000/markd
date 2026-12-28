@@ -192,12 +192,13 @@ See [User manual §14](docs/MANUAL.md#14-快捷键总表) for the complete list;
 
 ## Architecture
 
-A Cargo workspace of 34 crates with strictly one-way dependencies. Grouped below **by responsibility**, not as a strict parent/child dependency tree:
+A Cargo workspace of 35 crates with strictly one-way dependencies. Grouped below **by responsibility**, not as a strict parent/child dependency tree:
 
 ```text
 markd (bin, markd-app)             entry point, icon resources and system events
 └─ markd-ui                        app / window orchestration / global action dispatch
-   ├─ Editing & rendering   markd-ui-editor, markd-ui-render, markd-ui-code, markd-ui-shared
+   ├─ Editing & rendering   markd-ui-editor, markd-ui-render, markd-ui-code, markd-ui-table,
+   │                        markd-ui-shared
    ├─ Diagrams & charts     markd-ui-mindmap, markd-ui-chart, markd-ui-mermaid,
    │                        markd-ui-architecture, markd-ui-livetable
    ├─ Feature panels        markd-ui-features, markd-ui-settings, markd-ui-terminal,
@@ -218,7 +219,7 @@ markd-core-pdf                     native PDF layout engine, called directly by 
 | Layer | Responsibility |
 | --- | --- |
 | `markd-app` / `markd-ui` | Entry point, windows and menus, tabs, toolbars, dialogs and global action dispatch |
-| `markd-ui-*` | Editor viewport, Hybrid View, rendering, syntax highlighting, mind maps, diagrams, settings, terminal, image hosts and feature panels |
+| `markd-ui-*` | Editor viewport, Hybrid View, rendering, syntax highlighting, table toolbar and image export, mind maps, diagrams, settings, terminal, image hosts and feature panels |
 | `markd-core-pdf` | Pure-Rust native PDF layout and drawing (text, tables, code blocks, math, images, watermarks); a peer consumer of `markd-core` alongside `markd-ui` |
 | `markd-core` | Business facade aggregating AST, document model, commands, export, media, Pandoc, backups and themes |
 | `markd-core-*` foundations | `ast` (parsing and lossless round-trip), `math` / `theme` (formulas and colors), `font` (fonts), `platform` (native menu bar and physical screen metrics) |

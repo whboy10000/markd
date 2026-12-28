@@ -29,8 +29,9 @@ pub const CODE_INNER_RADIUS: f32 = 12.0;
 /// 渲染态与编辑态共用；悬浮语言按钮也按这个内边距反推最后一行代码的中心。
 pub const CODE_CARD_PAD_Y: f32 = 7.0;
 
-/// 外壳内部的「代码卡」：与外壳共用主题代码盒底色（浅色 #EDF1FD / 深色 #0D1427）
-/// + 细内描边，背景与阴影先预留 Shape 槽位、量出矩形后回填，永远画在代码文字之下。
+/// 外壳内部的「代码卡」：与外壳共用主题代码盒底色（浅色 #EDF1FD / 深色 #0D1427），
+/// 不再叠加内描边与内阴影，避免外层 + 内层两圈边框显得杂乱；
+/// 背景先预留 Shape 槽位、量出矩形后回填，永远画在代码文字之下。
 pub fn code_inner_card<R>(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -40,7 +41,7 @@ pub fn code_inner_card<R>(
     code_inner_card_with_bg(ui, theme, margin, false, add_contents)
 }
 
-/// 与外壳共用背景的代码内卡片：只保留内边距与内容，不铺底色、内描边和内阴影，
+/// 与外壳共用背景的代码内卡片：只保留内边距与内容，不铺底色与内描边，
 /// 让外层 `code_panel_shell` 的底色直接透出来。
 /// 用于代码组预览态，避免「外盒 + 内盒」两层底色不一致显得晃眼。
 pub fn code_inner_card_blended<R>(
@@ -60,46 +61,21 @@ fn code_inner_card_with_bg<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let painter = ui.painter().clone();
-    let idx_shadow = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
     let idx_base = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
     let idx_grad = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
-    let idx_stroke = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
 
     let out = egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         add_contents(ui)
     });
-    let Some(idx_shadow) = idx_shadow else {
+    let Some(idx_base) = idx_base else {
         return out;
     };
-    let idx_base = idx_base.unwrap();
     let idx_grad = idx_grad.unwrap();
-    let idx_stroke = idx_stroke.unwrap();
     let rect = out.response.rect;
-    let dark = theme.kind.is_dark();
     let radius = CODE_INNER_RADIUS;
-    // 内卡底色必须与外壳同源，不能写死白卡，否则浅色主题内外两层颜色会不一致。
-    let (top, bottom, border) = (
-        theme.code_bg_top,
-        theme.code_bg_bottom,
-        if dark {
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 19)
-        } else {
-            egui::Color32::from_rgba_unmultiplied(27, 34, 51, 22)
-        },
-    );
-    // 内外同色时不再画内阴影，避免阴影把内卡边缘压暗造成新的色差。
-    let shadow = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 0);
-    painter.set(
-        idx_shadow,
-        egui::epaint::Shadow {
-            offset: [0, 1],
-            blur: 2,
-            spread: 0,
-            color: shadow,
-        }
-        .as_shape(rect, radius),
-    );
+    // 内卡底色与外壳同源，只铺底色不画内描边 / 内阴影，避免双层边框。
+    let (top, bottom) = (theme.code_bg_top, theme.code_bg_bottom);
     painter.set(
         idx_base,
         egui::epaint::RectShape::filled(rect, radius, bottom),
@@ -110,16 +86,6 @@ fn code_inner_card_with_bg<R>(
             rounded_vertical_gradient_shape(rect, radius, top, bottom),
         );
     }
-    painter.set(
-        idx_stroke,
-        egui::epaint::RectShape::new(
-            rect,
-            radius,
-            egui::Color32::TRANSPARENT,
-            egui::Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        ),
-    );
     out
 }
 

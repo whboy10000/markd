@@ -14,7 +14,7 @@ use crate::html_style::style_of;
 use crate::theme::Theme;
 use egui::Color32;
 
-use super::table_bar::{TableDisplayConfig, TablePalette, table_cell_fill, table_palette};
+use crate::config::{TableDisplayConfig, TablePalette, table_cell_fill, table_palette};
 use crate::workspace::TableBorderStyle;
 
 const CANVAS_MARGIN: f32 = 24.0;
@@ -244,7 +244,7 @@ fn collect_runs(inlines: &[Inline], theme: &Theme, st: &TextStyle, out: &mut Vec
                 let mut s = st.clone();
                 s.color = theme.heading;
                 s.mono = true;
-                push_text(out, &crate::render::math_pretty(t), &s);
+                push_text(out, &markd_core_math::math_pretty(t), &s);
             }
             Inline::Wiki(raw) => {
                 let (content, _) = crate::ast::wiki_parts(raw);
@@ -375,7 +375,7 @@ pub fn table_image_svg(
             .map(|v| v.as_slice())
             .unwrap_or(&[])
     };
-    for c in 0..cols {
+    for (c, slot) in col_nat.iter_mut().enumerate() {
         let runs = cell_runs(header_cell(c), theme, &pal, fs, pal.head_ink(), true);
         let mut w = runs
             .iter()
@@ -396,7 +396,7 @@ pub fn table_image_svg(
                 .sum::<f32>();
             w = w.max(rw);
         }
-        col_nat[c] = (w + CELL_PAD_X * 2.0).clamp(MIN_COL_W, MAX_COL_W);
+        *slot = (w + CELL_PAD_X * 2.0).clamp(MIN_COL_W, MAX_COL_W);
     }
     let nat_sum: f32 = col_nat.iter().sum();
     let target = nat_sum.clamp(TARGET_MIN_W, TARGET_MAX_W);
@@ -430,7 +430,7 @@ pub fn table_image_svg(
         let data_row = r.saturating_sub(1);
         let mut cells = Vec::with_capacity(cols);
         let mut max_lines = 1usize;
-        for c in 0..cols {
+        for (c, &col_width) in col_w.iter().enumerate() {
             let color = if is_head {
                 pal.head_ink()
             } else if c == 0 {
@@ -444,7 +444,7 @@ pub fn table_image_svg(
                 data_cell(data_row, c)
             };
             let runs = cell_runs(cell, theme, &pal, fs, color, is_head || c == 0);
-            let lines = wrap_runs(&runs, col_w[c] - CELL_PAD_X * 2.0);
+            let lines = wrap_runs(&runs, col_width - CELL_PAD_X * 2.0);
             max_lines = max_lines.max(lines.len());
             cells.push(CellLayout { lines });
         }
@@ -546,9 +546,9 @@ pub fn table_image_svg(
     out.push_str("  <g clip-path=\"url(#tableClip)\">\n");
     // 单元格底色
     let mut y = table_y;
-    for r in 0..total_rows {
+    for (r, &rh) in row_h.iter().enumerate() {
         let mut x = table_x;
-        for c in 0..cols {
+        for &cw in &col_w {
             let fill = table_cell_fill(
                 &pal,
                 zebra,
@@ -560,20 +560,18 @@ pub fn table_image_svg(
             );
             let _ = writeln!(
                 out,
-                "    <rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\"/>",
-                col_w[c],
-                row_h[r],
+                "    <rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{cw:.2}\" height=\"{rh:.2}\" fill=\"{}\"/>",
                 hex(fill)
             );
-            x += col_w[c];
+            x += cw;
         }
-        y += row_h[r];
+        y += rh;
     }
     // 网格线
     if border != TableBorderStyle::Minimal {
         let mut ly = table_y;
-        for r in 0..total_rows {
-            ly += row_h[r];
+        for (r, &rh) in row_h.iter().enumerate() {
+            ly += rh;
             if r + 1 < total_rows {
                 let color = if r == 0 { pal.line_strong } else { pal.line };
                 let (c_hex, c_a) = hex_alpha(color);
@@ -587,8 +585,8 @@ pub fn table_image_svg(
     }
     if border == TableBorderStyle::All {
         let mut lx = table_x;
-        for c in 0..cols.saturating_sub(1) {
-            lx += col_w[c];
+        for &cw in col_w.iter().take(cols.saturating_sub(1)) {
+            lx += cw;
             let (c_hex, c_a) = hex_alpha(pal.line);
             let _ = writeln!(
                 out,
@@ -606,11 +604,10 @@ pub fn table_image_svg(
     // 单元格文本
     let code_border = theme.inline_code_border();
     let mut y = table_y;
-    for r in 0..total_rows {
+    for (cells, &rh) in row_layouts.iter().zip(row_h.iter()) {
         let mut x = table_x;
-        for c in 0..cols {
+        for (c, cell) in cells.iter().enumerate() {
             let cw = col_w[c];
-            let cell = &row_layouts[r][c];
             let a = align.get(c).copied().unwrap_or(Align::Left);
             for (li, line) in cell.lines.iter().enumerate() {
                 let lw = measure_line(line);
@@ -690,7 +687,7 @@ pub fn table_image_svg(
             }
             x += cw;
         }
-        y += row_h[r];
+        y += rh;
     }
     out.push_str("</svg>\n");
     (out, total_w, total_h)
@@ -759,9 +756,11 @@ mod tests {
             vec![inlines("3"), inlines("4")],
         ];
         let aligns = vec![Align::Left, Align::Left];
-        let mut cfg = TableDisplayConfig::default();
-        cfg.border = TableBorderStyle::Minimal;
-        cfg.zebra = false;
+        let cfg = TableDisplayConfig {
+            border: TableBorderStyle::Minimal,
+            zebra: false,
+            ..TableDisplayConfig::default()
+        };
         let (svg, _, _) = table_image_svg("", &head, &rows, &aligns, &theme, &cfg);
         assert!(!svg.contains("<line"), "极简框线不应画内部分隔线");
         let stripe_fill = table_cell_fill(&pal, true, false, 1, false, false, false);

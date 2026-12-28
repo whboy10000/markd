@@ -13,9 +13,9 @@ pub(super) fn table_image_png(
     rows: &[Vec<Vec<Inline>>],
     align: &[Align],
     theme: &Theme,
-    display: &crate::render::TableDisplayConfig,
+    display: &markd_ui_table::TableDisplayConfig,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    let (svg, _, _) = crate::render::table_image_svg(caption, head, rows, align, theme, display);
+    let (svg, _, _) = markd_ui_table::table_image_svg(caption, head, rows, align, theme, display);
     let (w, h, rgba) = super::code_image::rasterize_svg(&svg, 2.0)?;
     let png = crate::render::encode_png(w, h, &rgba)?;
     Some((w, h, png))
@@ -39,7 +39,7 @@ impl MarkdApp {
         let head = head.clone();
         let rows = rows.clone();
         let align = align.clone();
-        let display = crate::render::table_display(ctx);
+        let display = markd_ui_table::table_display(ctx);
         let Some((_w, _h, png)) =
             table_image_png(&caption, &head, &rows, &align, &self.theme, &display)
         else {
@@ -96,7 +96,7 @@ mod tests {
             vec![indices_code(), inlines("第二行")],
         ];
         let align = vec![Align::Left, Align::Center];
-        let display = crate::render::TableDisplayConfig::default();
+        let display = markd_ui_table::TableDisplayConfig::default();
         for kind in [ThemeKind::Light, ThemeKind::Dark] {
             let theme = Theme::get(kind);
             let png = table_image_png("示例表格", &head, &rows, &align, &theme, &display);

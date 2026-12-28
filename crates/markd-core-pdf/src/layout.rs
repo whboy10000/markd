@@ -1079,19 +1079,17 @@ impl<'a> LayoutEngine<'a> {
 
         // 原生代码块外观：外壳与内卡统一底色（浅色 #EDF1FD / 深色 #0D1427），
         // 与编辑区一致，避免双层盒子色差。
-        let (shell_fill, inner_fill, shell_border, inner_border) = if dark {
+        let (shell_fill, inner_fill, shell_border) = if dark {
             (
                 Rgba::rgb(13, 20, 39),
                 Rgba::rgb(13, 20, 39),
                 Some((Rgba::rgba(154, 162, 255, 46), 1.0)),
-                Some((Rgba::rgba(255, 255, 255, 19), 0.8)),
             )
         } else {
             (
                 Rgba::rgb(237, 241, 253),
                 Rgba::rgb(237, 241, 253),
                 Some((Rgba::rgba(99, 102, 241, 41), 1.0)),
-                Some((Rgba::rgba(27, 34, 51, 22), 0.8)),
             )
         };
 
@@ -1109,7 +1107,7 @@ impl<'a> LayoutEngine<'a> {
                 bar_inset: 0.0,
                 inner: Some(BlockInnerBg {
                     fill: inner_fill,
-                    border: inner_border,
+                    border: None,
                     radius: self.style.pt(12.0),
                     inset_x: shell_pad,
                     inset_y: shell_pad,
