@@ -2167,18 +2167,18 @@ fn table_settings_popup_shows_csv_entries() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    // 从「删除表格」文字反推最右侧齿轮按钮的中心：文字在按钮左边 25px，按钮右边距齿轮 4px，
+    // 从「删除」文字反推最右侧齿轮按钮的中心：文字在按钮左边 25px，按钮右边距齿轮 4px，
     // 齿轮宽 28（中心 +14），合计文字右缘再往右 26px。
     let gear = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "删除表格" => Some(egui::Pos2::new(
+            egui::Shape::Text(t) if t.galley.text() == "删除" => Some(egui::Pos2::new(
                 t.pos.x + t.galley.size().x + 26.0,
                 t.pos.y + t.galley.size().y / 2.0,
             )),
             _ => None,
         })
-        .expect("应渲染出删除表格按钮");
+        .expect("应渲染出删除按钮");
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
@@ -2208,9 +2208,16 @@ fn table_settings_popup_shows_csv_entries() {
     assert!(has("数据互通"), "浮层里应有数据互通分组");
     assert!(has("导出 CSV"), "浮层里应有导出 CSV 按钮");
     assert!(has("导入 CSV"), "浮层里应有导入 CSV 按钮");
+    assert!(has("折叠时保留预览"), "浮层里应有表格折叠预览设置");
+    assert!(has("折叠全部表格"), "浮层里应有折叠全部表格按钮");
+    assert!(has("展开全部表格"), "浮层里应有展开全部表格按钮");
+    assert!(has("表格转图片"), "浮层里应有表格转图片卡片");
+    assert!(has("生成可分享的 PNG 图片"), "表格转图片卡片应有副标题");
+    assert!(has("导出图片"), "表格转图片卡片应有导出图片按钮");
 }
 
-/// 长表格在真实应用帧里默认折叠到前 10 行，点底部折叠栏展开；设置项会同步进渲染层。
+/// 长表格在真实应用帧里默认展开，点右上角折叠按钮折叠到前 10 行；
+/// 点底部折叠栏再展开；设置项会同步进渲染层。
 #[test]
 fn long_table_collapses_and_settings_inject_in_real_frame() {
     let mut src = String::from("前言\n\n| 编号 | 名称 |\n| --- | --- |\n");
@@ -2226,7 +2233,61 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
+    let collect_texts = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts = collect_texts(&shapes);
+    assert!(
+        texts.iter().any(|t| t == "行12"),
+        "默认展开态应能看到全部数据行；当前文字：{texts:?}"
+    );
+    let fold_btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "折叠" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("表格右上角应有折叠按钮");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(fold_btn)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(fold_btn, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(fold_btn, false)],
+    );
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    let texts = collect_texts(&shapes);
+    assert!(
+        texts.iter().any(|t| t.contains("已折叠 4 行")),
+        "折叠后底部应出现折叠提示；当前文字：{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "行12"),
+        "折叠后不应渲染第 11 行以后的数据；当前文字：{texts:?}"
+    );
     let footer = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
@@ -2259,20 +2320,14 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
     for _ in 0..3 {
         shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
     }
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        texts.iter().any(|t| t.contains("收起至前 10 行")),
-        "点击后应切到展开态并出现收起入口；当前文字：{texts:?}"
-    );
+    let texts = collect_texts(&shapes);
     assert!(
         texts.iter().any(|t| t == "行12"),
         "展开后应能看到原先隐藏的第 11 行；当前文字：{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("已折叠")),
+        "展开后底部不应再有折叠提示；当前文字：{texts:?}"
     );
 
     // 设置 → 表格里的外观项要注入渲染层，且「关闭部分显示」立刻恢复全部行。

@@ -737,7 +737,8 @@ fn append_row_and_col_extend_grid() {
     assert_eq!(state.table_focus, Some((2, 2)));
 }
 
-/// 编辑态长表格同样只显示前 10 行，草稿仍保留全部行；展开后隐藏行重新出现。
+/// 编辑态表格默认展开；折叠后保留前 10 行预览，草稿仍保留全部行；
+/// 展开后隐藏行重新出现（折叠态与渲染态共用 EditorState.folded）。
 #[test]
 fn long_table_edit_collapses_but_keeps_full_draft() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -750,7 +751,6 @@ fn long_table_edit_collapses_but_keeps_full_draft() {
     let mut doc = Document::new(&src, None);
     let mut state = EditorState::default(); // active=0 → 表格编辑态
     let ctx = egui::Context::default();
-    crate::render::set_table_rows_expanded(&ctx, 0, false);
     let mut run = |doc: &mut Document, state: &mut EditorState| -> Vec<(String, egui::Rect)> {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -792,6 +792,17 @@ fn long_table_edit_collapses_but_keeps_full_draft() {
     let _ = run(&mut doc, &mut state);
     let texts = run(&mut doc, &mut state);
     assert!(
+        texts.iter().any(|(t, _)| t == "行13"),
+        "默认展开态应渲染全部数据行"
+    );
+    assert!(
+        !texts.iter().any(|(t, _)| t.contains("已折叠")),
+        "展开态不应出现折叠提示"
+    );
+
+    state.folded.insert(0);
+    let texts = run(&mut doc, &mut state);
+    assert!(
         state
             .table_draft
             .as_ref()
@@ -807,15 +818,15 @@ fn long_table_edit_collapses_but_keeps_full_draft() {
         "折叠态不应渲染第 11 行以后的数据"
     );
 
-    crate::render::set_table_rows_expanded(&ctx, 0, true);
+    state.folded.remove(&0);
     let texts = run(&mut doc, &mut state);
     assert!(
         texts.iter().any(|(t, _)| t == "行13"),
         "展开后应重新渲染隐藏行"
     );
     assert!(
-        texts.iter().any(|(t, _)| t.contains("收起至前 10 行")),
-        "展开后底部应出现收起入口"
+        !texts.iter().any(|(t, _)| t.contains("已折叠")),
+        "展开后底部不再显示折叠提示"
     );
 }
 

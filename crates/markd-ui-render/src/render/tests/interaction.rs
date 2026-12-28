@@ -432,6 +432,29 @@ fn draw_table_collect(
     events: Vec<egui::Event>,
     scroll: Option<f32>,
 ) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
+    draw_table_collect_inner(ctx, theme, block, screen, events, scroll, false)
+}
+
+fn draw_table_collect_folded(
+    ctx: &egui::Context,
+    theme: &Theme,
+    block: &Block,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+    scroll: Option<f32>,
+) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
+    draw_table_collect_inner(ctx, theme, block, screen, events, scroll, true)
+}
+
+fn draw_table_collect_inner(
+    ctx: &egui::Context,
+    theme: &Theme,
+    block: &Block,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+    scroll: Option<f32>,
+    folded_flag: bool,
+) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
     let mut images = ImageCache::new();
     let mut actions: Vec<Action> = Vec::new();
     let outline: Vec<OutlineItem> = Vec::new();
@@ -444,7 +467,11 @@ fn draw_table_collect(
         |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 let ctx = ui.ctx().clone();
-                let folded: HashSet<usize> = HashSet::new();
+                let folded: HashSet<usize> = if folded_flag {
+                    [0usize].into_iter().collect()
+                } else {
+                    HashSet::new()
+                };
                 let mut draw = |ui: &mut egui::Ui| {
                     let mut env = RenderEnv {
                         theme,
@@ -492,26 +519,23 @@ fn draw_table_once(
     draw_table_collect(ctx, theme, block, screen, events, scroll).0
 }
 
-/// 长表格默认只显示前 10 行，底部给出折叠提示；点它可展开全部，再点收起。
+/// 表格默认展开全部数据行；右上角折叠按钮切换折叠态，折叠时保留前 10 行
+/// 并在底部给展开入口，点击发出 `FoldToggle`（与代码块同一套交互）。
 #[test]
-fn long_table_collapses_to_ten_rows_and_footer_toggles() {
+fn long_table_fold_button_collapses_to_ten_rows_and_footer_expands() {
     let theme = Theme::get(ThemeKind::Light);
     let ctx = egui::Context::default();
     set_table_display(&ctx, TableDisplayConfig::default());
-    set_table_rows_expanded(&ctx, 0, false);
     let block = long_table_block(15);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 700.0));
 
-    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    // 默认展开：全部数据行可见，右上角按钮叫「折叠」。
+    let (shapes, _) = draw_table_collect(&ctx, &theme, &block, screen, vec![], None);
     assert!(
-        table_shape_text_center(&shapes, "已折叠 5 行").is_some(),
-        "长表格底部应有折叠提示"
+        table_shape_text_center(&shapes, "行14").is_some(),
+        "默认展开态应显示全部 15 行"
     );
-    assert!(
-        table_shape_text_center(&shapes, "行14").is_none(),
-        "折叠态不应渲染第 11 行以后的数据"
-    );
-    let footer = table_shape_text_center(&shapes, "已折叠 5 行").unwrap();
+    let fold_btn = table_shape_text_center(&shapes, "折叠").expect("右上角应有折叠按钮");
 
     let press = |pos| {
         vec![
@@ -532,27 +556,48 @@ fn long_table_collapses_to_ten_rows_and_footer_toggles() {
             modifiers: egui::Modifiers::default(),
         }]
     };
-    let _ = draw_table_once(&ctx, &theme, &block, screen, press(footer), None);
-    let _ = draw_table_once(&ctx, &theme, &block, screen, release(footer), None);
-    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
-    assert!(table_rows_expanded(&ctx, 0), "点击底部提示后应切换到展开态");
+    let _ = draw_table_collect(&ctx, &theme, &block, screen, press(fold_btn), None);
+    let (_, actions) = draw_table_collect(&ctx, &theme, &block, screen, release(fold_btn), None);
     assert!(
-        table_shape_text_center(&shapes, "行14").is_some(),
-        "展开后应显示全部 15 行"
-    );
-    assert!(
-        table_shape_text_center(&shapes, "收起至前 10 行").is_some(),
-        "展开后底部应提供收起入口"
+        actions.iter().any(|a| matches!(a, Action::FoldToggle(0))),
+        "点击右上角折叠按钮应发出 FoldToggle：{actions:?}"
     );
 
-    let footer = table_shape_text_center(&shapes, "收起至前 10 行").unwrap();
-    let _ = draw_table_once(&ctx, &theme, &block, screen, press(footer), None);
-    let _ = draw_table_once(&ctx, &theme, &block, screen, release(footer), None);
-    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
-    assert!(!table_rows_expanded(&ctx, 0), "再次点击应收起");
+    // 折叠态（由 EditorState.folded 提供）：只保留前 10 行预览 + 底部展开栏。
+    let shapes = draw_table_collect_folded(&ctx, &theme, &block, screen, vec![], None).0;
+    assert!(
+        table_shape_text_center(&shapes, "已折叠 5 行").is_some(),
+        "折叠态底部应有折叠提示"
+    );
     assert!(
         table_shape_text_center(&shapes, "行14").is_none(),
-        "收起后隐藏行应再次消失"
+        "折叠态不应渲染第 11 行以后的数据"
+    );
+    assert!(
+        table_shape_text_center(&shapes, "行9").is_some(),
+        "折叠态应保留前 10 行预览"
+    );
+    let footer = table_shape_text_center(&shapes, "已折叠 5 行").unwrap();
+    let _ = draw_table_collect_folded(&ctx, &theme, &block, screen, press(footer), None);
+    let (_, actions) =
+        draw_table_collect_folded(&ctx, &theme, &block, screen, release(footer), None);
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::FoldToggle(0))),
+        "点击底部折叠栏应发出 FoldToggle：{actions:?}"
+    );
+
+    // 关闭折叠预览：折叠后收起全部数据行，只留表头与摘要栏。
+    let mut display = TableDisplayConfig::default();
+    display.partial_display = false;
+    set_table_display(&ctx, display);
+    let shapes = draw_table_collect_folded(&ctx, &theme, &block, screen, vec![], None).0;
+    assert!(
+        table_shape_text_center(&shapes, "行0").is_none(),
+        "关闭预览后折叠态不应显示数据行"
+    );
+    assert!(
+        table_shape_text_center(&shapes, "已折叠 15 行").is_some(),
+        "关闭预览后摘要素要显示已折叠 15 行"
     );
 }
 

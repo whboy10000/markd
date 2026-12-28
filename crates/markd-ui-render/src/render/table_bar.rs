@@ -69,41 +69,29 @@ pub fn set_table_display(ctx: &egui::Context, cfg: TableDisplayConfig) {
     ctx.data_mut(|d| d.insert_temp(table_display_id(), cfg));
 }
 
-fn table_expanded_id() -> Id {
-    Id::unique("markd_table_expanded_v1")
-}
-
-/// 某张长表格当前是否被用户手动展开（默认折叠，只显示前 `partial_rows` 行）。
-pub fn table_rows_expanded(ctx: &egui::Context, idx: usize) -> bool {
-    ctx.data(|d| {
-        d.get_temp::<std::collections::BTreeSet<usize>>(table_expanded_id())
-            .map(|set| set.contains(&idx))
-            .unwrap_or(false)
-    })
-}
-
-pub fn set_table_rows_expanded(ctx: &egui::Context, idx: usize, expanded: bool) {
-    ctx.data_mut(|d| {
-        let mut set = d
-            .get_temp::<std::collections::BTreeSet<usize>>(table_expanded_id())
-            .unwrap_or_default();
-        if expanded {
-            set.insert(idx);
-        } else {
-            set.remove(&idx);
-        }
-        d.insert_temp(table_expanded_id(), set);
-    });
+/// 表格折叠时是否保留前 N 行预览（与代码块折叠同口径：关闭预览或行数不超过
+/// 默认折叠行数时，整张表只留摘要栏）。
+pub fn table_fold_is_partial(folded: bool, cfg: &TableDisplayConfig, total_rows: usize) -> bool {
+    folded && cfg.partial_display && total_rows > cfg.partial_rows.clamp(1, 50)
 }
 
 /// 当前这张表实际要渲染多少数据行（不含表头）。
-/// 未开启「长表格折叠」、行数没超过阈值、或用户点了「展开全部」时返回全部行。
-pub fn table_visible_data_rows(ctx: &egui::Context, idx: usize, total_rows: usize) -> usize {
-    let cfg = table_display(ctx);
-    if !cfg.partial_display || total_rows <= cfg.partial_rows || table_rows_expanded(ctx, idx) {
+/// 未折叠时返回全部行；折叠态开启预览且行数超过默认折叠行数时保留前 N 行，
+/// 否则收起全部数据行（只保留表头与折叠摘要栏）。
+pub fn table_visible_data_rows_for(
+    folded: bool,
+    cfg: &TableDisplayConfig,
+    total_rows: usize,
+) -> usize {
+    if !folded {
         total_rows
+    } else if table_fold_is_partial(folded, cfg, total_rows) {
+        cfg.partial_rows
+            .clamp(1, 50)
+            .min(total_rows.saturating_sub(1))
+            .max(1)
     } else {
-        cfg.partial_rows.max(1).min(total_rows)
+        0
     }
 }
 
@@ -943,6 +931,26 @@ fn gp(origin: Pos2, size: f32, x: f32, y: f32) -> Pos2 {
     origin + Vec2::new(x * size / 24.0, y * size / 24.0)
 }
 
+/// 图片图标：圆角相框 + 太阳圆点 + 山形折线，与代码块设置浮层的导出图标同形。
+fn paint_image_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - Vec2::splat(s / 2.0);
+    let sw = Stroke::new((1.6 * s / 24.0).max(1.0), color);
+    let frame = Rect::from_min_max(gp(o, s, 3.2, 4.8), gp(o, s, 20.8, 19.2));
+    p.rect_stroke(frame, 2.6 * s / 24.0, sw, StrokeKind::Inside);
+    p.circle_filled(gp(o, s, 8.6, 9.6), (1.7 * s / 24.0).max(1.0), color);
+    p.add(egui::Shape::line(
+        vec![
+            gp(o, s, 4.4, 16.6),
+            gp(o, s, 9.8, 12.0),
+            gp(o, s, 13.2, 15.2),
+            gp(o, s, 16.4, 12.4),
+            gp(o, s, 19.6, 16.6),
+        ],
+        sw,
+    ));
+}
+
 fn paint_table_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height());
     let o = rect.center() - Vec2::splat(s / 2.0);
@@ -1140,6 +1148,48 @@ fn paint_trash_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.line_segment([gp(o, s, 13.8, 10.5), gp(o, s, 13.4, 17.0)], sw);
 }
 
+/// 表格折叠按钮图标：展开态双箭头向内（折叠），折叠态双箭头向外（展开）。
+fn paint_fold_chevron_icon(p: &egui::Painter, rect: Rect, color: Color32, folded: bool) {
+    let cx = rect.center().x;
+    let cy = rect.center().y;
+    let stroke = Stroke::new(1.5, color);
+    let half = 4.2_f32;
+    let dy = 2.4_f32;
+    let gap = 3.0_f32;
+    // 向外展开时上箭头朝上、下箭头朝下；向内折叠时方向相反。
+    let up = if folded { -1.0 } else { 1.0 };
+    let top_y = cy - gap;
+    let bot_y = cy + gap;
+    p.line_segment(
+        [
+            Pos2::new(cx - half, top_y - up * dy),
+            Pos2::new(cx, top_y + up * dy),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            Pos2::new(cx, top_y + up * dy),
+            Pos2::new(cx + half, top_y - up * dy),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            Pos2::new(cx - half, bot_y + up * dy),
+            Pos2::new(cx, bot_y - up * dy),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            Pos2::new(cx, bot_y - up * dy),
+            Pos2::new(cx + half, bot_y + up * dy),
+        ],
+        stroke,
+    );
+}
+
 fn paint_gear_icon(p: &egui::Painter, rect: Rect, color: Color32, angle: f32) {
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.5;
@@ -1208,6 +1258,8 @@ pub struct TableBarParams<'a> {
     pub has_caption: bool,
     /// 表格当前标题文本（标题按钮悬停提示用）
     pub caption: &'a str,
+    /// 当前表格是否处于折叠态（右上角折叠按钮显示「展开」/「折叠」）。
+    pub folded: bool,
 }
 
 #[derive(Default)]
@@ -1222,6 +1274,16 @@ pub struct TableBarOut {
     pub export_csv: bool,
     /// 齿轮浮层里点了「导入 CSV」。
     pub import_csv: bool,
+    /// 齿轮浮层里点了「表格转图片」的导出按钮。
+    pub export_image: bool,
+    /// 右上角折叠按钮被点击：请求切换当前表格折叠态。
+    pub toggle_fold: bool,
+    /// 齿轮浮层里切换了「折叠时保留预览」。
+    pub set_fold_preview: Option<bool>,
+    /// 齿轮浮层里修改了表格折叠预览行数。
+    pub set_fold_rows: Option<usize>,
+    /// 齿轮浮层里点了「折叠全部表格 / 展开全部表格」。
+    pub fold_all_tables: Option<bool>,
     pub notify: Option<String>,
     /// 本帧工具条占用的矩形（点击它不应清掉表格选区）。
     pub bar_rect: Option<egui::Rect>,
@@ -1795,7 +1857,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     }
     x = seg_rect.right() + 4.0;
 
-    // 右侧按钮从右向左排：齿轮、删除表格、复制、标题。
+    // 右侧按钮从右向左排：齿轮、删除、复制、标题。
     // 统一内边距、图标尺寸与按钮间距：四个按钮的视觉间距完全等距，
     // 不再因为标题按钮单独带紫底而显得疏密不一。
     const RIGHT_BTN_GAP: f32 = 4.0;
@@ -1821,11 +1883,13 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         ctx.request_repaint_after(std::time::Duration::from_millis(60));
     }
     // 复制按钮按当前文案量宽：平时「复制」不额外预留「已复制」的宽度，
-    // 否则会把复制与删除表格之间的间距撑大 12px，四个按钮看起来疏密不均。
+    // 否则会把复制与删除之间的间距撑大 12px，四个按钮看起来疏密不均。
     let copy_label_w = text_size(ui, if copied { "已复制" } else { "复制" }, &copy_font);
     let copy_w = right_btn_w(copy_label_w);
-    let del_w = right_btn_w(text_size(ui, "删除表格", &copy_font));
+    let del_w = right_btn_w(text_size(ui, "删除", &copy_font));
     let cap_w = right_btn_w(text_size(ui, "标题", &copy_font));
+    let fold_label = if params.folded { "展开" } else { "折叠" };
+    let fold_w = right_btn_w(text_size(ui, fold_label, &copy_font));
     let gear_w = GEAR_W;
     let gear_rect = Rect::from_min_size(
         Pos2::new(bar_rect.right() - 9.0 - gear_w, cy - 14.0),
@@ -1843,8 +1907,47 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         Pos2::new(copy_rect.left() - RIGHT_BTN_GAP - cap_w, cy - 14.0),
         Vec2::new(cap_w, 28.0),
     );
+    let fold_rect = Rect::from_min_size(
+        Pos2::new(cap_rect.left() - RIGHT_BTN_GAP - fold_w, cy - 14.0),
+        Vec2::new(fold_w, 28.0),
+    );
 
-    // 标题按钮：与复制 / 删除表格使用同一套中性底色和悬停反馈（不再常驻紫底），
+    // 折叠按钮：与代码块一致，点击切换当前表格的折叠 / 展开态。
+    let fold_id = Id::unique(("tbl_bar_fold", params.idx));
+    let fold_cfg = table_display(&ctx);
+    let fold_tip = if params.folded {
+        "展开表格（显示全部数据行）".to_string()
+    } else if fold_cfg.partial_display {
+        format!(
+            "折叠表格（保留前 {} 行预览）",
+            fold_cfg.partial_rows.clamp(1, 50)
+        )
+    } else {
+        "折叠表格（收起全部数据行）".to_string()
+    };
+    let (fold_hover, fold_click) = interact_btn(ui, fold_rect, fold_id, true, &fold_tip);
+    paint_btn_bg(&p, fold_rect, &pal, fold_hover, None);
+    let fold_color = if fold_hover { pal.ink } else { pal.ink_soft };
+    paint_fold_chevron_icon(
+        &p,
+        Rect::from_center_size(
+            Pos2::new(right_icon_center_x(fold_rect), cy),
+            Vec2::splat(RIGHT_ICON_SIZE),
+        ),
+        fold_color,
+        params.folded,
+    );
+    let fold_g = p.layout_no_wrap(fold_label.to_owned(), copy_font.clone(), fold_color);
+    p.galley(
+        Pos2::new(right_content_x(fold_rect), cy - fold_g.size().y / 2.0),
+        fold_g,
+        fold_color,
+    );
+    if fold_click {
+        out.toggle_fold = true;
+    }
+
+    // 标题按钮：与复制 / 删除使用同一套中性底色和悬停反馈（不再常驻紫底），
     // 点击弹出添加 / 编辑 / 移除标题弹窗。
     let cap_id = Id::unique(("tbl_bar_caption", params.idx));
     let cap_tip = if params.has_caption {
@@ -1936,10 +2039,10 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         ctx.request_repaint_after(std::time::Duration::from_millis(1560));
     }
 
-    // 删除表格
+    // 删除
     let del_id = Id::unique(("tbl_bar_del", params.idx));
     let (del_hover, del_click) =
-        interact_btn(ui, del_rect, del_id, true, "删除表格（可在设置中重新插入）");
+        interact_btn(ui, del_rect, del_id, true, "删除（可在设置中重新插入）");
     if del_hover {
         p.rect_filled(del_rect, 8.0, pal.danger_soft);
         p.rect_stroke(
@@ -1958,7 +2061,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         ),
         del_color,
     );
-    let g = p.layout_no_wrap("删除表格".to_owned(), copy_font.clone(), del_color);
+    let g = p.layout_no_wrap("删除".to_owned(), copy_font.clone(), del_color);
     p.galley(
         Pos2::new(right_content_x(del_rect), cy - g.size().y / 2.0),
         g,
@@ -2079,7 +2182,7 @@ fn table_settings_pop(
     out: &mut TableBarOut,
 ) {
     let screen = ctx.content_rect();
-    let down = gear_rect.bottom() + 340.0 < screen.bottom();
+    let down = gear_rect.bottom() + 600.0 < screen.bottom();
     let pos = if down {
         Pos2::new(gear_rect.right(), gear_rect.bottom() + 10.0)
     } else {
@@ -2195,6 +2298,325 @@ fn table_settings_pop(
                     note_g,
                     pal.muted,
                 );
+                ui.add_space(8.0);
+
+                // ---------- 折叠时保留预览卡片（与代码块设置浮层同结构） ----------
+                let display_cfg = table_display(ctx);
+                let fold_n = display_cfg.partial_rows.clamp(1, 50);
+                let fold_preview = display_cfg.partial_display;
+                let (fold_card, _) =
+                    ui.allocate_exact_size(Vec2::new(274.0, 92.0), Sense::hover());
+                let fp = ui.painter().clone();
+                fp.rect_filled(fold_card, 11.0, pal.pill);
+                fp.rect_stroke(
+                    fold_card,
+                    11.0,
+                    Stroke::new(1.0, pal.pill_line),
+                    StrokeKind::Inside,
+                );
+                paint_text(
+                    &fp,
+                    Pos2::new(fold_card.left() + 10.0, fold_card.top() + 10.0),
+                    "折叠时保留预览",
+                    bold(11.5),
+                    pal.ink,
+                );
+                let fold_sw_rect = Rect::from_min_size(
+                    Pos2::new(fold_card.right() - 10.0 - 36.0, fold_card.top() + 7.0),
+                    Vec2::new(36.0, 21.0),
+                );
+                if paint_switch(
+                    ui,
+                    fold_sw_rect,
+                    Id::unique(("tbl_pop_fold_switch", idx)),
+                    fold_preview,
+                    &pal,
+                ) {
+                    out.set_fold_preview = Some(!fold_preview);
+                }
+                let fold_hint = if fold_preview {
+                    format!("超过 {fold_n} 行时，仅保留前 {fold_n} 行")
+                } else {
+                    "关闭后折叠会收起全部表格".to_string()
+                };
+                paint_text(
+                    &fp,
+                    Pos2::new(fold_card.left() + 10.0, fold_card.top() + 32.0),
+                    &fold_hint,
+                    regular(10.0),
+                    pal.muted,
+                );
+                let dim_t = if fold_preview { 1.0 } else { 0.42 };
+                let ctrl_top = fold_card.top() + 55.0;
+                let step_x = fold_card.left() + 10.0;
+                let minus_r = Rect::from_min_size(Pos2::new(step_x, ctrl_top), Vec2::new(24.0, 26.0));
+                let val_r = Rect::from_min_size(Pos2::new(step_x + 24.0, ctrl_top), Vec2::new(28.0, 26.0));
+                let plus_r = Rect::from_min_size(Pos2::new(step_x + 52.0, ctrl_top), Vec2::new(24.0, 26.0));
+                for (r, sym) in [(minus_r, "-"), (plus_r, "+")] {
+                    let resp = ui.interact(
+                        r,
+                        Id::unique(("tbl_pop_fold_step", idx, sym)),
+                        Sense::click(),
+                    );
+                    if resp.hovered() && fold_preview {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let ht = if fold_preview {
+                        ctx.animate_bool_with_time(
+                            Id::unique(("tbl_pop_fold_step_h", idx, sym)),
+                            resp.hovered(),
+                            0.12,
+                        )
+                    } else {
+                        0.0
+                    };
+                    fp.rect_filled(r, 7.0, mix(pal.card, pal.hover, ht));
+                    fp.rect_stroke(
+                        r,
+                        7.0,
+                        Stroke::new(1.0, mix(pal.line_strong, pal.primary, 0.4 * ht)),
+                        StrokeKind::Inside,
+                    );
+                    let sym_col = pal.ink_soft.gamma_multiply(dim_t);
+                    let sg = fp.layout_no_wrap(sym.to_owned(), bold(13.0), sym_col);
+                    fp.galley(
+                        Pos2::new(
+                            r.center().x - sg.size().x / 2.0,
+                            r.center().y - sg.size().y / 2.0,
+                        ),
+                        sg,
+                        sym_col,
+                    );
+                    if fold_preview && resp.clicked() {
+                        let next = if sym == "-" {
+                            fold_n.saturating_sub(1).max(1)
+                        } else {
+                            (fold_n + 1).min(50)
+                        };
+                        out.set_fold_rows = Some(next);
+                    }
+                }
+                fp.rect_filled(val_r.shrink2(Vec2::new(1.0, 0.0)), 0.0, pal.card);
+                let val_col = pal.ink.gamma_multiply(dim_t);
+                let vg = fp.layout_no_wrap(fold_n.to_string(), bold(11.0), val_col);
+                fp.galley(
+                    Pos2::new(
+                        val_r.center().x - vg.size().x / 2.0,
+                        val_r.center().y - vg.size().y / 2.0,
+                    ),
+                    vg,
+                    val_col,
+                );
+                for (ci, val) in [5usize, 10, 15, 20].iter().enumerate() {
+                    let cr = Rect::from_min_size(
+                        Pos2::new(step_x + 84.0 + ci as f32 * 40.0, ctrl_top + 1.0),
+                        Vec2::new(36.0, 24.0),
+                    );
+                    let resp = ui.interact(
+                        cr,
+                        Id::unique(("tbl_pop_fold_chip", idx, ci)),
+                        Sense::click(),
+                    );
+                    if resp.hovered() && fold_preview {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let ht = if fold_preview {
+                        ctx.animate_bool_with_time(
+                            Id::unique(("tbl_pop_fold_chip_h", idx, ci)),
+                            resp.hovered(),
+                            0.12,
+                        )
+                    } else {
+                        0.0
+                    };
+                    let active = fold_n == *val;
+                    let fill = if active {
+                        pal.primary_soft
+                    } else {
+                        mix(pal.card, pal.hover, ht)
+                    };
+                    fp.rect_filled(cr, 7.0, fill);
+                    let border = if active {
+                        pal.alpha(pal.primary, 0.42)
+                    } else {
+                        mix(pal.pill_line, pal.primary, 0.28 * ht)
+                    };
+                    fp.rect_stroke(cr, 7.0, Stroke::new(1.0, border), StrokeKind::Inside);
+                    let chip_col = if active {
+                        pal.primary
+                    } else {
+                        pal.ink_soft.gamma_multiply(dim_t)
+                    };
+                    let cg = fp.layout_no_wrap(val.to_string(), bold(10.5), chip_col);
+                    fp.galley(
+                        Pos2::new(
+                            cr.center().x - cg.size().x / 2.0,
+                            cr.center().y - cg.size().y / 2.0,
+                        ),
+                        cg,
+                        chip_col,
+                    );
+                    if fold_preview && resp.clicked() {
+                        out.set_fold_rows = Some(*val);
+                    }
+                }
+                ui.add_space(8.0);
+
+                // ---------- 折叠全部表格 / 展开全部表格 ----------
+                let (act_row, _) = ui.allocate_exact_size(Vec2::new(274.0, 31.0), Sense::hover());
+                let act_gap = 6.0;
+                let act_bw = (274.0 - act_gap) * 0.5;
+                for (i, (label, fold)) in
+                    [("折叠全部表格", true), ("展开全部表格", false)].iter().enumerate()
+                {
+                    let br = Rect::from_min_size(
+                        Pos2::new(act_row.left() + i as f32 * (act_bw + act_gap), act_row.top()),
+                        Vec2::new(act_bw, 31.0),
+                    );
+                    let id = Id::unique(("tbl_pop_fold_all", idx, i));
+                    let (hov, click) = interact_btn(
+                        ui,
+                        br,
+                        id,
+                        true,
+                        if *fold {
+                            "折叠文档里的全部表格"
+                        } else {
+                            "展开文档里的全部表格"
+                        },
+                    );
+                    let ap = ui.painter();
+                    ap.rect_filled(
+                        br,
+                        9.0,
+                        if hov { pal.primary_soft } else { pal.pill },
+                    );
+                    ap.rect_stroke(
+                        br,
+                        9.0,
+                        Stroke::new(
+                            1.0,
+                            if hov {
+                                pal.alpha(pal.primary, 0.42)
+                            } else {
+                                pal.pill_line
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    let fg = if hov { pal.primary } else { pal.ink_soft };
+                    let g = ap.layout_no_wrap((*label).to_owned(), bold(11.0), fg);
+                    ap.galley(
+                        Pos2::new(
+                            br.center().x - g.size().x / 2.0,
+                            br.center().y - g.size().y / 2.0,
+                        ),
+                        g,
+                        fg,
+                    );
+                    if click {
+                        out.fold_all_tables = Some(*fold);
+                        ctx.data_mut(|d| d.remove::<usize>(pop_key()));
+                    }
+                }
+                ui.add_space(8.0);
+
+                // ---------- 表格转图片（与代码块设置浮层「代码转图片」同结构） ----------
+                const TBL_EXPORT_CARD_H: f32 = 54.0;
+                let (ex_card, _) = ui.allocate_exact_size(
+                    Vec2::new(274.0, TBL_EXPORT_CARD_H),
+                    Sense::hover(),
+                );
+                let ex_id = Id::unique(("tbl_pop_export_img", idx));
+                let ex_resp = ui.interact(ex_card, ex_id, Sense::click());
+                if ex_resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let ex_ht = ctx.animate_bool_with_time(
+                    Id::unique(("tbl_pop_export_img_h", idx)),
+                    ex_resp.hovered(),
+                    0.16,
+                );
+                let exp = ui.painter().clone();
+                exp.rect_filled(
+                    ex_card,
+                    11.0,
+                    mix(pal.pill, pal.primary_soft, 0.6 * ex_ht),
+                );
+                exp.rect_stroke(
+                    ex_card,
+                    11.0,
+                    Stroke::new(
+                        1.0,
+                        mix(pal.pill_line, pal.primary, 0.36 * ex_ht),
+                    ),
+                    StrokeKind::Inside,
+                );
+                let ex_ic = Rect::from_min_size(
+                    Pos2::new(ex_card.left() + 10.0, ex_card.top() + (TBL_EXPORT_CARD_H - 28.0) * 0.5),
+                    Vec2::splat(28.0),
+                );
+                exp.rect_filled(ex_ic, 8.0, pal.primary_soft);
+                paint_image_icon(
+                    &exp,
+                    Rect::from_center_size(ex_ic.center(), Vec2::splat(14.0)),
+                    pal.primary,
+                );
+                paint_text(
+                    &exp,
+                    Pos2::new(ex_card.left() + 46.0, ex_card.top() + 9.0),
+                    "表格转图片",
+                    bold(11.5),
+                    pal.ink,
+                );
+                paint_text(
+                    &exp,
+                    Pos2::new(ex_card.left() + 46.0, ex_card.top() + 27.5),
+                    "生成可分享的 PNG 图片",
+                    regular(10.0),
+                    pal.muted,
+                );
+                const TBL_EX_BTN_W: f32 = 80.0;
+                const TBL_EX_BTN_H: f32 = 28.0;
+                let ex_btn = Rect::from_min_size(
+                    Pos2::new(
+                        ex_card.right() - 10.0 - TBL_EX_BTN_W,
+                        ex_card.top() + (TBL_EXPORT_CARD_H - TBL_EX_BTN_H) * 0.5,
+                    ),
+                    Vec2::new(TBL_EX_BTN_W, TBL_EX_BTN_H),
+                );
+                exp.rect_filled(
+                    ex_btn,
+                    8.0,
+                    mix(pal.primary, pal.primary2, ex_ht * 0.55),
+                );
+                let ex_font = bold(10.6);
+                let ex_label = "导出图片";
+                let ex_label_w = exp
+                    .layout_no_wrap(ex_label.to_owned(), ex_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                let ex_total = 13.0 + 5.0 + ex_label_w;
+                let ex_sx = ex_btn.center().x - ex_total * 0.5;
+                paint_image_icon(
+                    &exp,
+                    Rect::from_center_size(
+                        Pos2::new(ex_sx + 6.5, ex_btn.center().y),
+                        Vec2::splat(12.5),
+                    ),
+                    Color32::WHITE,
+                );
+                paint_text(
+                    &exp,
+                    Pos2::new(ex_sx + 18.0, ex_btn.center().y - ex_font.size * 0.62),
+                    ex_label,
+                    ex_font,
+                    Color32::WHITE,
+                );
+                if ex_resp.clicked() {
+                    out.export_image = true;
+                    ctx.data_mut(|d| d.remove::<usize>(pop_key()));
+                }
                 ui.add_space(8.0);
 
                 // 数据互通：一键导出 / 导入 CSV（放在最右侧齿轮设置里）。
@@ -2433,22 +2855,22 @@ mod tests {
     }
 
     #[test]
-    fn long_table_visibility_defaults_collapsed_then_expands() {
-        let ctx = egui::Context::default();
-        set_table_display(&ctx, TableDisplayConfig::default());
-        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 10);
-        assert!(!table_rows_expanded(&ctx, 7));
-        set_table_rows_expanded(&ctx, 7, true);
-        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 35);
-        set_table_rows_expanded(&ctx, 7, false);
-        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 10);
-        // 行数没超过阈值时不应折叠。
-        assert_eq!(table_visible_data_rows(&ctx, 7, 8), 8);
-        // 关闭部分显示后总是全部显示。
-        let mut cfg = TableDisplayConfig::default();
-        cfg.partial_display = false;
-        set_table_display(&ctx, cfg);
-        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 35);
+    fn table_fold_visibility_matches_code_block_fold_semantics() {
+        let cfg = TableDisplayConfig::default();
+        // 默认展开：显示全部数据行。
+        assert_eq!(table_visible_data_rows_for(false, &cfg, 35), 35);
+        // 折叠且开启预览：只保留前 N 行（默认 10 行）。
+        assert_eq!(table_visible_data_rows_for(true, &cfg, 35), 10);
+        assert!(table_fold_is_partial(true, &cfg, 35));
+        // 折叠但行数不超过阈值：整体收起，只留表头和摘要栏。
+        assert_eq!(table_visible_data_rows_for(true, &cfg, 8), 0);
+        assert!(!table_fold_is_partial(true, &cfg, 8));
+        // 关闭预览：折叠后收起全部数据行。
+        let mut cfg_off = cfg;
+        cfg_off.partial_display = false;
+        assert_eq!(table_visible_data_rows_for(true, &cfg_off, 35), 0);
+        // 未折叠时预览开关不影响显示全部行。
+        assert_eq!(table_visible_data_rows_for(false, &cfg_off, 35), 35);
     }
 
     #[test]
@@ -2546,6 +2968,7 @@ mod tests {
                             show_bar: true,
                             has_caption: false,
                             caption: "",
+                            folded: false,
                         },
                     );
                 });
@@ -2610,6 +3033,7 @@ mod tests {
                                     show_bar: true,
                                     has_caption: false,
                                     caption: "",
+                                    folded: false,
                                 },
                             );
                             if bar.op.is_some() {
@@ -2677,8 +3101,8 @@ mod tests {
         );
     }
 
-    /// 右侧四个按钮（标题 / 复制 / 删除表格 / 齿轮）的可见内容间距必须一致：
-    /// 以前复制按钮按「已复制」的较宽文案预留宽度，把复制到删除表格的间距撑大了 12px。
+    /// 右侧四个按钮（标题 / 复制 / 删除 / 齿轮）的可见内容间距必须一致：
+    /// 以前复制按钮按「已复制」的较宽文案预留宽度，把复制到删除的间距撑大了 12px。
     #[test]
     fn right_bar_buttons_have_even_visual_spacing() {
         let theme = Theme::get(ThemeKind::Light);
@@ -2705,6 +3129,7 @@ mod tests {
                             show_bar: true,
                             has_caption: false,
                             caption: "",
+                            folded: false,
                         },
                     );
                 });
@@ -2735,10 +3160,11 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("缺少按钮文字：{label}"))
         };
+        let fold_text = text_rect("折叠");
         let cap_text = text_rect("标题");
         let copy_text = text_rect("复制");
-        let del_text = text_rect("删除表格");
-        let cy = cap_text.center().y;
+        let del_text = text_rect("删除");
+        let cy = fold_text.center().y;
         // 取指定横向窗口内、按钮行高度范围内的非文字图形，返回其最左可见坐标。
         let icon_left = |x0: f32, x1: f32| -> f32 {
             flat.iter()
@@ -2754,16 +3180,19 @@ mod tests {
                 .map(|r| r.min.x)
                 .fold(f32::INFINITY, f32::min)
         };
+        let cap_icon_x = icon_left(fold_text.max.x, cap_text.min.x);
         let copy_icon_x = icon_left(cap_text.max.x, copy_text.min.x);
         let del_icon_x = icon_left(copy_text.max.x, del_text.min.x);
         let gear_icon_x = icon_left(del_text.max.x, del_text.max.x + 48.0);
+        let g_fold_cap = cap_icon_x - fold_text.max.x;
         let g_cap_copy = copy_icon_x - cap_text.max.x;
         let g_copy_del = del_icon_x - copy_text.max.x;
         let g_del_gear = gear_icon_x - del_text.max.x;
         for (name, g) in [
+            ("折叠→标题", g_fold_cap),
             ("标题→复制", g_cap_copy),
-            ("复制→删除表格", g_copy_del),
-            ("删除表格→齿轮", g_del_gear),
+            ("复制→删除", g_copy_del),
+            ("删除→齿轮", g_del_gear),
         ] {
             assert!(
                 (g - g_cap_copy).abs() < 1.5,
@@ -2776,7 +3205,7 @@ mod tests {
         );
     }
 
-    /// 标题按钮与复制 / 删除表格使用同一套中性底色：已有标题时不再常驻紫底胶囊，
+    /// 标题按钮与复制 / 删除使用同一套中性底色：已有标题时不再常驻紫底胶囊，
     /// 悬停时才出现与其他按钮一致的浅色底与描边。
     #[test]
     fn caption_button_uses_neutral_background_and_hover_feedback() {
@@ -2807,6 +3236,7 @@ mod tests {
                                 show_bar: true,
                                 has_caption: true,
                                 caption: "示例标题",
+                                folded: false,
                             },
                         );
                     });
@@ -2858,7 +3288,7 @@ mod tests {
             text_pos.y + text_size.y * 0.5,
         );
 
-        // 移动指针到标题按钮上，应出现与复制 / 删除表格相同的 hover 底色。
+        // 移动指针到标题按钮上，应出现与复制 / 删除相同的 hover 底色。
         let _ = show(vec![egui::Event::PointerMoved(cap_center)]);
         let out = show(vec![egui::Event::PointerMoved(cap_center)]);
         let flat = flatten(&out);
@@ -2910,6 +3340,7 @@ mod tests {
                             show_bar: true,
                             has_caption: false,
                             caption: "",
+                            folded: false,
                         },
                     );
                 });

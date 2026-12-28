@@ -93,6 +93,9 @@ pub(in crate::editor) fn show_active_table(
     let source_weights = crate::ast::table_width_weights(block.source());
     let pal = render::table_palette(theme);
     let display = render::table_display(ctx);
+    // 当前表格是否折叠：与代码块共用 EditorState.folded（app 层持久化），
+    // 编辑态与渲染态读同一份状态，工具栏折叠按钮 / 底部展开栏都切它。
+    let table_folded = state.folded.contains(&idx);
     if let Some((clicked, _)) =
         render::table_caption_ui(ui, theme, idx, &table_caption, ui.available_width())
         && clicked
@@ -151,6 +154,7 @@ pub(in crate::editor) fn show_active_table(
                         show_bar: true,
                         has_caption: !table_caption.trim().is_empty(),
                         caption: table_caption.as_str(),
+                        folded: table_folded,
                     },
                 );
                 if let Some(op) = out.op {
@@ -193,6 +197,21 @@ pub(in crate::editor) fn show_active_table(
                 if out.import_csv {
                     actions.push(render::Action::TableImportCsv(idx));
                 }
+                if out.export_image {
+                    actions.push(render::Action::TableExportImage(idx));
+                }
+                if out.toggle_fold {
+                    actions.push(render::Action::FoldToggle(idx));
+                }
+                if let Some(v) = out.set_fold_preview {
+                    actions.push(render::Action::SetTableFoldPreview(v));
+                }
+                if let Some(n) = out.set_fold_rows {
+                    actions.push(render::Action::SetTableFoldRows(n));
+                }
+                if let Some(v) = out.fold_all_tables {
+                    actions.push(render::Action::FoldAllTables(v));
+                }
                 if let Some(msg) = out.notify {
                     actions.push(render::Action::Notify(msg));
                 }
@@ -200,9 +219,8 @@ pub(in crate::editor) fn show_active_table(
             // 结构操作可能改变行列数，绘图前重新取一遍。
             let cols = grid.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
             let total_data_rows = grid.len().saturating_sub(1);
-            let visible_data_rows = render::table_visible_data_rows(ctx, idx, total_data_rows);
-            let rows_expanded = render::table_rows_expanded(ctx, idx);
-            let has_partial = display.partial_display && total_data_rows > display.partial_rows;
+            let visible_data_rows =
+                render::table_visible_data_rows_for(table_folded, &display, total_data_rows);
             let active_draw = active_cell.map(|(r, c)| {
                 (
                     r.min(visible_data_rows).min(grid.len().saturating_sub(1)),
@@ -586,9 +604,9 @@ pub(in crate::editor) fn show_active_table(
                 }
             }
             render::normalize_table_row_rects(&mut row_rects);
-            // 长表格折叠入口：编辑态同样支持一键展开/收起；隐藏行仍在草稿里，
+            // 表格折叠摘要栏：编辑态同样支持一键展开；隐藏行仍在草稿里，
             // 写回时不会因此丢数据。
-            if has_partial {
+            if table_folded {
                 let clicked = render::table_partial_footer(
                     ui,
                     theme,
@@ -598,10 +616,10 @@ pub(in crate::editor) fn show_active_table(
                     grid_total_rows.saturating_sub(1),
                     visible_data_rows,
                     display.partial_rows.max(1),
-                    rows_expanded,
+                    false,
                 );
                 if clicked {
-                    render::set_table_rows_expanded(ctx, idx, !rows_expanded);
+                    actions.push(Action::FoldToggle(idx));
                     ctx.request_repaint();
                 }
             }
@@ -775,9 +793,14 @@ pub(in crate::editor) fn show_active_table(
         focus_after_table_op(state, idx, op, rows_after, cols_after);
         // 结构操作把焦点送到折叠隐藏的行时，自动展开，避免光标落在看不见的格子里。
         if let Some((r, _)) = state.table_focus
-            && r > render::table_visible_data_rows(ctx, idx, rows_after.saturating_sub(1))
+            && table_folded
+            && r > render::table_visible_data_rows_for(
+                table_folded,
+                &render::table_display(ctx),
+                rows_after.saturating_sub(1),
+            )
         {
-            render::set_table_rows_expanded(ctx, idx, true);
+            actions.push(Action::FoldToggle(idx));
             ctx.request_repaint();
         }
     }

@@ -147,9 +147,18 @@ impl MarkdApp {
                     .insert_temp(egui::Id::unique(("table_cell_ref", idx)), (fr, fc))
             });
             if let Some(Block::Table { rows, .. }) = self.doc.blocks.get(idx) {
-                let visible = crate::render::table_visible_data_rows(ctx, idx, rows.len());
-                if fr > visible {
-                    crate::render::set_table_rows_expanded(ctx, idx, true);
+                let folded = self.editor.folded.contains(&idx);
+                let visible = crate::render::table_visible_data_rows_for(
+                    folded,
+                    &crate::render::table_display(ctx),
+                    rows.len(),
+                );
+                if folded && fr > visible {
+                    // 结构操作把焦点送到折叠隐藏的行：自动展开，避免光标落在看不见的格子里。
+                    self.editor.folded.remove(&idx);
+                    if let Some(p) = &self.doc.path {
+                        editor::save_folds(p, &self.doc, &self.editor.folded);
+                    }
                 }
             }
         }

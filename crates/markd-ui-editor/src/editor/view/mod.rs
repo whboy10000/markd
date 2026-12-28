@@ -147,7 +147,9 @@ pub fn show_editor(
             ctx.request_repaint();
         } else if cmd_enter && table_append_row(state, active) {
             // 折叠态下加行要展开，否则新行落在隐藏区里看不见。
-            render::set_table_rows_expanded(ctx, active, true);
+            if state.folded.contains(&active) {
+                actions.push(Action::FoldToggle(active));
+            }
             ctx.request_repaint();
         }
     }
@@ -162,7 +164,11 @@ pub fn show_editor(
         if shift_tab || tab_plain || enter_key {
             let (nrows, ncols) = match doc.blocks.get(active) {
                 Some(crate::ast::Block::Table { head, rows, .. }) => (
-                    render::table_visible_data_rows(ctx, active, rows.len()) + 1,
+                    render::table_visible_data_rows_for(
+                        state.folded.contains(&active),
+                        &render::table_display(ctx),
+                        rows.len(),
+                    ) + 1,
                     head.len()
                         .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
                         .max(1),

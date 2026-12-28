@@ -167,12 +167,20 @@ pub enum Action {
     ToggleCodeMark(usize, usize),
     /// 一键折叠 / 展开全部代码块。
     FoldAllCodes(bool),
+    /// 一键折叠 / 展开全部表格。
+    FoldAllTables(bool),
+    /// 切换表格折叠时是否保留前 N 行预览。
+    SetTableFoldPreview(bool),
+    /// 修改表格折叠时保留的预览行数（1–50）。
+    SetTableFoldRows(usize),
     /// 把某个代码块导出为带主题样式的 PNG 图片：(块下标, 语言, 当前代码)。
     ExportCodeImage(usize, String, String),
     /// 从表格齿轮浮层跳到主设置「编辑」页的表格分组。
     OpenTableSettings,
     /// 一键把当前表格导出为 CSV 文件（弹出保存对话框）。
     TableExportCsv(usize),
+    /// 把当前表格导出为带主题样式的 PNG 图片（弹出保存对话框）。
+    TableExportImage(usize),
     /// 从本地 CSV 文件导入并替换当前表格内容。
     TableImportCsv(usize),
     /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。

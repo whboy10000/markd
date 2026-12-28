@@ -21,11 +21,11 @@ pub(super) fn write_folds_map(map: &HashMap<String, Vec<String>>) {
     }
 }
 
-/// 可折叠的块：代码块或 Mermaid 图表块。
+/// 可折叠的块：代码块、Mermaid 图表块、代码组与表格。
 pub(super) fn is_foldable(b: &Block) -> bool {
     matches!(
         b,
-        Block::Code { .. } | Block::Diagram { .. } | Block::CodeGroup { .. }
+        Block::Code { .. } | Block::Diagram { .. } | Block::CodeGroup { .. } | Block::Table { .. }
     )
 }
 

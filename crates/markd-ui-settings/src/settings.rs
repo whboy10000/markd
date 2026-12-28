@@ -301,13 +301,13 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     ("冻结表头", "表格 表头 冻结 吸顶 滚动 sticky", Page::Table),
     (
-        "长表格折叠显示",
-        "表格 长表格 折叠 展开 部分显示 前10行 隐藏行",
+        "折叠时保留预览",
+        "表格 折叠 展开 预览 部分显示 前10行 隐藏行 折叠按钮",
         Page::Table,
     ),
     (
         "折叠时显示行数",
-        "表格 折叠行数 前几行 显示行数 10行",
+        "表格 折叠行数 前几行 显示行数 预览行数 10行",
         Page::Table,
     ),
     ("自动保存", "保存 定时", Page::Editor),
@@ -7704,8 +7704,8 @@ impl Settings {
                     group_changed |= bool_row(
                         ui,
                         theme,
-                        "长表格折叠显示",
-                        "数据行超过下面的行数时先折叠，只显示前面几行；表格底部会出现展开/收起按钮。",
+                        "折叠时保留预览",
+                        "表格点击右上角折叠后，只显示前面几行作为预览；关闭后折叠会收起全部数据行。",
                         focus,
                         &mut cfg.table_partial_display,
                     );
@@ -7713,12 +7713,12 @@ impl Settings {
                         ui,
                         theme,
                         "折叠时显示行数",
-                        "折叠状态下保留的数据行数（不含表头）。",
+                        "折叠状态下保留的数据行数（不含表头），可设置 1–50 行。",
                         focus,
                         |ui| {
                             ui.add(
                                 egui::DragValue::new(&mut cfg.table_partial_rows)
-                                    .range(3..=50)
+                                    .range(1..=50)
                                     .suffix(" 行"),
                             )
                             .changed()

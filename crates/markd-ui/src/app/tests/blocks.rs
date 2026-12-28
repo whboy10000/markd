@@ -216,7 +216,7 @@ fn real_app_table_shows_all_columns() {
     }
 }
 
-/// 回归：点表格工具条的「删除表格」必须先弹确认窗；取消不删，确认才删。
+/// 回归：点表格工具条的「删除」必须先弹确认窗；取消不删，确认才删。
 #[test]
 fn table_delete_button_asks_for_confirmation() {
     let ctx = egui::Context::default();
@@ -242,9 +242,9 @@ fn table_delete_button_asks_for_confirmation() {
             run_real_frame(ctx, app, frame, vec![]);
         };
 
-    // 1) 点「删除表格」→ 弹出确认窗，表格还在。
+    // 1) 点「删除」→ 弹出确认窗，表格还在。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let del = find(&shapes, "删除表格").expect("编辑态表格应有「删除表格」按钮");
+    let del = find(&shapes, "删除").expect("编辑态表格应有「删除」按钮");
     click(&ctx, &mut app, &mut frame, del);
     assert_eq!(app.table_delete_confirm, Some(0), "应进入待确认状态");
     assert!(
@@ -265,7 +265,7 @@ fn table_delete_button_asks_for_confirmation() {
 
     // 3) 再次点击并确认：表格变成空段落。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let del = find(&shapes, "删除表格").expect("删除表格按钮");
+    let del = find(&shapes, "删除").expect("删除按钮");
     click(&ctx, &mut app, &mut frame, del);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let confirm = find(&shapes, "确定删除").expect("确认按钮");

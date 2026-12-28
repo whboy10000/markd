@@ -3004,7 +3004,7 @@ fn table_page_has_live_preview_and_all_table_props() {
         "表格框线",
         "智能列宽",
         "冻结表头",
-        "长表格折叠显示",
+        "折叠时保留预览",
         "折叠时显示行数",
     ] {
         assert!(

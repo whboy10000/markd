@@ -1060,31 +1060,85 @@ impl eframe::App for MarkdApp {
                     ctx.request_repaint();
                 }
                 Action::FoldAllCodes(fold) => {
-                    if fold {
-                        let indices: Vec<usize> = self
-                            .doc
-                            .blocks
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, b)| {
-                                matches!(
-                                    b,
-                                    crate::ast::Block::Code { .. }
-                                        | crate::ast::Block::Diagram { .. }
-                                        | crate::ast::Block::CodeGroup { .. }
-                                )
-                                .then_some(i)
-                            })
-                            .collect();
-                        for i in indices {
+                    let indices: Vec<usize> = self
+                        .doc
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, b)| {
+                            matches!(
+                                b,
+                                crate::ast::Block::Code { .. }
+                                    | crate::ast::Block::Diagram { .. }
+                                    | crate::ast::Block::CodeGroup { .. }
+                            )
+                            .then_some(i)
+                        })
+                        .collect();
+                    for i in indices {
+                        if fold {
                             self.editor.folded.insert(i);
+                        } else {
+                            self.editor.folded.remove(&i);
                         }
-                    } else {
-                        self.editor.folded.clear();
                     }
                     if let Some(p) = &self.doc.path {
                         editor::save_folds(p, &self.doc, &self.editor.folded);
                     }
+                    ctx.request_repaint();
+                }
+                Action::FoldAllTables(fold) => {
+                    let indices: Vec<usize> = self
+                        .doc
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, b)| {
+                            matches!(b, crate::ast::Block::Table { .. }).then_some(i)
+                        })
+                        .collect();
+                    for i in indices {
+                        if fold {
+                            self.editor.folded.insert(i);
+                        } else {
+                            self.editor.folded.remove(&i);
+                        }
+                    }
+                    if let Some(p) = &self.doc.path {
+                        editor::save_folds(p, &self.doc, &self.editor.folded);
+                    }
+                    ctx.request_repaint();
+                }
+                Action::SetTableFoldPreview(v) => {
+                    self.config.table_partial_display = v;
+                    self.config.save();
+                    crate::render::set_table_display(
+                        &ctx,
+                        crate::render::TableDisplayConfig {
+                            zebra: self.config.table_zebra,
+                            border: self.config.table_border,
+                            smart_width: self.config.table_smart_width,
+                            freeze_header: self.config.table_freeze_header,
+                            partial_display: self.config.table_partial_display,
+                            partial_rows: self.config.table_partial_rows.max(1),
+                        },
+                    );
+                    ctx.request_repaint();
+                }
+                Action::SetTableFoldRows(n) => {
+                    self.config.table_partial_rows = n.clamp(1, 50);
+                    self.config.save();
+                    crate::render::set_table_display(
+                        &ctx,
+                        crate::render::TableDisplayConfig {
+                            zebra: self.config.table_zebra,
+                            border: self.config.table_border,
+                            smart_width: self.config.table_smart_width,
+                            freeze_header: self.config.table_freeze_header,
+                            partial_display: self.config.table_partial_display,
+                            partial_rows: self.config.table_partial_rows.max(1),
+                        },
+                    );
                     ctx.request_repaint();
                 }
                 Action::OpenTableSettings => {
@@ -1095,6 +1149,7 @@ impl eframe::App for MarkdApp {
                     self.export_code_image(&ctx, i, &lang, &code)
                 }
                 Action::TableImportCsv(i) => self.import_table_csv(i, &ctx),
+                Action::TableExportImage(i) => self.export_table_image(&ctx, i),
                 // 跨块拖选已在 show_editor 帧末聚合进 cross_sel，不会到达这里
                 Action::CrossDrag(..) => {}
                 // 按下点的字符格同样在帧末聚合进 press_hit，不会到达这里
@@ -1176,7 +1231,7 @@ impl eframe::App for MarkdApp {
                 // 双击选词 / 三击选整段 / Shift+点击扩选：同样在 show_editor 聚合
                 Action::WordSel(..) | Action::BlockSel(..) | Action::ShiftClick(..) => {}
                 Action::FoldToggle(i) => {
-                    // 折叠/展开代码块：只改视图状态，不动文档。
+                    // 折叠/展开代码块、图表、代码组或表格：只改视图状态，不动文档。
                     if !self.editor.folded.insert(i) {
                         self.editor.folded.remove(&i);
                     }

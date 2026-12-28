@@ -23,7 +23,8 @@ fn code_export_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
         .clone()
 }
 
-fn rasterize_code_svg(svg: &str, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
+/// 把 SVG 按给定倍率栅格化成 RGBA 像素（表格转图片等导出共用同一字体库）。
+pub(super) fn rasterize_svg(svg: &str, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
     let options = resvg::usvg::Options {
         fontdb: code_export_fontdb(),
         ..Default::default()
@@ -51,7 +52,7 @@ pub(super) fn code_image_png(
 ) -> Option<(u32, u32, Vec<u8>)> {
     let (svg, _, _) =
         crate::render::code_image_svg(code, lang, theme, show_line_numbers, code_font);
-    let (w, h, rgba) = rasterize_code_svg(&svg, 2.0)?;
+    let (w, h, rgba) = rasterize_svg(&svg, 2.0)?;
     let png = crate::render::encode_png(w, h, &rgba)?;
     Some((w, h, png))
 }

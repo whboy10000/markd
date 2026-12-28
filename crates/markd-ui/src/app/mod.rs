@@ -25,6 +25,7 @@ mod block_plus;
 mod bookmark;
 mod code_guess;
 mod code_image;
+mod table_image;
 mod context;
 mod dialogs;
 mod document_loading;

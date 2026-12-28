@@ -1502,10 +1502,11 @@ pub fn render_block(
                 // 正在拖拽分隔线时用实时列宽覆盖（松手后写回源码再按权重还原）。
                 let col_widths = table_col_drag_widths(env.ctx, idx, &col_widths);
                 let cell_key = egui::Id::unique(("table_cell_ref", idx));
-                // 长表格折叠：只渲染前 N 个数据行，底部给一键展开/收起入口。
-                let visible_data_rows = table_visible_data_rows(env.ctx, idx, rows.len());
-                let rows_expanded = table_rows_expanded(env.ctx, idx);
-                let has_partial = display.partial_display && rows.len() > display.partial_rows;
+                // 表格折叠（与代码块同一套交互）：右上角折叠按钮切换折叠态；
+                // 折叠时按设置保留前 N 行预览，行数不足或关闭预览则收起全部数据行。
+                let folded = env.folded.contains(&idx);
+                let visible_data_rows =
+                    table_visible_data_rows_for(folded, &display, rows.len());
                 let active_cell = ui
                     .ctx()
                     .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
@@ -1571,6 +1572,11 @@ pub fn render_block(
                 let mut bar_settings = false;
                 let mut bar_export_csv = false;
                 let mut bar_import_csv = false;
+                let mut bar_export_image = false;
+                let mut bar_fold_toggle = false;
+                let mut bar_fold_preview: Option<bool> = None;
+                let mut bar_fold_rows: Option<usize> = None;
+                let mut bar_fold_all: Option<bool> = None;
                 let mut bar_caption = false;
                 let mut caption_clicked = false;
                 let mut caption_resp: Option<egui::Response> = None;
@@ -1602,6 +1608,7 @@ pub fn render_block(
                                     show_bar: true,
                                     has_caption: !caption.trim().is_empty(),
                                     caption: caption.as_str(),
+                                    folded,
                                 },
                             );
                             if out.op.is_some() {
@@ -1628,6 +1635,21 @@ pub fn render_block(
                             }
                             if out.import_csv {
                                 bar_import_csv = true;
+                            }
+                            if out.export_image {
+                                bar_export_image = true;
+                            }
+                            if out.toggle_fold {
+                                bar_fold_toggle = true;
+                            }
+                            if out.set_fold_preview.is_some() {
+                                bar_fold_preview = out.set_fold_preview;
+                            }
+                            if out.set_fold_rows.is_some() {
+                                bar_fold_rows = out.set_fold_rows;
+                            }
+                            if out.fold_all_tables.is_some() {
+                                bar_fold_all = out.fold_all_tables;
                             }
                             if out.notify.is_some() {
                                 bar_notify = out.notify;
@@ -1817,7 +1839,7 @@ pub fn render_block(
                         normalize_table_row_rects(&mut row_rects);
 
                         // 长表格折叠入口：全宽一行，点击展开全部 / 收起到前 N 行。
-                        if has_partial {
+                        if folded {
                             footer_clicked = table_partial_footer(
                                 ui,
                                 theme,
@@ -1827,7 +1849,7 @@ pub fn render_block(
                                 rows.len(),
                                 visible_data_rows,
                                 display.partial_rows.max(1),
-                                rows_expanded,
+                                false,
                             );
                         }
 
@@ -1967,9 +1989,17 @@ pub fn render_block(
                     env.actions.push(Action::TableColumnWidths(idx, widths));
                 }
 
-                if footer_clicked {
-                    set_table_rows_expanded(env.ctx, idx, !rows_expanded);
-                    env.ctx.request_repaint();
+                if footer_clicked || bar_fold_toggle {
+                    env.actions.push(Action::FoldToggle(idx));
+                }
+                if let Some(v) = bar_fold_preview {
+                    env.actions.push(Action::SetTableFoldPreview(v));
+                }
+                if let Some(n) = bar_fold_rows {
+                    env.actions.push(Action::SetTableFoldRows(n));
+                }
+                if let Some(v) = bar_fold_all {
+                    env.actions.push(Action::FoldAllTables(v));
                 }
 
                 // 工具条动作交给 app 层统一处理。
@@ -1993,6 +2023,9 @@ pub fn render_block(
                 }
                 if bar_import_csv {
                     env.actions.push(Action::TableImportCsv(idx));
+                }
+                if bar_export_image {
+                    env.actions.push(Action::TableExportImage(idx));
                 }
                 if let Some(msg) = bar_notify {
                     env.actions.push(Action::Notify(msg));
