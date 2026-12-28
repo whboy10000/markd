@@ -1338,6 +1338,49 @@ pub fn insert_wiki_tag(
     })
 }
 
+/// 渲染态点击行尾标签右侧留白：补一个尾随空格并提交标签，光标落到胶囊外，
+/// 后续打字才不会继续粘进标签正文里（与编辑态空白点击同口径）。
+pub fn commit_wiki_tag_with_space(
+    doc: &mut Document,
+    state: &mut EditorState,
+    block: usize,
+) -> bool {
+    if state.table_draft.is_some() || state.cross_sel.is_some() {
+        return false;
+    }
+    let Some(b) = doc.blocks.get(block) else {
+        return false;
+    };
+    if !accepts_inline_tag(b) {
+        return false;
+    }
+    let buf = block_buffer(b);
+    let chars: Vec<char> = buf.chars().collect();
+    let Some(sp) = crate::ast::wiki_spans(&chars).into_iter().find(|sp| {
+        // 标签到行尾（或后面只有空白），且后面还没有空格。
+        (sp.end >= chars.len()
+            || chars[sp.end..]
+                .iter()
+                .all(|c| *c == '\n' || c.is_whitespace()))
+            && !chars.get(sp.end).is_some_and(|c| c.is_whitespace())
+    }) else {
+        return false;
+    };
+    let mut out: String = chars[..sp.end].iter().collect();
+    out.push(' ');
+    out.extend(chars[sp.end..].iter());
+    let src_out = rebuild_source(b, &out);
+    doc.record();
+    doc.edit_block(block, &src_out);
+    state.active = block;
+    state.sel = None;
+    state.last_sel = None;
+    state.last_cursor = sp.end + 1;
+    state.caret_req = Some((block, sp.end + 1));
+    state.focus_req = Some(block);
+    true
+}
+
 /// 把某块里第 `ordinal` 枚标签的颜色后缀换成 `suffix`（不改内容）。
 /// 光标在颜色后缀之后时按长度差平移，避免改色后光标跳位。
 pub fn set_wiki_tag_color(

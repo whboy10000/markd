@@ -257,16 +257,21 @@ const INLINE_BOLD_FAMILY: &str = "markd-code-bold";
 ///
 /// 不能再靠文字色判断（芯片预设/自定义会换字色），也不能只认 `Monospace`——
 /// 行内代码现在用 [`INLINE_FAMILY`] 具名字族。
-fn is_inline_code_section(f: &TextFormat) -> bool {
-    let mono = match &f.font_id.family {
+pub fn is_inline_code_family(family: &FontFamily) -> bool {
+    match family {
         FontFamily::Monospace => true,
         FontFamily::Name(n) => {
             let n = n.as_ref();
             n == INLINE_FAMILY || n == INLINE_BOLD_FAMILY
         }
         FontFamily::Proportional => false,
-    };
-    mono && f.valign == egui::Align::Center && f.background == Color32::TRANSPARENT
+    }
+}
+
+fn is_inline_code_section(f: &TextFormat) -> bool {
+    is_inline_code_family(&f.font_id.family)
+        && f.valign == egui::Align::Center
+        && f.background == Color32::TRANSPARENT
 }
 
 /// 给文本格式填上芯片样式对应的字色与字重。`px` 是最终像素字号

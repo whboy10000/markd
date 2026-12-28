@@ -31,8 +31,6 @@ pub struct ChemPalette {
     pub card: Color32,
     pub line: Color32,
     pub line_strong: Color32,
-    pub gas: Color32,
-    pub ppt: Color32,
     pub val_neg: Color32,
     pub val_pos: Color32,
     pub cond_bg: Color32,
@@ -64,17 +62,19 @@ impl ChemPalette {
         line: Color32,
         line_strong: Color32,
     ) -> Self {
+        // 条件胶囊与反应箭头/↑↓ 共用同一主题强调色：底与描边只是它的
+        // 低透明度/浅混合，文字直接用 primary，避免蓝、靛、青几种色调混用。
         let (cond_bg, cond_line, cond_ink) = if dark {
             (
-                Color32::from_rgba_unmultiplied(99, 102, 241, 46),
-                Color32::from_rgba_unmultiplied(139, 147, 255, 92),
-                Color32::from_rgb(199, 210, 254),
+                alpha(primary, 0.18),
+                alpha(primary, 0.42),
+                primary,
             )
         } else {
             (
-                mix(card, primary, 0.08),
-                alpha(primary, 0.20),
-                mix(ink, primary, 0.82),
+                mix(card, primary, 0.10),
+                alpha(primary, 0.28),
+                primary,
             )
         };
         Self {
@@ -87,16 +87,6 @@ impl ChemPalette {
             card,
             line,
             line_strong,
-            gas: if dark {
-                Color32::from_rgb(0x38, 0xbd, 0xf8)
-            } else {
-                Color32::from_rgb(0x02, 0x84, 0xc7)
-            },
-            ppt: if dark {
-                Color32::from_rgb(0xc4, 0xb5, 0xfd)
-            } else {
-                Color32::from_rgb(0x7c, 0x3a, 0xed)
-            },
             val_neg: if dark {
                 Color32::from_rgb(0x2d, 0xd4, 0xbf)
             } else {
@@ -991,7 +981,7 @@ impl<'a> ChemBuilder<'a> {
                     "↑",
                     self.fonts.serif_bold.clone(),
                     fs * 0.94,
-                    self.pal.gas,
+                    self.pal.primary,
                     false,
                 );
                 i += 1;
@@ -1004,7 +994,7 @@ impl<'a> ChemBuilder<'a> {
                     "↓",
                     self.fonts.serif_bold.clone(),
                     fs * 0.94,
-                    self.pal.ppt,
+                    self.pal.primary,
                     false,
                 );
                 i += 1;
@@ -1050,14 +1040,94 @@ fn build_layout(ctx: &Context, raw: &str, fs: f32, cond: bool, pal: &ChemPalette
     ChemBuilder::new(ctx, raw, fs, cond, pal).build()
 }
 
-/// 把化学式排版成原生绘制布局；`base_size` 是 `.chem-mtx` 字号。
-pub fn chem_layout(ctx: &Context, raw: &str, base_size: f32, pal: &ChemPalette) -> ChemLayout {
-    build_layout(ctx, raw, base_size, false, pal)
+/// 多行化学式的每一行独立排版后按视觉包围盒纵向堆叠：
+/// 条件胶囊也参与行高计算，避免第二行的条件与上一行文字重叠。
+fn shifted_ops(dst: &mut Vec<ChemOp>, src: &[ChemOp], delta: Vec2) {
+    for op in src {
+        match op {
+            ChemOp::Text { pos, galley } => dst.push(ChemOp::Text {
+                pos: *pos + delta,
+                galley: galley.clone(),
+            }),
+            ChemOp::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+            } => dst.push(ChemOp::Rect {
+                rect: rect.translate(delta),
+                radius: *radius,
+                fill: *fill,
+                stroke: *stroke,
+            }),
+            ChemOp::Arrow {
+                center,
+                len,
+                stroke_w,
+                kind,
+                color,
+            } => dst.push(ChemOp::Arrow {
+                center: *center + delta,
+                len: *len,
+                stroke_w: *stroke_w,
+                kind: *kind,
+                color: *color,
+            }),
+        }
+    }
 }
 
-/// 参考页 `sizeOf`：按归一化长度选预览字号。
+/// 把化学式排版成原生绘制布局；`base_size` 是 `.chem-mtx` 字号。
+/// 源码里的换行会按行拆开，逐行排版后纵向堆叠。
+pub fn chem_layout(ctx: &Context, raw: &str, base_size: f32, pal: &ChemPalette) -> ChemLayout {
+    let norm = normalize_chem(raw);
+    let mut lines = norm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(first_line) = lines.next() else {
+        return build_layout(ctx, raw, base_size, false, pal);
+    };
+    let first = build_layout(ctx, first_line, base_size, false, pal);
+    let rest: Vec<&str> = lines.collect();
+    if rest.is_empty() {
+        return first;
+    }
+    let fs = base_size;
+    let line_gap = (fs * 0.35).max(6.0);
+    let mut flow_width = first.flow_width;
+    let mut bounds = first.bounds;
+    let mut ops = first.ops.clone();
+    let mut prev_bottom = first.bounds.bottom();
+    for line in rest {
+        let l = build_layout(ctx, line, fs, false, pal);
+        let dy = prev_bottom + line_gap - l.bounds.top();
+        let delta = Vec2::new(0.0, dy);
+        shifted_ops(&mut ops, &l.ops, delta);
+        let shifted_bounds = l.bounds.translate(delta);
+        bounds = bounds.union(shifted_bounds);
+        prev_bottom = shifted_bounds.bottom();
+        flow_width = flow_width.max(l.flow_width);
+    }
+    ChemLayout {
+        flow_width,
+        bounds,
+        base_size: fs,
+        // 多行块按整体视觉包围盒居中，避免带条件胶囊的首行把整块顶偏。
+        line_center_y: bounds.center().y,
+        ink: pal.ink,
+        ops,
+    }
+}
+
+/// 参考页 `sizeOf`：按归一化后的最长单行长度选预览字号。
 pub fn chem_preview_font_size(raw: &str) -> f32 {
-    let len = normalize_chem(raw).chars().count();
+    let norm = normalize_chem(raw);
+    let len = norm
+        .lines()
+        .map(|line| line.trim().chars().count())
+        .max()
+        .unwrap_or(0);
     if len <= 24 {
         26.0
     } else if len <= 34 {
@@ -1395,7 +1465,7 @@ mod tests {
         assert!(t.iter().any(|s| s == "↓"), "应解析出沉淀箭头：{t:?}");
         assert!(t.iter().any(|s| s == "−178.2"), "应解析出焓变数值：{t:?}");
         assert!(t.iter().any(|s| s == "kJ/mol"), "应解析出焓变单位：{t:?}");
-        // 负值用 teal（val_neg）；沉淀箭头用 ppt 紫。
+        // 负值用 teal（val_neg）；沉淀/气体箭头跟随主题强调色。
         let has_neg = l.ops.iter().any(|op| match op {
             ChemOp::Text { galley, .. } => galley.text() == "−178.2",
             _ => false,
@@ -1410,7 +1480,127 @@ mod tests {
             })
             .collect();
         assert!(colors.contains(&pal().val_neg), "负焓变应使用 teal 色");
-        assert!(colors.contains(&pal().ppt), "沉淀箭头应使用 ppt 紫");
+        assert!(
+            colors.contains(&pal().primary),
+            "沉淀/气体箭头应跟随主题强调色"
+        );
+    }
+
+    #[test]
+    fn reaction_arrows_up_down_and_condition_share_theme_accent() {
+        let ctx = ctx();
+        for kind in [
+            markd_core_theme::theme::ThemeKind::Light,
+            markd_core_theme::theme::ThemeKind::Dark,
+        ] {
+            let theme = markd_core_theme::theme::Theme::get(kind);
+            let p = ChemPalette::from_theme(&theme);
+            let l = chem_layout(&ctx, "CaCO3 ->[高温] CaO + CO2↑  BaSO4↓", 26.0, &p);
+            let arrow_colors: Vec<Color32> = l
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    ChemOp::Arrow { color, .. } => Some(*color),
+                    _ => None,
+                })
+                .collect();
+            assert!(!arrow_colors.is_empty(), "应绘制反应箭头");
+            assert!(
+                arrow_colors.iter().all(|c| *c == theme.accent),
+                "{kind:?}: 反应箭头应统一跟随主题强调色，实际 {arrow_colors:?}"
+            );
+            let text_color = |needle: &str| -> Color32 {
+                l.ops
+                    .iter()
+                    .find_map(|op| match op {
+                        ChemOp::Text { galley, .. } if galley.text() == needle => galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|s| s.format.color),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("找不到化学项「{needle}」"))
+            };
+            for mark in ["↑", "↓", "高", "温"] {
+                assert_eq!(
+                    text_color(mark),
+                    theme.accent,
+                    "{kind:?}: 「{mark}」应使用与箭头相同的主题强调色"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_chem_layout_stacks_formulas_on_separate_lines() {
+        let ctx = ctx();
+        let fs = 26.0;
+        let p = pal();
+        let one = chem_layout(&ctx, "CaCO3 ->[高温] CaO + CO2↑", fs, &p);
+        let two = chem_layout(
+            &ctx,
+            "CaCO3 ->[高温] CaO + CO2↑\nCaCO3 ->[高温] CaO + CO2↑",
+            fs,
+            &p,
+        );
+        let arrows = |l: &ChemLayout| -> Vec<Pos2> {
+            l.ops
+                .iter()
+                .filter_map(|op| match op {
+                    ChemOp::Arrow { center, .. } => Some(*center),
+                    _ => None,
+                })
+                .collect()
+        };
+        let single_arrows = arrows(&one);
+        let multi_arrows = arrows(&two);
+        assert_eq!(single_arrows.len(), 1);
+        assert_eq!(multi_arrows.len(), 2, "两行化学式应各自绘制一条反应箭头");
+        let vertical_step = (multi_arrows[1].y - multi_arrows[0].y).abs();
+        assert!(
+            vertical_step >= fs * 1.15,
+            "第二行应另起一行排到首行下方，实际行距 {vertical_step:.1}"
+        );
+        assert!(
+            (multi_arrows[1].x - multi_arrows[0].x).abs() < 0.01,
+            "多行化学式应保持左对齐：{:?}",
+            multi_arrows
+        );
+        assert!(
+            (two.flow_width - one.flow_width).abs() < 0.01,
+            "两行相同公式的流宽不应被横向拼成两倍：two={:.1} one={:.1}",
+            two.flow_width,
+            one.flow_width
+        );
+        assert!(
+            two.bounds.height() > one.bounds.height() * 1.6,
+            "多行布局的视觉高度应明显大于单行：two={:.1} one={:.1}",
+            two.bounds.height(),
+            one.bounds.height()
+        );
+        // 两行条件胶囊不能叠在上一行正文上。
+        let pills: Vec<Rect> = two
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                ChemOp::Rect { rect, fill, .. } if *fill == p.cond_bg => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pills.len(), 2);
+        assert!(
+            pills[0].bottom() + fs * 0.25 < pills[1].top(),
+            "第二行条件胶囊应与第一行正文留出间距：{:?}",
+            pills
+        );
+        // 字号按最长单行计算，不应因为写了两行就把两行都缩小一档。
+        assert_eq!(
+            chem_preview_font_size(
+                "CaCO3 ->[高温] CaO + CO2↑\nCaCO3 ->[高温] CaO + CO2↑"
+            ),
+            26.0
+        );
     }
 
     #[test]

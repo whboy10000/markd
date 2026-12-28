@@ -568,11 +568,12 @@ pub fn wiki_ranges(inlines: &[Inline]) -> Vec<WikiRange> {
     out
 }
 
-/// 所见字符下标 `idx` 落在哪枚标签里。
+/// 所见字符下标 `idx` 落在哪枚标签里（右边界 exclusive：标签末尾的光标位置
+/// 属于标签后面的正文，不属于标签内部）。
 pub fn wiki_at(inlines: &[Inline], idx: usize) -> Option<WikiRange> {
     wiki_ranges(inlines)
         .into_iter()
-        .find(|r| idx >= r.start && idx <= r.end)
+        .find(|r| idx >= r.start && idx < r.end)
 }
 
 /// 标签正文（不含左右内边距）在 galley 里的逐行矩形 + 每行正文中点。

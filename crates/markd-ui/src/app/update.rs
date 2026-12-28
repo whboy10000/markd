@@ -828,6 +828,16 @@ impl eframe::App for MarkdApp {
                     self.editor.focus_req = Some(i);
                     self.editor.pending_caret = Some(off);
                 }
+                Action::CommitTagSpace(block) => {
+                    if crate::editor::commit_wiki_tag_with_space(
+                        &mut self.doc,
+                        &mut self.editor,
+                        block,
+                    ) {
+                        self.on_changed();
+                        ctx.request_repaint();
+                    }
+                }
                 Action::OpenTagPop {
                     block,
                     ordinal,

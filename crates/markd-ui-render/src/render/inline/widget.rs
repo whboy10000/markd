@@ -161,10 +161,42 @@ pub fn bookmark_ids_in_inlines(inlines: &[Inline]) -> Vec<String> {
 /// 计算 galley 里每段字符区间对应的书签标记屏幕矩形（18×18，居中于槽位）。
 /// `ids` 非空 = 渲染态（占位字符按顺序与 id 对应）；为空 = 编辑态（直接扫
 /// galley 文本里的 `<a id="markd-bookmark-…"></a>` 标签）。
+/// 书签所在行的有效行高：空行或「只有 0.1px 透明书签标签」的行，
+/// egui 算出的 `row.row.height()` 接近 0，直接拿它做垂直居中会把图标顶到行首。
+/// 优先借同一 galley 里其它可见行的行高，否则退回与正文光标行相当的基准值。
+fn bookmark_row_height(
+    galley: &egui::Galley,
+    row: &egui::epaint::text::PlacedRow,
+    fallback: f32,
+) -> f32 {
+    let h = row.row.height();
+    if h >= 8.0 {
+        return h;
+    }
+    galley
+        .rows
+        .iter()
+        .map(|r| r.row.height())
+        .filter(|h| *h >= 8.0)
+        .reduce(f32::max)
+        .unwrap_or(fallback)
+}
+
 pub fn bookmark_marker_rects(
     galley: &egui::Galley,
     origin: egui::Pos2,
     ids: &[String],
+) -> Vec<(String, egui::Rect)> {
+    bookmark_marker_rects_with_line_height(galley, origin, ids, 20.0)
+}
+
+/// 与 [`bookmark_marker_rects`] 相同，但空行/仅含书签行按 `fallback_line_height`
+/// 垂直居中（由调用方按主题字号与行距给出，避免写死正文行高）。
+pub fn bookmark_marker_rects_with_line_height(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    ids: &[String],
+    fallback_line_height: f32,
 ) -> Vec<(String, egui::Rect)> {
     let mut out = Vec::new();
     // 编辑态 ids 恒为空：没有书签标签的大文本不要每帧逐字扫描全文找标签。
@@ -186,7 +218,8 @@ pub fn bookmark_marker_rects(
                         let x0 = prev_end.unwrap_or(gx0);
                         let x1 = gx0 + g.advance_width;
                         let cx = (x0 + x1) * 0.5;
-                        let cy = row.pos.y + row.row.height() * 0.5;
+                        let cy = row.pos.y
+                            + bookmark_row_height(galley, row, fallback_line_height) * 0.5;
                         out.push((
                             id.clone(),
                             egui::Rect::from_center_size(
@@ -253,7 +286,7 @@ pub fn bookmark_marker_rects(
                     }
                 };
                 let cx = (x0 + x1) * 0.5;
-                let cy = row.pos.y + row.row.height() * 0.5;
+                let cy = row.pos.y + bookmark_row_height(galley, row, fallback_line_height) * 0.5;
                 out.push((
                     id,
                     egui::Rect::from_center_size(
@@ -298,7 +331,15 @@ pub fn draw_bookmark_markers(
     block_idx: usize,
     ids: &[String],
 ) -> BookmarkMarkerEvents {
-    let markers = bookmark_marker_rects(galley, origin, ids);
+    // 用正文字号的实际行框高度作回退（而非段落含行距的高度），
+    // 与编辑态当前行高亮带 / 光标中心对齐。
+    let fallback_h = ui.fonts_mut(|f| {
+        f.row_height(&egui::FontId::new(
+            theme.body,
+            egui::FontFamily::Proportional,
+        ))
+    });
+    let markers = bookmark_marker_rects_with_line_height(galley, origin, ids, fallback_h);
     if markers.is_empty() {
         return BookmarkMarkerEvents::default();
     }
@@ -471,10 +512,13 @@ fn apply_heading_style(
     let underline = mix(theme.accent, color, 0.58);
     for sec in &mut job.sections {
         let f = &mut sec.format;
+        if f.color.a() == 0 || f.extra_letter_spacing != 0.0 {
+            continue;
+        }
         let fam = &f.font_id.family;
-        let code_bold = matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
-        if *fam == FontFamily::Monospace || code_bold {
-            // 行内代码保留等宽字族（含芯片粗体），但继承标题字号与下划线。
+        if markd_ui_code::inline_code::is_inline_code_family(fam) {
+            // 行内代码保留等宽字族（含芯片粗体），但继承标题字号与下划线；
+            // 一旦把字族覆盖成正文，圆角代码片就画不出来了。
             f.font_id.size = style.size * 0.88;
         } else {
             let was_bold =
@@ -525,7 +569,9 @@ pub fn apply_paragraph_layout(
             continue;
         }
         let fam = &f.font_id.family;
-        if *fam == FontFamily::Monospace {
+        if markd_ui_code::inline_code::is_inline_code_family(fam) {
+            // 行内代码保留等宽字族（含芯片粗体），只跟随正文字号与行高；
+            // 覆盖字族会让 is_inline_code_section 判定失败、圆角底色消失。
             f.font_id.size = style.size * 0.88;
         } else {
             let was_bold =
@@ -1156,13 +1202,17 @@ fn text_response_impl(
                 env.actions.push(Action::EmbedOpen(format!("![[{addr}]]")));
                 return resp;
             }
-            // 行内标签：点击胶囊任意位置（含左右内边距）都把光标放进标签中间，
-            // 进入编辑态保持井号胶囊样式，并通知 app 打开标签背景色弹窗。
+            // 行内标签：点击胶囊正文（含左侧内边距）把光标放进标签中间并打开调色弹窗；
+            // 胶囊右侧留白不再吞点击，让光标落到标签后面，方便继续输入正文。
             if let Some(wr) = wiki_at(inlines, char_idx) {
                 let rows = tag_content_rows(&galley, text_origin, wr.start, wr.end);
-                let hit = rows
-                    .iter()
-                    .any(|(r, _)| r.expand2(Vec2::new(8.0, 3.0)).contains(p));
+                let hit = rows.iter().any(|(r, _)| {
+                    Rect::from_min_max(
+                        Pos2::new(r.left() - 7.0, r.top() - 3.0),
+                        Pos2::new(r.right() + 1.0, r.bottom() + 3.0),
+                    )
+                    .contains(p)
+                });
                 if hit && !rows.is_empty() {
                     let mut union = rows[0].0;
                     for (r, _) in &rows[1..] {
@@ -1178,6 +1228,15 @@ fn text_response_impl(
                     });
                     return resp;
                 }
+            }
+            // 点击行尾标签右侧留白：补尾随空格提交标签，让后续输入落在标签外。
+            if let Some(wr) = wiki_ranges(inlines).into_iter().find(|r| char_idx == r.end)
+                && let Some((row, _)) =
+                    tag_content_rows(&galley, text_origin, wr.start, wr.end).last()
+                && p.x >= row.right() - 1.0
+            {
+                env.actions.push(Action::CommitTagSpace(idx));
+                return resp;
             }
             // 链接：Cmd/Ctrl+点击才跳转；普通点击只激活编辑并露出该链接的
             // Markdown 源码（见 inline_job），方便直接改地址。

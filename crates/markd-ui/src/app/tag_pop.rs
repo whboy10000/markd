@@ -385,7 +385,8 @@ pub(super) fn show(
     if st.closing_at.is_none()
         && let Some(p) = press
     {
-        let on_anchor = anchor.expand(8.0).contains(p);
+        // 锚点只留 2px 容差：点标签右侧留白要能关掉配色窗、把光标让给正文。
+        let on_anchor = anchor.expand(2.0).contains(p);
         let in_popup = popup.contains(p);
         let in_picker = st.custom_picker && st.picker_rect.contains(p);
         if !in_popup && !in_picker && !on_anchor {

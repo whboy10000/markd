@@ -206,6 +206,8 @@ pub enum Action {
     CommentClick(String),
     /// 点击渲染态正文里的行内标签：块下标、本块第几枚标签、当前配色后缀、
     /// 标签在屏幕上的矩形（弹窗锚点）。同时会先上报一条 `Caret` 进入编辑并露出源码。
+    /// 点击行尾标签右侧留白：补一个尾随空格提交标签，让光标落到胶囊外。
+    CommitTagSpace(usize),
     OpenTagPop {
         block: usize,
         ordinal: usize,

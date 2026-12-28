@@ -1725,3 +1725,49 @@ fn block_ref_chip_is_rounded_theme_styled_and_not_wiki_tag() {
         );
     }
 }
+
+/// 空行插入书签时，整行只有 0.1px 透明压缩标签，egui 算出的行高≈0；
+/// 书签图标必须与正文光标行垂直居中，不能顶到行首。
+#[test]
+fn bookmark_icon_on_empty_line_is_vertically_centered() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut warm = ctx.run_ui(egui::RawInput::default(), |_| {});
+    warm.textures_delta.clear();
+    let tag = "<a id=\"markd-bookmark-1\"></a>";
+    let origin = egui::pos2(20.0, 40.0);
+
+    // 编辑态（空行只含书签标签源码）
+    let job = inline_job(
+        tag,
+        &theme,
+        theme.body,
+        theme.text,
+        700.0,
+        Some(tag.chars().count()),
+        None,
+    );
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let rects = bookmark_marker_rects(&galley, origin, &[]);
+    assert_eq!(rects.len(), 1);
+    let center_y = rects[0].1.center().y;
+    assert!(
+        (center_y - (origin.y + 11.0)).abs() <= 2.0,
+        "编辑态空行书签应与 ~22px 正文行垂直居中，实际 center.y={center_y:.2}"
+    );
+
+    // 渲染态（空行只含书签占位字形）
+    let inlines = crate::ast::parse_inline(tag);
+    let ids = bookmark_ids_in_inlines(&inlines);
+    let mut images = ImageCache::new();
+    let mut math = MathBuild::new(&ctx, images.math_cache(), 700.0);
+    let job = build_layout_with_math(&inlines, &theme, theme.body, theme.text, false, &mut math);
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let rects = bookmark_marker_rects(&galley, origin, &ids);
+    assert_eq!(rects.len(), 1);
+    let center_y = rects[0].1.center().y;
+    assert!(
+        (center_y - (origin.y + 11.0)).abs() <= 2.0,
+        "渲染态空行书签应与 ~22px 正文行垂直居中，实际 center.y={center_y:.2}"
+    );
+}

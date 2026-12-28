@@ -1025,6 +1025,12 @@ pub fn inline_code_full_spans_in_source(
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < chars.len() {
+        // 与 `parse_inline` 同口径：反斜杠转义掉下一个字符，不能把 `\` 后面的
+        // 反引号当成行内代码起点，否则编辑态高亮与渲染态不一致。
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            i += 2;
+            continue;
+        }
         if chars[i] == '<'
             && let Some((style, inner, next)) = crate::inline_code::chip_tag_chars(&chars, i)
         {

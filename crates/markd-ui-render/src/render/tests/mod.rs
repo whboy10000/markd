@@ -11,6 +11,7 @@ mod code_wrap;
 mod diagram;
 mod html_embed;
 mod inline;
+mod inline_code_sync;
 mod interaction;
 mod lists;
 mod matrix_inline;

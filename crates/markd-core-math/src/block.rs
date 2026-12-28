@@ -110,11 +110,12 @@ pub fn paint_display_chem(
     // 对称预留编号宽度：化学式保持块居中，编号固定贴块最右侧且垂直居中。
     let avail_w = (full_w - tag_reserve * 2.0).max(60.0);
 
-    let mut fs = if inner.chars().count() > 38 {
-        16.0
-    } else {
-        20.0
-    };
+    let max_line_len = inner
+        .lines()
+        .map(|line| line.trim().chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut fs = if max_line_len > 38 { 16.0 } else { 20.0 };
     let mut layout = crate::chem_render::chem_layout(ui.ctx(), &inner, fs, &pal);
     while layout.flow_width > avail_w && fs > 10.0 {
         fs -= 0.5;

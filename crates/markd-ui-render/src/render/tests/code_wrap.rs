@@ -523,6 +523,44 @@ fn code_group_layout_follows_wrap_preference() {
     assert_eq!(text_rows(&py), 1, "组内短代码不应被拆行");
 }
 
+/// 代码组预览态内层卡片与外层 shell 共用同一底色：只画外层背景矩形，
+/// 不再叠一块白色/浅色内卡，避免两层盒子底色不同显得晃眼。
+#[test]
+fn code_group_preview_blends_inner_card_with_shell() {
+    let theme = Theme::get(ThemeKind::Light);
+    let empty = HashSet::new();
+    let mut actions = Vec::new();
+    let mut count_bg_rects = |block: &Block| -> usize {
+        let shapes = render_frame(
+            &egui::Context::default(),
+            block,
+            false,
+            &empty,
+            vec![],
+            &mut actions,
+        );
+        shapes
+            .iter()
+            .filter(|cs| match &cs.shape {
+                egui::Shape::Rect(r) => {
+                    r.fill == theme.code_bg && r.rect.width() > 200.0 && r.rect.height() > 20.0
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(
+        count_bg_rects(&long_code_group()),
+        1,
+        "代码组预览只应有外层 shell 背景，内层卡片不应再铺独立底色"
+    );
+    assert_eq!(
+        count_bg_rects(&long_code_block()),
+        2,
+        "普通代码块仍保留外壳 + 独立白卡两层结构"
+    );
+}
+
 /// 代码正文位于外壳内独立代码卡里：外壳 6px + 代码卡 18px 内边距 = 距外壳左缘 24px。
 #[test]
 fn code_body_text_hugs_panel_left_border() {

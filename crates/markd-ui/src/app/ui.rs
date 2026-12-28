@@ -88,6 +88,16 @@ fn paint_right_fade(painter: &egui::Painter, rect: egui::Rect, bg: egui::Color32
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// 标签页盒子与「+ 新建」盒子共用的底色：浅色主题为 #F3F3F3（theme.panel），
+/// 两者必须完全一致，不能各自用 `border.gamma_multiply` 造成深浅不同步。
+fn tab_chip_bg(theme: &crate::theme::Theme, hovered: bool) -> Color32 {
+    if hovered {
+        theme.panel.lerp_to_gamma(theme.border, 0.55)
+    } else {
+        theme.panel
+    }
+}
+
 impl MarkdApp {
     /// 固定在窗口最顶部的单行菜单栏（VS Code 风格）。
     /// macOS 下这一行同时充当标题栏：系统红绿灯浮在左端，快捷按钮紧跟其右侧。
@@ -165,7 +175,7 @@ impl MarkdApp {
                 ui.painter().rect_filled(
                     home_rect,
                     egui::CornerRadius::same(7),
-                    self.theme.border.gamma_multiply(0.25),
+                    tab_chip_bg(&self.theme, false),
                 );
             }
             let home_color = if self.home {
@@ -248,7 +258,7 @@ impl MarkdApp {
                             ui.painter().rect_filled(
                                 rect,
                                 egui::CornerRadius::same(6),
-                                self.theme.border.gamma_multiply(0.25),
+                                tab_chip_bg(&self.theme, resp.hovered()),
                             );
                         }
                         let text_color = if active {
@@ -300,7 +310,7 @@ impl MarkdApp {
                                 let tab_bg = if active {
                                     active_tab_bg
                                 } else {
-                                    self.theme.panel.lerp_to_gamma(self.theme.border, 0.25)
+                                    tab_chip_bg(&self.theme, false)
                                 };
                                 let fade_w = 26.0_f32.min(text_w * 0.5);
                                 let fade_rect = egui::Rect::from_min_max(
@@ -378,11 +388,7 @@ impl MarkdApp {
             painter.rect_filled(
                 plus_rect,
                 egui::CornerRadius::same(6),
-                if plus_resp.hovered() {
-                    self.theme.border.gamma_multiply(0.45)
-                } else {
-                    self.theme.border.gamma_multiply(0.22)
-                },
+                tab_chip_bg(&self.theme, plus_resp.hovered()),
             );
             painter.text(
                 plus_rect.center(),

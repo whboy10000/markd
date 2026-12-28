@@ -1,7 +1,7 @@
 use super::*;
 
 /// 渲染一个独立代码块（最简 `RenderEnv`，无折叠 / 无换行），返回输出 shapes 与该帧 actions。
-fn render_simple_code_block_frame(
+pub(super) fn render_simple_code_block_frame(
     ctx: &egui::Context,
     block: &Block,
     events: Vec<egui::Event>,
@@ -959,4 +959,42 @@ fn front_matter_has_constant_header_like_code_block() {
         actions.iter().any(|a| matches!(a, Action::OpenYfmModal)),
         "点编辑应打开元数据弹窗：{actions:?}"
     );
+}
+
+/// 段落 / 标题套用用户样式时不能覆盖行内代码的等宽字族：
+/// 否则 `is_inline_code_section` 判定失败，圆角代码片底色消失，只剩洋红文字。
+#[test]
+fn inline_code_keeps_chip_background_in_paragraph_and_heading() {
+    let ctx = egui::Context::default();
+    let theme = Theme::get(ThemeKind::Light);
+    for src in [
+        "Pandoc 的基本命令语法非常直观：`pandoc 输入文件 -o 输出文件`",
+        "## 用法 `pandoc -o out.pdf` 示例",
+    ] {
+        let blocks = crate::ast::parse(src);
+        let mut actions = Vec::new();
+        let shapes = render_simple_code_block_frame(&ctx, &blocks[0], vec![], &mut actions);
+        fn flatten(shapes: &[egui::Shape], out: &mut Vec<egui::Shape>) {
+            for s in shapes {
+                match s {
+                    egui::Shape::Vec(v) => flatten(v, out),
+                    other => out.push(other.clone()),
+                }
+            }
+        }
+        let flat: Vec<egui::Shape> = shapes
+            .iter()
+            .flat_map(|cs| vec![cs.shape.clone()])
+            .collect();
+        let mut all = Vec::new();
+        flatten(&flat, &mut all);
+        let chip = all.iter().find_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill == theme.inline_code_bg() => Some(r.rect),
+            _ => None,
+        });
+        assert!(
+            chip.is_some_and(|r| r.width() > 20.0 && r.height() > 8.0),
+            "「{src}」应画出圆角行内代码底色：{all:?}"
+        );
+    }
 }

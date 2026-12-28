@@ -65,9 +65,14 @@ pub(in crate::editor) struct ActiveTextOut {
     pub list_tab: Option<bool>,
 }
 
-/// 活动列表块的多行排版：给每一行按该列表项缩进/标记槽加首行前导空间，
+/// 活动列表块的多行排版：给每一行按该列表项缩进/标记槽留出正文列，
 /// 逐行套列表行高与已完成任务的删除线。状态与渲染态同一套 `list_marker_plan`，
 /// 编辑时隐藏标记后正文仍停在与渲染态一致的正文列上。
+///
+/// 软换行没法直接靠 `LayoutSection::leading_space` 挂缩进（它只作用于段落
+/// 起点，折到第二行就归零，导致续行顶格）。这里先按块内最大正文缩进收窄
+/// 折行宽度，排版后再由 `shift_list_galley_rows` 把每一文本行整体平移到
+/// 对应列表项的正文列：首行和所有软换行续行都落在同一列上。
 fn apply_list_block_layout(
     job: &mut egui::text::LayoutJob,
     text: &str,
@@ -77,7 +82,14 @@ fn apply_list_block_layout(
     right_pad: f32,
     line_height: f32,
 ) {
-    job.wrap.max_width = (job.wrap.max_width - right_pad).max(80.0);
+    let max_lead = items
+        .iter()
+        .map(|it| {
+            let plan = render::list_marker_plan(theme, it.indent, &it.marker, it.checked);
+            quote_pad + plan.marker_left + plan.slot_w
+        })
+        .fold(0.0_f32, f32::max);
+    job.wrap.max_width = (job.wrap.max_width - right_pad - max_lead).max(80.0);
     // 每行在字节坐标里的 [start, end)（end 不含换行符；换行符归前一行）。
     let mut bounds: Vec<(usize, usize)> = Vec::new();
     let mut cur = 0usize;
@@ -121,19 +133,10 @@ fn apply_list_block_layout(
         let end = sec.byte_range.end.0;
         while a < end {
             let li = line_for_byte(a);
-            let (ls, le) = bounds[li];
+            let (_, le) = bounds[li];
             let seg_end = end.min(le + 1);
-            let item = items.get(li).or_else(|| items.last());
-            let plan =
-                item.map(|it| render::list_marker_plan(theme, it.indent, &it.marker, it.checked));
-            let leading = if a == ls {
-                plan.map(|p| quote_pad + p.marker_left + p.slot_w)
-                    .unwrap_or(0.0)
-            } else {
-                0.0
-            };
             sections.push(egui::text::LayoutSection {
-                leading_space: leading,
+                leading_space: 0.0,
                 format: make_format(li, &sec.format),
                 byte_range: egui::text::ByteIndex(a)..egui::text::ByteIndex(seg_end),
             });
@@ -141,6 +144,51 @@ fn apply_list_block_layout(
         }
     }
     job.sections = sections;
+}
+
+/// 列表编辑态排版后的行平移：把每个 galley 行（含软换行续行）移到所属
+/// 列表项的正文列，并重建 rect / mesh_bounds，让光标、选区与绘制位置一致。
+fn shift_list_galley_rows(
+    mut galley: std::sync::Arc<egui::Galley>,
+    text: &str,
+    items: &[crate::ast::ListItem],
+    theme: &Theme,
+    quote_pad: f32,
+) -> std::sync::Arc<egui::Galley> {
+    if items.is_empty() || galley.rows.is_empty() {
+        return galley;
+    }
+    let mut line_starts: Vec<usize> = Vec::new();
+    let mut cur = 0usize;
+    for part in text.split('\n') {
+        line_starts.push(cur);
+        cur += part.chars().count() + 1;
+    }
+    let g = std::sync::Arc::make_mut(&mut galley);
+    let mut char_pos = 0usize;
+    for row in &mut g.rows {
+        let li = line_starts
+            .binary_search(&char_pos)
+            .unwrap_or_else(|i| i.saturating_sub(1));
+        let item = items.get(li).or_else(|| items.last()).unwrap();
+        let plan = render::list_marker_plan(theme, item.indent, &item.marker, item.checked);
+        row.pos.x = quote_pad + plan.marker_left + plan.slot_w;
+        char_pos += row.row.glyphs.len() + usize::from(row.ends_with_newline);
+    }
+    // 平移后重新计算包围盒；rect 的左缘保持 0，TextEdit 以 rect.left 作为
+    // 绘制/命中基准，保持 0 才能让正文真实落在缩进列上。
+    let mut rect = egui::Rect::ZERO;
+    let mut mesh_bounds = egui::Rect::NOTHING;
+    for row in &g.rows {
+        rect |= row.rect();
+        mesh_bounds |= row.row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+    }
+    g.rect = egui::Rect::from_min_max(
+        egui::pos2(0.0, rect.min.y),
+        egui::pos2(rect.max.x.max(0.0), rect.max.y),
+    );
+    g.mesh_bounds = mesh_bounds;
+    galley
 }
 
 pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTextOut {
@@ -276,6 +324,10 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 right_pad,
                 line_height,
             );
+            render::strip_link_underlines(&mut job, theme.link);
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let items = items.clone();
+            return shift_list_galley_rows(galley, buf.as_str(), &items, theme, quote_pad);
         }
         render::strip_link_underlines(&mut job, theme.link);
         ui.fonts_mut(|f| f.layout_job(job))
@@ -1235,4 +1287,104 @@ fn paint_inline_code_flash(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput,
     );
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(8));
+}
+
+#[cfg(test)]
+mod list_wrap_tests {
+    use super::*;
+
+    fn list_item(indent: usize, marker: &str, checked: Option<bool>) -> crate::ast::ListItem {
+        crate::ast::ListItem {
+            indent,
+            marker: marker.to_string(),
+            checked,
+            content: Vec::new(),
+            line: String::new(),
+            quote: 0,
+        }
+    }
+
+    /// 列表编辑态软换行：首行与第二行（乃至更多续行）的正文左缘必须落在
+    /// 同一个列表正文列上，不能续行顶格；无序/有序/任务列表共用同一条路径。
+    #[test]
+    fn active_list_wrapped_rows_keep_hanging_indent() {
+        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let text = "Paginated（分页）预览：它可以像 Word 一样显示 A4 纸的页面边界和分页效果，让你在写 Markdown 时就能直观看到打出来的排版效果，再补一句确保换到第三行。";
+        for (marker, checked) in [
+            ("-", None),
+            ("1.", None),
+            ("- [ ]", Some(false)),
+        ] {
+            let items = vec![list_item(0, marker, checked)];
+            let expected = render::list_marker_plan(&theme, 0, marker, checked);
+            let expect_x = expected.marker_left + expected.slot_w;
+            let mut first_x = None;
+            let mut row_xs = Vec::new();
+            let mut row_count = 0usize;
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let mut job = render::inline_job(
+                            text,
+                            &theme,
+                            theme.body,
+                            theme.text,
+                            400.0,
+                            None,
+                            None,
+                        );
+                        apply_list_block_layout(
+                            &mut job,
+                            text,
+                            &items,
+                            &theme,
+                            0.0,
+                            0.0,
+                            theme.body * theme.paragraph.lh.max(1.0),
+                        );
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        let galley = shift_list_galley_rows(galley, text, &items, &theme, 0.0);
+                        assert_eq!(galley.rect.left(), 0.0);
+                        for row in &galley.rows {
+                            row_count += 1;
+                            let first_glyph = row.row.glyphs.first().expect("非空行");
+                            let x = row.pos.x + first_glyph.pos.x;
+                            row_xs.push(x);
+                            if first_x.is_none() {
+                                first_x = Some(x);
+                            }
+                            // 行右缘不能因为缩进平移而冲出排版宽度。
+                            assert!(
+                                row.pos.x + row.row.size.x <= 400.5,
+                                "marker={marker} 行右缘溢出: pos={} size={}",
+                                row.pos.x,
+                                row.row.size.x
+                            );
+                        }
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            assert!(
+                row_count >= 2,
+                "marker={marker} 测试文本应至少换成两行，实际 {row_count}"
+            );
+            for (i, x) in row_xs.iter().enumerate() {
+                assert!(
+                    (x - expect_x).abs() <= 0.6,
+                    "marker={marker} 第 {} 行左缘 {x} 应与正文列 {expect_x} 对齐，全部行：{row_xs:?}",
+                    i + 1
+                );
+            }
+            assert!(first_x.is_some());
+        }
+    }
 }

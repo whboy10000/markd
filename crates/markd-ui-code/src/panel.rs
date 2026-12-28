@@ -20,7 +20,10 @@ use crate::code_ui::{
     code_bar, code_block_overlay, code_float_probe, code_group_overlay, code_prefs,
     paint_code_group_marker, paint_code_gutter,
 };
-use crate::frames::{CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_panel_shell};
+use crate::frames::{
+    CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_inner_card_blended,
+    code_panel_shell,
+};
 use crate::mask_view::{self, MaskHit, MaskSpan};
 use crate::syntax::{CodeScope, code_job_bg_for};
 
@@ -509,6 +512,22 @@ pub fn render_code_group(
     )
 }
 
+/// 渲染态内卡片：代码组与外层 shell 共用同一底色（`blended=true`），
+/// 普通代码块保留独立白卡。
+fn render_inner_card<R>(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    margin: egui::Margin,
+    blended: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    if blended {
+        code_inner_card_blended(ui, theme, margin, add_contents)
+    } else {
+        code_inner_card(ui, theme, margin, add_contents)
+    }
+}
+
 /// 代码块 / 代码组共享的渲染主体。
 #[allow(clippy::too_many_arguments)]
 fn render_code_inner(
@@ -632,7 +651,7 @@ fn render_code_inner(
                                 let show_ln = prefs.show_line_numbers;
                                 let line_h = theme.code_line_height();
                                 let left_pad = if show_ln { 8.0 } else { 18.0 };
-                                let preview_card = code_inner_card(
+                                let preview_card = render_inner_card(
                                     ui,
                                     theme,
                                     egui::Margin {
@@ -641,6 +660,7 @@ fn render_code_inner(
                                         top: CODE_CARD_PAD_Y as i8,
                                         bottom: 0,
                                     },
+                                    group.is_some(),
                                     |ui| {
                                         ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -734,7 +754,7 @@ fn render_code_inner(
                         let show_ln = prefs.show_line_numbers;
                         let left_pad = if show_ln { 8.0 } else { 18.0 };
                         let mut code_body_out: Option<CodeBody> = None;
-                        let card = code_inner_card(
+                        let card = render_inner_card(
                             ui,
                             theme,
                             egui::Margin {
@@ -743,6 +763,7 @@ fn render_code_inner(
                                 top: CODE_CARD_PAD_Y as i8,
                                 bottom: CODE_CARD_PAD_Y as i8,
                             },
+                            group.is_some(),
                             |ui| {
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;

@@ -38,16 +38,44 @@ pub fn code_inner_card<R>(
     margin: egui::Margin,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    code_inner_card_with_bg(ui, theme, margin, false, add_contents)
+}
+
+/// 与外壳共用背景的代码内卡片：只保留内边距与内容，不铺白色渐变底、
+/// 内描边和内阴影，让外层 `code_panel_shell` 的底色/渐变直接透出来。
+/// 用于代码组预览态，避免「外盒 + 内盒」两层底色不一致显得晃眼。
+pub fn code_inner_card_blended<R>(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    margin: egui::Margin,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    code_inner_card_with_bg(ui, theme, margin, true, add_contents)
+}
+
+fn code_inner_card_with_bg<R>(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    margin: egui::Margin,
+    blend_with_shell: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
     let painter = ui.painter().clone();
-    let idx_shadow = painter.add(egui::Shape::Noop);
-    let idx_base = painter.add(egui::Shape::Noop);
-    let idx_grad = painter.add(egui::Shape::Noop);
-    let idx_stroke = painter.add(egui::Shape::Noop);
+    let idx_shadow = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
+    let idx_base = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
+    let idx_grad = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
+    let idx_stroke = (!blend_with_shell).then(|| painter.add(egui::Shape::Noop));
 
     let out = egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         add_contents(ui)
     });
+    let Some(idx_shadow) = idx_shadow else {
+        return out;
+    };
+    let idx_base = idx_base.unwrap();
+    let idx_grad = idx_grad.unwrap();
+    let idx_stroke = idx_stroke.unwrap();
     let rect = out.response.rect;
     let dark = theme.kind.is_dark();
     let radius = CODE_INNER_RADIUS;

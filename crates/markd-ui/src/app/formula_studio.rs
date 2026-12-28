@@ -732,8 +732,9 @@ pub(crate) fn show(
                         outcome = show_inline_body(ui, ctx, state, card, &pal, cache, dark);
                     }
                     StudioKind::Block | StudioKind::Chem => {
-                        outcome =
-                            show_block_like(ui, ctx, state, kind, card, &pal, cache, dark, elapsed);
+                        outcome = show_block_like(
+                            ui, ctx, state, kind, card, &pal, cache, dark, theme, elapsed,
+                        );
                     }
                 }
             });
@@ -1117,6 +1118,7 @@ fn show_block_like(
     pal: &Pal,
     cache: &mut FormulaCache,
     dark: bool,
+    theme: &Theme,
     elapsed: f32,
 ) -> StudioOutcome {
     let mut outcome = StudioOutcome::None;
@@ -2485,17 +2487,9 @@ fn show_block_like(
         );
     } else if chem {
         // ---------------- 化学式：专用排版渲染（参考页 renderChem） ----------------
-        let chem_pal = ChemPalette::new(
-            dark,
-            pal.ink,
-            pal.ink_soft,
-            pal.muted,
-            pal.a,
-            pal.a3,
-            pal.card,
-            pal.line,
-            pal.line_strong,
-        );
+        // 与文档内插入后的化学公式块共用同一套主题推导配色，
+        // 避免实时预览（旧版写死靛蓝）和插入后（主题 accent）颜色对不上。
+        let chem_pal = ChemPalette::from_theme(theme);
 
         // 编号：斜体 15px 衬线，与玻璃卡片作为整体居中（参考页 `.fx-display` gap:16）。
         let tag_layout = tag_text.as_ref().map(|tag| {
@@ -2544,7 +2538,8 @@ fn show_block_like(
         // 玻璃卡片：`min-width:240px; padding:26px 30px; border-radius:16px;
         // background: card 86%; border: line-strong`。
         let box_w = (content_w + 60.0).max(240.0);
-        let box_h = fs * 1.35 + 52.0;
+        let content_h = fitted.bounds.height().max(fs * 1.35);
+        let box_h = content_h + 52.0;
         let group_center_x = preview_center.x - tag_w * 0.5;
         let glass = Rect::from_center_size(
             Pos2::new(group_center_x, preview_center.y),

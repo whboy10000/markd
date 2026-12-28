@@ -3268,3 +3268,47 @@ fn large_file_open_shows_progress_overlay_then_opens_tab() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// 标签页盒子与「+ 新建」盒子共用同一底色（浅色 #F3F3F3 = theme.panel），
+/// 不能各自用 `border.gamma_multiply` 造成深浅不同步。
+#[test]
+fn tab_chip_and_plus_box_share_panel_background() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.new_document();
+    app.new_document(); // 让第一个标签成为非活动标签，便于检查其底色
+    for _ in 0..4 {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, Vec::new());
+    }
+    let shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, Vec::new()).0;
+    let panel = app.theme.panel;
+    assert_eq!(panel, egui::Color32::from_rgb(0xF3, 0xF3, 0xF3));
+
+    let bar_rects: Vec<_> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.top() < 60.0 && r.rect.height() >= 18.0 && r.rect.height() <= 36.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    // 首页盒子、标签盒、加号盒三个非活动盒子底色都应等于 #F3F3F3。
+    let chip_count = bar_rects
+        .iter()
+        .filter(|r| {
+            shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::Rect(s) => s.rect == **r && s.fill == panel,
+                _ => false,
+            })
+        })
+        .count();
+    assert_eq!(
+        chip_count, 3,
+        "首页 / 标签页 / 加号盒都应使用 theme.panel(#F3F3F3)：{bar_rects:?}"
+    );
+}

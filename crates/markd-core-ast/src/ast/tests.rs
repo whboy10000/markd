@@ -1872,3 +1872,30 @@ fn fence_indent_limit_is_three_spaces() {
         Some(crate::ast::Block::Code { lang, code, .. }) if lang == "python" && code == "print(1)"
     ));
 }
+
+/// 编辑态行内代码区间扫描必须与 `parse_inline` 一样尊重反斜杠转义：
+/// `\` 后面的反引号是字面字符，不该被高亮成行内代码片。
+#[test]
+fn inline_code_full_spans_respect_backslash_escapes() {
+    for src in [
+        r"\`a`",
+        r"`a` \`b`",
+        r"`` `a` `` 和 \`b`",
+    ] {
+        let inlines = parse_inline(src);
+        let codes: Vec<String> = inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Code(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        let spans = inline_code_full_spans_in_source(src);
+        let span_texts: Vec<String> = spans
+            .iter()
+            .map(|(_, a, b, _, _)| src.chars().skip(*a).take(b - a).collect())
+            .collect();
+        assert_eq!(codes, span_texts, "行内代码区间应与渲染态一致：{src}");
+    }
+    assert_eq!(inline_code_full_spans_in_source(r"`a`"), vec![(0, 1, 2, 3, crate::inline_code::InlineCodeStyle::Legacy)]);
+}

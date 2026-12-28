@@ -722,8 +722,8 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
                             .galley
                             .pos_from_cursor(egui::text::CCursor::new(sp.end))
                             .left();
-                    // 点在标签右缘外侧的空白（留 3px 容差，点胶囊本身不触发）。
-                    p.x > end_x + 3.0
+                    // 点在标签右缘外侧的空白（留 1px 容差，点胶囊本身不触发）。
+                    p.x > end_x + 1.0
                 }
         }) {
             let insert_at = sp.end;

@@ -2941,6 +2941,88 @@ fn block_formula_template_grid_wraps_six_per_row() {
     );
 }
 
+/// 化学公式实时预览必须与插入后的文档公式块使用同一主题强调色：
+/// 反应箭头、条件文字和 ↑↓ 箭头不能各用一套靛蓝/青/紫。
+#[test]
+fn chem_studio_preview_arrows_follow_theme_accent() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.theme = Theme::get(ThemeKind::Light);
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open_edit(0, "\\ce{CaCO3 ->[高温] CaO + CO2↑} \\tag{1}");
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let accent = app.theme.accent;
+    let text_color = |needle: &str| -> Color32 {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                // 左侧编辑区源码里也有同名字符，取最右侧（实时预览）的那个校验。
+                egui::Shape::Text(t)
+                    if t.galley.text() == needle
+                        && t.pos.x > ctx.content_rect().center().x =>
+                {
+                    t.galley
+                        .job
+                        .sections
+                        .first()
+                        .map(|s| (t.pos.x, s.format.color))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, c)| c)
+            .unwrap_or_else(|| panic!("实时预览应渲染出「{needle}」"))
+    };
+    for mark in ["↑", "高", "温"] {
+        assert_eq!(
+            text_color(mark),
+            accent,
+            "实时预览「{mark}」应跟随主题强调色 {accent:?}"
+        );
+    }
+}
+
+/// 化学公式源码支持换行：两行反应式在实时预览里必须上下排开，不能横向拼成一行。
+#[test]
+fn chem_studio_preview_supports_multiline_formulas() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.theme = Theme::get(ThemeKind::Light);
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio.open_edit(
+        0,
+        "\\ce{CaCO3 ->[高温] CaO + CO2↑\nCaCO3 ->[高温] CaO + CO2↑} \\tag{1}",
+    );
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let center_x = ctx.content_rect().center().x;
+    let mut ys: Vec<f32> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Ca" && t.pos.x > center_x => {
+                Some(t.pos.y)
+            }
+            _ => None,
+        })
+        .collect();
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    assert!(
+        ys.len() >= 2 && ys[1] - ys[0] > 20.0,
+        "两行化学式在实时预览中应分居两行，实际 Ca 行位置：{ys:?}"
+    );
+}
+
 /// 化学公式弹窗的模板条同样按每行 6 个排列：初中默认 9 个模板，
 /// 前 6 个同行，第 7 个换到第二行并与第一行第一列对齐。
 #[test]

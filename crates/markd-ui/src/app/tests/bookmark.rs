@@ -364,3 +364,114 @@ fn toolbar_bookmark_from_code_block_adds_visible_bookmark_paragraph() {
         "应弹出已插入书签提示"
     );
 }
+
+
+/// 空行插入书签：图标必须与当前行高亮带 / 光标垂直居中，
+/// 不能因为整行只有 0.1px 透明书签标签而顶到行首。
+#[test]
+fn empty_line_bookmark_icon_aligns_with_caret_line() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("", None);
+    app.on_changed();
+    app.toolbar_tab = ToolbarTab::Insert;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bp = toolbar_pos_for_test(&shapes, "书签");
+    for ev in [
+        vec![egui::Event::PointerMoved(bp)],
+        vec![pointer_button(bp, true)],
+        vec![pointer_button(bp, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..6 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bm = app.theme.bookmark_color();
+    let band = app.theme.line_highlight();
+    let icon = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Rect(r) if r.fill == bm && r.rect.height() <= 24.0 => Some(r.rect),
+        _ => None,
+    });
+    let line = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Rect(r) if r.fill == band && r.rect.width() > 200.0 => Some(r.rect),
+        _ => None,
+    });
+    assert!(icon.is_some() && line.is_some(), "应画出行书签与当前行底色");
+    let icon = icon.unwrap();
+    let line = line.unwrap();
+    assert!(
+        (icon.center().y - line.center().y).abs() <= 3.0,
+        "书签图标应与当前行垂直居中：icon={icon:?} line={line:?}"
+    );
+}
+
+
+/// 「我的书签」弹窗保持紧凑：头部字号与添加按钮收小，列表条目行高 42px
+/// （原 58px），避免每个盒子过高、整窗松垮。
+#[test]
+fn bookmark_dialog_is_compact_and_readable() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new(
+        "第一段<a id=\"markd-bookmark-1\"></a>\n\n第二段<a id=\"markd-bookmark-2\"></a>",
+        None,
+    );
+    app.on_changed();
+    app.open_bookmark_dialog(Some("markd-bookmark-2".to_string()));
+    for _ in 0..8 {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, Vec::new());
+    }
+    let shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, Vec::new()).0;
+
+    let title_size = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) if t.galley.text() == "我的书签" => {
+            t.galley.job.sections.first().map(|s| s.format.font_id.size)
+        }
+        _ => None,
+    });
+    assert!(
+        title_size.is_some_and(|s| s <= 15.5),
+        "头部标题应收小，实际字号={title_size:?}"
+    );
+
+    let list_width = 440.0 - 28.0; // 窗口宽 440 - 左右各 14 内边距
+    let item_heights: Vec<f32> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - list_width).abs() < 1.0
+                    && r.rect.height() >= 30.0
+                    && r.rect.height() <= 60.0 =>
+            {
+                Some(r.rect.height())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        item_heights.iter().any(|h| (*h - 42.0).abs() < 1.0),
+        "列表条目应紧凑到 42px，实际={item_heights:?}"
+    );
+    assert!(
+        !item_heights.iter().any(|h| (*h - 58.0).abs() < 1.0),
+        "不应再出现旧的 58px 高条目：{item_heights:?}"
+    );
+
+    let add_h = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) if t.galley.text() == "＋ 添加书签" => {
+            // 按钮 30px 高，文字中心应与按钮中心同高；这里只确认按钮矩形存在
+            Some(t.galley.size().y)
+        }
+        _ => None,
+    });
+    assert!(add_h.is_some(), "应保留添加书签按钮");
+}
