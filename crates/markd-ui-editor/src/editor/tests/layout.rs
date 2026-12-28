@@ -742,11 +742,9 @@ fn code_block_edit_toolbar_stays_inside_box() {
         out.textures_delta.clear();
         for cs in &out.shapes {
             match &cs.shape {
-                // 盒子 = 最大的 code_bg 填充矩形
+                // 盒子 = 最大的代码盒统一底色填充矩形
                 egui::Shape::Rect(r)
-                    if (r.fill == theme.code_bg
-                        || r.fill == egui::Color32::from_rgb(0xff, 0xff, 0xff))
-                        && r.rect.width() > 200.0 =>
+                    if r.fill == theme.code_bg_top && r.rect.width() > 200.0 =>
                 {
                     let area = r.rect.width() * r.rect.height();
                     let bigger = box_rect.is_none_or(|b| area > b.width() * b.height());

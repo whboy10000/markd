@@ -1155,7 +1155,7 @@ fn wrapped_table_row_fills_full_height_in_edit_mode() {
     );
     let row_bottom = last_row.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
     assert!(
-        row_bottom - last_top > 45.0,
+        row_bottom - last_top > 40.0,
         "末行应被换行格撑高，实际 {row_bottom} - {last_top}"
     );
     for r in &last_row {

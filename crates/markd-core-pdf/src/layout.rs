@@ -1077,18 +1077,19 @@ impl<'a> LayoutEngine<'a> {
             prims: vec![],
         });
 
-        // 原生代码块外观：浅色 #EDF1FD 外壳 + 白→#FBFCFF 内卡；深色对应 #0D1427 与深蓝卡。
+        // 原生代码块外观：外壳与内卡统一底色（浅色 #EDF1FD / 深色 #0D1427），
+        // 与编辑区一致，避免双层盒子色差。
         let (shell_fill, inner_fill, shell_border, inner_border) = if dark {
             (
                 Rgba::rgb(13, 20, 39),
-                Rgba::rgb(21, 29, 51),
+                Rgba::rgb(13, 20, 39),
                 Some((Rgba::rgba(154, 162, 255, 46), 1.0)),
                 Some((Rgba::rgba(255, 255, 255, 19), 0.8)),
             )
         } else {
             (
                 Rgba::rgb(237, 241, 253),
-                Rgba::rgb(255, 255, 255),
+                Rgba::rgb(237, 241, 253),
                 Some((Rgba::rgba(99, 102, 241, 41), 1.0)),
                 Some((Rgba::rgba(27, 34, 51, 22), 0.8)),
             )

@@ -324,6 +324,9 @@ impl eframe::App for MarkdApp {
         // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现；可在「视图 → 状态栏」关闭。
         if !self.home && !fullscreen && self.config.show_statusbar {
             egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
+        } else {
+            // 状态栏隐藏时一并收起统计小窗，避免切回时残留旧浮层。
+            self.status_stats.close();
         }
         // 终端面板：位于状态栏上方、横跨整窗；高度同样由自己维护并可拖动上边缘调整。
         if self.terminal.open && !fullscreen {

@@ -269,7 +269,7 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("圆角", "行内代码 胶囊 圆角半径", Page::Advanced),
     ("字重", "行内代码 加粗 常规 粗细", Page::Advanced),
     ("代码块", "代码 块 背景 阴影 高级", Page::Advanced),
-    ("代码块背景色", "代码 块 背景 颜色 渐变", Page::Advanced),
+    ("代码块背景色", "代码 块 背景 颜色 底色", Page::Advanced),
     ("代码块阴影", "代码 块 阴影 投影 大小", Page::Advanced),
     (
         "敏感信息遮蔽",
@@ -2645,9 +2645,9 @@ fn accent_dots(
     changed
 }
 
-/// 代码块背景色预设：首项为新的浅色默认色 `#FBFCFF`。
+/// 代码块背景色预设：首项为当前浅色默认底色 `#EDF1FD`。
 const CODE_BG_PRESETS: [[u8; 3]; 6] = [
-    [251, 252, 255], // #FBFCFF 默认
+    [237, 241, 253], // #EDF1FD 默认
     [255, 255, 255], // #FFFFFF
     [247, 248, 250], // #F7F8FA
     [245, 243, 255], // #F5F3FF
@@ -2665,12 +2665,12 @@ fn hex_of_rgb(rgb: [u8; 3]) -> String {
 /// Front Matter 代码区共用同一份颜色。
 fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>) -> bool {
     let pal = settings_palette(theme);
-    // 未自定义背景色 = 「网页渐变（默认）」：上下端点来自当前主题内置渐变，
-    // 与 markd-ui-chart 的外壳绘制保持同一数据源。
+    // 未自定义背景色 = 主题默认的代码盒统一底色（浅色 #EDF1FD / 深色 #0D1427），
+    // 与代码块外壳、内卡绘制保持同一数据源。
     let default_theme = Theme::get(theme.kind);
     let grad_top = default_theme.code_bg_top;
     let grad_bottom = default_theme.code_bg_bottom;
-    let current = value.unwrap_or_else(|| ThemeColor::CodeBg.rgb_of(theme));
+    let current = value.unwrap_or([grad_top.r(), grad_top.g(), grad_top.b()]);
     let is_default_gradient = value.is_none();
     let mut changed = false;
     let open_id = egui::Id::unique("settings_code_bg_open");
@@ -2728,7 +2728,7 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
         p.text(
             egui::pos2(rect.left() + 33.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "默认渐变",
+            "默认底色",
             egui::FontId::proportional(12.5),
             pal.ink,
         );
@@ -2823,7 +2823,7 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
                             );
                         });
                         ui.add_space(8.0);
-                        // 默认项：网页同款竖向渐变（浅色 #EDF1FD → #F4F7FF）。
+                        // 默认项：主题统一代码盒底色（浅色 #EDF1FD / 深色 #0D1427）。
                         {
                             let (row, resp) = ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), 30.0),
@@ -2857,7 +2857,7 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
                             rp.text(
                                 egui::pos2(row.left() + 34.0, row.center().y),
                                 egui::Align2::LEFT_CENTER,
-                                "网页渐变（默认）",
+                                "默认底色（跟随主题）",
                                 egui::FontId::proportional(12.5),
                                 pal.ink,
                             );
@@ -7265,7 +7265,7 @@ impl Settings {
                 ui,
                 theme,
                 "代码块背景色",
-                "默认与网页版一致的浅紫竖向渐变；也可选预设纯色、自定义取色或恢复默认渐变。",
+                "代码块与代码组统一使用 #EDF1FD 浅紫底色；也可选预设纯色、自定义取色或恢复默认。",
                 focus,
                 |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

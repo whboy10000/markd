@@ -954,7 +954,7 @@ fn appearance_accent_dots_write_color_override() {
     );
 }
 
-/// 高级页「代码块 → 代码块背景色」：默认显示「默认渐变」，可点开面板选预设色写入覆盖并恢复默认。
+/// 高级页「代码块 → 代码块背景色」：默认显示「默认底色」，可点开面板选预设色写入覆盖并恢复默认。
 #[test]
 fn advanced_code_bg_control_picks_preset_and_resets() {
     let mut cfg = Config::default();
@@ -962,7 +962,7 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
     s.open = true;
     s.page = Some(Page::Advanced);
     let mut h = Frames::new();
-    // 高级页上方是行内代码分组，代码块分组在下方，先滚到「默认渐变」进入视口。
+    // 高级页上方是行内代码分组，代码块分组在下方，先滚到「默认底色」进入视口。
     let mut before = h.idle(&mut s, &mut cfg, 4);
     assert!(
         texts(&render_whole_page(Page::Advanced, &mut cfg))
@@ -977,7 +977,7 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
         "高级页应有「代码块阴影」设置项"
     );
     for _ in 0..30 {
-        if find_pos(&before, "默认渐变").is_some() {
+        if find_pos(&before, "默认底色").is_some() {
             break;
         }
         before = h.frame(
@@ -986,7 +986,7 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
             scroll_down(Pos2::new(600.0, 300.0), 120.0),
         );
     }
-    find_pos(&before, "默认渐变").expect("默认按钮应显示「默认渐变」");
+    find_pos(&before, "默认底色").expect("默认按钮应显示「默认底色」");
     // 再多滚两把，把这一行带到滚动区中部，避免贴在底栏下方点不到。
     for _ in 0..2 {
         before = h.frame(
@@ -998,7 +998,7 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
     let mut last_y = None;
     for _ in 0..40 {
         let now = h.frame(&mut s, &mut cfg, Vec::new());
-        let y = find_y(&now, "默认渐变").expect("滚到下方后按钮应仍在视口内");
+        let y = find_y(&now, "默认底色").expect("滚到下方后按钮应仍在视口内");
         if last_y.is_some_and(|p: f32| (y - p).abs() < 0.01) {
             before = now;
             break;
@@ -1008,11 +1008,11 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
     }
 
     // 点按钮打开取色浮层
-    h.frame(&mut s, &mut cfg, click_at(&before, "默认渐变"));
+    h.frame(&mut s, &mut cfg, click_at(&before, "默认底色"));
     let opened = h.idle(&mut s, &mut cfg, 2);
     assert!(
-        texts(&opened).iter().any(|t| t == "网页渐变（默认）"),
-        "浮层应提供「网页渐变（默认）」选项"
+        texts(&opened).iter().any(|t| t == "默认底色（跟随主题）"),
+        "浮层应提供「默认底色（跟随主题）」选项"
     );
     let mut swatches: Vec<(Pos2, Color32)> = opened
         .iter()
@@ -1088,8 +1088,8 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
     assert_eq!(cfg.color_overrides.get(ThemeColor::CodeBg), None);
     let reset_done = h.idle(&mut s, &mut cfg, 2);
     assert!(
-        texts(&reset_done).iter().any(|t| t == "默认渐变"),
-        "恢复默认后按钮应回到「默认渐变」"
+        texts(&reset_done).iter().any(|t| t == "默认底色"),
+        "恢复默认后按钮应回到「默认底色」"
     );
 }
 

@@ -524,7 +524,7 @@ fn code_group_layout_follows_wrap_preference() {
 }
 
 /// 代码组预览态内层卡片与外层 shell 共用同一底色：只画外层背景矩形，
-/// 不再叠一块白色/浅色内卡，避免两层盒子底色不同显得晃眼。
+/// 不再叠一块异色内卡；普通代码块虽然保留内外两层矩形，但两层填充色相同。
 #[test]
 fn code_group_preview_blends_inner_card_with_shell() {
     let theme = Theme::get(ThemeKind::Light);
@@ -543,7 +543,9 @@ fn code_group_preview_blends_inner_card_with_shell() {
             .iter()
             .filter(|cs| match &cs.shape {
                 egui::Shape::Rect(r) => {
-                    r.fill == theme.code_bg && r.rect.width() > 200.0 && r.rect.height() > 20.0
+                    r.fill == theme.code_bg_top
+                        && r.rect.width() > 200.0
+                        && r.rect.height() > 20.0
                 }
                 _ => false,
             })
@@ -557,7 +559,7 @@ fn code_group_preview_blends_inner_card_with_shell() {
     assert_eq!(
         count_bg_rects(&long_code_block()),
         2,
-        "普通代码块仍保留外壳 + 独立白卡两层结构"
+        "普通代码块保留外壳 + 内卡两层结构，且两层都使用 #EDF1FD 同色底"
     );
 }
 
@@ -573,7 +575,7 @@ fn code_body_text_hugs_panel_left_border() {
     let panel = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r) if r.fill == theme.code_bg => Some(r.rect),
+            egui::Shape::Rect(r) if r.fill == theme.code_bg_top => Some(r.rect),
             _ => None,
         })
         .filter(|r| r.width() > 200.0 && r.height() > 30.0)

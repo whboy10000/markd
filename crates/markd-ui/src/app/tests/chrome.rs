@@ -937,6 +937,85 @@ fn statusbar_is_hidden_on_home_and_shown_after_new_tab() {
     }
 }
 
+/// 底部状态栏把字数 / 字符数 / 行数收成一个「统计」按钮；点击后在上方滑出小窗显示三项。
+#[test]
+fn statusbar_stats_is_one_button_with_upward_popup() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("第一段有若干文字\n\n第二段也有文字", None);
+    app.stats_cache = app.doc.stats();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    let bottom_text = |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > 700.0 => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .last()
+    };
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = bottom_text(&shapes, "统计").expect("状态栏应显示「统计」按钮");
+    for hidden in ["字数", "字符数", "行数"] {
+        assert!(
+            bottom_text(&shapes, hidden).is_none(),
+            "未点击时状态栏不应直接摊开「{hidden}」"
+        );
+    }
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("字 ·")
+        )),
+        "旧的三项拼接统计不应再直接显示在状态栏"
+    );
+
+    click_at(&ctx, &mut app, &mut frame, btn);
+    for _ in 0..24 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.status_stats.open, "点击「统计」按钮应打开上弹小窗");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let expected = [
+        ("字数", status_stats::fmt_stat_num(app.stats_cache.words)),
+        ("字符数", status_stats::fmt_stat_num(app.stats_cache.chars)),
+        ("行数", status_stats::fmt_stat_num(app.stats_cache.lines)),
+    ];
+    for (label, value) in expected {
+        let label_pos = bottom_text(&shapes, label)
+            .unwrap_or_else(|| panic!("统计小窗应显示「{label}」"));
+        assert!(
+            label_pos.y < btn.y,
+            "统计小窗应出现在按钮上方：label.y={:.1}, button.y={:.1}",
+            label_pos.y,
+            btn.y
+        );
+        assert!(
+            shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text() == value.as_str()
+            )),
+            "统计小窗应显示数值「{value}」"
+        );
+    }
+
+    click_at(&ctx, &mut app, &mut frame, btn);
+    assert!(!app.status_stats.open, "再次点击「统计」按钮应收起小窗");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for hidden in ["字数", "字符数", "行数"] {
+        assert!(
+            bottom_text(&shapes, hidden).is_none(),
+            "收起后不应再显示「{hidden}」"
+        );
+    }
+}
+
 /// 侧栏导航：点「云文件」只把高亮挪过去，不离开主界面、不打开任何文档。
 #[test]
 fn home_nav_click_only_moves_highlight() {

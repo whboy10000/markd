@@ -29,9 +29,8 @@ pub const CODE_INNER_RADIUS: f32 = 12.0;
 /// 渲染态与编辑态共用；悬浮语言按钮也按这个内边距反推最后一行代码的中心。
 pub const CODE_CARD_PAD_Y: f32 = 7.0;
 
-/// 外壳内部的「代码卡」：白色→#FBFCFF 竖向渐变底 + 细内描边 + 1px 内阴影，
-/// 对齐参考网页 `.md-code code`。背景与阴影先预留 Shape 槽位、量出矩形后回填，
-/// 永远画在代码文字之下。
+/// 外壳内部的「代码卡」：与外壳共用主题代码盒底色（浅色 #EDF1FD / 深色 #0D1427）
+/// + 细内描边，背景与阴影先预留 Shape 槽位、量出矩形后回填，永远画在代码文字之下。
 pub fn code_inner_card<R>(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -41,8 +40,8 @@ pub fn code_inner_card<R>(
     code_inner_card_with_bg(ui, theme, margin, false, add_contents)
 }
 
-/// 与外壳共用背景的代码内卡片：只保留内边距与内容，不铺白色渐变底、
-/// 内描边和内阴影，让外层 `code_panel_shell` 的底色/渐变直接透出来。
+/// 与外壳共用背景的代码内卡片：只保留内边距与内容，不铺底色、内描边和内阴影，
+/// 让外层 `code_panel_shell` 的底色直接透出来。
 /// 用于代码组预览态，避免「外盒 + 内盒」两层底色不一致显得晃眼。
 pub fn code_inner_card_blended<R>(
     ui: &mut egui::Ui,
@@ -79,21 +78,18 @@ fn code_inner_card_with_bg<R>(
     let rect = out.response.rect;
     let dark = theme.kind.is_dark();
     let radius = CODE_INNER_RADIUS;
-    let (top, bottom, border, shadow) = if dark {
-        (
-            egui::Color32::from_rgb(21, 29, 51),
-            egui::Color32::from_rgb(18, 26, 46),
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 19),
-            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 56),
-        )
-    } else {
-        (
-            egui::Color32::from_rgb(255, 255, 255),
-            egui::Color32::from_rgb(251, 252, 255),
-            egui::Color32::from_rgba_unmultiplied(27, 34, 51, 22),
-            egui::Color32::from_rgba_unmultiplied(20, 30, 60, 10),
-        )
-    };
+    // 内卡底色必须与外壳同源，不能写死白卡，否则浅色主题内外两层颜色会不一致。
+    let (top, bottom, border) = (
+        theme.code_bg_top,
+        theme.code_bg_bottom,
+        if dark {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 19)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(27, 34, 51, 22)
+        },
+    );
+    // 内外同色时不再画内阴影，避免阴影把内卡边缘压暗造成新的色差。
+    let shadow = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 0);
     painter.set(
         idx_shadow,
         egui::epaint::Shadow {
@@ -128,8 +124,8 @@ fn code_inner_card_with_bg<R>(
 }
 
 /// 代码块 / 代码组 / Front Matter 编辑态共用的「盒子外壳」：
-/// - 背景默认是参考网页 `pre.md-code` 的竖向渐变（浅色 #EDF1FD → #F4F7FF，
-///   深色 #0D1427 → #10182C）；设置页覆盖 `ThemeColor::CodeBg` 时退化为所选纯色；
+/// - 背景默认使用主题代码盒统一底色（浅色 #EDF1FD，深色 #0D1427），
+///   内外一致；设置页覆盖 `ThemeColor::CodeBg` 时改为所选纯色；
 /// - 底部两层柔和阴影（近距离 1px 环境影 + 向下偏移的大模糊投影），
 ///   鼠标移入盒子时阴影与描边按 0.24s 平滑增强到网页 `:hover` 档位；
 /// - `shadow_scale` 来自设置页「代码块阴影」（0 关闭，1 为网页默认，最大 2 倍）。
@@ -250,11 +246,10 @@ pub fn code_panel_shell<R>(
         }
     }
 
-    // 2) 背景：先铺一层主题纯色底（兼容未覆盖的默认 code_bg，并托住圆角抗锯齿），
-    //    未自定义时再叠网页同款竖向渐变。
+    // 2) 背景：先用代码盒统一底色托住圆角抗锯齿，再在自定义渐变主题时叠竖向渐变。
     painter.set(
         idx_base,
-        egui::epaint::RectShape::filled(rect, radius, theme.code_bg),
+        egui::epaint::RectShape::filled(rect, radius, theme.code_bg_top),
     );
     if theme.code_bg_top != theme.code_bg_bottom {
         painter.set(

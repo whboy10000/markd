@@ -707,6 +707,7 @@ fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, eg
 
 /// 浅色主题的盒子背景：功能区 #F2F2F4（code_header）、编辑区 #FBFCFF（code_bg）。
 /// 代码块与 Front Matter 共用这两个字段，改色必须在这里同步断言，不能各写各的。
+/// 代码块 / 代码组的盒子统一使用 #EDF1FD（深色 #0D1427），外壳与内卡同色。
 #[test]
 fn light_code_box_colors_match_the_specified_hex() {
     let theme = Theme::get(ThemeKind::Light);
@@ -720,21 +721,21 @@ fn light_code_box_colors_match_the_specified_hex() {
         egui::Color32::from_rgb(251, 252, 255),
         "编辑区应为 #FBFCFF"
     );
-    // 代码块盒子默认对齐参考网页 pre.md-code 的 --cb-surface 竖向渐变。
+    // 代码块 / 代码组盒子统一为浅色 #EDF1FD，外壳与内卡同色、不再做竖向渐变。
     assert_eq!(
         theme.code_bg_top,
         egui::Color32::from_rgb(237, 241, 253),
-        "浅色代码块渐变上端应为网页 #EDF1FD"
+        "浅色代码块统一底色应为 #EDF1FD"
     );
     assert_eq!(
         theme.code_bg_bottom,
-        egui::Color32::from_rgb(244, 247, 255),
-        "浅色代码块渐变下端应为网页 #F4F7FF"
+        egui::Color32::from_rgb(237, 241, 253),
+        "浅色代码块下端应与上端同为 #EDF1FD"
     );
     let dark = Theme::get(ThemeKind::Dark);
     assert_eq!(dark.code_bg_top, egui::Color32::from_rgb(13, 20, 39));
-    assert_eq!(dark.code_bg_bottom, egui::Color32::from_rgb(16, 24, 44));
-    // 外壳保留主题纯色底（code_bg）承托渐变/圆角抗锯齿，并叠网页同款渐变网格。
+    assert_eq!(dark.code_bg_bottom, egui::Color32::from_rgb(13, 20, 39));
+    // 外壳用统一底色 code_bg_top 铺底并托住圆角抗锯齿；默认不再叠渐变网格。
     let run_shell = |theme: &Theme, scale: f32| -> egui::FullOutput {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(
@@ -779,10 +780,10 @@ fn light_code_box_colors_match_the_specified_hex() {
     };
     let out = run_shell(&theme, 1.0);
     assert!(
-        has_rect_fill(&out, theme.code_bg),
-        "外壳应保留 theme.code_bg 底色"
+        has_rect_fill(&out, theme.code_bg_top),
+        "外壳应使用 #EDF1FD 统一底色"
     );
-    assert!(has_gradient(&out), "默认代码块盒子应绘制竖向渐变网格");
+    assert!(!has_gradient(&out), "默认统一底色下不应再绘制渐变网格");
     assert!(has_shadow(&out), "默认阴影倍率 1.0 下应绘制底部阴影");
     // 自定义纯色：两端点=所选纯色，渐变网格退化为纯色底。
     let over = markd_core::theme::ColorOverrides {
@@ -804,7 +805,11 @@ fn light_code_box_colors_match_the_specified_hex() {
     // 阴影大小 0% 时完全不画阴影。
     let out3 = run_shell(&theme, 0.0);
     assert!(!has_shadow(&out3), "阴影倍率 0 时不应绘制任何阴影");
-    assert!(has_gradient(&out3), "关闭阴影不影响渐变背景");
+    assert!(!has_gradient(&out3), "关闭阴影不影响统一底色");
+    assert!(
+        has_rect_fill(&out3, theme.code_bg_top),
+        "关闭阴影后仍应保留统一背景底色"
+    );
 }
 
 /// YAML Front Matter 现在和普通代码块一样：功能栏（固定 yaml 标签 + 折叠 / 删除 /

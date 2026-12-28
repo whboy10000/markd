@@ -191,16 +191,9 @@ fn palette(theme: &Theme) -> Palette {
         } else {
             Color32::from_rgba_unmultiplied(99, 102, 241, 41)
         },
-        inner_top: if dark {
-            Color32::from_rgb(21, 29, 51)
-        } else {
-            Color32::from_rgb(255, 255, 255)
-        },
-        inner_bottom: if dark {
-            Color32::from_rgb(18, 26, 46)
-        } else {
-            Color32::from_rgb(251, 252, 255)
-        },
+        // 内外卡同色：直接跟随外壳底色，避免代码图片里出现白卡色差。
+        inner_top: theme.code_bg_top,
+        inner_bottom: theme.code_bg_bottom,
         inner_stroke: if dark {
             Color32::from_rgba_unmultiplied(255, 255, 255, 19)
         } else {

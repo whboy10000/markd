@@ -750,7 +750,7 @@ fn render_code_inner(
                             );
                             return;
                         }
-                        // 展开态：中间代码卡（白→#FBFCFF 渐变 + 圆角 + 细内描边）。
+                        // 展开态：中间代码卡（与外壳同色的 #EDF1FD 底 + 圆角 + 细内描边）。
                         let show_ln = prefs.show_line_numbers;
                         let left_pad = if show_ln { 8.0 } else { 18.0 };
                         let mut code_body_out: Option<CodeBody> = None;

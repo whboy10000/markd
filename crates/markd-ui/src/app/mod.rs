@@ -55,6 +55,7 @@ mod pdf_export;
 mod scroll_sync_popup;
 mod selection_bar;
 mod self_pdf;
+mod status_stats;
 mod tabs;
 mod tag_pop;
 #[cfg(test)]
@@ -999,6 +1000,8 @@ pub struct MarkdApp {
     backup: crate::app::dialogs::backup::BackupUi,
     /// 状态栏「本地备份」设置弹窗状态。
     local_backup_settings: crate::app::dialogs::local_backup::LocalBackupDialog,
+    /// 状态栏「统计」上弹小窗状态（字数 / 字符数 / 行数）。
+    status_stats: status_stats::PopupState,
     status: String,
     /// 轻提示弹窗：(文案, 弹出时间)。复制代码等操作的浮动反馈，淡出后自动清除。
     toast: Option<(String, f64)>,

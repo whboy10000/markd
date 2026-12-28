@@ -405,10 +405,12 @@ pub struct Theme {
     pub dim: Color32,
     pub accent: Color32,
     pub code_bg: Color32,
-    /// 代码块盒子背景渐变的上端色（默认对齐网页 `--cb-surface`：浅色 #EDF1FD，深色 #0D1427）。
-    /// 用户覆盖 `ThemeColor::CodeBg` 时与 `code_bg_bottom` 一起改为所选纯色。
+    /// 代码块 / 代码组盒子统一背景色（浅色 #EDF1FD，深色 #0D1427）。
+    /// 默认上下端相同，外壳与内卡共用这一底色；用户覆盖 `ThemeColor::CodeBg` 时
+    /// 与 `code_bg_bottom` 一起改为所选纯色。
     pub code_bg_top: Color32,
-    /// 代码块盒子背景渐变的下端色（浅色 #F4F7FF，深色 #10182C）。
+    /// 代码块 / 代码组盒子背景色的下端；默认与 `code_bg_top` 相同，
+    /// 保留字段以兼容未来渐变主题或外部自定义。
     pub code_bg_bottom: Color32,
     /// 代码块顶部功能栏背景：比 `code_bg` 深一档，区分「功能栏 / 显示区」。
     pub code_header: Color32,
@@ -645,7 +647,7 @@ impl ColorOverrides {
                 *c.field_mut(t) = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             }
         }
-        // 用户自定义代码块背景色时按纯色覆盖整块盒子；未覆盖则保留内置网页渐变。
+        // 用户自定义代码块背景色时按纯色覆盖整块盒子；未覆盖则使用内置统一底色。
         if let Some(rgb) = self.code_bg {
             let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             t.code_bg_top = c;
@@ -716,15 +718,14 @@ impl Theme {
                 rgb(92, 74, 18),
             ),
         };
-        // 参考网页 `pre.md-code` 的外壳渐变 `--cb-surface`：
-        // 浅色 linear-gradient(180deg,#edf1fd 0%,#f4f7ff 100%)；
-        // 深色 linear-gradient(180deg,#0d1427 0%,#10182c 100%)。
+        // 代码块 / 代码组盒子统一底色：浅色 #EDF1FD、深色 #0D1427。
+        // 外壳与内卡使用同一颜色，不再叠白色内卡或竖向渐变，避免双层盒子色差晃眼。
         let (code_bg_top, code_bg_bottom) = match kind {
             ThemeKind::Light => (
                 Color32::from_rgb(237, 241, 253),
-                Color32::from_rgb(244, 247, 255),
+                Color32::from_rgb(237, 241, 253),
             ),
-            ThemeKind::Dark => (Color32::from_rgb(13, 20, 39), Color32::from_rgb(16, 24, 44)),
+            ThemeKind::Dark => (Color32::from_rgb(13, 20, 39), Color32::from_rgb(13, 20, 39)),
         };
         Self {
             kind,

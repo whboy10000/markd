@@ -654,6 +654,7 @@ fn dragging_table_column_separator_resizes_and_commits() {
             egui::Shape::Rect(r)
                 if r.fill != egui::Color32::TRANSPARENT
                     && r.rect.width() > 250.0
+                    && r.rect.width() < 600.0 // 排除整表外框（紧凑后也会落进高度区间）
                     && r.rect.height() > 20.0
                     && r.rect.height() < 60.0 =>
             {
@@ -770,7 +771,7 @@ fn table_frame_and_grid_share_the_same_width() {
             if rect.height() > 100.0 && rect.width() > 100.0 && rect.width() < screen.width() {
                 card = Some(card.map_or(rect, |c| c.union(rect)));
             }
-            if (rect.height() - 36.0).abs() < 0.5 && (rect.top() - 52.0).abs() < 0.5 {
+            if (rect.height() - 28.0).abs() < 0.5 && (rect.top() - 52.0).abs() < 0.5 {
                 header_right = header_right.max(rect.right());
             }
         }
@@ -834,7 +835,7 @@ fn wrapped_table_row_stretches_short_cells_and_grid_lines() {
     assert!(last_row.len() >= 3, "应画出末行三格底色，实际 {last_row:?}");
     let row_bottom = last_row.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
     assert!(
-        row_bottom - last_top > 45.0,
+        row_bottom - last_top > 40.0,
         "末行应被长单元格撑成多行高度，实际 {row_bottom} - {last_top}"
     );
     for r in &last_row {
@@ -862,4 +863,65 @@ fn wrapped_table_row_stretches_short_cells_and_grid_lines() {
             "列分隔线应贯穿到最后一行底边 {row_bottom:.1}，实际止于 {bottom:.1}"
         );
     }
+}
+
+/// 单行单元格保持紧凑：上下内边距各 4px，默认 16pt 正文下单行约 28px
+/// （旧版 16px 内边距时为 36px），避免表格行高过高显得松垮。
+#[test]
+fn single_line_table_rows_are_compact() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        caption: String::new(),
+        head: vec![mk("现象"), mk("根因"), mk("解法")],
+        rows: vec![
+            vec![mk("公式显示成源码"), mk("未加载引擎"), mk("内嵌 KaTeX")],
+            vec![
+                mk("代码块背景消失"),
+                mk("禁用背景图形"),
+                mk("加 print-color-adjust"),
+            ],
+        ],
+        align: vec![Align::Left, Align::Left, Align::Left],
+        source: String::new().into(),
+    };
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+    let _ = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    flatten(s, out);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    let mut flat = Vec::new();
+    for cs in &shapes {
+        flatten(&cs.shape, &mut flat);
+    }
+    let cells: Vec<f32> = flat
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r)
+                if r.rect.width() > 30.0
+                    && r.rect.top() >= 50.0
+                    && r.rect.height() >= 20.0
+                    && r.rect.height() <= 34.0
+                    && r.fill.a() > 0 =>
+            {
+                Some(r.rect.height())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(cells.len() >= 9, "应画出表头与两行共 9 格，实际 {cells:?}");
+    assert!(
+        cells.iter().all(|h| (*h - 28.0).abs() < 1.0),
+        "单行单元格高度应紧凑到 ~28px，实际 {cells:?}"
+    );
 }

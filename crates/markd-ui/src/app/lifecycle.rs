@@ -285,6 +285,7 @@ impl MarkdApp {
             graph: GraphPanel::default(),
             backup: crate::app::dialogs::backup::BackupUi::default(),
             local_backup_settings: Default::default(),
+            status_stats: Default::default(),
             status: String::new(),
             toast: None,
             about: false,

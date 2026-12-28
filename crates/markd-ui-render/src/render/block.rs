@@ -1523,7 +1523,7 @@ pub fn render_block(
                 // 放大到与正文一致后笔画更清晰，阅读密度也可接受。
                 let text_size = theme.body;
                 let head_size = theme.body;
-                const CELL_MARGIN_Y: f32 = 16.0;
+                const CELL_MARGIN_Y: f32 = 8.0;
                 let min_content_h = (text_size * 1.25).max(20.0);
                 // 先按与 `align_cell_label` 相同的排版口径量出每一行的最大文字高度：
                 // 同一行的单元格统一撑到该高度，较短单元格的底色、活动格描边与
@@ -1662,8 +1662,8 @@ pub fn render_block(
                                         .inner_margin(egui::Margin {
                                             left: 13,
                                             right: 13,
-                                            top: 8,
-                                            bottom: 8,
+                                            top: 4,
+                                            bottom: 4,
                                         })
                                         .show(ui, |ui| {
                                             ui.set_min_width(inner);
@@ -1753,8 +1753,8 @@ pub fn render_block(
                                             .inner_margin(egui::Margin {
                                                 left: 13,
                                                 right: 13,
-                                                top: 8,
-                                                bottom: 8,
+                                                top: 4,
+                                                bottom: 4,
                                             })
                                             .show(ui, |ui| {
                                                 ui.set_min_width(inner);

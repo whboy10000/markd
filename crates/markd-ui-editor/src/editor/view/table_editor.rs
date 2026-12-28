@@ -240,7 +240,7 @@ pub(in crate::editor) fn show_active_table(
             let head_size = theme.body;
             let body_size = theme.body;
             let grid_total_rows = grid.len();
-            const CELL_MARGIN_Y: f32 = 16.0;
+            const CELL_MARGIN_Y: f32 = 8.0;
             let min_content_h = (body_size * 1.25).max(20.0);
             let extra_line_spacing = ui.spacing().extra_text_line_spacing;
             // 与 TextEdit 默认 layouter 同口径预量每行最大文字高度：
@@ -406,8 +406,8 @@ pub(in crate::editor) fn show_active_table(
                                 .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                                     left: 13,
                                     right: 13,
-                                    top: 8,
-                                    bottom: 8,
+                                    top: 4,
+                                    bottom: 4,
                                 }))
                                 .layouter(&mut layouter)
                                 .show(ui);

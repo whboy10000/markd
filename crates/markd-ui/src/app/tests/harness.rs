@@ -120,6 +120,7 @@ pub(super) fn test_app() -> MarkdApp {
         graph: GraphPanel::default(),
         backup: crate::app::dialogs::backup::BackupUi::disabled_for_tests(),
         local_backup_settings: Default::default(),
+        status_stats: Default::default(),
         status: String::new(),
         toast: None,
         about: false,

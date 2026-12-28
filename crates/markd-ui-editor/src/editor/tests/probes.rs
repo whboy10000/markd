@@ -45,7 +45,7 @@ fn probe_code_block_gap() {
             println!("--- [{tag}] ---");
             for cs in &out.shapes {
                 match &cs.shape {
-                    egui::Shape::Rect(r) if r.fill == theme.code_bg && r.rect.width() > 200.0 => {
+                    egui::Shape::Rect(r) if r.fill == theme.code_bg_top && r.rect.width() > 200.0 => {
                         println!(
                             "  code_bg 盒子顶 {:.1} 底 {:.1}",
                             r.rect.top(),

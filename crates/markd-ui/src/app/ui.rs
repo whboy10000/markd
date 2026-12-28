@@ -2369,6 +2369,8 @@ impl MarkdApp {
         let st = self.stats_cache.clone();
         let mut chosen: Option<Command> = None;
         let pal = ToolbarPalette::for_ui(ui);
+        let mut stats_anchor: Option<egui::Rect> = None;
+        let mut stats_clicked = false;
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             // 状态栏左侧：源码 / 专注 / 打字机三个模式开关做成一个分段控件。
@@ -2433,18 +2435,17 @@ impl MarkdApp {
                     .color(pal.ink_soft),
                 );
                 status_vsep(ui, &pal);
-                // 最右一组：写作统计（字数 / 字符 / 行数 / 预计阅读时长），数字加千分位更易读。
-                ui.label(
-                    RichText::new(format!(
-                        "{} 字 · {} 字符 · {} 行 · 约 {} 分钟",
-                        fmt_stat_num(st.words),
-                        fmt_stat_num(st.chars),
-                        fmt_stat_num(st.lines),
-                        st.reading_min
-                    ))
-                    .size(12.0)
-                    .color(pal.ink_soft),
+                // 写作统计收成一个「统计」按钮，点击后在上方弹出小窗展示三项数字。
+                let stats_resp = status_stats::button(
+                    ui,
+                    &self.theme,
+                    &pal,
+                    self.status_stats.open,
                 );
+                stats_anchor = Some(stats_resp.rect);
+                if stats_resp.clicked() {
+                    stats_clicked = true;
+                }
                 status_vsep(ui, &pal);
                 // 块定位：当前块 / 总块数。
                 ui.label(
@@ -2490,6 +2491,19 @@ impl MarkdApp {
                 }
             });
         });
+        if stats_clicked {
+            self.status_stats.toggle();
+        }
+        if let Some(anchor) = stats_anchor {
+            status_stats::show(
+                ctx,
+                &mut self.status_stats,
+                anchor,
+                &self.theme,
+                &pal,
+                &st,
+            );
+        }
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
@@ -2601,19 +2615,6 @@ fn status_vsep(ui: &mut egui::Ui, pal: &ToolbarPalette) {
         ],
         egui::Stroke::new(1.0, pal.pill_border),
     );
-}
-
-/// 统计数字加千分位（如 24,274），长文档下更容易扫读。
-fn fmt_stat_num(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 /// 状态栏左侧的模式分段控件：柔和的中性灰轨道里排几段等高开关。
