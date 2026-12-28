@@ -847,6 +847,8 @@ impl MarkdApp {
 
     /// 打开「插入链接」弹窗：先把当前选区取出来存好，确认时再写回 Markdown。
     pub(super) fn open_link_dialog(&mut self) {
+        // 轻弹窗悬停在光标 / 选区上方：优先取选区锚点，没有选区时用最近一帧的光标矩形。
+        let anchor = self.editor.selbar_anchor.or(self.editor.caret_anchor);
         // 活动表格里的单元格选区优先：链接写到单元格草稿，不碰正文活动块。
         if matches!(
             self.doc.blocks.get(self.editor.active),
@@ -861,6 +863,9 @@ impl MarkdApp {
                 table_target: Some(target),
                 focus_text: true,
                 focus_url: false,
+                anchor,
+                popup_rect: None,
+                just_opened: true,
             };
             return;
         }
@@ -877,6 +882,9 @@ impl MarkdApp {
             table_target: None,
             focus_text: true,
             focus_url: false,
+            anchor,
+            popup_rect: None,
+            just_opened: true,
         };
     }
 

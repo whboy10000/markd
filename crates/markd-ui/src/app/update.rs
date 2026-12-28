@@ -511,6 +511,7 @@ impl eframe::App for MarkdApp {
             || self.terminal.has_focus()
             || self.mindmap_dialog.open
             || self.git_graph_dialog.open
+            || self.formula_studio.is_open()
             || self.pdf.is_busy()
             || self.pdf_browser_prompt
             || self.self_pdf_modal_active()

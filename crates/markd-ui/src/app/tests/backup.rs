@@ -532,6 +532,16 @@ fn statusbar_local_backup_pill_opens_settings_and_switches_off() {
             "设置弹窗缺少文字：{label}"
         );
     }
+    // 轻弹窗应该贴在状态栏「本地备份」胶囊的正上方，而不是屏幕中央。
+    let title = all_text_center(&shapes, "本地备份设置").expect("轻弹窗标题");
+    assert!(
+        title.y < pill.y - 80.0,
+        "轻弹窗应位于本地备份胶囊上方：title={title:?}, pill={pill:?}"
+    );
+    assert!(
+        (title.x - pill.x).abs() < 260.0,
+        "轻弹窗应横向靠近本地备份胶囊：title={title:?}, pill={pill:?}"
+    );
     let off = all_text_center(&shapes, "关闭备份").expect("关闭备份选项");
     click_at(&ctx, &mut app, &mut frame, off);
     assert_eq!(

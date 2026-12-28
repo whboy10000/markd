@@ -1312,7 +1312,13 @@ fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
             Inline::Image { alt, .. } => s.push_str(alt),
             Inline::Footnote(id) => s.push_str(id),
             // 显式锚点不进所见文本：它就是给跳转用的落点。
-            Inline::Anchor(_) => {}
+            // 但标题 / 列表项 / 表格单元格的编辑缓冲（keep_span）必须保留
+            // 标签原文，否则点进去编辑一下就会把锚点丢掉。
+            Inline::Anchor(tag) => {
+                if keep_span {
+                    s.push_str(tag);
+                }
+            }
             Inline::Break => s.push_str(brk),
             Inline::Span { tag, content } => {
                 if keep_span {
@@ -1972,6 +1978,43 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
             }
         }
         if c == b'[' {
+            // 双括号块引用 `[[文档#目标]]` / `[[文档#目标|别名]]`：与 parse_inline
+            // 同口径，所见只保留 `block_ref_display` 的部分（有别名显示别名，
+            // 否则显示 `文档#目标`）。不认这一支时 plain_inline_offsets 会把
+            // `[[...]]` 原样计入，与 `Block::plain()` 对不上，套色选区只能退回
+            // 按文本内容搜索，重复词会包错位置、或把 span 包进块引用标记内部。
+            if b.get(i + 1) == Some(&b'[') {
+                let mut close = None;
+                let mut k = i + 2;
+                while k + 1 < b.len() {
+                    if matches!(b[k], b'\n' | b'\r') {
+                        break;
+                    }
+                    if b[k] == b']' && b[k + 1] == b']' {
+                        close = Some(k);
+                        break;
+                    }
+                    k += 1;
+                }
+                if let Some(close) = close {
+                    let inner = &s[i + 2..close];
+                    if let Some((_, _, alias)) = block_ref_parts(inner) {
+                        let (display, rel) = if let Some(alias) = alias {
+                            let pipe = inner.find('|').unwrap_or(0);
+                            let after = &inner[pipe + 1..];
+                            let lead = after.len() - after.trim_start().len();
+                            (alias, pipe + 1 + lead)
+                        } else {
+                            let addr = inner.split('|').next().unwrap_or(inner);
+                            let lead = addr.len() - addr.trim_start().len();
+                            (addr.trim(), lead)
+                        };
+                        out.push_plain_at(display, base + i + 2 + rel);
+                        i = close + 2;
+                        continue;
+                    }
+                }
+            }
             if b.get(i + 1) == Some(&b'^') {
                 if let Some(end) = find_byte(b, i + 2, b']') {
                     out.push_plain_at(&s[i + 2..end], base + i + 2);

@@ -301,8 +301,14 @@ struct LinkDialog {
     table_target: Option<(usize, usize, usize, usize, usize)>,
     /// 打开后的第一帧把焦点交给第一个输入框（参考页 form 自动聚焦首个 input）。
     focus_text: bool,
-    /// 校验失败（链接地址为空）时把焦点交回地址输入框。
+    /// 校验失败（链接地址为空）时把焦点交给地址输入框。
     focus_url: bool,
+    /// 轻弹窗锚点：打开时记下光标（或选区）的屏幕矩形，弹窗悬停在它上方。
+    anchor: Option<egui::Rect>,
+    /// 上一帧轻弹窗卡片矩形，用于点击外部关闭。
+    popup_rect: Option<egui::Rect>,
+    /// 打开当帧不触发「点击外部关闭」，避免点工具条打开时被同一次点击立刻关掉。
+    just_opened: bool,
 }
 
 /// 插入锚点弹窗：选一个跳转目标（本文/其它文件的标题，或自定义 id），

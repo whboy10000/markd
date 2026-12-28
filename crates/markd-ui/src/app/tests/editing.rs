@@ -1343,3 +1343,281 @@ fn selbar_clear_format_sits_leftmost_and_clears_selection() {
         "点击最左侧「清除格式」应去掉选区内的加粗"
     );
 }
+
+/// 整段只有显式锚点标签时，回车拆出新段后锚点标记不能从画面上消失：
+/// 之前它变成渲染态的零宽隐藏节点，整行直接变白，看起来像回车没反应。
+#[test]
+fn enter_on_anchor_only_paragraph_keeps_marker_visible() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let tag = "<a id=\"JSON-INDEXING\"></a>";
+    app.doc = Document::new(&format!("{tag}\n\n正文"), None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    app.editor.last_cursor = tag.chars().count();
+    for _ in 0..6 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 1, "回车后光标应落到新空段落");
+    assert!(
+        app.doc.source().starts_with(&format!("{tag}\n")),
+        "回车后锚点标签应原样留在原行，实际：{:?}",
+        app.doc.source()
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let marker = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t)
+            if t.galley.text().contains(tag) && t.pos.y > EDITOR_TOP && t.pos.y < 700.0 =>
+        {
+            Some(t.pos)
+        }
+        _ => None,
+    });
+    assert!(
+        marker.is_some(),
+        "锚点所在的独立段落即使不在编辑态也必须保持可见，不能整行消失"
+    );
+
+    // 新段落拿到焦点后应能继续输入，且不改动上面的锚点。
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("新内容".into())],
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        format!("{tag}\n新内容\n\n正文"),
+        "锚点行下方应能正常输入新段落"
+    );
+}
+
+/// 插入脚注后拖选整条脚注，按回车或退格都必须把脚注删掉；回车不能落到
+/// 普通拆块分支去新起空段，否则看起来就是「选中脚注回车删不掉」。
+#[test]
+fn enter_or_backspace_deletes_selected_footnote() {
+    for key in [egui::Key::Backspace, egui::Key::Enter] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.home = false;
+        app.doc = Document::new("正文段落", None);
+        for _ in 0..3 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        app.editor.active = 0;
+        app.editor.focus_req = Some(0);
+        let mut state = std::mem::take(&mut app.editor);
+        crate::editor::insert_template(&mut app.doc, &mut state, "[^1]: 脚注内容");
+        app.editor = state;
+        for _ in 0..4 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let (pos, g) = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains("脚注内容") && t.pos.y > EDITOR_TOP =>
+                {
+                    Some((t.pos, &*t.galley))
+                }
+                _ => None,
+            })
+            .expect("应渲染刚插入的脚注");
+        let y = pos.y + 8.0;
+        drag_select_fine(
+            &ctx,
+            &mut app,
+            &mut frame,
+            egui::pos2(pos.x + 1.0, y),
+            egui::pos2(pos.x + g.size().x + 20.0, y),
+        );
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert!(app.editor.cross_sel.is_some(), "拖选脚注应建立选区");
+        let ev = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![ev]);
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert!(
+            !app.doc
+                .blocks
+                .iter()
+                .any(|b| matches!(b, crate::ast::Block::Footnote { .. })),
+            "选中脚注按 {key:?} 后脚注块应被删除: {:?}",
+            app.doc.source()
+        );
+        assert!(
+            !app.doc.source().contains("脚注内容"),
+            "选中脚注按 {key:?} 后正文也不应残留: {:?}",
+            app.doc.source()
+        );
+    }
+}
+
+/// 只删脚注正文的一部分时，剩余文字仍要留在脚注定义里，不能掉成普通段落。
+#[test]
+fn partial_footnote_selection_keeps_footnote_definition() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("正文段落\n\n[^1]: 脚注内容", None);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let fi = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Footnote { .. }))
+        .expect("应解析出脚注块");
+    app.editor.cross_sel = Some((fi, 2, fi, 4));
+    let bs = egui::Event::Key {
+        key: egui::Key::Backspace,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![bs]);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        matches!(app.doc.blocks.get(fi), Some(crate::ast::Block::Footnote { .. })),
+        "删掉部分脚注正文后仍是脚注块: {:?}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("[^1]: 脚注"),
+        "应保留脚注前缀和剩余正文: {:?}",
+        app.doc.source()
+    );
+}
+
+/// 选中段落文字套字体颜色后，活动编辑态必须立即按富文本显示颜色，不能把
+/// `<span …>` 源码原样露出来（此前普通编辑态用 inline_job，标签可见且正文没变色）。
+#[test]
+fn font_color_shows_immediately_in_active_paragraph() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("给这段文字上色", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("给这段文字上色") && t.pos.y > EDITOR_TOP =>
+            {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染普通段落");
+    drag_select(
+        &ctx,
+        &mut app,
+        &mut frame,
+        pos + egui::vec2(2.0, size.y * 0.5),
+        pos + egui::vec2(size.x - 2.0, size.y * 0.5),
+    );
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.apply_font_color_rgb([255, 0, 0]);
+    assert!(
+        app.doc.source().contains("<span style=\"color:#ff0000\">"),
+        "应写出红色 span: {:?}",
+        app.doc.source()
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let galley = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("给这段文字上色") => {
+                Some(&*t.galley)
+            }
+            _ => None,
+        })
+        .expect("应渲染套色后的段落");
+    let red = egui::Color32::from_rgb(255, 0, 0);
+    assert!(
+        galley.job.sections.iter().any(|s| s.format.color == red),
+        "套色后的正文应立刻以红色绘制，而不是只露源码: {:?}",
+        galley.job.sections
+    );
+    assert!(
+        galley.job.text.contains("<span"),
+        "缓冲仍保留源码标签供编辑使用"
+    );
+}
+
+/// 回归：段落里有块引用 `[[文档#标题|文档]]`，后面又出现同一个词「文档」时，
+/// 选中尾部「文档」套字体颜色必须只包住尾部那一个，不能因为块引用源码与所见
+/// 文本长度不一致退回按内容搜索，把 `<span>` 包进 `[[...]]` 里去。
+#[test]
+fn font_color_on_duplicate_text_after_block_ref_colors_the_selected_occurrence() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("前文 [[文档#标题|文档]] 尾部的文档", None);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let plain: Vec<char> = app.doc.blocks[0].plain().chars().collect();
+    let tail = plain
+        .windows(2)
+        .rposition(|w| w == ['文', '档'])
+        .expect("段落里应有尾部「文档」");
+    app.editor.cross_sel = Some((0, tail, 0, tail + 2));
+    app.apply_font_color_rgb([255, 0, 0]);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let src = app.doc.source();
+    assert_eq!(
+        src,
+        "前文 [[文档#标题|文档]] 尾部的<span style=\"color:#ff0000\">文档</span>",
+        "颜色应只包住所选的尾部「文档」，不能改动块引用里的同名字"
+    );
+    assert!(
+        !src.contains("[[文档#标题|<span") && !src.contains("[[<span"),
+        "span 不能插进块引用标记内部: {src}"
+    );
+}

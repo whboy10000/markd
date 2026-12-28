@@ -239,8 +239,10 @@ pub(in crate::editor) fn handle_post_keys(
                 _ => None,
             })
         });
-        if backspace || typed.is_some() {
-            apply_cross_sel_edit(doc, state, typed.as_deref());
+        // 回车和退格同样删除选区：拖选/全选出的脚注或整段文字若不接管回车，
+        // 会落到后面的普通拆块分支，表现为「选中后按回车/退格删不掉」。
+        if backspace || enter || typed.is_some() {
+            apply_cross_sel_edit(doc, state, if enter { None } else { typed.as_deref() });
             ctx.request_repaint();
             return EditorEvent::Changed;
         }

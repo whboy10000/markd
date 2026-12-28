@@ -146,6 +146,9 @@ pub struct EditorState {
     /// 当前选区在屏幕上的定位矩形（选中文字快捷工具栏的锚点）。
     /// 由编辑视图每帧根据块矩形与选区状态更新，没有选区时为 `None`。
     pub selbar_anchor: Option<egui::Rect>,
+    /// 当前插入光标在屏幕上的矩形（最近一帧自定义光标的落点）。
+    /// 超链接等轻弹窗以它为锚点，弹在光标上方；没有选区时用它定位。
+    pub caret_anchor: Option<egui::Rect>,
     /// 锚点所属的选区起点块，避免跨块选择切换时沿用旧锚点。
     pub selbar_anchor_block: Option<usize>,
     /// 本次拖选的按下起点：用来把快捷栏锚在选区中点的上方。

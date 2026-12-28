@@ -2409,10 +2409,15 @@ impl MarkdApp {
                 chosen = Some(Command::ThemeNext);
             }
             ui.add_space(8.0);
-            // 本地备份：状态胶囊，点击打开「本地备份设置」（备份方式 / 保存周期 / 手动备份）。
+            // 本地备份：状态胶囊，点击在胶囊正上方弹出轻弹窗（备份方式 / 保存周期 / 手动备份）。
             let backup_on = self.config.backup_mode != markd_core::workspace::BackupMode::Off;
-            if local_backup_pill(ui, &self.theme, &pal, backup_on).clicked() {
-                self.local_backup_settings.open_with(&self.config);
+            let backup_resp = local_backup_pill(ui, &self.theme, &pal, backup_on);
+            if backup_resp.clicked() {
+                self.local_backup_settings
+                    .toggle_with(&self.config, backup_resp.rect);
+            }
+            if self.local_backup_settings.open {
+                self.local_backup_settings.set_anchor(backup_resp.rect);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

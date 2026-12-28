@@ -131,7 +131,7 @@ pub fn show_editor(
     );
     // 表格快捷键：Ctrl/Cmd+Enter 在末尾加一行，Ctrl/Cmd+Shift+Enter 在末尾加一列。
     // 必须先于 Tab/Enter 导航与普通 Enter 消费，避免多行 TextEdit 把组合键当换行。
-    if table_active && state.table_keyboard_focus {
+    if table_active && state.table_keyboard_focus && !state.read_only {
         let (cmd_shift_enter, cmd_enter) = ctx.input_mut(|i| {
             let add_col = i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -153,7 +153,11 @@ pub fn show_editor(
             ctx.request_repaint();
         }
     }
-    if table_active && !state.table_tab_nav_off && state.table_keyboard_focus {
+    if table_active
+        && !state.table_tab_nav_off
+        && state.table_keyboard_focus
+        && !state.read_only
+    {
         let shift_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Tab));
         let tab_plain = if shift_tab {
             false

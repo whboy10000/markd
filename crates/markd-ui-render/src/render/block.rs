@@ -4,6 +4,28 @@ use super::*;
 use egui::pos2;
 use markd_ui_architecture::{ArchitectureCanvas, ArchitectureGraph, ArchitectureStyle};
 
+/// 段落整段只有显式锚点标签（可含纯空白）时返回原始标签串。
+/// 书签 `<a id="markd-bookmark-…"></a>` 有自己的 24px 槽位与图标，不在此列。
+fn anchor_only_source(content: &[Inline]) -> Option<String> {
+    let mut raw = String::new();
+    let mut any = false;
+    for inl in content {
+        match inl {
+            Inline::Anchor(tag)
+                if !crate::anchor::explicit_ids(tag)
+                    .iter()
+                    .any(|id| crate::anchor::is_bookmark_id(id)) =>
+            {
+                raw.push_str(tag);
+                any = true;
+            }
+            Inline::Text(t) if t.trim().is_empty() => raw.push_str(t),
+            _ => return None,
+        }
+    }
+    (any && !raw.trim().is_empty()).then_some(raw)
+}
+
 /// 文档内的架构图块：复用编辑器的自绘渲染器，但不显示锚点、不接管拖拽。
 /// 高度按图形宽高比自适应，矮图不留大片空白，宽图也不会被压扁。
 fn draw_architecture(
@@ -1178,6 +1200,25 @@ pub fn render_block(
                     return file_panel(ui, theme, env, idx, url, &label, kind);
                 }
                 let style = theme.paragraph.clone();
+                // 整段只有显式锚点标签（`<a id="…"></a>` 这类定位标记）时，
+                // 渲染态也把标签原文显示出来：否则这段在渲染态完全不可见，
+                // 在它后面回车拆出新段落时，锚点块会瞬间变成一块空白，
+                // 看起来像「按了回车什么都没显示」。普通段落里夹带的锚点
+                // 仍按零宽隐藏，保持阅读视图干净。
+                if let Some(raw) = anchor_only_source(content) {
+                    let raw_content = [Inline::Text(raw)];
+                    return text_response(
+                        ui,
+                        &raw_content,
+                        theme,
+                        style.size,
+                        color,
+                        false,
+                        env,
+                        idx,
+                        Some(TextBlockStyle::Paragraph(&style)),
+                    );
+                }
                 text_response(
                     ui,
                     content,

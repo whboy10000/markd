@@ -309,17 +309,23 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             .as_ref()
             .map(|s| s.size)
             .unwrap_or(theme.body);
-        let mut job = render::inline_job(
+        // 段落 / 列表编辑态与引用块一样按富文本显示 `<span style="color/background">`：
+        // 隐藏标签并立即套用前景 / 背景色，刚套完颜色就能看到效果；只在光标落到
+        // 开标签后的正文首字边界时进入部分源码模式露出标签。
+        let span_cursor = if drag_in_progress {
+            drag_cursor
+        } else if state.suppress_span_reveal {
+            None
+        } else {
+            Some(caret)
+        };
+        let mut job = render::inline_job_for_paragraph(
             buf.as_str(),
             theme,
             base_size,
             theme.text,
             wrap,
-            if drag_in_progress {
-                drag_cursor
-            } else {
-                Some(caret)
-            },
+            span_cursor,
             sel,
         );
         if let Some(style) = paragraph_style_opt.as_ref() {

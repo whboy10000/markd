@@ -579,6 +579,32 @@ pub fn inline_job(
     )
 }
 
+/// 普通段落 / 列表编辑态专用的行内排版：`<span style="color:…">` /
+/// `<span style="background:…">` 默认隐藏并直接套用前景 / 背景色，只在光标
+/// 落到开标签之后、正文首字之前的插入点时露出一对标签（部分源码模式）。
+/// 与引用块 / 表格单元格同一口径，避免套完颜色后编辑器里仍露出整段标签源码。
+pub fn inline_job_for_paragraph(
+    text: &str,
+    theme: &Theme,
+    size: f32,
+    color: Color32,
+    wrap_width: f32,
+    cursor: Option<usize>,
+    sel: Option<(usize, usize)>,
+) -> LayoutJob {
+    inline_job_impl(
+        text,
+        theme,
+        size,
+        color,
+        wrap_width,
+        cursor,
+        sel,
+        true,
+        HtmlSpanReveal::AtOpenBoundary,
+    )
+}
+
 /// 表格单元格编辑态专用的行内排版：在 [`inline_job`] 的基础上额外隐藏
 /// `<span style="color:…">` / `<span style="background:…">` 标签（与渲染态的
 /// 字体颜色、高亮底色同一套样式），只在光标落到开标签之后、正文首字之前的

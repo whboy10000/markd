@@ -145,6 +145,8 @@ pub(super) fn paint_custom_caret(
     let h = (full_h - inset * 2.0).max(1.0);
     let top = center - h * 0.5;
     let rect = egui::Rect::from_min_max(egui::pos2(x - 1.0, top), egui::pos2(x + 1.0, top + h));
+    // 记下光标屏幕矩形，供超链接等轻弹窗锚定在光标上方。
+    state.caret_anchor = Some(rect);
     // 光标用偏紫的主题色（与引用竖线的靛蓝区分开），浅色/深色各取一档。
     let color = if theme.kind == crate::theme::ThemeKind::Dark {
         egui::Color32::from_rgb(0xa7, 0x8b, 0xfa)

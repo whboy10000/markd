@@ -2751,6 +2751,210 @@ fn formula_studio_saves_custom_number() {
     );
 }
 
+/// 化学公式编辑区按 Enter 必须真正换行，而且不能穿透到后台主编辑区：
+/// 之前公式弹窗没让主编辑区进入只读，回车会被后台编辑器当成拆块/换行，
+/// 导致化学编辑区无法回车、主界面同时闪一下。
+#[test]
+fn chem_formula_editor_enter_inserts_newline_without_editing_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let initial = "2H2 + O2 ->[点燃] 2H2O";
+    let doc_before = format!("$$\n\\ce{{{initial}}}\n$$\n\nparagraph");
+    app.doc = Document::new(&doc_before, None);
+    app.home = false;
+    app.editor.active = 2;
+    app.formula_studio
+        .open_edit(0, &format!("\\ce{{{initial}}}"));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let blocks_before = app.doc.blocks.len();
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    let tex = app.formula_studio.chem_tex_for_test();
+    assert_eq!(
+        tex.matches('\n').count(),
+        1,
+        "化学编辑区按 Enter 应插入一个换行：{tex:?}"
+    );
+    assert!(tex.starts_with(initial), "换行后原反应式应保留：{tex:?}");
+    assert_eq!(
+        app.doc.source(),
+        doc_before,
+        "化学弹窗里按 Enter 不应改动后台文档"
+    );
+    assert_eq!(
+        app.doc.blocks.len(),
+        blocks_before,
+        "化学弹窗里按 Enter 不应拆分后台文档的块"
+    );
+    assert!(app.formula_studio.is_open(), "按 Enter 后化学弹窗应保持打开");
+}
+
+/// 数学公式编辑区按 Enter 必须真正换行，不能穿透改动后台主编辑区。
+#[test]
+fn block_formula_editor_enter_inserts_newline_without_editing_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let initial = "\\frac{a}{b}";
+    let doc_before = format!("$$\n{initial}\n$$\n\nparagraph");
+    app.doc = Document::new(&doc_before, None);
+    app.home = false;
+    app.editor.active = 0;
+    app.formula_studio.open_edit(0, initial);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let blocks_before = app.doc.blocks.len();
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    let tex = app.formula_studio.block_tex_for_test();
+    assert_eq!(
+        tex.matches('\n').count(),
+        1,
+        "数学编辑区按 Enter 应插入一个换行：{tex:?}"
+    );
+    assert!(tex.starts_with(initial), "换行后原公式应保留：{tex:?}");
+    assert_eq!(
+        app.doc.source(),
+        doc_before,
+        "数学弹窗里按 Enter 不应改动后台文档"
+    );
+    assert_eq!(app.doc.blocks.len(), blocks_before);
+    assert!(app.formula_studio.is_open());
+}
+
+/// 真实走工具栏打开数学公式弹窗后，编辑区按 Enter 也必须换行且不动后台文档。
+#[test]
+fn toolbar_math_formula_studio_enter_inserts_newline_without_editing_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "数学公式" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("高级页应有「数学公式」按钮");
+    let click = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+        run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p), pointer_button(p, true)]);
+        run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+        for _ in 0..3 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    };
+    click(&mut app, &ctx, &mut frame, btn);
+    assert!(app.formula_studio.is_open());
+    let doc_before = app.doc.source();
+    let blocks_before = app.doc.blocks.len();
+    let before = app.formula_studio.block_tex_for_test().to_string();
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    let tex = app.formula_studio.block_tex_for_test();
+    assert_eq!(tex.matches('\n').count(), 1, "数学编辑区按 Enter 应插入一个换行：{tex:?} (before={before:?})");
+    assert_eq!(app.doc.source(), doc_before, "数学弹窗里按 Enter 不应改动后台文档");
+    assert_eq!(app.doc.blocks.len(), blocks_before);
+    assert!(app.formula_studio.is_open());
+}
+
+/// 点击弹窗编辑面板空白处（正文下方）后按 Enter 仍应换行：
+/// 之前编辑框只有默认 4 行高，点击面板下方空白会让 TextEdit 失焦，
+/// 回车便穿透回后台主编辑区。
+#[test]
+fn math_editor_click_blank_panel_then_enter_inserts_newline() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "数学公式" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("数学公式按钮");
+    let click = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+        run_real_frame(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+        );
+        run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+        for _ in 0..2 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    };
+    click(&mut app, &ctx, &mut frame, btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pane_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "TeX 编辑区" => Some(t.pos),
+            _ => None,
+        })
+        .expect("TeX 编辑区");
+    // 先点右侧预览让编辑区失焦，再点编辑区正文下方的空白处。
+    click(&mut app, &ctx, &mut frame, egui::pos2(900.0, 450.0));
+    let blank_pt = egui::pos2(pane_pos.x + 140.0, pane_pos.y + 210.0);
+    click(&mut app, &ctx, &mut frame, blank_pt);
+    let doc_before = app.doc.source();
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    let tex = app.formula_studio.block_tex_for_test();
+    assert_eq!(
+        tex.matches('\n').count(),
+        1,
+        "点击编辑面板空白后按 Enter 仍应换行：{tex:?}"
+    );
+    assert_eq!(app.doc.source(), doc_before, "按 Enter 不应改动后台文档");
+    assert!(app.formula_studio.is_open());
+}
+
 /// 化学公式编辑区必须支持标准文本编辑快捷键：
 /// ⌘/Ctrl+C 复制、⌘/Ctrl+X 剪切、⌘/Ctrl+V 粘贴、⌘/Ctrl+A 全选（后两者含 Ctrl 习惯路径），
 /// 且这些快捷键只作用于弹窗里的编辑区，不能误伤后台文档。
@@ -2938,6 +3142,137 @@ fn block_formula_template_grid_wraps_six_per_row() {
     assert!(
         (third_x - second_x).abs() <= 1.0,
         "第三行第一个模板应与第二行第一列对齐：x2={second_x:.1} x3={third_x:.1}"
+    );
+}
+
+/// 「模板」标题去掉左侧叠层图标后，应与上方「学段 / 分类」左对齐；
+/// 模板网格左缘与分类条容器左缘对齐。
+#[test]
+fn block_formula_template_label_and_grid_align_with_category_row() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let text_rect = |label: &str| -> egui::Rect {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("弹窗应显示「{label}」"))
+    };
+    let cat_label = text_rect("分类");
+    let tpl_label = text_rect("模板");
+    assert!(
+        (cat_label.left() - tpl_label.left()).abs() <= 0.6,
+        "「模板」应与「分类」左对齐：cat.left={:.1} tpl.left={:.1}",
+        cat_label.left(),
+        tpl_label.left()
+    );
+    // 包含文字的最小圆角矩形即该文字所在胶囊 / 容器。
+    let rect_containing = |pt: egui::Pos2, min_h: f32, max_h: f32| -> egui::Rect {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.contains(pt)
+                        && r.rect.height() >= min_h
+                        && r.rect.height() <= max_h =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+            .expect("应找到包含文字的圆角矩形")
+    };
+    // 分类条外框：与「分类」标题同一水平带、高度 34 的横向圆角容器。
+    let cat_group = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.height() - 34.0).abs() <= 0.5
+                    && r.rect.width() > 100.0
+                    && (r.rect.center().y - cat_label.center().y).abs() <= 12.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("应找到分类条容器");
+    let first_tpl_rect = rect_containing(text_rect("正弦定理").center(), 26.0, 30.0);
+    assert!(
+        (cat_group.left() - first_tpl_rect.left()).abs() <= 0.8,
+        "模板网格应与分类条左对齐：cat.left={:.1} tpl.left={:.1}",
+        cat_group.left(),
+        first_tpl_rect.left()
+    );
+}
+
+/// 切换模板行数不同的学段（大学 30 条 / 5 行 → 博士 19 条 / 4 行）时，
+/// 下方编辑区与预览区位置必须保持不变，预览卡片不能跟着上下跳动留出大块空白。
+#[test]
+fn switching_formula_stage_keeps_preview_pane_position_stable() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let click_stage = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| {
+        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+        let pos = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应显示学段「{label}」"));
+        run_real_frame(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
+        );
+        run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
+        // 等弹窗开启动画（约 0.4s）走完再量坐标，否则每帧的弹窗纵向位移会混进差值里。
+        for _ in 0..30 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+    let preview_title_y = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
+        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "实时预览" => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("应显示实时预览标题")
+    };
+    click_stage(&mut app, &ctx, &mut frame, "大学");
+    let before_y = preview_title_y(&mut app, &ctx, &mut frame);
+    click_stage(&mut app, &ctx, &mut frame, "博士");
+    let after_y = preview_title_y(&mut app, &ctx, &mut frame);
+    assert!(
+        (before_y - after_y).abs() <= 0.6,
+        "切换学段后预览区不应跳动：大学 y={before_y:.1} 博士 y={after_y:.1}"
     );
 }
 

@@ -9,6 +9,9 @@ use crate::engine::{MathDisplay, transform_shapes};
 /// 块级公式默认字号（与旧渲染层保持一致）。
 pub const DISPLAY_FONT_SIZE: f32 = 22.0;
 
+/// 化学公式右侧编号与块右缘的留白，避免斜体字形外探被裁剪。
+const CHEM_TAG_RIGHT_PAD: f32 = 6.0;
+
 /// 在 `ui` 的当前居中列里排一条块级公式。
 ///
 /// 成功时分配与公式尺寸一致的绘制区域并返回响应；解析失败或为空时返回 `None`，
@@ -117,11 +120,11 @@ pub fn paint_display_chem(
         .unwrap_or(0);
     let mut fs = if max_line_len > 38 { 16.0 } else { 20.0 };
     let mut layout = crate::chem_render::chem_layout(ui.ctx(), &inner, fs, &pal);
-    while layout.flow_width > avail_w && fs > 10.0 {
-        fs -= 0.5;
+    while layout.flow_width > avail_w && fs > 11.0 {
+        fs -= 1.0;
         layout = crate::chem_render::chem_layout(ui.ctx(), &inner, fs, &pal);
     }
-    let line_h = fs * 1.35;
+    let line_h = layout.base_size * 1.35;
     let draw_h = layout.bounds.height().max(line_h).max(1.0);
     let row_h = draw_h.max(54.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
@@ -132,8 +135,10 @@ pub fn paint_display_chem(
     let formula_center = egui::pos2(rect.center().x, line_center_y);
     layout.paint_centered(&painter, formula_center);
     if let Some(g) = tag_galley {
+        // 编号稍微往左收一点：绘制区 painter 按 rect 裁剪，斜体编号的右括号
+        // 会有一点点字形外探，贴齐 rect 右缘时会被裁掉/看起来被卡片边框遮住。
         let pos = egui::pos2(
-            rect.right() - g.size().x,
+            rect.right() - g.size().x - CHEM_TAG_RIGHT_PAD,
             rect.center().y - g.size().y * 0.5,
         );
         painter.galley(pos, g, theme.dim);
@@ -230,10 +235,10 @@ mod tests {
         });
         let tag = tag.expect("应绘制自定义编号 (3-a)");
         assert!(
-            (tag.pos.x + tag.galley.size().x - rect.right()).abs() < 0.5,
-            "化学编号应贴齐块最右侧：tag_right={}, block_right={}",
+            (tag.pos.x + tag.galley.size().x - (rect.right() - CHEM_TAG_RIGHT_PAD)).abs() < 0.5,
+            "化学编号应靠右但留出小间距：tag_right={}, want={}",
             tag.pos.x + tag.galley.size().x,
-            rect.right()
+            rect.right() - CHEM_TAG_RIGHT_PAD
         );
         assert!(
             (tag.pos.y + tag.galley.size().y * 0.5 - rect.center().y).abs() < 0.5,

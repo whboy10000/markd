@@ -115,6 +115,12 @@ impl FormulaStudio {
         &self.chem_tex
     }
 
+    /// 测试用：读取数学公式编辑区当前文本，验证回车换行等编辑行为。
+    #[cfg(test)]
+    pub(crate) fn block_tex_for_test(&self) -> &str {
+        &self.block_tex
+    }
+
     /// 从渲染态公式块的「编辑」按钮进入：按块内 LaTeX 回填工作室，保存时原地更新该块。
     pub fn open_edit(&mut self, idx: usize, latex: &str) {
         let chem = crate::render::is_chem_latex(latex);
@@ -412,22 +418,6 @@ fn draw_code_icon(p: &egui::Painter, c: Pos2, col: Color32) {
     p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(-2.0, 5.0)], s);
     p.line_segment([c + Vec2::new(2.0, -5.0), c + Vec2::new(7.0, 0.0)], s);
     p.line_segment([c + Vec2::new(7.0, 0.0), c + Vec2::new(2.0, 5.0)], s);
-}
-
-fn draw_layers_icon(p: &egui::Painter, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.4, col);
-    let top = [
-        c + Vec2::new(0.0, -6.0),
-        c + Vec2::new(7.0, -2.5),
-        c + Vec2::new(0.0, 1.0),
-        c + Vec2::new(-7.0, -2.5),
-    ];
-    p.line_segment([top[0], top[1]], s);
-    p.line_segment([top[1], top[2]], s);
-    p.line_segment([top[2], top[3]], s);
-    p.line_segment([top[3], top[0]], s);
-    p.line_segment([c + Vec2::new(-7.0, 2.0), c + Vec2::new(0.0, 5.5)], s);
-    p.line_segment([c + Vec2::new(0.0, 5.5), c + Vec2::new(7.0, 2.0)], s);
 }
 
 fn draw_spark_icon(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
@@ -1703,21 +1693,37 @@ fn show_block_like(
     };
     let tpl_rows = tpl_count.div_ceil(tpl_cols).max(1);
     let tpl_total_h = tpl_rows as f32 * tpl_row_h + tpl_rows.saturating_sub(1) as f32 * tpl_gap_y;
-    draw_layers_icon(
-        &p,
-        Pos2::new(card.left() + 30.0, y + tpl_row_h * 0.5),
-        pal.muted,
-    );
+    // 模板区始终按所有学段 / 分类里的最大行数预留高度：
+    // 切到「博士」这类模板行数更少的分类时，下方编辑区与预览区不再上下跳动，
+    // 预览卡片也不会因为舞台突然变高而四周多出一大块空白。
+    let max_tpl_rows = if chem {
+        ChemCategory::ALL
+            .iter()
+            .map(|cat| chem_templates(*cat).len().div_ceil(tpl_cols))
+            .max()
+            .unwrap_or(1)
+    } else {
+        FormulaStage::ALL
+            .iter()
+            .map(|stage| common_formulas(*stage).len().div_ceil(tpl_cols))
+            .max()
+            .unwrap_or(1)
+    }
+    .max(1);
+    let tpl_reserved_h =
+        max_tpl_rows as f32 * tpl_row_h + max_tpl_rows.saturating_sub(1) as f32 * tpl_gap_y;
+    // 去掉「模板」左侧图标，标题与上方「学段 / 分类」左对齐，
+    // 模板网格的起点也与上方分类条容器左缘对齐（card.left() + 58）。
     p.text(
-        Pos2::new(card.left() + 42.0, y + tpl_row_h * 0.5),
+        Pos2::new(card.left() + 22.0, y + tpl_row_h * 0.5),
         Align2::LEFT_CENTER,
         "模板",
         FontId::proportional(10.5),
         pal.muted,
     );
     let tpl_rect = Rect::from_min_size(
-        Pos2::new(card.left() + 78.0, y + (1.0 - anim) * 3.0),
-        Vec2::new(w - 100.0, tpl_total_h),
+        Pos2::new(card.left() + 58.0, y + (1.0 - anim) * 3.0),
+        Vec2::new(w - 80.0, tpl_total_h),
     );
     let saved_opacity = ui.opacity();
     ui.set_opacity(saved_opacity * (0.35 + 0.65 * anim));
@@ -1798,7 +1804,7 @@ fn show_block_like(
         );
     }
     ui.set_opacity(saved_opacity);
-    y += tpl_total_h + 10.0;
+    y += tpl_reserved_h.max(tpl_total_h) + 10.0;
 
     // ---------------- 主体两列 ----------------
     let foot_h = 58.0;
@@ -2118,6 +2124,10 @@ fn show_block_like(
     let mut tab_key = false;
     let mut editor_resp = None;
     let mut cursor_char = None;
+    let mut editor_has_focus = false;
+    // 编辑框至少铺满可见编辑面板：默认 4 行高度只覆盖正文上方一小块，
+    // 点击面板下方空白或行号 gutter 会让 TextEdit 失焦，回车便穿透回主编辑区。
+    let visible_rows = (((text_area.height() - 30.0) / 25.0).ceil() as usize).max(4);
     let saved_visuals = ui.visuals().clone();
     ui.scope_builder(UiBuilder::new().max_rect(text_area), |ui| {
         ui.set_clip_rect(text_area);
@@ -2155,6 +2165,7 @@ fn show_block_like(
                     .id(editor_id)
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY)
+                    .desired_rows(visible_rows)
                     .margin(Margin {
                         left: 16,
                         right: 16,
@@ -2177,6 +2188,7 @@ fn show_block_like(
                 editor_resp = Some(out.response.clone());
                 cursor_char = out.cursor_range.map(|r| r.primary.index.0);
                 let has_focus = out.response.has_focus();
+                editor_has_focus = has_focus;
                 if has_focus {
                     ui.input(|i| {
                         for ev in &i.events {
@@ -2200,7 +2212,24 @@ fn show_block_like(
             });
     });
     ui.visuals_mut().clone_from(&saved_visuals);
-    let _ = editor_resp;
+
+    // 点击编辑面板任意空白 / 行号区都收回焦点，避免失焦后回车落到后台编辑器。
+    let clicked_editor_panel = ctx.input(|i| i.pointer.primary_clicked())
+        && ctx
+            .pointer_interact_pos()
+            .is_some_and(|pos| edit_area.contains(pos));
+    if clicked_editor_panel && !editor_has_focus {
+        let chars: Vec<char> = tex_ref.chars().collect();
+        let at = cursor_char.unwrap_or(chars.len()).min(chars.len());
+        if let Some(mut ts) = egui::TextEdit::load_state(ctx, editor_id) {
+            ts.cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+            ts.store(ctx, editor_id);
+        }
+        if let Some(resp) = editor_resp.as_ref() {
+            resp.request_focus();
+        }
+    }
 
     // 快捷符号点击：在光标处插入
     if let Some(i) = sym_clicked {
@@ -2516,10 +2545,10 @@ fn show_block_like(
         let mut fs = chem_preview_font_size(&clean);
         loop {
             let probe = chem_layout(ctx, &clean, fs, &chem_pal);
-            if probe.flow_width <= avail_content_w || fs <= 11.0 {
+            if probe.flow_width <= avail_content_w || fs <= 12.0 {
                 break;
             }
-            fs -= 0.5;
+            fs -= 1.0;
         }
         let fitted = chem_layout(ctx, &clean, fs, &chem_pal);
         let content_w = fitted.flow_width;
@@ -2534,7 +2563,8 @@ fn show_block_like(
             ctx.request_repaint();
         }
         let beat = ease_out_back(bt);
-        let fs_anim = fs * (0.975 + 0.025 * beat);
+        // 预览字号始终保持整数：小数物理字号会让字形栅格化发虚。
+        let fs_anim = (fs * (0.975 + 0.025 * beat)).round().clamp(fs - 1.0, fs);
         let animated = chem_layout(ctx, &clean, fs_anim, &chem_pal);
 
         // 玻璃卡片：`min-width:240px; padding:26px 30px; border-radius:16px;

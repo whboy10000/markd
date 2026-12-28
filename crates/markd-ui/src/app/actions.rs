@@ -723,6 +723,12 @@ impl MarkdApp {
             formula_studio_clipboard_shortcuts(ctx);
             return;
         }
+        // 超链接轻弹窗打开时：输入框自己接收键盘，其余快捷键全部让位，
+        // 避免在地址/文字框里敲字触发正文格式或改写主编辑区。
+        if self.link_dialog.open {
+            formula_studio_clipboard_shortcuts(ctx);
+            return;
+        }
         // 行内代码样式轻弹窗打开时：拦下按键交给弹窗（Esc / Enter / 方向键），
         // 其余快捷键与文本事件全部屏蔽，避免在弹窗背后改动文档。
         if self.inline_code_popup.is_active() {

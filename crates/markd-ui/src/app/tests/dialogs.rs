@@ -995,15 +995,12 @@ fn sidebar_click_toggles_and_switches() {
 }
 
 /// 模态对话框要开在视口正中，而不是 egui 级联出来的左上角。
-/// 走真实帧：「插入表格」由命令弹出、「插入超链接」由链接工具弹出。
+/// 「插入超链接」已改为光标上方的轻弹窗，单独由下面的锚点测试覆盖。
 /// 对话框外框用它的三处文字（标题 +「插入」+「取消」）的并集近似；
 /// 菜单栏的「插入」在窗口顶部 80px 内，按 y 排除，标题取最后一个同名文字。
 #[test]
 fn modal_dialogs_open_at_viewport_center() {
-    let openers: Vec<(&str, fn(&mut MarkdApp))> = vec![
-        ("插入表格", |a| a.table_dialog = true),
-        ("插入超链接", |a| a.link_dialog.open = true),
-    ];
+    let openers: Vec<(&str, fn(&mut MarkdApp))> = vec![("插入表格", |a| a.table_dialog = true)];
     for (title, open) in openers {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -1058,6 +1055,71 @@ fn modal_dialogs_open_at_viewport_center() {
             off.y
         );
     }
+}
+
+/// 超链接轻弹窗应悬停在光标上方（不是居中模态框），并且在输入框里打字时
+/// 主编辑区的内容、光标与滚动位置都不能动。
+#[test]
+fn hyperlink_popup_sits_above_caret_and_typing_keeps_editor_still() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut src = String::new();
+    for i in 0..12 {
+        src.push_str(&format!("第{i}段文字\n\n"));
+    }
+    app.home = false;
+    app.doc = Document::new(&src, None);
+    app.editor.active = 10;
+    app.editor.focus_req = Some(10);
+    app.editor.last_cursor = 3;
+    for _ in 0..6 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let caret = app
+        .editor
+        .caret_anchor
+        .expect("编辑态聚焦后应记录光标屏幕矩形");
+    let source_before = app.doc.source().to_string();
+    let cursor_before = app.editor.last_cursor;
+    let scroll_before = app.editor.scroll_offset;
+
+    app.open_link_dialog();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let popup = app.link_dialog.popup_rect.expect("轻弹窗应有卡片矩形");
+    assert!(
+        popup.bottom() <= caret.top() - 4.0,
+        "轻弹窗应悬停在光标上方：popup={popup:?}, caret={caret:?}"
+    );
+    assert!(
+        (popup.center().x - caret.center().x).abs() < 120.0,
+        "轻弹窗应横向贴近光标：popup={popup:?}, caret={caret:?}"
+    );
+
+    // 焦点已在「链接文字」输入框：敲字只进弹窗，不动主编辑区。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("官网".into())],
+    );
+    assert_eq!(app.link_dialog.text, "官网");
+    assert_eq!(app.doc.source(), source_before, "弹窗输入不能改动主编辑区");
+    assert_eq!(app.editor.last_cursor, cursor_before, "弹窗输入不能移动光标");
+    assert_eq!(app.editor.scroll_offset, scroll_before, "弹窗输入不能让编辑区滚动");
+
+    // Esc 关闭轻弹窗。
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![esc]);
+    assert!(!app.link_dialog.open, "Esc 应关闭超链接轻弹窗");
 }
 
 /// 参考页 `linkDlg()` 1:1 复现：标题/两个标签/占位符/按钮齐全，打开后焦点

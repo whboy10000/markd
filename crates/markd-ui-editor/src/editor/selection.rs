@@ -146,9 +146,15 @@ pub(super) fn apply_cross_sel_edit(
     let merged = format!("{head_keep}{}{tail_keep}", insert.unwrap_or(""));
 
     doc.record();
-    // 按首块的编辑类型补回标记（标题的 #、列表的 - 等）
-    let ek = EditKind::of(&doc.blocks[s]);
-    doc.edit_block(s, &ek.rebuild(&merged));
+    // 按首块的编辑类型补回标记（标题的 #、列表的 - 等）；脚注正文删剩下的部分
+    // 仍须保留 `[^id]: ` 定义前缀，否则会被当成普通段落，脚注卡片直接消失。
+    let new_src = match &doc.blocks[s] {
+        Block::Footnote { id, .. } if !merged.is_empty() => {
+            format!("[^{}]: {}", id, merged.trim_start())
+        }
+        b => EditKind::of(b).rebuild(&merged),
+    };
+    doc.edit_block(s, &new_src);
     // 中间块与尾块倒序移除（索引不失效）
     for i in (s + 1..=e.min(n - 1)).rev() {
         if i < doc.blocks.len() {

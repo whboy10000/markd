@@ -14,6 +14,10 @@ pub(crate) struct LocalBackupAction {
 
 pub(crate) struct LocalBackupDialog {
     pub open: bool,
+    /// 状态栏「本地备份」胶囊的矩形：轻弹窗贴在它正上方弹出（每帧刷新）。
+    anchor: Option<egui::Rect>,
+    /// 上一帧轻弹窗卡片矩形，用于点击外部关闭。
+    popup_rect: Option<egui::Rect>,
     hours: String,
     minutes: String,
     days: String,
@@ -25,6 +29,8 @@ impl Default for LocalBackupDialog {
     fn default() -> Self {
         Self {
             open: false,
+            anchor: None,
+            popup_rect: None,
             hours: String::new(),
             minutes: String::new(),
             days: String::new(),
@@ -34,11 +40,31 @@ impl Default for LocalBackupDialog {
 }
 
 impl LocalBackupDialog {
-    /// 打开弹窗时按当前配置同步输入框。
+    /// 打开轻弹窗时按当前配置同步输入框。
     pub(crate) fn open_with(&mut self, config: &Config) {
         self.open = true;
+        self.popup_rect = None;
         self.hint.clear();
         self.sync(config);
+    }
+
+    pub(crate) fn toggle_with(&mut self, config: &Config, anchor: egui::Rect) {
+        if self.open {
+            self.close();
+        } else {
+            self.anchor = Some(anchor);
+            self.open_with(config);
+        }
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.popup_rect = None;
+    }
+
+    /// 状态栏每帧把胶囊位置交给轻弹窗，窗口移动/缩放时跟随。
+    pub(crate) fn set_anchor(&mut self, rect: egui::Rect) {
+        self.anchor = Some(rect);
     }
 
     pub(crate) fn sync(&mut self, config: &Config) {
@@ -61,8 +87,15 @@ impl LocalBackupDialog {
             self.sync(config);
         }
         let mut action = LocalBackupAction::default();
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.open = false;
+        let pointer_clicked_outside = ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    !self.anchor.is_some_and(|r| r.contains(pos))
+                        && !self.popup_rect.is_some_and(|r| r.contains(pos))
+                })
+        });
+        if pointer_clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close();
             return action;
         }
         let dark = theme.kind.is_dark();
@@ -84,7 +117,7 @@ impl LocalBackupDialog {
         let shadow = if dark {
             Color32::from_rgba_unmultiplied(0, 0, 0, 120)
         } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 36)
+            Color32::from_rgba_unmultiplied(25, 35, 80, 38)
         };
         let frame = egui::Frame::new()
             .fill(bg)
@@ -92,93 +125,119 @@ impl LocalBackupDialog {
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(0))
             .shadow(egui::epaint::Shadow {
-                offset: [0, 12],
-                blur: 36,
+                offset: [0, 8],
+                blur: 22,
                 spread: 0,
                 color: shadow,
             });
+        const POPUP_W: f32 = 420.0;
+        let screen = ctx.content_rect();
+        let anchor = self.anchor.unwrap_or_else(|| {
+            egui::Rect::from_min_size(
+                egui::pos2(screen.center().x - 40.0, screen.bottom() - 34.0),
+                egui::vec2(80.0, 24.0),
+            )
+        });
+        let t = ctx
+            .animate_bool_with_time(
+                egui::Id::unique("markd_local_backup_popup_anim"),
+                true,
+                0.18,
+            )
+            .clamp(0.0, 1.0);
+        if t < 0.999 {
+            ctx.request_repaint();
+        }
+        let min_cx = screen.left() + 8.0 + POPUP_W * 0.5;
+        let max_cx = (screen.right() - 8.0 - POPUP_W * 0.5).max(min_cx);
+        let cx = anchor.center().x.clamp(min_cx, max_cx);
+        let final_y = anchor.top() - 8.0;
+        let draw_pos = egui::pos2(cx, final_y + (1.0 - t) * 10.0);
         let mut open = self.open;
-        let resp = egui::Window::new("本地备份设置")
-            .id(egui::Id::unique("markd_local_backup_settings"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .min_width(420.0)
-            .max_width(420.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .frame(frame)
+        let mut popup_rect = egui::Rect::NOTHING;
+        egui::Area::new(egui::Id::unique("markd_local_backup_popup"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(draw_pos)
+            .interactable(true)
             .show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.style_mut().interaction.selectable_labels = false;
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                ui.visuals_mut().override_text_color = Some(text);
-                ui.visuals_mut().extreme_bg_color = input_bg;
-                ui.visuals_mut().selection.bg_fill =
-                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 90);
-                ui.visuals_mut().selection.stroke = Stroke::new(1.0, accent);
+                ui.set_opacity(0.25 + 0.75 * t);
+                let inner = frame.show(ui, |ui| {
+                    ui.set_width(420.0);
+                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    ui.visuals_mut().override_text_color = Some(text);
+                    ui.visuals_mut().extreme_bg_color = input_bg;
+                    ui.visuals_mut().selection.bg_fill =
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 90);
+                    ui.visuals_mut().selection.stroke = Stroke::new(1.0, accent);
 
-                // ---- 标题栏：左侧仿系统红绿灯（红点可关闭），居中标题 ----
-                egui::Frame::new()
-                    .inner_margin(Margin {
-                        left: 14,
-                        right: 14,
-                        top: 0,
-                        bottom: 0,
-                    })
-                    .show(ui, |ui| {
-                        let (bar, bar_resp) =
-                            ui.allocate_exact_size(egui::vec2(392.0, 38.0), egui::Sense::hover());
-                        let p = ui.painter();
-                        let cy = bar.center().y;
-                        let dots = [
-                            (bar.left() + 8.0, Color32::from_rgb(255, 95, 87)),
-                            (bar.left() + 27.0, Color32::from_rgb(78, 78, 82)),
-                            (bar.left() + 46.0, Color32::from_rgb(78, 78, 82)),
-                        ];
-                        let mut red_rect = egui::Rect::NOTHING;
-                        for (i, (x, c)) in dots.iter().enumerate() {
-                            let r = egui::Rect::from_center_size(
-                                egui::pos2(*x, cy),
-                                egui::vec2(12.0, 12.0),
+                    // ---- 标题栏：轻弹窗样式，左对齐标题 + 右侧关闭按钮 ----
+                    egui::Frame::new()
+                        .inner_margin(Margin {
+                            left: 16,
+                            right: 12,
+                            top: 0,
+                            bottom: 0,
+                        })
+                        .show(ui, |ui| {
+                            let (bar, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 38.0),
+                                egui::Sense::hover(),
                             );
-                            if i == 0 {
-                                red_rect = r.expand(4.0);
+                            let cy = bar.center().y;
+                            let close_rect = egui::Rect::from_center_size(
+                                egui::pos2(bar.right() - 12.0, cy),
+                                egui::vec2(24.0, 24.0),
+                            );
+                            let close = ui.interact(
+                                close_rect,
+                                ui.make_persistent_id("local_backup_close"),
+                                egui::Sense::click(),
+                            );
+                            if close.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            p.circle_filled(r.center(), 6.0, *c);
-                        }
-                        let title = p.layout_no_wrap(
-                            "本地备份设置".to_string(),
-                            egui::FontId::proportional(13.0),
-                            text,
-                        );
-                        p.galley(
-                            egui::pos2(
-                                bar.center().x - title.size().x * 0.5,
-                                cy - title.size().y * 0.5,
-                            ),
-                            title,
-                            text,
-                        );
-                        let close = ui.interact(
-                            red_rect,
-                            ui.make_persistent_id("local_backup_close"),
-                            egui::Sense::click(),
-                        );
-                        if close.clicked() {
-                            open = false;
-                        }
-                        let _ = bar_resp;
-                    });
-                // 标题栏下细分隔线
-                let (line, _) =
-                    ui.allocate_exact_size(egui::vec2(420.0, 1.0), egui::Sense::hover());
-                ui.painter().line_segment(
-                    [line.left_top(), line.right_top()],
-                    Stroke::new(1.0, border),
-                );
+                            let p = ui.painter();
+                            if close.hovered() {
+                                let hover_bg = if dark {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(0, 0, 0, 10)
+                                };
+                                p.rect_filled(close_rect, 6.0, hover_bg);
+                            }
+                            let title = p.layout_no_wrap(
+                                "本地备份设置".to_string(),
+                                egui::FontId::proportional(13.0),
+                                text,
+                            );
+                            p.galley(
+                                egui::pos2(bar.left(), cy - title.size().y * 0.5),
+                                title,
+                                text,
+                            );
+                            p.text(
+                                close_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "×",
+                                egui::FontId::proportional(16.0),
+                                if close.hovered() { text } else { dim },
+                            );
+                            if close.clicked() {
+                                open = false;
+                            }
+                        });
+                    // 标题栏下细分隔线
+                    let (line, _) =
+                        ui.allocate_exact_size(egui::vec2(420.0, 1.0), egui::Sense::hover());
+                    ui.painter().line_segment(
+                        [line.left_top(), line.right_top()],
+                        Stroke::new(1.0, border),
+                    );
 
-                // ---- 内容区 ----
-                egui::Frame::new()
+                    // ---- 内容区 ----
+                    egui::Frame::new()
                     .inner_margin(Margin {
                         left: 18,
                         right: 18,
@@ -379,10 +438,10 @@ impl LocalBackupDialog {
                             );
                         });
                     });
+                });
+                popup_rect = inner.response.rect;
             });
-        if resp.is_none() && !self.open {
-            // 关闭后不再绘制
-        }
+        self.popup_rect = Some(popup_rect);
         self.open = open;
         action
     }

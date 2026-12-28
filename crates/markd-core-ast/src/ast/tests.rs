@@ -62,6 +62,10 @@ fn plain_inline_matches_tree() {
         r#"<a href="http://x">链接文字</a> 不该被藏"#,
         r#"<span id=x>可见文字</span>"#,
         r#"<A ID="upper"></A>大小写都认"#,
+        "前缀 [[文档#^blk-1]] 同名 文档",
+        "见 [[文档#标题|别名]] 与 别名，嵌入 ![[文档#^blk-1]] 和 文档",
+        "任务 [[文档#^blk]] 文档 [[文档#标题|别名]] 别名 [[别名#标题]]",
+        "块 [[ doc # target | Two Words ]] 与 Two Words 和 [[文档#标题 | ]]",
     ];
     for s in cases {
         let want = inline_plain(&parse_inline(s));
@@ -91,6 +95,15 @@ fn explicit_anchor_is_invisible_but_keeps_id() {
     let v = parse_inline(r#"<span id=x>可见</span><a href="http://x">链接</a>"#);
     assert!(!v.iter().any(|i| matches!(i, Inline::Anchor(_))));
     assert_eq!(inline_plain(&v), "可见<a href=\"http://x\">链接</a>");
+}
+
+/// 标题 / 列表项 / 表格单元格的编辑缓冲保留显式锚点原文，编辑写回时不能把锚点抹掉。
+#[test]
+fn inline_cell_source_keeps_explicit_anchor_markup() {
+    let src = r#"标题<a id="pin"></a>文字"#;
+    let v = parse_inline(src);
+    assert_eq!(inline_plain(&v), "标题文字");
+    assert_eq!(inline_cell_source(&v), src);
 }
 
 /// 并行分块解析必须逐块等价于串行，且源码可无损回写。
@@ -1898,4 +1911,38 @@ fn inline_code_full_spans_respect_backslash_escapes() {
         assert_eq!(codes, span_texts, "行内代码区间应与渲染态一致：{src}");
     }
     assert_eq!(inline_code_full_spans_in_source(r"`a`"), vec![(0, 1, 2, 3, crate::inline_code::InlineCodeStyle::Legacy)]);
+}
+
+/// `plain_inline_offsets` 必须与行内树同口径（含 `[[文档#目标]]` 块引用）：
+/// 所见字符对应的源码字节偏移要落在块引用显示文字上，这样套字体颜色/高亮时
+/// 选区才能精确映射到源码，不会退回按内容搜索而包错重复词或包进 `[[...]]`。
+#[test]
+fn plain_inline_offsets_map_block_ref_display_to_its_source_bytes() {
+    let cases = [
+        ("前缀 [[文档#^blk-1]] 同名 文档", "文档#^blk-1"),
+        ("见 [[文档#标题|别名]] 与 别名", "别名"),
+        ("块 [[ doc # target | Two Words ]] 与 Two Words", "Two Words"),
+        ("任务 [[文档#^blk]] 文档 [[文档#标题|别名]] 别名", "别名"),
+    ];
+    for (src, needle) in cases {
+        let ast_plain = inline_plain(&parse_inline(src));
+        let (mapped, offsets) = crate::ast::plain_inline_offsets(src);
+        assert_eq!(mapped, ast_plain, "plain_inline_offsets({src:?}) 应与行内树一致");
+        assert_eq!(offsets.len(), mapped.chars().count());
+        // 找最靠后的 needle（第二个/尾部出现的位置）：它必须映射到源码里
+        // 同一段文字，而不是前一个块引用里的同名字符。
+        let byte_at = src
+            .match_indices(needle)
+            .last()
+            .map(|(b, _)| b)
+            .unwrap_or_else(|| panic!("{src:?} 里找不到 {needle:?}"));
+        let visible_byte = mapped
+            .rfind(needle)
+            .unwrap_or_else(|| panic!("{src:?} 的所见文本里找不到 {needle:?}"));
+        let visible_idx = mapped[..visible_byte].chars().count();
+        assert_eq!(
+            offsets[visible_idx], byte_at,
+            "{src:?} 的 {needle:?} 应把所见字符映射回源码字节 {byte_at}: offsets={offsets:?}"
+        );
+    }
 }

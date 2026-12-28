@@ -170,16 +170,35 @@ pub struct ChemLayout {
     pub ops: Vec<ChemOp>,
 }
 
+/// 把逻辑坐标吸附到物理像素网格。文本字形吸附到整像素落点后，
+/// 帧缓冲采样不会落在半像素上，避免化学式里的小字（上下标、条件胶囊、
+/// 焓变徽章）出现发虚的双线性模糊。
+fn snap_pixel(v: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(0.1);
+    (v * ppp).round() / ppp
+}
+
+/// 计算单条文本的绘制落点（物理像素对齐）。
+fn text_draw_pos(pos: Pos2, delta: Vec2, pixels_per_point: f32) -> Pos2 {
+    Pos2::new(
+        snap_pixel(pos.x + delta.x, pixels_per_point),
+        snap_pixel(pos.y + delta.y, pixels_per_point),
+    )
+}
+
 impl ChemLayout {
     /// 按行盒中心水平居中到 `center` 绘制，返回视觉包围盒的绝对位置。
     pub fn paint_centered(&self, painter: &Painter, center: Pos2) -> Rect {
         let dx = center.x - self.flow_width * 0.5;
         let dy = center.y - self.line_center_y;
         let delta = Vec2::new(dx, dy);
+        let ppp = painter.pixels_per_point();
         for op in &self.ops {
             match op {
                 ChemOp::Text { pos, galley } => {
-                    painter.galley(*pos + delta, galley.clone(), self.ink);
+                    // 逐条文本对齐物理像素：排版推进量是小数，直接累加会让
+                    // 后面的元素、下标落在半像素上而整片发虚。
+                    painter.galley(text_draw_pos(*pos, delta, ppp), galley.clone(), self.ink);
                 }
                 ChemOp::Rect {
                     rect,
@@ -245,6 +264,9 @@ fn text_galley(
     color: Color32,
     italic: bool,
 ) -> Arc<Galley> {
+    // 所有文本字号统一取整：小数物理字号（如 10.85 / 17.5）在字体图集里
+    // 会以非整数倍率栅格化，笔画发灰、边缘发毛，预览小字尤其明显。
+    let size = size.round().max(9.0);
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     job.append(
@@ -292,7 +314,7 @@ impl<'a> ChemBuilder<'a> {
             pal,
             fonts: Fonts::new(ctx),
             s: normalize_chem(raw).chars().collect(),
-            fs,
+            fs: fs.round().max(1.0),
             cond,
             x: 0.0,
             ops: Vec::new(),
@@ -462,7 +484,7 @@ impl<'a> ChemBuilder<'a> {
 
     fn push_arrow(&mut self, kind: ArrowKind, conds: &[String]) {
         let fs = self.fs;
-        let cond_fs = (fs * 0.43).max(10.0);
+        let cond_fs = (fs * 0.43).max(11.0).round();
         // 条件胶囊先排好，箭头长度要跟着条件宽度动态伸缩：
         // 无/短条件时保持约 2.15em 的长箭头；条件较长时自动加长，
         // 两侧各留出约 0.45em 的余量，避免胶囊比箭头还宽或贴边。
@@ -608,7 +630,7 @@ impl<'a> ChemBuilder<'a> {
         }
         *i = k;
 
-        let fs_b = (self.fs * 0.58).max(11.0);
+        let fs_b = (self.fs * 0.58).max(11.0).round();
         // 内联徽章：ΔH（粗斜体）=（muted） 数值（neg/pos/ink_soft）单位（.86em muted）
         let mut x = 0.0_f32;
         let mut ops = Vec::new();
@@ -682,7 +704,7 @@ impl<'a> ChemBuilder<'a> {
         put(
             "kJ/mol",
             self.fonts.sans_bold.clone(),
-            fs_b * 0.86,
+            (fs_b * 0.86).round().max(10.0),
             self.pal.muted,
             false,
             &mut x,
@@ -1093,7 +1115,7 @@ pub fn chem_layout(ctx: &Context, raw: &str, base_size: f32, pal: &ChemPalette) 
     if rest.is_empty() {
         return first;
     }
-    let fs = base_size;
+    let fs = base_size.round().max(1.0);
     let line_gap = (fs * 0.35).max(6.0);
     let mut flow_width = first.flow_width;
     let mut bounds = first.bounds;
@@ -1135,7 +1157,7 @@ pub fn chem_preview_font_size(raw: &str) -> f32 {
     } else if len <= 42 {
         20.0
     } else {
-        17.5
+        17.0
     }
 }
 
@@ -1608,9 +1630,45 @@ mod tests {
         assert_eq!(chem_preview_font_size("2H2 + O2 ->[点燃] 2H2O"), 26.0);
         assert_eq!(
             chem_preview_font_size("Ba^2+ + 2OH- + 2H+ + SO4^2- -> BaSO4↓ + 2H2O"),
-            17.5
+            17.0
         );
         let long = "C6H12O6 + 6O2 ->[酶] 6CO2 + 6H2O  ΔH = -2803 kJ/mol";
         assert!(chem_preview_font_size(long) <= 23.0);
+    }
+
+    #[test]
+    fn text_ops_use_integer_font_sizes_for_crisp_preview() {
+        let ctx = ctx();
+        for fs in [26.0_f32, 23.0, 20.0, 17.0, 17.5, 15.5] {
+            let l = chem_layout(
+                &ctx,
+                "CO(g) + H2O(g) <=>[催化剂][Δ] CO2(g) + H2(g) ΔH = -41.2 kJ/mol",
+                fs,
+                &pal(),
+            );
+            for op in &l.ops {
+                if let ChemOp::Text { galley, .. } = op {
+                    for sec in &galley.job.sections {
+                        let size = sec.format.font_id.size;
+                        assert!(
+                            (size - size.round()).abs() < 1e-4,
+                            "文本字号应为整数，实际 {size}：{:?}",
+                            galley.text()
+                        );
+                        assert!(size >= 9.0, "最小文本字号过小会发虚：{size}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_draw_pos_snaps_to_physical_pixels() {
+        let delta = Vec2::new(10.3, 20.7);
+        let p2 = text_draw_pos(Pos2::new(0.13, 0.27), delta, 2.0);
+        assert!((p2.x * 2.0 - (p2.x * 2.0).round()).abs() < 1e-4);
+        assert!((p2.y * 2.0 - (p2.y * 2.0).round()).abs() < 1e-4);
+        let p1 = text_draw_pos(Pos2::new(0.4, 0.6), delta, 1.0);
+        assert_eq!(p1, Pos2::new(11.0, 21.0));
     }
 }
