@@ -3438,3 +3438,54 @@ fn tab_chip_and_plus_box_share_panel_background() {
         "首页 / 标签页 / 加号盒都应使用 theme.panel(#F3F3F3)：{bar_rects:?}"
     );
 }
+
+/// 「打开 Markdown 文件」对话框优先从上次选文件的目录开始，目录失效后才回落到
+/// 命令面板路径 / 工作区根目录；选完新文件要记下它所在的目录。
+#[test]
+fn open_dialog_remembers_last_directory_and_falls_back_when_missing() {
+    let mut app = test_app();
+    let base = std::env::temp_dir().join(format!(
+        "markd-open-dir-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let desktop = base.join("Desktop");
+    let palette = base.join("Palette");
+    let root = base.join("Root");
+    for d in [&desktop, &palette, &root] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    app.config.last_open_dir = Some(desktop.to_string_lossy().to_string());
+    app.palette.dir = palette.to_string_lossy().to_string();
+    app.root = Some(root.clone());
+    assert_eq!(
+        app.open_dialog_start_dir().as_deref(),
+        Some(desktop.as_path()),
+        "上次打开过桌面文件后，下次打开对话框应直接从桌面开始"
+    );
+
+    // 记住新选的目录（例如用户又切到下载目录打开了一个文件）。
+    let other = base.join("Downloads");
+    std::fs::create_dir_all(&other).unwrap();
+    let picked = other.join("note.md");
+    std::fs::write(&picked, "# hi").unwrap();
+    assert!(app.config.remember_open_dir(&picked));
+    assert_eq!(
+        app.open_dialog_start_dir().as_deref(),
+        Some(other.as_path())
+    );
+
+    // 上次目录被删掉时回落到命令面板路径，再回落到工作区根目录。
+    std::fs::remove_dir_all(&other).unwrap();
+    assert_eq!(app.open_dialog_start_dir().as_deref(), Some(palette.as_path()));
+    std::fs::remove_dir_all(&palette).unwrap();
+    assert_eq!(app.open_dialog_start_dir(), Some(root));
+    app.root = None;
+    assert_eq!(app.open_dialog_start_dir(), None);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

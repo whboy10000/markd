@@ -62,6 +62,29 @@ fn command_edits_document(cmd: &Command) -> bool {
 }
 
 impl MarkdApp {
+    /// 「打开 Markdown 文件」对话框的起始目录：优先上次选文件所在目录，
+    /// 其次是命令面板/工作区路径，最后回落到当前工作区根目录。
+    pub(super) fn open_dialog_start_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = self.config.last_open_dir_path() {
+            return Some(dir);
+        }
+        let palette = self.palette.dir.trim();
+        if !palette.is_empty() {
+            let p = PathBuf::from(palette);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        self.root.clone().filter(|p| p.is_dir())
+    }
+
+    /// 打开对话框选中文件后记住其所在目录并立即落盘，下次打开直接从这里开始。
+    pub(super) fn remember_open_dialog_file(&mut self, path: &Path) {
+        if self.config.remember_open_dir(path) {
+            self.config.save();
+        }
+    }
+
     /// 五种提示框共用同一插入口径：标记行 + 一条空正文行，光标停在 `> ` 后。
     fn insert_callout(&mut self, kind: crate::ast::CalloutKind) {
         if self.readonly_blocks_edit() {
@@ -457,15 +480,11 @@ impl MarkdApp {
                 let mut dialog = rfd::FileDialog::new()
                     .set_title("打开 Markdown 文件")
                     .add_filter("Markdown", &["md", "markdown"]);
-                let start = if self.palette.dir.trim().is_empty() {
-                    self.root.clone()
-                } else {
-                    Some(PathBuf::from(self.palette.dir.trim()))
-                };
-                if let Some(d) = start.filter(|p| p.is_dir()) {
+                if let Some(d) = self.open_dialog_start_dir() {
                     dialog = dialog.set_directory(d);
                 }
                 if let Some(p) = dialog.pick_file() {
+                    self.remember_open_dialog_file(&p);
                     self.open_file(p);
                 }
             }

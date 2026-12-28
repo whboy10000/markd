@@ -293,6 +293,10 @@ pub struct Config {
     pub file_assoc_initialized: bool,
     #[serde(default)]
     pub last_file: Option<String>,
+    /// 上次通过「打开 Markdown 文件」对话框选中文件所在目录。
+    /// 下次打开对话框直接从该目录开始，避免每次重新切到桌面 / 文档目录。
+    #[serde(default)]
+    pub last_open_dir: Option<String>,
     /// 首页「最近打开」列表，最新的排在最前面。
     #[serde(default)]
     pub recent: Vec<String>,
@@ -756,6 +760,7 @@ impl Default for Config {
             restore_last_file: true,
             file_assoc_initialized: false,
             last_file: None,
+            last_open_dir: None,
             recent: Vec::new(),
             starred: Vec::new(),
             file_tags: BTreeMap::new(),
@@ -885,6 +890,30 @@ impl Config {
             }
             mode => mode,
         }
+    }
+
+    /// 记住本次通过打开对话框选中的文件所在目录；目录没变时返回 `false`
+    /// （调用方可以跳过写盘）。
+    pub fn remember_open_dir(&mut self, file: &Path) -> bool {
+        let Some(dir) = file.parent().filter(|d| d.is_dir()) else {
+            return false;
+        };
+        let next = dir.to_string_lossy().to_string();
+        if self.last_open_dir.as_deref() == Some(next.as_str()) {
+            return false;
+        }
+        self.last_open_dir = Some(next);
+        true
+    }
+
+    /// 上次打开对话框的目录；目录已被删除或从未打开过时返回 `None`。
+    pub fn last_open_dir_path(&self) -> Option<PathBuf> {
+        self.last_open_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
     }
 
     pub fn dir() -> PathBuf {
@@ -2481,4 +2510,38 @@ XDG_DOCUMENTS_DIR="${HOME}/文档"
         let back: Config = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
         assert_eq!(back.list_style, custom.list_style);
     }
+
+    #[test]
+    fn last_open_dir_remembers_pick_and_ignores_missing_dir() {
+        let mut cfg = Config::default();
+        assert!(cfg.last_open_dir_path().is_none());
+
+        let dir = std::env::temp_dir().join(format!(
+            "markd-last-open-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("桌面文档.md");
+
+        assert!(cfg.remember_open_dir(&file), "首次应记录目录");
+        assert_eq!(cfg.last_open_dir_path().as_deref(), Some(dir.as_path()));
+        let stored = cfg.last_open_dir.clone().unwrap();
+        assert!(!cfg.remember_open_dir(&file), "目录没变不应重复写盘");
+
+        // 旧配置缺 last_open_dir 字段时按 None 反序列化。
+        let mut json = serde_json::to_value(&cfg).unwrap();
+        json.as_object_mut().unwrap().remove("last_open_dir");
+        let old: Config = serde_json::from_value(json).unwrap();
+        assert!(old.last_open_dir.is_none());
+
+        // 目录被删除后不能把已不存在的路径交给文件对话框。
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(cfg.last_open_dir, Some(stored));
+        assert!(cfg.last_open_dir_path().is_none());
+    }
+
 }
