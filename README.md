@@ -313,7 +313,7 @@ MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 MARKD_STRESS_KIND=mixed \
 
 ## 构建与发布
 
-GitHub Actions 在 macOS / Windows / Linux 三平台自动构建（`.github/workflows/build.yml`）：push 到 `main` / `master` 或提 PR 时编译并测试，产物上传为 Actions Artifacts；推送 `v*` / `20*` 标签时自动创建 Release——macOS 产出 Intel / Apple Silicon / 通用三种 DMG（`scripts/package-macos.sh`，本地与 CI 同一份逻辑），Linux 产出 `.deb` / `.rpm` / `.tar.gz`，Windows 产出 NSIS 安装程序。三个平台都通过 `scripts/fetch-pandoc.sh` 随包分发 Pandoc 3.14。CI runner 版本固定（`ubuntu-26.04` / `macos-15` / `windows-latest`），不追 `*-latest` 以避免迁移横幅。
+GitHub Actions 在 macOS / Windows / Linux 三平台自动构建（`.github/workflows/build.yml`）：push 到 `main` / `master` 或提 PR 时编译并测试，产物上传为 Actions Artifacts；推送 `v*` / `20*` 标签时自动创建 Release——macOS 产出 Intel / Apple Silicon / 通用三种 DMG（`scripts/package-macos.sh`，本地与 CI 同一份逻辑），Linux 产出 `.deb` / `.rpm` / `.tar.gz`，Windows 产出 NSIS 安装程序。三个平台都通过 `scripts/fetch-pandoc.sh` 随包分发 Pandoc 3.14。CI runner 版本固定（`ubuntu-26.04` / `macos-15-intel` / `windows-latest`），不追 `*-latest` 以避免迁移横幅。
 
 更详细的使用说明、场景配方与已知限制见 [用户手册](docs/MANUAL.md)。
 
