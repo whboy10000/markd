@@ -24,7 +24,7 @@ pub fn set_table_bar_visible(ctx: &egui::Context, visible: bool) {
 
 /// 渲染层读取的表格外观/行为配置；由 app 层从 `Config` 注入到 egui 临时数据。
 /// 未注入时使用与 `Config::default()` 一致的默认值，方便渲染层单测直接跑。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TableDisplayConfig {
     pub zebra: bool,
     pub border: TableBorderStyle,
@@ -32,6 +32,8 @@ pub struct TableDisplayConfig {
     pub freeze_header: bool,
     pub partial_display: bool,
     pub partial_rows: usize,
+    /// 表格单元格字号（px）；`0.0` 表示跟随当前主题的正文普通段落字号。
+    pub font_size: f32,
 }
 
 impl Default for TableDisplayConfig {
@@ -43,6 +45,7 @@ impl Default for TableDisplayConfig {
             freeze_header: true,
             partial_display: true,
             partial_rows: 10,
+            font_size: 0.0,
         }
     }
 }
@@ -64,6 +67,15 @@ pub fn set_table_display(ctx: &egui::Context, cfg: TableDisplayConfig) {
 
 /// 表格折叠时是否保留前 N 行预览（与代码块折叠同口径：关闭预览或行数不超过
 /// 默认折叠行数时，整张表只留摘要栏）。
+/// 当前表格实际使用的字号：配置里给了正数就用它，否则跟随正文普通段落字号。
+pub fn table_text_size(theme: &Theme, display: &TableDisplayConfig) -> f32 {
+    if display.font_size.is_finite() && display.font_size > 0.5 {
+        display.font_size.clamp(10.0, 36.0)
+    } else {
+        theme.paragraph.size.clamp(10.0, 36.0)
+    }
+}
+
 pub fn table_fold_is_partial(folded: bool, cfg: &TableDisplayConfig, total_rows: usize) -> bool {
     folded && cfg.partial_display && total_rows > cfg.partial_rows.clamp(1, 50)
 }

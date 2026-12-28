@@ -1602,7 +1602,12 @@ impl MarkdApp {
                                         ui.selectable_value(&mut d.lane_name, name.clone(), name);
                                     }
                                 });
-                            ui.color_edit_button_srgb(&mut d.lane_rgb);
+                            markd_ui_color_picker::color_button(
+                                ui,
+                                ("git_graph_lane_color", seq),
+                                theme,
+                                &mut d.lane_rgb,
+                            );
                             if ui.button("应用颜色").clicked() {
                                 apply_lane_color(d);
                             }

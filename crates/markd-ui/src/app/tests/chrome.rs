@@ -554,6 +554,53 @@ fn dropping_md_file_switches_off_source_mode() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// 通过 `open_file` 打开非 .md/.markdown 文件：不打开、不新开标签，给出统一提示。
+#[test]
+fn opening_non_markdown_file_is_rejected_with_tip() {
+    let path = std::env::temp_dir().join(format!("markd-open-txt-{}.txt", std::process::id()));
+    std::fs::write(&path, "plain text").expect("临时文件应可写");
+    let mut app = test_app();
+    app.home = false;
+    let tabs_before = app.tabs.len();
+    let doc_before = app.doc.source();
+    app.open_file(path.clone());
+    assert_eq!(app.tabs.len(), tabs_before, "不应为非 Markdown 文件新开标签");
+    assert_eq!(app.doc.source(), doc_before, "当前文档不应被替换");
+    assert!(
+        app.status.contains("仅支持 .md 和 .markdown"),
+        "状态栏应给出提示：{}",
+        app.status
+    );
+    assert!(
+        app.pending_notice
+            .as_deref()
+            .is_some_and(|m| m.contains("仅支持 .md 和 .markdown")),
+        "应排队轻提示浮层"
+    );
+
+    // 下一帧把排队提示转成 toast 浮层。
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.toast.is_some(), "应弹出轻提示");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// `.markdown` 扩展名与 `.md` 一样允许打开。
+#[test]
+fn opening_markdown_extension_file_is_allowed() {
+    let path =
+        std::env::temp_dir().join(format!("markd-open-markdown-{}.markdown", std::process::id()));
+    std::fs::write(&path, "# 标题\n\n正文").expect("临时文件应可写");
+    let mut app = test_app();
+    app.home = true;
+    app.open_file(path.clone());
+    assert!(!app.home, "打开 .markdown 应进入编辑视图");
+    assert!(app.status.is_empty() || !app.status.contains("仅支持"));
+    assert!(app.tabs.iter().any(|t| t.path.as_deref() == Some(path.as_path())));
+    let _ = std::fs::remove_file(&path);
+}
+
 /// 主界面只留新建/打开、搜索和最近文档；工具条、导航项与模板区都不渲染。
 #[test]
 fn home_view_only_has_actions_search_and_recent_table() {

@@ -345,10 +345,30 @@ fn footnote_panel(
     let dark = theme.kind.is_dark();
     let accent = theme.accent;
     let rgba = Color32::from_rgba_unmultiplied;
-    let bg = rgba(accent.r(), accent.g(), accent.b(), if dark { 22 } else { 12 });
-    let border = rgba(accent.r(), accent.g(), accent.b(), if dark { 54 } else { 42 });
-    let badge_bg = rgba(accent.r(), accent.g(), accent.b(), if dark { 46 } else { 28 });
-    let badge_border = rgba(accent.r(), accent.g(), accent.b(), if dark { 92 } else { 68 });
+    let bg = rgba(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 22 } else { 12 },
+    );
+    let border = rgba(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 54 } else { 42 },
+    );
+    let badge_bg = rgba(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 46 } else { 28 },
+    );
+    let badge_border = rgba(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 92 } else { 68 },
+    );
     let text_size = theme.body * 0.92;
     let avail_w = ui.available_width();
 
@@ -379,10 +399,7 @@ fn footnote_panel(
                 );
                 // 序号：数字 / 短 id 居中放在徽标里；过长时缩字号，避免撑破 24px 徽标。
                 let label = id.trim();
-                let mut font = egui::FontId::new(
-                    11.5,
-                    egui::FontFamily::Name("markd-bold".into()),
-                );
+                let mut font = egui::FontId::new(11.5, egui::FontFamily::Name("markd-bold".into()));
                 let mut g = painter.layout_no_wrap(label.to_string(), font.clone(), accent);
                 if g.size().x > 18.0 {
                     font = egui::FontId::new(9.0, font.family.clone());
@@ -399,7 +416,9 @@ fn footnote_panel(
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    text_response(ui, content, theme, text_size, theme.text, false, env, idx, None);
+                    text_response(
+                        ui, content, theme, text_size, theme.text, false, env, idx, None,
+                    );
                 });
             });
         });
@@ -1505,8 +1524,7 @@ pub fn render_block(
                 // 表格折叠（与代码块同一套交互）：右上角折叠按钮切换折叠态；
                 // 折叠时按设置保留前 N 行预览，行数不足或关闭预览则收起全部数据行。
                 let folded = env.folded.contains(&idx);
-                let visible_data_rows =
-                    table_visible_data_rows_for(folded, &display, rows.len());
+                let visible_data_rows = table_visible_data_rows_for(folded, &display, rows.len());
                 let active_cell = ui
                     .ctx()
                     .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
@@ -1520,10 +1538,11 @@ pub fn render_block(
                         markd_ui_shared::table_sel_rect(sel)
                             == ((0, 0), (rows.len(), cols.saturating_sub(1)))
                     });
-                // 表格正文与表头都跟正文同字号：小字号放在表格里发虚，
-                // 放大到与正文一致后笔画更清晰，阅读密度也可接受。
-                let text_size = theme.body;
-                let head_size = theme.body;
+                // 表格字号默认跟随正文普通段落（比主题 body 更准确），
+                // 用户也可在设置里单独动态调整。
+                let table_font_size = table_text_size(theme, &display);
+                let text_size = table_font_size;
+                let head_size = table_font_size;
                 const CELL_MARGIN_Y: f32 = 8.0;
                 let min_content_h = (text_size * 1.25).max(20.0);
                 // 先按与 `align_cell_label` 相同的排版口径量出每一行的最大文字高度：
@@ -2661,9 +2680,7 @@ pub fn render_block(
                 // 编辑 / 复制 / 折叠 / 移除，主体展示标题、状态、摘要、元信息与标签。
                 yfm_panel(ui, theme, env, idx, yaml)
             }
-            Block::Footnote { id, content, .. } => {
-                footnote_panel(ui, theme, env, idx, id, content)
-            }
+            Block::Footnote { id, content, .. } => footnote_panel(ui, theme, env, idx, id, content),
             Block::Toc { .. } => toc_panel(ui, theme, env, idx),
             Block::Blank { .. } => {
                 let (_, resp) = ui.allocate_exact_size(

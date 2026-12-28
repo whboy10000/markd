@@ -9,8 +9,12 @@ use markd_core::inline_code::{
 };
 use markd_core::theme::Theme;
 
-/// 旧紧凑样式（普通反引号）的左右内边距。
-pub const PAD_X: f32 = 1.5;
+/// 普通反引号样式的左右内边距：让芯片边框和代码文字、相邻正文之间
+/// 都留出清晰可见的呼吸空间（默认 4px，排版时会在芯片前后各让出同样宽度）。
+pub const PAD_X: f32 = 4.0;
+/// 行内代码芯片边框与相邻正文之间的最小空隙：排版时在 `pad_x` 之外
+/// 再预留这么多，避免芯片边框直接贴住前后汉字。
+pub const GAP_X: f32 = 3.0;
 /// 旧紧凑样式的上下内边距：贴着等宽字形自己的字身框再放 2px。
 pub const PAD_Y: f32 = 2.0;
 
@@ -290,11 +294,9 @@ pub fn chip_text_format_px(theme: &Theme, px: f32, style: &InlineCodeStyle) -> T
         background: Color32::TRANSPARENT,
         // 透明背景时 epaint 不会读取 expand_bg；借它把内边距传给排版层
         // （reserve_inline_code_padding 用它在芯片前后各留出 pad_x）。
-        expand_bg: if matches!(effective_inline_code_style(style), InlineCodeStyle::Legacy) {
-            0.0
-        } else {
-            v.pad_x
-        },
+        // 普通反引号（Legacy）同样要预留，且除了芯片内边距还要留出与相邻
+        // 正文之间的空隙，否则芯片两端的边框会直接贴住相邻正文。
+        expand_bg: v.pad_x + GAP_X,
         valign: egui::Align::Center,
         ..Default::default()
     }
@@ -588,7 +590,9 @@ pub fn inline_code_format(theme: &Theme, size: f32) -> TextFormat {
         font_id: FontId::new(size * 0.88, FontFamily::Name(INLINE_FAMILY.into())),
         color: theme.inline_code_fg(),
         background: Color32::TRANSPARENT,
-        expand_bg: 0.0,
+        // 透明背景不会真的绘制底色，只借 expand_bg 把「芯片内边距 + 与相邻
+        // 正文的空隙」传给排版层，由 reserve_inline_code_padding 在前后预留。
+        expand_bg: resolve_code_visual(theme, &InlineCodeStyle::Legacy).pad_x + GAP_X,
         valign: egui::Align::Center,
         ..Default::default()
     }
@@ -672,8 +676,22 @@ pub fn inline_code_bg_shapes_styled(
             );
             let visual = resolve_code_visual(theme, &style);
             let legacy = matches!(style, InlineCodeStyle::Legacy);
-            let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
-            let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).left();
+            // 芯片左右边界必须取代码自身字形的推进边界：`pos_from_cursor(hi)`
+            // 在下一段带 leading_space（预留的芯片空隙）时会直接跳到下一个字形，
+            // 导致右边界把预留空隙吞掉、边框又贴回正文。
+            let rs_char = rs;
+            let glo = lo.saturating_sub(rs_char).min(row.glyphs.len());
+            let ghi = hi.saturating_sub(rs_char).min(row.glyphs.len());
+            let (x0, x1) = if glo < ghi {
+                let first = &row.glyphs[glo];
+                let last = &row.glyphs[ghi - 1];
+                (first.pos.x, last.pos.x + last.advance_width)
+            } else {
+                (
+                    galley.pos_from_cursor(egui::text::CCursor::new(lo)).left(),
+                    galley.pos_from_cursor(egui::text::CCursor::new(hi)).left(),
+                )
+            };
             let (pad_l, pad_r) = if legacy {
                 // 旧紧凑样式：内边距不能越过相邻字形边界（见 `code_chip_does_not_overlap_neighbors_when_no_space`）。
                 let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]

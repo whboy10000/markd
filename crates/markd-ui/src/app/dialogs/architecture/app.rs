@@ -537,8 +537,13 @@ impl MarkdApp {
 
                                         let mut fill =
                                             ov.fill.unwrap_or_else(|| style.fill(node.shape));
-                                        let response = ui.color_edit_button_srgba(&mut fill);
-                                        if response.clicked() {
+                                        let fill_out = markd_ui_color_picker::color_button_rgba(
+                                            ui,
+                                            ("arch_style_fill",),
+                                            &picker_theme(ui),
+                                            &mut fill,
+                                        );
+                                        if fill_out.changed {
                                             d.canvas.push_history(&d.graph);
                                             history_pushed = true;
                                         }
@@ -546,8 +551,13 @@ impl MarkdApp {
 
                                         let mut stroke =
                                             ov.stroke.unwrap_or_else(|| style.stroke(node.shape));
-                                        let response = ui.color_edit_button_srgba(&mut stroke);
-                                        if response.clicked() && !history_pushed {
+                                        let stroke_out = markd_ui_color_picker::color_button_rgba(
+                                            ui,
+                                            ("arch_style_stroke",),
+                                            &picker_theme(ui),
+                                            &mut stroke,
+                                        );
+                                        if stroke_out.changed && !history_pushed {
                                             d.canvas.push_history(&d.graph);
                                             history_pushed = true;
                                         }
@@ -565,8 +575,13 @@ impl MarkdApp {
                                         ov.corner_radius = Some(radius);
 
                                         let mut shadow = ov.shadow.unwrap_or(style.shadow);
-                                        let response = ui.color_edit_button_srgba(&mut shadow);
-                                        if response.clicked() && !history_pushed {
+                                        let shadow_out = markd_ui_color_picker::color_button_rgba(
+                                            ui,
+                                            ("arch_style_shadow",),
+                                            &picker_theme(ui),
+                                            &mut shadow,
+                                        );
+                                        if shadow_out.changed && !history_pushed {
                                             d.canvas.push_history(&d.graph);
                                             history_pushed = true;
                                         }

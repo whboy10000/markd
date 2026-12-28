@@ -113,12 +113,8 @@ impl LocalBackupDialog {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 ui.visuals_mut().override_text_color = Some(text);
                 ui.visuals_mut().extreme_bg_color = input_bg;
-                ui.visuals_mut().selection.bg_fill = Color32::from_rgba_unmultiplied(
-                    accent.r(),
-                    accent.g(),
-                    accent.b(),
-                    90,
-                );
+                ui.visuals_mut().selection.bg_fill =
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 90);
                 ui.visuals_mut().selection.stroke = Stroke::new(1.0, accent);
 
                 // ---- 标题栏：左侧仿系统红绿灯（红点可关闭），居中标题 ----
@@ -156,7 +152,10 @@ impl LocalBackupDialog {
                             text,
                         );
                         p.galley(
-                            egui::pos2(bar.center().x - title.size().x * 0.5, cy - title.size().y * 0.5),
+                            egui::pos2(
+                                bar.center().x - title.size().x * 0.5,
+                                cy - title.size().y * 0.5,
+                            ),
                             title,
                             text,
                         );
@@ -171,7 +170,8 @@ impl LocalBackupDialog {
                         let _ = bar_resp;
                     });
                 // 标题栏下细分隔线
-                let (line, _) = ui.allocate_exact_size(egui::vec2(420.0, 1.0), egui::Sense::hover());
+                let (line, _) =
+                    ui.allocate_exact_size(egui::vec2(420.0, 1.0), egui::Sense::hover());
                 ui.painter().line_segment(
                     [line.left_top(), line.right_top()],
                     Stroke::new(1.0, border),
@@ -207,11 +207,7 @@ impl LocalBackupDialog {
                             mode = BackupMode::Timed;
                         }
                         ui.add_space(1.0);
-                        desc_row(
-                            ui,
-                            "文档修改后，按下方设置的时间间隔自动生成备份。",
-                            dim,
-                        );
+                        desc_row(ui, "文档修改后，按下方设置的时间间隔自动生成备份。", dim);
                         ui.add_space(5.0);
                         let timed_enabled = mode == BackupMode::Timed;
                         ui.horizontal(|ui| {
@@ -230,9 +226,13 @@ impl LocalBackupDialog {
                                     13.0,
                                 );
                                 ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("小时").size(12.2).color(if timed_enabled { dim } else { dim.gamma_multiply(0.7) }),
-                                );
+                                ui.label(RichText::new("小时").size(12.2).color(
+                                    if timed_enabled {
+                                        dim
+                                    } else {
+                                        dim.gamma_multiply(0.7)
+                                    },
+                                ));
                                 ui.add_space(8.0);
                                 let m_resp = num_box(
                                     ui,
@@ -247,18 +247,45 @@ impl LocalBackupDialog {
                                 ui.add_space(6.0);
                                 ui.label(RichText::new("分钟（小于12小时）").size(12.2).color(dim));
                                 if timed_enabled {
-                                    let h_edited = normalize_hours_field(&mut self.hours, h_resp.changed());
-                                    let m_edited = normalize_minutes_field(&mut self.minutes, m_resp.changed());
+                                    let h_edited =
+                                        normalize_hours_field(&mut self.hours, h_resp.changed());
+                                    let m_edited = normalize_minutes_field(
+                                        &mut self.minutes,
+                                        m_resp.changed(),
+                                    );
                                     if h_resp.lost_focus() {
-                                        self.hours = self.hours.trim().parse::<u64>().unwrap_or(0).min(11).to_string();
+                                        self.hours = self
+                                            .hours
+                                            .trim()
+                                            .parse::<u64>()
+                                            .unwrap_or(0)
+                                            .min(11)
+                                            .to_string();
                                     }
                                     if m_resp.lost_focus() {
-                                        self.minutes = self.minutes.trim().parse::<u64>().unwrap_or(0).min(59).to_string();
+                                        self.minutes = self
+                                            .minutes
+                                            .trim()
+                                            .parse::<u64>()
+                                            .unwrap_or(0)
+                                            .min(59)
+                                            .to_string();
                                     }
-                                    if h_edited || m_edited || h_resp.lost_focus() || m_resp.lost_focus() {
-                                        let h = self.hours.trim().parse::<u64>().unwrap_or(0).min(11);
-                                        let m = self.minutes.trim().parse::<u64>().unwrap_or(0).min(59);
-                                        let total = (h * 60 + m).min(719);
+                                    if h_edited
+                                        || m_edited
+                                        || h_resp.lost_focus()
+                                        || m_resp.lost_focus()
+                                    {
+                                        let h =
+                                            self.hours.trim().parse::<u64>().unwrap_or(0).min(11);
+                                        let m =
+                                            self.minutes.trim().parse::<u64>().unwrap_or(0).min(59);
+                                        // 定时备份至少间隔 1 分钟；要停用备份请选「关闭备份」，避免 0 分钟静默不工作。
+                                        let raw_total = h * 60 + m;
+                                        let total = raw_total.clamp(1, 719);
+                                        if raw_total == 0 {
+                                            self.minutes = "1".to_string();
+                                        }
                                         if config.backup_interval_mins != total {
                                             config.backup_interval_mins = total;
                                             action.changed = true;
@@ -274,6 +301,13 @@ impl LocalBackupDialog {
                         }
                         if mode != config.backup_mode {
                             config.backup_mode = mode;
+                            // 从「关闭备份」切到「定时备份」时，旧配置可能是 0 分钟；给一个可用默认值，
+                            // 否则定时备份会静默失效。
+                            if mode == BackupMode::Timed && config.backup_interval_mins == 0 {
+                                config.backup_interval_mins = 5;
+                                self.hours = "0".to_string();
+                                self.minutes = "5".to_string();
+                            }
                             action.changed = true;
                         }
                         ui.add_space(12.0);
@@ -306,12 +340,7 @@ impl LocalBackupDialog {
                                 }
                             }
                             if d_resp.lost_focus() {
-                                let v = self
-                                    .days
-                                    .trim()
-                                    .parse::<u64>()
-                                    .unwrap_or(90)
-                                    .clamp(7, 120);
+                                let v = self.days.trim().parse::<u64>().unwrap_or(90).clamp(7, 120);
                                 self.days = v.to_string();
                                 if config.backup_retention_days != v {
                                     config.backup_retention_days = v;
@@ -322,8 +351,10 @@ impl LocalBackupDialog {
                         });
                         ui.add_space(12.0);
                         // 分隔线 + 手动备份
-                        let (sep, _) =
-                            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                        let (sep, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 1.0),
+                            egui::Sense::hover(),
+                        );
                         ui.painter().line_segment(
                             [sep.left_top(), sep.right_top()],
                             Stroke::new(1.0, border),
@@ -335,12 +366,17 @@ impl LocalBackupDialog {
                             } else {
                                 self.hint.clone()
                             };
-                            ui.label(RichText::new(hint).size(11.8).color(dim));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if action_button(ui, theme, "立即备份", input_bg, input_border) {
-                                    action.manual_backup = true;
-                                }
-                            });
+                            let hint_color = if self.hint.is_empty() { dim } else { text };
+                            ui.label(RichText::new(hint).size(11.8).color(hint_color));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if action_button(ui, theme, "立即备份", input_bg, input_border)
+                                    {
+                                        action.manual_backup = true;
+                                    }
+                                },
+                            );
                         });
                     });
             });
@@ -435,11 +471,7 @@ fn radio_row(ui: &mut egui::Ui, theme: &Theme, selected: bool, label: &str) -> b
         p.circle_filled(c, 7.0, theme.accent);
         p.circle_filled(c, 3.1, theme.bg);
     } else {
-        p.circle_stroke(
-            c,
-            6.2,
-            Stroke::new(1.4, theme.dim.gamma_multiply(0.85)),
-        );
+        p.circle_stroke(c, 6.2, Stroke::new(1.4, theme.dim.gamma_multiply(0.85)));
     }
     p.text(
         egui::pos2(rect.left() + 25.0, rect.center().y),
@@ -464,10 +496,8 @@ fn action_button(
         .layout_no_wrap(label.to_string(), font.clone(), theme.accent)
         .size()
         .x;
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(text_w + 26.0, 28.0),
-        egui::Sense::click(),
-    );
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(text_w + 26.0, 28.0), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -506,7 +536,6 @@ fn action_button(
     resp.clicked()
 }
 
-
 impl MarkdApp {
     /// 每帧绘制状态栏「本地备份」设置弹窗，并把用户改动落到配置/版本库。
     pub(super) fn show_local_backup_settings_dialog(&mut self, ctx: &egui::Context) {
@@ -527,8 +556,16 @@ impl MarkdApp {
             // 切换方式/周期后从当前时刻重新计时，并立即按新周期清理过期版本。
             let now = now_secs();
             self.last_backup = now;
-            self.backup_pending_at = 0;
             self.backup_seen_rev = self.doc.rev;
+            self.backup_pending_at = if self.config.backup_mode
+                == markd_core::workspace::BackupMode::Auto
+                && self.doc.path.is_some()
+            {
+                // 切到自动备份时，当前文档若有尚未备份的修改，也在静止窗口后补一份版本。
+                now
+            } else {
+                0
+            };
             self.backup
                 .prune_old_versions(self.config.backup_retention_days as u32);
             ctx.request_repaint();
@@ -538,8 +575,10 @@ impl MarkdApp {
     /// 手动立即备份当前文档（不受自动备份关闭影响）。
     pub(crate) fn manual_local_backup(&mut self, ctx: &egui::Context) {
         let Some(path) = self.doc.path.clone() else {
-            self.local_backup_settings.hint = "当前文档尚未保存，请先保存后再手动备份".to_string();
-            self.status = "请先保存文档，再手动备份".to_string();
+            let hint = "当前文档尚未保存，请先保存后再手动备份".to_string();
+            self.local_backup_settings.hint = hint.clone();
+            // 用轻提示（底部浮层 + 状态栏）给出明确反馈，不能点了按钮像没反应一样。
+            self.notify(ctx, hint);
             ctx.request_repaint();
             return;
         };
@@ -551,16 +590,18 @@ impl MarkdApp {
                 self.backup_last_auto_at = n;
                 self.backup_pending_at = 0;
                 self.backup_seen_rev = self.doc.rev;
-                self.local_backup_settings.hint = "已手动备份当前文档".to_string();
-                self.status = "已手动备份当前文档".to_string();
+                let hint = "已手动备份当前文档".to_string();
+                self.local_backup_settings.hint = hint.clone();
+                self.notify(ctx, hint);
             }
             Ok(false) => {
-                self.local_backup_settings.hint = "内容未变化，已是最新备份".to_string();
-                self.status = "内容未变化，已是最新备份".to_string();
+                let hint = "内容未变化，已是最新备份".to_string();
+                self.local_backup_settings.hint = hint.clone();
+                self.notify(ctx, hint);
             }
             Err(e) => {
                 self.local_backup_settings.hint = format!("备份失败：{e}");
-                self.status = format!("手动备份失败：{e}");
+                self.notify(ctx, format!("手动备份失败：{e}"));
             }
         }
         self.backup

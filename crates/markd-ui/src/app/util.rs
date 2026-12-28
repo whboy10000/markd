@@ -15,7 +15,8 @@ pub(super) fn autosave_due(now: u64, last: u64, interval: u64) -> bool {
 
 /// 距上次本地版本备份是否已经够久（单位分钟；0 表示关闭定时备份）。
 pub(super) fn backup_due(now: u64, last: u64, interval_mins: u64) -> bool {
-    let mins = interval_mins.min(120);
+    // 与「本地备份设置」的时间间隔范围保持一致：最长 11 小时 59 分（719 分钟）。
+    let mins = interval_mins.min(719);
     if mins == 0 {
         return false;
     }
@@ -616,16 +617,22 @@ pub(super) fn needs_exit_confirm(force_quit: bool, close_requested: bool, unsave
     !force_quit && close_requested && unsaved > 0
 }
 
+/// 是否为 Markd 支持的文档格式（`.md` / `.markdown`，大小写不敏感）。
+pub(super) fn is_markdown_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .map(|e| {
+            let e = e.to_string_lossy();
+            e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+        })
+        .unwrap_or(false)
+}
+
+/// 拖入或打开非 Markdown 文件时统一给出的提示文案。
+pub(super) const UNSUPPORTED_FILE_TIP: &str = "仅支持 .md 和 .markdown 格式的文件，其他格式不支持";
+
 /// 保存路径统一补上 .md 扩展名。
 pub(super) fn with_md_ext(path: PathBuf) -> PathBuf {
-    let has_ext = path
-        .extension()
-        .map(|e| {
-            let e = e.to_string_lossy().to_lowercase();
-            e == "md" || e == "markdown"
-        })
-        .unwrap_or(false);
-    if has_ext {
+    if is_markdown_path(&path) {
         return path;
     }
     let mut p = path;

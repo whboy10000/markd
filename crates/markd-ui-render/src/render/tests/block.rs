@@ -627,15 +627,16 @@ fn footnote_renders_theme_card_with_badge_not_raw_markup() {
     );
     let theme = Theme::get(ThemeKind::Light);
     let accent = theme.accent;
-    let tinted = |a: u8| {
-        egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a)
-    };
+    let tinted =
+        |a: u8| egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a);
     assert!(
         rects.iter().any(|(c, _)| *c == tinted(12)),
         "应画出很淡的 accent 底色卡片：{rects:?}"
     );
     assert!(
-        rects.iter().any(|(c, r)| *c == tinted(28) && (r.width() - 24.0).abs() < 0.5),
+        rects
+            .iter()
+            .any(|(c, r)| *c == tinted(28) && (r.width() - 24.0).abs() < 0.5),
         "应有 24px 的圆角序号徽标：{rects:?}"
     );
     assert!(
@@ -707,7 +708,7 @@ fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, eg
 
 /// 浅色主题的盒子背景：功能区 #F2F2F4（code_header）、编辑区 #FBFCFF（code_bg）。
 /// 代码块与 Front Matter 共用这两个字段，改色必须在这里同步断言，不能各写各的。
-/// 代码块 / 代码组的盒子统一使用 #EDF1FD（深色 #0D1427），外壳与内卡同色。
+/// 代码块 / 代码组的盒子统一使用 #F6F7FF（深色 #0D1427），外壳与内卡同色。
 #[test]
 fn light_code_box_colors_match_the_specified_hex() {
     let theme = Theme::get(ThemeKind::Light);
@@ -721,16 +722,16 @@ fn light_code_box_colors_match_the_specified_hex() {
         egui::Color32::from_rgb(251, 252, 255),
         "编辑区应为 #FBFCFF"
     );
-    // 代码块 / 代码组盒子统一为浅色 #EDF1FD，外壳与内卡同色、不再做竖向渐变。
+    // 代码块 / 代码组盒子统一为浅色 #F6F7FF，外壳与内卡同色、不再做竖向渐变。
     assert_eq!(
         theme.code_bg_top,
-        egui::Color32::from_rgb(237, 241, 253),
-        "浅色代码块统一底色应为 #EDF1FD"
+        egui::Color32::from_rgb(246, 247, 255),
+        "浅色代码块统一底色应为 #F6F7FF"
     );
     assert_eq!(
         theme.code_bg_bottom,
-        egui::Color32::from_rgb(237, 241, 253),
-        "浅色代码块下端应与上端同为 #EDF1FD"
+        egui::Color32::from_rgb(246, 247, 255),
+        "浅色代码块下端应与上端同为 #F6F7FF"
     );
     let dark = Theme::get(ThemeKind::Dark);
     assert_eq!(dark.code_bg_top, egui::Color32::from_rgb(13, 20, 39));
@@ -781,7 +782,7 @@ fn light_code_box_colors_match_the_specified_hex() {
     let out = run_shell(&theme, 1.0);
     assert!(
         has_rect_fill(&out, theme.code_bg_top),
-        "外壳应使用 #EDF1FD 统一底色"
+        "外壳应使用 #F6F7FF 统一底色"
     );
     assert!(!has_gradient(&out), "默认统一底色下不应再绘制渐变网格");
     assert!(has_shadow(&out), "默认阴影倍率 1.0 下应绘制底部阴影");

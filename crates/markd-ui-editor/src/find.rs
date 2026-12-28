@@ -62,6 +62,9 @@ pub struct FindPanel {
     pub error: Option<String>,
     /// 打开面板/切模式时把焦点放进查询框。
     focus: bool,
+    /// 当前命中是否已被用户主动跳转过。输入查询只计数不跳转，首次点上一处/下一处
+    /// 应先落在首条/末条命中，而不是跳过第一条。
+    jumped: bool,
     /// 「已替换 N 处」这类临时提示。
     pub info: String,
 }
@@ -83,6 +86,7 @@ impl Default for FindPanel {
             stale: true,
             error: None,
             focus: false,
+            jumped: false,
             info: String::new(),
         }
     }
@@ -163,6 +167,7 @@ impl FindPanel {
         self.replace_row = replace;
         self.stale = true;
         self.focus = true;
+        self.jumped = false;
         self.info.clear();
     }
 
@@ -235,12 +240,31 @@ impl FindPanel {
         self.hits.get(self.current).copied()
     }
 
+    /// 导航按钮的跳转：输入查询后首次主动跳转，向下落首条、向上落末条；
+    /// 之后再按常规前后步进。
+    fn nav_jump(&mut self, delta: isize) -> Option<Hit> {
+        if self.hits.is_empty() {
+            return None;
+        }
+        if !self.jumped {
+            self.jumped = true;
+            if delta > 0 {
+                self.current = 0;
+                return self.hits.first().copied();
+            }
+            self.current = self.hits.len() - 1;
+            return self.hits.last().copied();
+        }
+        self.step(delta)
+    }
+
     /// 画查找 / 替换浮窗。命中跳转 / 替换结果通过返回值交给 app。
     ///
-    /// 对齐 VS Code 的紧凑查找条：右上角圆角卡片，上排「查找输入框 + Aa / ab / .* +
-    /// 结果计数 + 上一处 / 下一处 / 关闭」，左侧独立圆角箭头展开下排「替换输入框 +
-    /// AB 保留大小写 + 替换 / 全部替换」。颜色全部取自当前 `Theme`，浅色 / 深色 /
-    /// 用户自定义主题都保持一致观感。
+    /// 一个圆角大外盒包住左右两部分：左侧窄折叠按钮（展开态朝下并带主题色描边），
+    /// 右侧上下两排内嵌圆角输入框——上排「查找 + Aa / ab / .* + 结果计数 + 上一处 /
+    /// 下一处 / 关闭」，下排「替换 + AB 保留大小写 + 替换 / 全部替换」。
+    /// 输入查找内容时只更新命中数量，不自动移动主编辑区；只有点击导航/替换按钮
+    /// 或按 Enter 等主动操作才通过返回值跳转。颜色全部取自当前 `Theme`。
     pub fn show(&mut self, ctx: &egui::Context, doc: &mut Document, theme: &Theme) -> FindResult {
         let mut out = FindResult::default();
         if !self.open {
@@ -250,28 +274,26 @@ impl FindPanel {
 
         let screen = ctx.content_rect();
         let pal = FindPalette::new(theme);
-        let rail_w = 30.0_f32;
-        let gap = 8.0_f32;
         let margin = 24.0_f32;
         let pad = 8.0_f32;
-        let field_h = 34.0_f32;
-        let row_gap = 6.0_f32;
-        let rail_h = 30.0_f32;
-        let card_w = 560.0_f32.min((screen.width() - margin * 2.0 - rail_w - gap).max(280.0));
-        let card_h = pad * 2.0
+        let field_h = 32.0_f32;
+        let row_gap = 5.0_f32;
+        // 单一圆角外盒：左侧窄折叠按钮 + 右侧上下两排内嵌输入框（对齐参考图）。
+        let left_col = 34.0_f32;
+        let outer_w = 600.0_f32.min((screen.width() - margin * 2.0).max(280.0));
+        let outer_h = pad * 2.0
             + field_h
             + if self.replace_row {
                 row_gap + field_h
             } else {
                 0.0
             };
-        let total_w = rail_w + gap + card_w;
-        let x = (screen.right() - margin - total_w)
+        let x = (screen.right() - margin - outer_w)
             .max(screen.left() + 12.0)
             .round();
         // 放在工具条下方、编辑区右上角；窗口太矮时上移，避免卡片掉出屏幕。
         let y = (screen.top() + 172.0)
-            .min((screen.bottom() - card_h - 12.0).max(screen.top() + 12.0))
+            .min((screen.bottom() - outer_h - 12.0).max(screen.top() + 12.0))
             .round();
         let pos = Pos2::new(x, y);
 
@@ -289,83 +311,82 @@ impl FindPanel {
             .fixed_pos(pos)
             .interactable(true)
             .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, card_h), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(outer_w, outer_h), Sense::hover());
                 let p = ui.painter().with_clip_rect(rect.intersect(screen));
-                let card_rect = Rect::from_min_size(
-                    Pos2::new(rect.left() + rail_w + gap, rect.top()),
-                    Vec2::new(card_w, card_h),
-                );
-                let rail_rect = Rect::from_min_size(
-                    Pos2::new(rect.left(), rect.top() + pad + (field_h - rail_h) * 0.5),
-                    Vec2::new(rail_w, rail_h),
-                );
+                let outer_rect = rect;
 
-                // 卡片底与柔和投影：浅色 / 深色都沿用主题面板色与描边，圆角足够大。
+                // 单一大外盒：浅色为侧栏灰、深色为面板深灰，内嵌输入框再用编辑区底色提亮/压暗。
                 let shadow = egui::epaint::Shadow {
-                    offset: [0, 10],
-                    blur: 34,
+                    offset: [0, 8],
+                    blur: 28,
                     spread: 0,
                     color: pal.shadow,
                 };
-                p.add(shadow.as_shape(card_rect, CornerRadius::same(16)));
-                p.rect_filled(card_rect, CornerRadius::same(16), pal.card);
+                p.add(shadow.as_shape(outer_rect, CornerRadius::same(14)));
+                p.rect_filled(outer_rect, CornerRadius::same(14), pal.card);
                 p.rect_stroke(
-                    card_rect,
-                    CornerRadius::same(16),
-                    Stroke::new(1.0, pal.border),
+                    outer_rect,
+                    CornerRadius::same(14),
+                    Stroke::new(1.0, with_alpha(pal.border, 0.55)),
                     StrokeKind::Inside,
                 );
 
-                // 左侧替换行展开箭头：独立小圆角盒，展开态主题强调色描边。
-                let rail_resp = ui
+                // 左侧折叠/展开按钮：收在同一个外盒里，展开态用主题强调色描边兜住。
+                let toggle_rect = Rect::from_center_size(
+                    Pos2::new(
+                        outer_rect.left() + pad + left_col * 0.5,
+                        outer_rect.center().y,
+                    ),
+                    Vec2::new(24.0, 30.0),
+                );
+                let toggle_resp = ui
                     .interact(
-                        rail_rect,
+                        toggle_rect,
                         ui.make_persistent_id("markd_find_replace_toggle"),
                         Sense::click(),
                     )
                     .on_hover_text("显示/隐藏替换 (Ctrl+H)")
                     .on_hover_cursor(CursorIcon::PointingHand);
-                let rail_fill = if rail_resp.hovered() {
-                    pal.hover
-                } else {
-                    pal.card
-                };
-                p.rect_filled(rail_rect, CornerRadius::same(10), rail_fill);
-                p.rect_stroke(
-                    rail_rect,
-                    CornerRadius::same(10),
-                    Stroke::new(
-                        1.0,
-                        if self.replace_row {
-                            with_alpha(pal.primary, 0.55)
-                        } else {
-                            pal.border
-                        },
-                    ),
-                    StrokeKind::Inside,
-                );
+                if self.replace_row {
+                    let fill = if toggle_resp.hovered() {
+                        pal.hover
+                    } else {
+                        with_alpha(pal.primary, if pal.dark { 0.10 } else { 0.05 })
+                    };
+                    p.rect_filled(toggle_rect, CornerRadius::same(8), fill);
+                    p.rect_stroke(
+                        toggle_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, with_alpha(pal.primary, 0.55)),
+                        StrokeKind::Inside,
+                    );
+                } else if toggle_resp.hovered() {
+                    p.rect_filled(toggle_rect, CornerRadius::same(8), pal.hover);
+                }
                 paint_chevron(
                     &p,
-                    rail_rect.center(),
+                    toggle_rect.center(),
                     self.replace_row,
-                    if rail_resp.hovered() || self.replace_row {
+                    if toggle_resp.hovered() || self.replace_row {
                         pal.ink
                     } else {
                         pal.ink_soft
                     },
                 );
-                if rail_resp.clicked() {
+                if toggle_resp.clicked() {
                     self.replace_row = !self.replace_row;
                     self.focus = true;
                 }
 
-                let top_y = card_rect.top() + pad;
+                let content_left = outer_rect.left() + pad + left_col;
+                let content_right = outer_rect.right() - pad;
+                let top_y = outer_rect.top() + pad;
                 let top_cy = top_y + field_h * 0.5;
                 let top_bottom = top_y + field_h;
 
                 // ── 上排右侧：计数文字、上一处 / 下一处、关闭 ──
                 let close_rect = Rect::from_center_size(
-                    Pos2::new(card_rect.right() - pad - 14.0, top_cy),
+                    Pos2::new(content_right - 14.0, top_cy),
                     Vec2::splat(28.0),
                 );
                 let down_rect = Rect::from_center_size(
@@ -376,13 +397,13 @@ impl FindPanel {
                     Pos2::new(down_rect.left() - 2.0 - 14.0, top_cy),
                     Vec2::splat(28.0),
                 );
-                let status_w = 68.0_f32;
+                let status_w = 64.0_f32;
                 let status_rect = Rect::from_min_size(
                     Pos2::new(up_rect.left() - 8.0 - status_w, top_y),
                     Vec2::new(status_w, field_h),
                 );
                 let search_group = Rect::from_min_max(
-                    Pos2::new(card_rect.left() + pad, top_y),
+                    Pos2::new(content_left, top_y),
                     Pos2::new(status_rect.left() - 8.0, top_bottom),
                 );
 
@@ -404,8 +425,8 @@ impl FindPanel {
                     .margin(egui::Margin {
                         left: 0,
                         right: 0,
-                        top: 7,
-                        bottom: 6,
+                        top: 6,
+                        bottom: 5,
                     })
                     .font(FontId::proportional(13.5))
                     .text_color(pal.ink)
@@ -419,9 +440,11 @@ impl FindPanel {
                 if q_resp.changed() {
                     self.stale = true;
                     self.current = 0;
+                    self.jumped = false;
                     self.info.clear();
                     self.sync(doc);
-                    pending_jump = self.hits.first().copied();
+                    // 只在输入时更新命中数量，不自动跳转/选中主编辑区；
+                    // 主编辑区只在用户点击上一处/下一处或替换按钮时移动。
                 }
                 p.rect_stroke(
                     search_group,
@@ -508,9 +531,9 @@ impl FindPanel {
                     }
                     self.stale = true;
                     self.current = 0;
+                    self.jumped = false;
                     self.info.clear();
                     self.sync(doc);
-                    pending_jump = self.hits.first().copied();
                     self.focus = true;
                 }
 
@@ -634,7 +657,7 @@ impl FindPanel {
                     let y2 = top_bottom + row_gap;
                     let cy2 = y2 + field_h * 0.5;
                     let all_rect = Rect::from_center_size(
-                        Pos2::new(card_rect.right() - pad - 14.0, cy2),
+                        Pos2::new(content_right - 14.0, cy2),
                         Vec2::splat(28.0),
                     );
                     let one_rect = Rect::from_center_size(
@@ -642,7 +665,7 @@ impl FindPanel {
                         Vec2::splat(28.0),
                     );
                     let replace_group = Rect::from_min_max(
-                        Pos2::new(card_rect.left() + pad, y2),
+                        Pos2::new(content_left, y2),
                         Pos2::new(one_rect.left() - 8.0, y2 + field_h),
                     );
                     p.rect_filled(replace_group, CornerRadius::same(10), pal.field);
@@ -803,12 +826,12 @@ impl FindPanel {
         }
 
         if prev {
-            if let Some(h) = self.step(-1) {
+            if let Some(h) = self.nav_jump(-1) {
                 pending_jump = Some(h);
             }
         }
         if next {
-            if let Some(h) = self.step(1) {
+            if let Some(h) = self.nav_jump(1) {
                 pending_jump = Some(h);
             }
         }
@@ -817,6 +840,7 @@ impl FindPanel {
             self.stale = true;
             self.sync(doc);
             pending_jump = self.hits.get(self.current).copied();
+            self.jumped = pending_jump.is_some();
         }
         if do_all && self.replace_all(doc) > 0 {
             out.changed = true;
@@ -1127,7 +1151,12 @@ impl FindPalette {
             muted: theme.dim,
             primary: theme.accent,
             hover: with_alpha(theme.text, if dark { 0.08 } else { 0.06 }),
-            field: theme.code_bg,
+            // 外盒用面板灰，内嵌输入框用编辑区底色：浅色白底提亮、深色更深一档，和参考图一致。
+            field: if dark {
+                blend(theme.panel, Color32::BLACK, 0.18)
+            } else {
+                theme.bg
+            },
             field_border: theme.border,
             shadow: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 120 } else { 40 }),
             danger: if dark {
@@ -1343,6 +1372,23 @@ mod tests {
             let buf = editor::block_buffer(b);
             assert_eq!(&buf[h.start..h.end], "稀有词", "区间没落在块缓冲上");
         }
+    }
+
+    /// 输入查询后不自动跳转；用户首次主动点下一处/上一处应分别落到首条/末条命中。
+    #[test]
+    fn first_navigation_lands_on_first_or_last_match_after_typing() {
+        let doc = Document::new("alpha\n\nalpha\n\nalpha", None);
+        let mut p = panel("alpha", false, false);
+        p.sync(&doc);
+        assert_eq!(p.hits.len(), 3);
+        assert_eq!(p.current, 0);
+        assert_eq!(p.nav_jump(1), Some(p.hits[0]), "首次向下应先到第一条");
+        assert_eq!(p.nav_jump(1), Some(p.hits[1]), "再次向下到第二条");
+
+        p.current = 0;
+        p.jumped = false;
+        assert_eq!(p.nav_jump(-1), Some(p.hits[2]), "首次向上应落到末条");
+        assert_eq!(p.nav_jump(-1), Some(p.hits[1]));
     }
 
     /// Cmd/Ctrl+F 收起替换行，Ctrl+H 展开替换行并抢回搜索框焦点。

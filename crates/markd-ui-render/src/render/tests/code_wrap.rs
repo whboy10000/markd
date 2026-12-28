@@ -543,9 +543,7 @@ fn code_group_preview_blends_inner_card_with_shell() {
             .iter()
             .filter(|cs| match &cs.shape {
                 egui::Shape::Rect(r) => {
-                    r.fill == theme.code_bg_top
-                        && r.rect.width() > 200.0
-                        && r.rect.height() > 20.0
+                    r.fill == theme.code_bg_top && r.rect.width() > 200.0 && r.rect.height() > 20.0
                 }
                 _ => false,
             })
@@ -559,7 +557,7 @@ fn code_group_preview_blends_inner_card_with_shell() {
     assert_eq!(
         count_bg_rects(&long_code_block()),
         2,
-        "普通代码块保留外壳 + 内卡两层结构，且两层都使用 #EDF1FD 同色底"
+        "普通代码块保留外壳 + 内卡两层结构，且两层都使用 #F6F7FF 同色底"
     );
 }
 
@@ -717,8 +715,7 @@ fn code_inner_card_has_no_border() {
             && r.stroke.color.a() > 0
         {
             assert_ne!(
-                r.fill,
-                theme.code_bg_top,
+                r.fill, theme.code_bg_top,
                 "内卡底色矩形不应再叠加描边：{r:?}"
             );
             shell_strokes += 1;

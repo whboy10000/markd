@@ -714,155 +714,31 @@ pub(crate) fn mini_style_button(
     response.on_hover_text(tooltip)
 }
 
-pub(crate) fn color_swatch(ui: &mut egui::Ui, color: egui::Color32, size: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let rgba = color.to_array();
-    let opaque = egui::Color32::from_rgb(rgba[0], rgba[1], rgba[2]);
-    ui.painter().rect_filled(rect, 2.0, opaque);
-    ui.painter().rect_stroke(
-        rect,
-        2.0,
-        egui::Stroke::new(1.0, egui::Color32::from_gray(180)),
-        egui::StrokeKind::Inside,
-    );
-    response.clicked()
-}
-
-pub(crate) fn apply_font_color(
-    color: &mut egui::Color32,
-    recent: &mut Vec<egui::Color32>,
-    picked: egui::Color32,
-) {
-    let rgba = picked.to_array();
-    *color = egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], color.a());
-    remember_color(recent, *color);
-}
-
-pub(crate) fn hsv_color(h: f32, s: f32, v: f32) -> egui::Color32 {
-    let h = h.rem_euclid(1.0) * 6.0;
-    let sector = h.floor() as i32;
-    let f = h - sector as f32;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - f * s);
-    let t = v * (1.0 - (1.0 - f) * s);
-    let (r, g, b) = match sector {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
-    egui::Color32::from_rgb(
-        (r * 255.0).round() as u8,
-        (g * 255.0).round() as u8,
-        (b * 255.0).round() as u8,
-    )
-}
-
 pub(crate) fn font_color_picker(
     ui: &mut egui::Ui,
     color: &mut egui::Color32,
     recent: &mut Vec<egui::Color32>,
 ) {
-    if recent.is_empty() {
-        recent.extend([
-            egui::Color32::from_rgb(0xF4, 0x43, 0x36),
-            egui::Color32::from_rgb(0x8A, 0x4B, 0xC8),
-            egui::Color32::from_rgb(0x2F, 0x5C, 0xD9),
-            egui::Color32::from_rgb(0x27, 0xB6, 0xD6),
-            egui::Color32::from_rgb(0xA8, 0xE0, 0xE8),
-        ]);
+    let theme = Theme::get(if ui.visuals().dark_mode {
+        crate::theme::ThemeKind::Dark
+    } else {
+        crate::theme::ThemeKind::Light
+    });
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    ui.set_width(markd_ui_color_picker::PANEL_WIDTH);
+    let mut rgb = [color.r(), color.g(), color.b()];
+    let mut alpha = color.a();
+    let out = markd_ui_color_picker::panel_rgba(
+        ui,
+        "arch_typography_font_color",
+        &theme,
+        &mut rgb,
+        &mut alpha,
+    );
+    if out.changed {
+        *color = egui::Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha);
+        remember_color(recent, *color);
     }
-    ui.set_width(244.0);
-    ui.horizontal(|ui| {
-        ui.strong("字体颜色");
-        ui.add_space(4.0);
-        let _ = ui.button("⌖").on_hover_text("固定颜色面板");
-    });
-    ui.separator();
-
-    ui.label("最近使用颜色");
-    ui.horizontal(|ui| {
-        for swatch in recent.clone() {
-            if color_swatch(ui, swatch, 20.0) {
-                apply_font_color(color, recent, swatch);
-            }
-        }
-    });
-
-    ui.separator();
-    ui.label("常用色板");
-    for row in 0..6 {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-            for col in 0..12 {
-                let swatch = if row == 0 {
-                    let gray = 255 - col as u8 * 21;
-                    egui::Color32::from_rgb(gray, gray, gray)
-                } else {
-                    let h = col as f32 / 12.0;
-                    let s = match row {
-                        1 => 0.30,
-                        2 => 0.55,
-                        3 => 0.80,
-                        4 => 1.0,
-                        _ => 1.0,
-                    };
-                    let v = if row == 5 { 0.72 } else { 1.0 };
-                    hsv_color(h, s, v)
-                };
-                if color_swatch(ui, swatch, 15.0) {
-                    apply_font_color(color, recent, swatch);
-                }
-            }
-        });
-    }
-
-    ui.separator();
-    ui.label("标准颜色");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-        for swatch in [
-            egui::Color32::from_rgb(0xE5, 0x1B, 0x1B),
-            egui::Color32::from_rgb(0xF5, 0x6B, 0x00),
-            egui::Color32::from_rgb(0xFF, 0xC1, 0x07),
-            egui::Color32::from_rgb(0x9C, 0xD0, 0x15),
-            egui::Color32::from_rgb(0x1D, 0xC2, 0x6A),
-            egui::Color32::from_rgb(0x0D, 0xC1, 0xB5),
-            egui::Color32::from_rgb(0x19, 0x76, 0xD2),
-            egui::Color32::from_rgb(0x22, 0x3B, 0xA8),
-            egui::Color32::from_rgb(0x61, 0x35, 0xB4),
-            egui::Color32::from_rgb(0xC2, 0x1D, 0x75),
-        ] {
-            if color_swatch(ui, swatch, 18.0) {
-                apply_font_color(color, recent, swatch);
-            }
-        }
-    });
-
-    ui.separator();
-    for label in ["更多颜色", "取色器"] {
-        ui.collapsing(label, |ui| {
-            ui.spacing_mut().slider_width = 220.0;
-            egui::color_picker::color_picker_color32(
-                ui,
-                color,
-                egui::color_picker::Alpha::OnlyBlend,
-            );
-            remember_color(recent, *color);
-        });
-    }
-
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("透明度");
-        let mut alpha = color.a();
-        ui.add(egui::Slider::new(&mut alpha, 0..=255));
-        ui.add(egui::DragValue::new(&mut alpha).speed(1.0));
-        let rgba = color.to_array();
-        *color = egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], alpha);
-    });
 }
 
 pub(crate) fn mini_font_color_button<R>(

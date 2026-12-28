@@ -1077,7 +1077,7 @@ impl<'a> LayoutEngine<'a> {
             prims: vec![],
         });
 
-        // 原生代码块外观：外壳与内卡统一底色（浅色 #EDF1FD / 深色 #0D1427），
+        // 原生代码块外观：外壳与内卡统一底色（浅色 #F6F7FF / 深色 #0D1427），
         // 与编辑区一致，避免双层盒子色差。
         let (shell_fill, inner_fill, shell_border) = if dark {
             (
@@ -1087,8 +1087,8 @@ impl<'a> LayoutEngine<'a> {
             )
         } else {
             (
-                Rgba::rgb(237, 241, 253),
-                Rgba::rgb(237, 241, 253),
+                Rgba::rgb(246, 247, 255),
+                Rgba::rgb(246, 247, 255),
                 Some((Rgba::rgba(99, 102, 241, 41), 1.0)),
             )
         };

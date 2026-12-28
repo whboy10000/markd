@@ -94,7 +94,7 @@ fn minimap_palette(theme: &Theme) -> MinimapPalette {
             line_soft: rgba(148, 163, 184, 84),
             accent: rgba(99, 102, 241, 218),
             accent_soft: rgba(99, 102, 241, 136),
-            code_bg: rgba(237, 241, 253, 236),
+            code_bg: rgba(246, 247, 255, 236),
             code_border: rgba(99, 102, 241, 44),
             viewport_fill: rgba(99, 102, 241, 22),
             viewport_border: rgba(99, 102, 241, 162),

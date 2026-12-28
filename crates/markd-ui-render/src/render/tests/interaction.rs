@@ -389,6 +389,83 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
     assert!(pal.ink_soft.r() < 0x59, "次要文字应加深以提高对比度");
 }
 
+/// 表格字号默认跟随正文普通段落；单独设置后渲染态立即采用新字号。
+#[test]
+fn table_font_size_defaults_to_paragraph_and_honors_custom_override() {
+    use crate::ast::Align;
+    let mut theme = Theme::get(ThemeKind::Light);
+    theme.paragraph.size = 13.0;
+    let mut images = ImageCache::new();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        caption: String::new(),
+        head: vec![mk("名称"), mk("说明")],
+        rows: vec![vec![mk("内容"), mk("状态")]],
+        align: vec![Align::Left, Align::Left],
+        source: String::new().into(),
+    };
+    for (configured, want) in [(0.0_f32, 13.0_f32), (11.0, 11.0)] {
+        let ctx = egui::Context::default();
+        set_table_display(
+            &ctx,
+            TableDisplayConfig {
+                font_size: configured,
+                ..Default::default()
+            },
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let mut actions: Vec<Action> = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let ctx = ui.ctx().clone();
+                    let folded: HashSet<usize> = HashSet::new();
+                    let mut env = RenderEnv {
+                        theme: &theme,
+                        ctx: &ctx,
+                        images: &mut images,
+                        base_dir: None,
+                        outline: &outline,
+                        actions: &mut actions,
+                        max_width: 800.0,
+                        cross_sel: None,
+                        folded: &folded,
+                        group_tab: 0,
+                        code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
+                    };
+                    let _ = render_block(ui, 0, &block, &mut env, false);
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let size_of = |text: &str| -> Option<f32> {
+            out.shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    t.galley.job.sections.first().map(|s| s.format.font_id.size)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            size_of("名称"),
+            Some(want),
+            "配置字号 {configured} 时表头字号应为 {want}"
+        );
+        assert_eq!(
+            size_of("内容"),
+            Some(want),
+            "配置字号 {configured} 时表格正文字号应为 {want}"
+        );
+    }
+}
+
 fn long_table_block(rows: usize) -> Block {
     use crate::ast::Align;
     let mk = |s: String| vec![Inline::Text(s)];

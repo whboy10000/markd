@@ -721,7 +721,7 @@ graph LR
         assert!(text.contains("中文注释"), "代码块中文应保留原文: {text}");
         assert!(text.contains("变量"), "代码块中文标识符应保留原文: {text}");
 
-        // 原生双层卡片：外壳与内卡统一 #EDF1FD（圆角、内缩），而不是简化顶栏与异色内卡。
+        // 原生双层卡片：外壳与内卡统一 #F6F7FF（圆角、内缩），而不是简化顶栏与异色内卡。
         let fills: Vec<&FillRect> = ps
             .iter()
             .filter_map(|p| match p {
@@ -735,7 +735,7 @@ graph LR
             .expect("应绘制外层代码壳圆角");
         assert_eq!(
             (shell.color.r, shell.color.g, shell.color.b),
-            (237, 241, 253),
+            (246, 247, 255),
             "外盒应为编辑器浅色代码壳底色"
         );
         let inner = fills
@@ -744,8 +744,8 @@ graph LR
             .expect("应绘制内层代码卡片圆角");
         assert_eq!(
             (inner.color.r, inner.color.g, inner.color.b),
-            (237, 241, 253),
-            "内盒应与外壳统一为编辑器代码盒底色 #EDF1FD"
+            (246, 247, 255),
+            "内盒应与外壳统一为编辑器代码盒底色 #F6F7FF"
         );
         assert!(inner.rect.x > shell.rect.x + 3.0, "内卡应相对外盒内缩");
         assert!(inner.rect.w < shell.rect.w - 6.0);

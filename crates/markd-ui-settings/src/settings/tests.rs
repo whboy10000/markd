@@ -1007,40 +1007,44 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
         before = now;
     }
 
-    // 点按钮打开取色浮层
+    // 点按钮打开统一拾色器浮层
     h.frame(&mut s, &mut cfg, click_at(&before, "默认底色"));
     let opened = h.idle(&mut s, &mut cfg, 2);
     assert!(
-        texts(&opened).iter().any(|t| t == "默认底色（跟随主题）"),
-        "浮层应提供「默认底色（跟随主题）」选项"
+        texts(&opened).iter().any(|t| t == "样本") && texts(&opened).iter().any(|t| t == "基本"),
+        "浮层应为统一拾色器小窗口（样本 + 基本色板），实际：{:?}",
+        texts(&opened)
     );
-    let mut swatches: Vec<(Pos2, Color32)> = opened
+    // 点「基本」色板里的蓝色块 #379FF3（弹窗淡入动画期间 fill 带透明度，
+    // 这里按反预乘后的 RGB 匹配色块）。
+    let target = [55u8, 159, 243];
+    let swatch = opened
         .iter()
         .filter_map(|cs| match &cs.shape {
-            // 预设色块半径 10；选中环（13 / 11.2）与主色外环不在此列。
-            egui::Shape::Circle(c) if (c.radius - 10.0).abs() < 0.4 => Some((c.center, c.fill)),
+            egui::Shape::Rect(r)
+                if r.fill.to_srgba_unmultiplied()[..3]
+                    .iter()
+                    .zip(target)
+                    .all(|(a, b)| (*a as i16 - b as i16).abs() <= 3)
+                    && r.rect.width() > 20.0
+                    && r.rect.height() > 10.0 =>
+            {
+                Some(r.rect.center())
+            }
             _ => None,
         })
-        .collect();
-    swatches.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-    swatches.dedup_by(|a, b| (a.0.x - b.0.x).abs() < 0.1 && (a.0.y - b.0.y).abs() < 0.1);
-    assert_eq!(
-        swatches.len(),
-        CODE_BG_PRESETS.len(),
-        "浮层应有 6 个预设色块：{swatches:?}"
-    );
-    // 点第二个预设 #FFFFFF
-    let p = swatches[1].0;
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("样本色板应出现 #379FF3 色块");
     let ev = vec![
-        egui::Event::PointerMoved(p),
+        egui::Event::PointerMoved(swatch),
         egui::Event::PointerButton {
-            pos: p,
+            pos: swatch,
             button: egui::PointerButton::Primary,
             pressed: true,
             modifiers: Default::default(),
         },
         egui::Event::PointerButton {
-            pos: p,
+            pos: swatch,
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: Default::default(),
@@ -1050,15 +1054,15 @@ fn advanced_code_bg_control_picks_preset_and_resets() {
     h.idle(&mut s, &mut cfg, 2);
     assert_eq!(
         cfg.color_overrides.get(ThemeColor::CodeBg),
-        Some([255, 255, 255]),
-        "点第二个预设色应写入 #FFFFFF 覆盖"
+        Some([55, 159, 243]),
+        "点样本色块应写入 #379FF3 覆盖"
     );
     let picked = h.idle(&mut s, &mut cfg, 2);
     assert!(
-        texts(&picked).iter().any(|t| t == "#FFFFFF"),
-        "按钮色值应同步为 #FFFFFF"
+        texts(&picked).iter().any(|t| t == "#379FF3"),
+        "按钮色值应同步为 #379FF3"
     );
-    // 面板里的「恢复默认」清掉覆盖（底部操作条也有同名按钮，取最靠上的那个）
+    // 面板里的「恢复默认」清掉覆盖
     let reset = picked
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -3000,6 +3004,7 @@ fn table_page_has_live_preview_and_all_table_props() {
     for t in [
         "表格快捷工具条",
         "单元格 Tab 导航",
+        "表格字体大小",
         "斑马纹",
         "表格框线",
         "智能列宽",

@@ -288,6 +288,7 @@ impl MarkdApp {
             status_stats: Default::default(),
             status: String::new(),
             toast: None,
+            pending_notice: None,
             about: false,
             yfm_modal: None,
             list_picker: Default::default(),
@@ -534,6 +535,7 @@ impl MarkdApp {
                 freeze_header: self.config.table_freeze_header,
                 partial_display: self.config.table_partial_display,
                 partial_rows: self.config.table_partial_rows.max(1),
+                font_size: markd_core::workspace::table_font_size_px(&self.config),
             },
         );
         // 下划线按钮 U 图标的底线颜色跟着设置走。

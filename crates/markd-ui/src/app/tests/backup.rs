@@ -13,8 +13,16 @@ fn backup_due_respects_interval_and_zero_disables_timer() {
     assert!(!backup_due(10_000, 0, 0), "0 分钟表示关闭定时备份");
     assert!(!backup_due(299, 0, 5), "不足 5 分钟不应触发备份");
     assert!(backup_due(300, 0, 5), "满 5 分钟应触发备份");
-    assert!(!backup_due(7_199, 0, 999), "超过 120 分钟按 120 分钟封顶");
-    assert!(backup_due(7_200, 0, 999), "封顶 120 分钟后应触发备份");
+    assert!(
+        !backup_due(130 * 60, 0, 180),
+        "180 分钟间隔不能按旧的 120 分钟上限提前触发"
+    );
+    assert!(backup_due(180 * 60, 0, 180), "满 180 分钟应触发");
+    assert!(
+        !backup_due(719 * 60 - 1, 0, 999),
+        "超过 719 分钟按 719 分钟封顶"
+    );
+    assert!(backup_due(719 * 60, 0, 999), "封顶 719 分钟后应触发备份");
 }
 
 #[test]
@@ -617,4 +625,187 @@ fn local_backup_dialog_timed_interval_and_retention_fields_are_editable() {
     assert!(all_text_center(&shapes, "（范围7–120）").is_some());
     assert!(all_text_center(&shapes, "10").is_some(), "定时 610 分钟应拆成 10 小时 10 分钟");
     assert!(all_text_center(&shapes, "90").is_some(), "保存周期应显示 90 天");
+}
+
+/// 回归：在本地备份设置弹窗里真实点击「立即备份」，已保存文档要立刻写入一个新版本并显示反馈。
+#[test]
+fn local_backup_dialog_immediate_backup_button_creates_version() {
+    let dir = temp_backup_dir("immediate-click");
+    let backup_root = dir.join("backup-root");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "手动备份内容\n").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.backup.enable_with_root(&backup_root).unwrap();
+    app.doc = Document::new("手动备份内容\n", Some(file.clone()));
+    app.local_backup_settings.open_with(&app.config);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = all_text_center(&shapes, "立即备份").expect("弹窗应有立即备份按钮");
+    click_at(&ctx, &mut app, &mut frame, btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    app.backup.open_for_doc(&app.doc);
+    eprintln!("versions={:?}", app.backup.version_numbers_for_test());
+    let texts: Vec<String> = shapes.iter().filter_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+        _ => None,
+    }).collect();
+    eprintln!("texts={texts:?}");
+    assert_eq!(app.backup.version_numbers_for_test(), vec![1], "点击立即备份应生成版本 #1");
+    assert!(texts.iter().any(|t| t.contains("已手动备份")), "弹窗应显示手动备份成功反馈：{texts:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 「立即备份」在未保存文档上也要有明确反馈（弹窗提示 + 底部轻提示），不能点击后毫无反应。
+#[test]
+fn local_backup_immediate_backup_on_unsaved_document_gives_feedback() {
+    let dir = temp_backup_dir("immediate-unsaved");
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.backup
+        .enable_with_root(&dir.join("backup-root"))
+        .unwrap();
+    app.doc = Document::new("还没保存的正文", None);
+    app.local_backup_settings.open_with(&app.config);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = all_text_center(&shapes, "立即备份").expect("弹窗应有立即备份按钮");
+    click_at(&ctx, &mut app, &mut frame, btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("尚未保存")),
+        "应弹出未保存提示：toast={:?}",
+        app.toast
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("尚未保存")),
+        "弹窗内也应显示反馈文字：{texts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 真实点击弹窗里的三种备份方式，逐一核对自动备份 / 定时备份 / 关闭备份的行为。
+#[test]
+fn local_backup_dialog_three_modes_work_after_ui_clicks() {
+    use markd_core::workspace::BackupMode;
+    let dir = temp_backup_dir("three-modes-ui");
+    let backup_root = dir.join("backup-root");
+    let file = dir.join("doc.md");
+    std::fs::write(&file, "初始内容\n").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.backup.enable_with_root(&backup_root).unwrap();
+    app.doc = Document::new("初始内容\n", Some(file.clone()));
+    app.config.backup_mode = BackupMode::Off;
+    app.config.backup_interval_mins = 0;
+    app.local_backup_settings.open_with(&app.config);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 1) 自动备份：点单选项 → 修改文档 → 静止窗口到点后生成版本。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let auto_pos = all_text_center(&shapes, "自动备份").expect("自动备份选项");
+    click_at(&ctx, &mut app, &mut frame, auto_pos);
+    assert_eq!(app.config.backup_mode, BackupMode::Auto, "点自动备份应切到 Auto");
+    app.backup_seen_rev = app.doc.rev;
+    app.backup_pending_at = 0;
+    app.backup_last_auto_at = 0;
+    app.doc.set_source("自动备份内容\n");
+    app.auto_backup(&ctx);
+    assert!(
+        app.backup_pending_at > 0,
+        "自动备份应识别到文档修改并记录待备份时间"
+    );
+    app.backup_pending_at = now_secs().saturating_sub(10);
+    app.auto_backup(&ctx);
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![1],
+        "自动备份应在修改静止后写入版本"
+    );
+    app.backup.open = false; // 关掉版本列表窗口，避免挡住本地备份弹窗的真实点击
+
+    // 2) 定时备份：点单选项 → 0 分钟旧配置自动补成可用默认值 → 到点后生成版本。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let timed_pos = all_text_center(&shapes, "定时备份").expect("定时备份选项");
+    click_at(&ctx, &mut app, &mut frame, timed_pos);
+    assert_eq!(app.config.backup_mode, BackupMode::Timed, "点定时备份应切到 Timed");
+    assert!(
+        app.config.backup_interval_mins >= 1,
+        "从 0 分钟切到定时备份应补成可用间隔"
+    );
+    app.config.backup_interval_mins = 180;
+    app.doc.set_source("定时备份内容\n");
+    app.last_backup = now_secs().saturating_sub(180 * 60 + 1);
+    app.auto_backup(&ctx);
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![2, 1],
+        "定时备份到点应向版本库写入版本"
+    );
+    assert_eq!(
+        app.backup.select_for_test(2).as_deref(),
+        Some("定时备份内容\n"),
+        "新版本 #2 应包含定时备份时的内容"
+    );
+    app.backup.open = false; // 同上，关掉版本列表窗口再点单选项
+
+    // 3) 关闭备份：自动备份与保存都不再写入，状态栏胶囊显示关闭，手动备份仍可用。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let off_pos = all_text_center(&shapes, "关闭备份").expect("关闭备份选项");
+    click_at(&ctx, &mut app, &mut frame, off_pos);
+    assert_eq!(app.config.backup_mode, BackupMode::Off, "点关闭备份应切到 Off");
+    app.doc.set_source("关闭后的修改\n");
+    app.backup_seen_rev = app.doc.rev;
+    app.backup_pending_at = now_secs().saturating_sub(30);
+    app.auto_backup(&ctx);
+    app.save_to(file.clone());
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![2, 1],
+        "关闭备份后自动备份与保存都不应新增版本"
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        all_text_center(&shapes, "本地备份关").is_some(),
+        "关闭备份后状态栏胶囊应显示「本地备份关」"
+    );
+    app.manual_local_backup(&ctx);
+    app.backup.open_for_doc(&app.doc);
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![3, 2, 1],
+        "手动立即备份不受关闭备份影响"
+    );
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("已手动备份")),
+        "手动备份成功应弹出轻提示：toast={:?}",
+        app.toast
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

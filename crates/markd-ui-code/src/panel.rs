@@ -17,7 +17,7 @@ use markd_ui_shared::{
 };
 
 use crate::code_ui::{
-    code_bar, code_block_overlay, code_float_probe, code_group_overlay, code_prefs,
+    CODE_GUTTER_W, code_bar, code_block_overlay, code_float_probe, code_group_overlay, code_prefs,
     paint_code_group_marker, paint_code_gutter,
 };
 use crate::frames::{
@@ -665,14 +665,14 @@ fn render_code_inner(
                                         ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
                                             if show_ln {
-                                                ui.add_space(58.0);
+                                                ui.add_space(CODE_GUTTER_W);
                                             }
                                             ui.vertical(|ui| {
                                                 let body_w = (env.max_width
                                                     - 12.0
                                                     - left_pad
                                                     - 14.0
-                                                    - if show_ln { 58.0 } else { 0.0 })
+                                                    - if show_ln { CODE_GUTTER_W } else { 0.0 })
                                                 .max(120.0);
                                                 let preview_src = code
                                                     .lines()
@@ -714,7 +714,7 @@ fn render_code_inner(
                                             preview_rect.top() + 8.0,
                                         ),
                                         Pos2::new(
-                                            preview_rect.left() + 56.0,
+                                            preview_rect.left() + 2.0 + CODE_GUTTER_W,
                                             preview_rect.bottom() - 4.0,
                                         ),
                                     );
@@ -750,7 +750,7 @@ fn render_code_inner(
                             );
                             return;
                         }
-                        // 展开态：中间代码卡（与外壳同色的 #EDF1FD 底 + 圆角，无内描边）。
+                        // 展开态：中间代码卡（与外壳同色的 #F6F7FF 底 + 圆角，无内描边）。
                         let show_ln = prefs.show_line_numbers;
                         let left_pad = if show_ln { 8.0 } else { 18.0 };
                         let mut code_body_out: Option<CodeBody> = None;
@@ -768,14 +768,14 @@ fn render_code_inner(
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
                                     if show_ln {
-                                        ui.add_space(58.0);
+                                        ui.add_space(CODE_GUTTER_W);
                                     }
                                     ui.vertical(|ui| {
                                         let body_w = (env.max_width
                                             - 12.0
                                             - left_pad
                                             - 14.0
-                                            - if show_ln { 58.0 } else { 0.0 })
+                                            - if show_ln { CODE_GUTTER_W } else { 0.0 })
                                         .max(120.0);
                                         let body = code_body(
                                             ui,
@@ -806,7 +806,7 @@ fn render_code_inner(
                                 let line_h = theme.code_line_height();
                                 let gutter_body = Rect::from_min_max(
                                     Pos2::new(card_rect.left() + 2.0, card_rect.top() + 8.0),
-                                    Pos2::new(card_rect.left() + 56.0, card_rect.bottom() - 8.0),
+                                    Pos2::new(card_rect.left() + 2.0 + CODE_GUTTER_W, card_rect.bottom() - 8.0),
                                 );
                                 let _ = paint_code_gutter(
                                     ui,

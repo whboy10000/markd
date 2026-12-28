@@ -251,6 +251,10 @@ impl eframe::App for MarkdApp {
         }
         self.handle_shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
+        // `open_file` 等没有 ctx 的入口把拒绝提示暂存起来，这里统一弹出浮层提示。
+        if let Some(msg) = self.pending_notice.take() {
+            self.notify(&ctx, msg);
+        }
 
         let ctx2 = ctx.clone();
         // 菜单栏固定在窗口最顶部（VS Code 风格的单行窄条），下方另起一条格式工具条。
@@ -615,6 +619,7 @@ impl eframe::App for MarkdApp {
                         freeze_header: self.config.table_freeze_header,
                         partial_display: self.config.table_partial_display,
                         partial_rows: self.config.table_partial_rows.max(1),
+                        font_size: markd_core::workspace::table_font_size_px(&self.config),
                     },
                 );
                 self.editor.code_wrap = self.config.code_wrap;
@@ -1121,6 +1126,7 @@ impl eframe::App for MarkdApp {
                             freeze_header: self.config.table_freeze_header,
                             partial_display: self.config.table_partial_display,
                             partial_rows: self.config.table_partial_rows.max(1),
+                            font_size: markd_core::workspace::table_font_size_px(&self.config),
                         },
                     );
                     ctx.request_repaint();
@@ -1137,6 +1143,7 @@ impl eframe::App for MarkdApp {
                             freeze_header: self.config.table_freeze_header,
                             partial_display: self.config.table_partial_display,
                             partial_rows: self.config.table_partial_rows.max(1),
+                            font_size: markd_core::workspace::table_font_size_px(&self.config),
                         },
                     );
                     ctx.request_repaint();

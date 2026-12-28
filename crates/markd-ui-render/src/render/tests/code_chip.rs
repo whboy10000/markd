@@ -50,13 +50,6 @@ fn inlines_of(src: &str) -> Vec<crate::ast::Inline> {
     }
 }
 
-/// 某个字符下标所在字形单元的 [左, 右] 边界（推进宽度口径）。
-fn cell(g: &egui::Galley, ch: usize) -> (f32, f32) {
-    let l = g.pos_from_cursor(egui::text::CCursor::new(ch)).left();
-    let r = g.pos_from_cursor(egui::text::CCursor::new(ch + 1)).left();
-    (l.min(r), l.max(r))
-}
-
 fn ctx_with_fonts() -> std::sync::Arc<egui::Context> {
     let ctx = std::sync::Arc::new(egui::Context::default());
     markd_core_font::fonts::install(&ctx);
@@ -86,19 +79,27 @@ fn code_chip_hugs_code_and_keeps_visible_gap_from_neighbors() {
     let before: usize = plain[..plain.find(needle).expect("代码在所见文本里")]
         .chars()
         .count();
-    let code_l = cell(&galley, before).0;
-    let code_r = cell(&galley, before + needle.chars().count() - 1).1;
+    let row = &galley.rows[0];
+    let code_len = needle.chars().count();
+    let code_glyphs = &row.glyphs[before..before + code_len];
+    let code_l = code_glyphs.first().expect("代码字形").pos.x;
+    let code_r = code_glyphs.last().expect("代码字形").pos.x
+        + code_glyphs.last().expect("代码字形").advance_width;
 
-    // ① 芯片必须完整盖住代码单元，且只多出一小圈内边距（≤2px）。
+    // ① 芯片必须完整盖住代码单元，并在文字左右留出清晰的呼吸空间（约 PAD_X）。
     assert!(
         chip.left() <= code_l && chip.right() >= code_r,
         "芯片没有盖住代码单元：芯片 {chip:?}，代码单元 {code_l:.1}..{code_r:.1}"
     );
+    let pad = crate::render::PAD_X;
+    let left_pad = code_l - chip.left();
+    let right_pad = chip.right() - code_r;
     assert!(
-        code_l - chip.left() <= 2.0 && chip.right() - code_r <= 2.0,
-        "芯片内边距又变大了：左 {:.1} 右 {:.1}（代码单元 {code_l:.1}..{code_r:.1}）",
-        code_l - chip.left(),
-        chip.right() - code_r
+        left_pad >= pad - 1.0
+            && left_pad <= pad + 1.0
+            && right_pad >= pad - 1.0
+            && right_pad <= pad + 1.0,
+        "芯片内边距应约 {pad:.1}px：左 {left_pad:.1} 右 {right_pad:.1}（代码单元 {code_l:.1}..{code_r:.1}）"
     );
 
     // ② 与相邻汉字之间必须看得见空隙（旧实现只剩 0.3px，等于贴着正文）。
@@ -122,8 +123,8 @@ fn code_chip_hugs_code_and_keeps_visible_gap_from_neighbors() {
     );
 }
 
-/// 中文习惯常写作 `文字\`code\`文字`（不带空格）。这时没有余地放内边距，
-/// 芯片必须收在相邻字形边界之内，不能压到汉字笔画上。
+/// 中文习惯常写作 `文字\`code\`文字`（不带空格）。排版时会给芯片前后预留
+/// 水平内边距，因此芯片既不会压到相邻汉字笔画，边框和汉字之间也有可见距离。
 #[test]
 fn code_chip_does_not_overlap_neighbors_when_no_space() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -159,6 +160,13 @@ fn code_chip_does_not_overlap_neighbors_when_no_space() {
     assert!(
         chip.left() <= code_l + 0.6 && chip.right() >= code_r - 0.6,
         "避让把代码切掉太多了：芯片 {chip:?}，代码单元 {code_l:.1}..{code_r:.1}"
+    );
+    // 即便源文里没有空格，排版预留的内边距也应让边框与相邻汉字保持清晰空隙。
+    let gap_l = chip.left() - prev_right;
+    let gap_r = next_left - chip.right();
+    assert!(
+        gap_l >= 2.0 && gap_r >= 2.0,
+        "无空格时芯片边框仍紧贴相邻汉字：左 {gap_l:.1} 右 {gap_r:.1}"
     );
     let _ = before;
 }

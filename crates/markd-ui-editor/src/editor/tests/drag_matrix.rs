@@ -439,6 +439,84 @@ fn active_paragraph_with_inline_code_drag_endpoints_are_exact() {
     assert!(fails.is_empty(), "\n{}", fails.join("\n"));
 }
 
+/// 回归：按下前光标停在行内代码正文首字前（反引号按部分源码模式露出）时起拖，
+/// 拖选期间必须冻结标记露出状态——不能起拖后突然把反引号收起导致整行变窄、
+/// 指针映射漂移，表现为「行内代码拖选有时只能选中一部分」。
+#[test]
+fn revealed_inline_code_keeps_layout_stable_during_drag() {
+    let src = "前文 `inline_code` 后面还有一段文字，拖选应当完整覆盖行内代码与后文内容。";
+    let mut doc = Document::new(src, None);
+    let mut rig = Rig::new();
+    let open_tick = src.chars().position(|c| c == '`').expect("应有反引号");
+    let close_tick = src
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| *c == '`')
+        .nth(1)
+        .map(|(i, _)| i)
+        .expect("应有闭合反引号");
+    let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    // 点进段落，把光标放到开反引号之后、代码正文首字之前（真实点击，不直接改
+    // `last_cursor`，否则下一帧会被 TextEdit 自己的光标状态覆盖回去）。
+    let click_cursor_at = |rig: &mut Rig, doc: &mut Document, st: &mut EditorState, pos| {
+        rig.frame(doc, st, vec![egui::Event::PointerMoved(pos), btn(pos, true)]);
+        rig.frame(doc, st, vec![btn(pos, false)]);
+        for _ in 0..3 {
+            rig.frame(doc, st, vec![]);
+        }
+    };
+
+    let mut fails = Vec::new();
+    // 先确定块内缓冲字符数（含隐藏反引号），终点取闭合反引号后四个字。
+    let mut probe = EditorState::default();
+    rig.click_into(&mut doc, &mut probe, 0);
+    let gchars = rig
+        .galley(&mut doc, &mut probe, 0)
+        .map(|(_, g)| g.text().chars().count())
+        .expect("块可定位");
+    let end_buf = (close_tick + 1 + 4).min(gchars);
+    for (tag, a_ch, b_ch) in [("正向", 0usize, end_buf), ("反向", end_buf, 0usize)] {
+        let mut st = EditorState::default();
+        // 隐藏的反引号只有 0.1px 宽，插入点 3 与 4 几乎重合；往右偏 1.5px
+        // 落在代码首字左半边，最近插入点才是「反引号之后、正文首字之前」。
+        let tick_pos = rig
+            .aim(&mut doc, &mut st, 0, open_tick + 1)
+            .expect("开反引号后插入点可定位")
+            .0
+            + egui::vec2(1.5, 0.0);
+        click_cursor_at(&mut rig, &mut doc, &mut st, tick_pos);
+        assert_eq!(
+            st.last_cursor,
+            open_tick + 1,
+            "{tag}：光标应停在行内代码正文首字前（反引号露出）"
+        );
+        rig.frame(&mut doc, &mut st, vec![]);
+        let a = rig.aim(&mut doc, &mut st, 0, a_ch).expect("起点可定位");
+        let b = rig.aim(&mut doc, &mut st, 0, b_ch).expect("终点可定位");
+        let sel = rig.drag(&mut doc, &mut st, &[a.0, b.0]);
+        let want = if tag == "正向" {
+            b.1
+        } else {
+            // 反向拖选时被按下的那个字必须包含在选区内（锚点取字符格右界）。
+            let plain = doc.blocks[0].plain();
+            crate::render::grapheme_end_at(&plain, a.1).min(plain.chars().count())
+        };
+        match verify(&doc, sel, (0, 0), tag) {
+            Ok((_, ec)) if ec != want => {
+                fails.push(format!("{tag}：终点字符 {ec} ≠ 落点 {want}"));
+            }
+            Ok(_) => {}
+            Err(e) => fails.push(e),
+        }
+    }
+    assert!(fails.is_empty(), "\n{}", fails.join("\n"));
+}
+
 /// 渲染态（活动块是另一块）含行内代码段落：同样逐档校验终点。
 #[test]
 fn rendered_paragraph_with_inline_code_drag_endpoints_are_exact() {

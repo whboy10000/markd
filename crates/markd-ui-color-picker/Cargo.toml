@@ -1,0 +1,10 @@
+[package]
+name = "markd-ui-color-picker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 统一拾色器：HSV 选色区、色相条、Hex/RGB 输入与分组样本色板"
+
+[dependencies]
+egui.workspace = true
+markd-core-theme.workspace = true

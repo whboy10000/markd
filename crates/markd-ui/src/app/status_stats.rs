@@ -47,7 +47,7 @@ pub(super) fn fmt_stat_num(n: usize) -> String {
     out
 }
 
-/// 状态栏里的「统计」按钮：柱状小图标 + 文案 + 指向弹出方向的 chevron。
+/// 状态栏里的「统计」按钮：柱状小图标 + 文案；无外边框，也不画右侧箭头。
 pub(super) fn button(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -64,8 +64,7 @@ pub(super) fn button(
         .x;
     let h = 24.0;
     let icon_w = 12.0;
-    let arrow_w = 7.0;
-    let w = 9.0 + icon_w + 5.0 + text_w + 4.0 + arrow_w + 9.0;
+    let w = 9.0 + icon_w + 5.0 + text_w + 9.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -74,29 +73,15 @@ pub(super) fn button(
         return resp;
     }
     let hovered = resp.hovered();
-    let (bg, border, fg) = if open {
-        (
-            rgba(theme.accent, if dark { 42 } else { 26 }),
-            rgba(theme.accent, if dark { 112 } else { 96 }),
-            theme.accent,
-        )
+    let (bg, fg) = if open {
+        (rgba(theme.accent, if dark { 42 } else { 26 }), theme.accent)
     } else if hovered {
-        (pal.hover_bg, pal.pill_border, pal.ink)
+        (pal.hover_bg, pal.ink)
     } else {
-        (
-            rgba(pal.ink, if dark { 15 } else { 10 }),
-            pal.pill_border,
-            pal.tool_label,
-        )
+        (rgba(pal.ink, if dark { 15 } else { 10 }), pal.tool_label)
     };
     let p = ui.painter();
     p.rect_filled(rect, 12.0, bg);
-    p.rect_stroke(
-        rect,
-        egui::CornerRadius::same(12),
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
 
     // 12×12 柱状统计图标：三根底对齐、依次增高的圆角柱。
     let icon = egui::Rect::from_min_size(
@@ -107,10 +92,8 @@ pub(super) fn button(
     for (i, frac) in [0.42f32, 0.68, 1.0].iter().enumerate() {
         let bh = icon_w * *frac;
         let x = icon.left() + i as f32 * 4.6;
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(x, icon.bottom() - bh),
-            egui::vec2(bar_w, bh),
-        );
+        let bar =
+            egui::Rect::from_min_size(egui::pos2(x, icon.bottom() - bh), egui::vec2(bar_w, bh));
         p.rect_filled(bar, 1.2, fg);
     }
 
@@ -122,25 +105,6 @@ pub(super) fn button(
         fg,
     );
 
-    // 小箭头：收起时朝上（提示向上弹出），展开时翻转朝下。
-    let cx = rect.right() - 9.0 - arrow_w * 0.5;
-    let cy = rect.center().y;
-    let tip_y = if open { cy + 2.2 } else { cy - 2.4 };
-    let end_y = if open { cy - 1.2 } else { cy + 1.4 };
-    p.line_segment(
-        [
-            egui::pos2(cx - 3.1, end_y),
-            egui::pos2(cx, tip_y),
-        ],
-        egui::Stroke::new(1.35, fg),
-    );
-    p.line_segment(
-        [
-            egui::pos2(cx, tip_y),
-            egui::pos2(cx + 3.1, end_y),
-        ],
-        egui::Stroke::new(1.35, fg),
-    );
     resp
 }
 
@@ -168,7 +132,11 @@ pub(super) fn show(
     }
 
     let t = ctx
-        .animate_bool_with_time(egui::Id::unique("markd_status_stats_popup_anim"), true, 0.18)
+        .animate_bool_with_time(
+            egui::Id::unique("markd_status_stats_popup_anim"),
+            true,
+            0.18,
+        )
         .clamp(0.0, 1.0);
     if t < 0.999 {
         ctx.request_repaint();
@@ -224,10 +192,7 @@ pub(super) fn show(
             ];
             let x0 = rect.left() + POPUP_PAD_X;
             let col_w = (rect.width() - POPUP_PAD_X * 2.0) / 3.0;
-            let value_font = egui::FontId::new(
-                14.0,
-                egui::FontFamily::Name("markd-bold".into()),
-            );
+            let value_font = egui::FontId::new(14.0, egui::FontFamily::Name("markd-bold".into()));
             let label_font = egui::FontId::proportional(11.0);
             for (i, (label, value)) in items.iter().enumerate() {
                 let cx = x0 + col_w * (i as f32 + 0.5);

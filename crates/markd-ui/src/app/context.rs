@@ -167,7 +167,8 @@ impl MarkdApp {
     }
 
     /// 表格单元格右键菜单：插入/删除行列、清空单元格、设置对齐方式、删除表格。
-    /// 视觉与书签/目录右键菜单保持同一套紫色主题语言。
+    /// 视觉与图片右键菜单同一套品牌卡片语言：白卡 / 深蓝黑卡、16px 大圆角、
+    /// 柔和蓝紫投影、淡紫渐变信息头和带圆角图标底的动效菜单行。
     pub(super) fn table_context_menu(&mut self, ctx: &egui::Context) {
         if self.home {
             self.table_ctx_menu = None;
@@ -214,33 +215,33 @@ impl MarkdApp {
         .map(|c| crate::ast::inline_plain(c).trim().is_empty())
         .unwrap_or(true);
 
-        let theme = self.theme.clone();
-        let dark = theme.kind.is_dark();
-        let accent = theme.accent;
-        let accent2 = theme.accent.lerp_to_gamma(theme.text, 0.18);
+        let dark = self.theme.kind.is_dark();
+        // 与工具栏 / 图片右键菜单共用品牌调色板：浅色白卡、深色蓝黑卡，
+        // 不再铺偏灰的 `theme.panel`。
+        let tp = super::paint::ToolbarPalette::from_dark(dark);
+        let accent = tp.primary;
+        let accent2 = tp.primary2;
         let soft = Color32::from_rgba_unmultiplied(
             accent.r(),
             accent.g(),
             accent.b(),
-            if dark { 46 } else { 24 },
-        );
-        let soft_hover = Color32::from_rgba_unmultiplied(
-            accent.r(),
-            accent.g(),
-            accent.b(),
-            if dark { 72 } else { 42 },
+            if dark { 40 } else { 20 },
         );
         let danger = if dark {
             Color32::from_rgb(248, 113, 113)
         } else {
             Color32::from_rgb(220, 38, 38)
         };
-        let danger_hover = Color32::from_rgba_unmultiplied(
-            danger.r(),
-            danger.g(),
-            danger.b(),
-            if dark { 42 } else { 24 },
-        );
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 14],
+            blur: 38,
+            spread: 0,
+            color: if dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 155)
+            } else {
+                Color32::from_rgba_unmultiplied(28, 36, 78, 62)
+            },
+        };
         let title = if row == 0 {
             format!("表头 · 第 {} 列", col + 1)
         } else {
@@ -254,155 +255,216 @@ impl MarkdApp {
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
-                egui::Frame::menu(ui.style())
-                    .fill(theme.panel)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(10.0)
-                    .inner_margin(6.0)
+                egui::Frame::new()
+                    .fill(tp.card)
+                    .stroke(Stroke::new(1.0, tp.card_border))
+                    .corner_radius(16.0)
+                    .inner_margin(8.0)
+                    .shadow(shadow)
                     .show(ui, |ui| {
-                        ui.set_width(236.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                        ui.set_width(252.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
 
-                        // 顶部摘要：紫色圆角表格图标 + 当前单元格位置。
+                        // 顶部摘要卡：淡主题紫底 + 圆角表格图标 + 粗体位置 + 状态点副标题。
                         let (head_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 48.0),
+                            egui::vec2(ui.available_width(), 62.0),
                             Sense::hover(),
                         );
+                        let head_fill = if dark {
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 24)
+                        } else {
+                            super::paint::lerp_color(tp.card, accent, 0.055)
+                        };
+                        let head_border = Color32::from_rgba_unmultiplied(
+                            accent.r(),
+                            accent.g(),
+                            accent.b(),
+                            if dark { 46 } else { 26 },
+                        );
+                        let p = ui.painter();
+                        p.rect_filled(head_rect, egui::CornerRadius::same(12), head_fill);
+                        p.rect_stroke(
+                            head_rect,
+                            egui::CornerRadius::same(12),
+                            Stroke::new(1.0, head_border),
+                            egui::StrokeKind::Inside,
+                        );
                         let icon = Rect::from_min_size(
-                            Pos2::new(head_rect.left() + 7.0, head_rect.center().y - 14.0),
-                            Vec2::splat(28.0),
+                            Pos2::new(head_rect.left() + 10.0, head_rect.center().y - 19.0),
+                            Vec2::splat(38.0),
                         );
-                        ui.painter()
-                            .rect_filled(icon, egui::CornerRadius::same(8), soft);
-                        paint_table_grid_icon(ui.painter(), icon.shrink(6.5), accent2);
-                        ui.painter().text(
-                            Pos2::new(icon.right() + 10.0, head_rect.top() + 16.0),
-                            Align2::LEFT_CENTER,
-                            &title,
-                            FontId::proportional(12.5),
-                            theme.text,
+                        p.rect_filled(icon, egui::CornerRadius::same(11), soft);
+                        p.rect_stroke(
+                            icon,
+                            egui::CornerRadius::same(11),
+                            Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(
+                                    accent.r(),
+                                    accent.g(),
+                                    accent.b(),
+                                    if dark { 58 } else { 38 },
+                                ),
+                            ),
+                            egui::StrokeKind::Inside,
                         );
-                        ui.painter().text(
-                            Pos2::new(icon.right() + 10.0, head_rect.top() + 33.0),
-                            Align2::LEFT_CENTER,
-                            &subtitle,
-                            FontId::proportional(10.5),
-                            theme.dim,
+                        paint_table_grid_icon(p, icon.shrink(10.0), accent2);
+                        let tx = icon.right() + 11.0;
+                        let title_galley = p.layout_no_wrap(
+                            title,
+                            FontId::new(13.2, egui::FontFamily::Name("markd-bold".into())),
+                            tp.ink,
                         );
+                        p.galley(
+                            Pos2::new(tx, head_rect.center().y - 17.0),
+                            title_galley,
+                            tp.ink,
+                        );
+                        let sub_galley = p.layout_no_wrap(
+                            subtitle,
+                            FontId::new(10.5, egui::FontFamily::Proportional),
+                            tp.muted,
+                        );
+                        let sub_top = head_rect.center().y + 4.0;
+                        let status_dot = Pos2::new(tx + 3.0, sub_top + sub_galley.size().y * 0.5);
+                        p.circle_filled(status_dot, 2.4, accent);
+                        p.galley(Pos2::new(tx + 10.0, sub_top), sub_galley, tp.muted);
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
-                        let menu_row = |ui: &mut egui::Ui,
-                                        glyph: TblGlyph,
-                                        label: &str,
-                                        enabled: bool,
-                                        danger_row: bool,
-                                        arrow: bool|
+                        let paint_row = |ui: &mut egui::Ui,
+                                         glyph: TblGlyph,
+                                         label: &str,
+                                         enabled: bool,
+                                         danger_row: bool,
+                                         arrow: bool|
                          -> egui::Response {
                             let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 29.0),
+                                egui::vec2(ui.available_width(), 32.0),
                                 Sense::click(),
                             );
                             let hovered = enabled && resp.hovered();
-                            if hovered {
+                            let row_id = ui.scope_id().with(("table_menu_row", label));
+                            let hover_t =
+                                ui.ctx().animate_bool_with_time(row_id, hovered, 0.10) as f32;
+                            let tone = if danger_row { danger } else { accent };
+                            let hover_alpha = if danger_row {
+                                if dark { 58.0 } else { 26.0 }
+                            } else if dark {
+                                64.0
+                            } else {
+                                26.0
+                            };
+                            if hover_t > 0.01 {
                                 ui.painter().rect_filled(
                                     rect,
-                                    egui::CornerRadius::same(6),
-                                    if danger_row { danger_hover } else { soft_hover },
-                                );
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(
-                                        Pos2::new(rect.left() + 2.0, rect.top() + 6.5),
-                                        egui::vec2(2.0, 16.0),
+                                    egui::CornerRadius::same(9),
+                                    Color32::from_rgba_unmultiplied(
+                                        tone.r(),
+                                        tone.g(),
+                                        tone.b(),
+                                        (hover_alpha * hover_t).round() as u8,
                                     ),
-                                    egui::CornerRadius::same(1),
-                                    if danger_row { danger } else { accent },
                                 );
                             }
-                            let text_color = if danger_row {
+                            let icon_c = Pos2::new(rect.left() + 20.0, rect.center().y);
+                            if hover_t > 0.01 {
+                                ui.painter().rect_filled(
+                                    Rect::from_center_size(icon_c, Vec2::splat(22.0)),
+                                    egui::CornerRadius::same(7),
+                                    Color32::from_rgba_unmultiplied(
+                                        tone.r(),
+                                        tone.g(),
+                                        tone.b(),
+                                        ((if dark { 42.0 } else { 20.0 }) * hover_t).round() as u8,
+                                    ),
+                                );
+                            }
+                            let text_color = if !enabled {
+                                tp.muted.gamma_multiply(0.65)
+                            } else if danger_row {
                                 danger
-                            } else if !enabled {
-                                theme.dim.gamma_multiply(0.55)
-                            } else if hovered {
-                                accent2
                             } else {
-                                theme.text
+                                super::paint::lerp_color(tp.ink, accent, hover_t)
                             };
-                            let icon_color = if danger_row {
+                            let icon_color = if !enabled {
+                                tp.muted.gamma_multiply(0.55)
+                            } else if danger_row {
                                 danger
-                            } else if !enabled {
-                                theme.dim.gamma_multiply(0.5)
-                            } else if hovered {
-                                accent
                             } else {
-                                theme.dim
+                                super::paint::lerp_color(tp.ink_soft, accent, hover_t)
                             };
-                            let ico = Rect::from_center_size(
-                                Pos2::new(rect.left() + 18.0, rect.center().y),
-                                Vec2::splat(14.0),
+                            paint_table_menu_glyph(
+                                ui.painter(),
+                                Rect::from_center_size(icon_c, Vec2::splat(15.0)),
+                                glyph,
+                                icon_color,
                             );
-                            paint_table_menu_glyph(ui.painter(), ico, glyph, icon_color);
                             ui.painter().text(
-                                Pos2::new(rect.left() + 34.0, rect.center().y),
+                                Pos2::new(rect.left() + 39.0, rect.center().y),
                                 Align2::LEFT_CENTER,
                                 label,
                                 FontId::proportional(13.0),
                                 text_color,
                             );
                             if arrow {
-                                ui.painter().text(
-                                    Pos2::new(rect.right() - 11.0, rect.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    "›",
-                                    FontId::proportional(14.0),
-                                    if enabled { theme.dim } else { icon_color },
+                                let slide = 1.2 * hover_t;
+                                let c = Pos2::new(rect.right() - 14.0 + slide, rect.center().y);
+                                let sc = super::paint::lerp_color(tp.muted, accent, hover_t);
+                                ui.painter().line_segment(
+                                    [c + Vec2::new(-1.6, -3.2), c + Vec2::new(1.6, 0.0)],
+                                    Stroke::new(1.4, sc),
+                                );
+                                ui.painter().line_segment(
+                                    [c + Vec2::new(1.6, 0.0), c + Vec2::new(-1.6, 3.2)],
+                                    Stroke::new(1.4, sc),
                                 );
                             }
-                            if enabled && resp.hovered() {
+                            if hovered {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                             resp
                         };
 
                         if row >= 1
-                            && menu_row(ui, TblGlyph::Plus, "在上方插入行", row >= 1, false, false)
+                            && paint_row(ui, TblGlyph::Plus, "在上方插入行", row >= 1, false, false)
                                 .clicked()
                         {
                             chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertRow(row - 1)));
                         }
-                        if menu_row(ui, TblGlyph::Plus, "在下方插入行", true, false, false)
+                        if paint_row(ui, TblGlyph::Plus, "在下方插入行", true, false, false)
                             .clicked()
                         {
                             chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertRow(row)));
                         }
                         if col >= 1
-                            && menu_row(ui, TblGlyph::Plus, "在左侧插入列", col >= 1, false, false)
+                            && paint_row(ui, TblGlyph::Plus, "在左侧插入列", col >= 1, false, false)
                                 .clicked()
                         {
                             chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertCol(col - 1)));
                         }
-                        if menu_row(ui, TblGlyph::Plus, "在右侧插入列", true, false, false)
+                        if paint_row(ui, TblGlyph::Plus, "在右侧插入列", true, false, false)
                             .clicked()
                         {
                             chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertCol(col)));
                         }
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
                         if row >= 1
-                            && menu_row(ui, TblGlyph::Minus, "删除当前行", row >= 1, true, false)
+                            && paint_row(ui, TblGlyph::Minus, "删除当前行", row >= 1, true, false)
                                 .clicked()
                         {
                             chosen = Some(TableMenuChoice::Op(editor::TableOp::DeleteRow(row)));
                         }
                         if cols > 1
-                            && menu_row(ui, TblGlyph::Minus, "删除当前列", cols > 1, true, false)
+                            && paint_row(ui, TblGlyph::Minus, "删除当前列", cols > 1, true, false)
                                 .clicked()
                         {
                             chosen = Some(TableMenuChoice::Op(editor::TableOp::DeleteCol(col)));
                         }
                         if !cell_empty
-                            && menu_row(
+                            && paint_row(
                                 ui,
                                 TblGlyph::Clear,
                                 "清空单元格内容",
@@ -416,53 +478,112 @@ impl MarkdApp {
                                 Some(TableMenuChoice::Op(editor::TableOp::ClearCell(row, col)));
                         }
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
                         let align_resp =
-                            menu_row(ui, TblGlyph::Align, "设置对齐方式", true, false, true);
-                        egui::Popup::menu(&align_resp)
-                            .style(menu_style(&theme))
-                            .show(|ui| {
-                                ui.set_min_width(164.0);
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
-                                let caption = |ui: &mut egui::Ui, text: &str| {
-                                    ui.add_space(2.0);
-                                    ui.label(RichText::new(text).size(10.5).color(theme.dim));
+                            paint_row(ui, TblGlyph::Align, "设置对齐方式", true, false, true);
+                        let sub_frame = egui::Frame::new()
+                            .fill(tp.card)
+                            .stroke(Stroke::new(1.0, tp.card_border))
+                            .corner_radius(14.0)
+                            .inner_margin(8.0)
+                            .shadow(shadow);
+                        egui::Popup::menu(&align_resp).frame(sub_frame).show(|ui| {
+                            ui.set_width(180.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
+                            let caption = |ui: &mut egui::Ui, text: &str| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 24.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 10.0, rect.center().y + 2.0),
+                                    Align2::LEFT_CENTER,
+                                    text,
+                                    FontId::new(10.5, egui::FontFamily::Name("markd-bold".into())),
+                                    tp.muted,
+                                );
+                            };
+                            let paint_sub_row =
+                                |ui: &mut egui::Ui, label: &str, checked: bool| -> egui::Response {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 31.0),
+                                        Sense::click(),
+                                    );
+                                    let hovered = resp.hovered();
+                                    let row_id = ui.scope_id().with(("table_sub_row", label));
+                                    let hover_t =
+                                        ui.ctx().animate_bool_with_time(row_id, hovered, 0.10)
+                                            as f32;
+                                    if hover_t > 0.01 {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(8),
+                                            Color32::from_rgba_unmultiplied(
+                                                accent.r(),
+                                                accent.g(),
+                                                accent.b(),
+                                                ((if dark { 64.0 } else { 26.0 }) * hover_t).round()
+                                                    as u8,
+                                            ),
+                                        );
+                                    }
+                                    let tc = super::paint::lerp_color(tp.ink, accent, hover_t);
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 10.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        label,
+                                        FontId::proportional(12.8),
+                                        tc,
+                                    );
+                                    if checked {
+                                        let c = Pos2::new(rect.right() - 12.0, rect.center().y);
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)],
+                                            Stroke::new(1.7, accent),
+                                        );
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)],
+                                            Stroke::new(1.7, accent),
+                                        );
+                                    }
+                                    if hovered {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    resp
                                 };
-                                caption(ui, "当前列");
-                                for (label, al) in [
-                                    ("左对齐", Align::Left),
-                                    ("居中", Align::Center),
-                                    ("右对齐", Align::Right),
-                                ] {
-                                    if menu_button_row(ui, label, None, current_align == al, &theme)
-                                    {
-                                        chosen = Some(TableMenuChoice::Op(
-                                            editor::TableOp::SetAlignCol(col, al),
-                                        ));
-                                        ui.close();
-                                    }
+                            caption(ui, "当前列");
+                            for (label, al) in [
+                                ("左对齐", Align::Left),
+                                ("居中", Align::Center),
+                                ("右对齐", Align::Right),
+                            ] {
+                                if paint_sub_row(ui, label, current_align == al).clicked() {
+                                    chosen = Some(TableMenuChoice::Op(
+                                        editor::TableOp::SetAlignCol(col, al),
+                                    ));
+                                    ui.close();
                                 }
-                                menu_separator(ui, &theme);
-                                caption(ui, "整张表格");
-                                for (label, al) in [
-                                    ("整表左对齐", Align::Left),
-                                    ("整表居中", Align::Center),
-                                    ("整表右对齐", Align::Right),
-                                ] {
-                                    let checked = all_same_align && current_align == al;
-                                    if menu_button_row(ui, label, None, checked, &theme) {
-                                        chosen = Some(TableMenuChoice::Op(
-                                            editor::TableOp::SetAlign(al),
-                                        ));
-                                        ui.close();
-                                    }
+                            }
+                            image_menu_separator(ui, &tp);
+                            caption(ui, "整张表格");
+                            for (label, al) in [
+                                ("整表左对齐", Align::Left),
+                                ("整表居中", Align::Center),
+                                ("整表右对齐", Align::Right),
+                            ] {
+                                let checked = all_same_align && current_align == al;
+                                if paint_sub_row(ui, label, checked).clicked() {
+                                    chosen =
+                                        Some(TableMenuChoice::Op(editor::TableOp::SetAlign(al)));
+                                    ui.close();
                                 }
-                            });
+                            }
+                        });
 
-                        menu_separator(ui, &theme);
+                        image_menu_separator(ui, &tp);
 
-                        if menu_row(ui, TblGlyph::Trash, "删除表格", true, true, false).clicked()
+                        if paint_row(ui, TblGlyph::Trash, "删除表格", true, true, false).clicked()
                         {
                             chosen = Some(TableMenuChoice::DeleteTable);
                         }

@@ -123,6 +123,7 @@ pub(super) fn test_app() -> MarkdApp {
         status_stats: Default::default(),
         status: String::new(),
         toast: None,
+        pending_notice: None,
         about: false,
         yfm_modal: None,
         list_picker: Default::default(),

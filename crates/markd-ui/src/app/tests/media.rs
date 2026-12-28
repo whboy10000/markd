@@ -2332,9 +2332,10 @@ fn image_link_health_check_marks_404_and_publishes() {
     );
 }
 
-/// 真实拖放事件（RawInput.dropped_files）：多张图片经 handle_dropped_files 按顺序落盘并插入。
+/// 真实拖放事件（RawInput.dropped_files）：非 .md/.markdown 文件（图片、PDF 等）
+/// 不再插入文档，只弹出「仅支持两种格式」的提示，且不新开标签。
 #[test]
-fn dropped_image_files_event_inserts_in_drag_order() {
+fn dropped_non_markdown_files_event_shows_unsupported_tip() {
     use eframe::App as _;
     use std::sync::Arc;
 
@@ -2353,17 +2354,11 @@ fn dropped_image_files_event_inserts_in_drag_order() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let doc_path = dir.join("note.md");
-    std::fs::write(&doc_path, "").unwrap();
+    std::fs::write(&doc_path, "# 原文档\n\n正文").unwrap();
     let mut dropped = Vec::new();
-    for (i, name) in ["second.png", "first.png"].iter().enumerate() {
+    for name in ["photo.png", "manual.pdf"] {
         let p = dir.join(name);
-        image::RgbaImage::from_pixel(
-            3 + i as u32,
-            3,
-            image::Rgba([220, 40 + i as u8 * 80, 60, 255]),
-        )
-        .save(&p)
-        .unwrap();
+        std::fs::write(&p, b"not markdown").unwrap();
         dropped.push(p);
     }
 
@@ -2375,7 +2370,8 @@ fn dropped_image_files_event_inserts_in_drag_order() {
     app.config.insert_image_to_assets = true;
     app.config.image_compress_on_insert = false;
     app.config.image_relative = true;
-    app.doc = Document::new("", Some(doc_path));
+    app.doc = Document::new("# 原文档\n\n正文", Some(doc_path));
+    let tabs_before = app.tabs.len();
 
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -2399,15 +2395,14 @@ fn dropped_image_files_event_inserts_in_drag_order() {
     out.textures_delta.clear();
 
     let src = app.doc.source();
-    let p_second = src
-        .find("second.png")
-        .unwrap_or_else(|| panic!("缺 second.png：{src}"));
-    let p_first = src
-        .find("first.png")
-        .unwrap_or_else(|| panic!("缺 first.png：{src}"));
-    assert!(p_second < p_first, "应按拖入顺序生成：{src}");
-    assert_eq!(src.matches("![").count(), 2, "{src}");
-    assert!(app.status.contains("2 张"), "{}", app.status);
+    assert_eq!(src, "# 原文档\n\n正文", "非 Markdown 文件不应写入文档：{src}");
+    assert_eq!(app.tabs.len(), tabs_before, "不应为非 Markdown 文件新开标签");
+    assert!(
+        app.status.contains("仅支持 .md 和 .markdown"),
+        "状态栏应提示仅支持两种格式：{}",
+        app.status
+    );
+    assert!(app.toast.is_some(), "应弹出轻提示");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

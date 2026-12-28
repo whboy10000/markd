@@ -23,7 +23,7 @@ pub use bar::{
 };
 pub use config::{
     TableDisplayConfig, TablePalette, set_table_bar_visible, set_table_display, table_bar_visible,
-    table_cell_fill, table_display, table_fold_is_partial, table_palette,
+    table_cell_fill, table_display, table_fold_is_partial, table_palette, table_text_size,
     table_visible_data_rows_for,
 };
 pub use geometry::{

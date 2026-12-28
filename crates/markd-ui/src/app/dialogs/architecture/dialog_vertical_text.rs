@@ -196,7 +196,12 @@ impl ArchitectureDialog {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("自定义：");
-                                ui.color_edit_button_srgba(&mut state.color);
+                                markd_ui_color_picker::color_button_rgba(
+                                    ui,
+                                    ("arch_vertical_text_color",),
+                                    &picker_theme(ui),
+                                    &mut state.color,
+                                );
                             });
                         });
                     ui.label(egui::RichText::new("行距").size(12.0));

@@ -960,44 +960,32 @@ pub(super) fn show(
             );
         });
 
-    // ---------- 自定义取色面板 ----------
+    // ---------- 自定义取色面板（统一拾色器小窗口） ----------
     if st.custom_picker && !closing {
-        let pick_w = 244.0;
+        let pick_w = markd_ui_color_picker::PANEL_WIDTH + 20.0;
+        let pick_h = 548.0;
         let pick_x =
             (popup.right() - pick_w).clamp(screen.left() + 10.0, screen.right() - pick_w - 10.0);
         let mut pick_y = popup.bottom() + 8.0;
-        if pick_y + 270.0 > screen.bottom() - 8.0 {
-            pick_y = (popup.top() - 8.0 - 260.0).max(screen.top() + 8.0);
+        if pick_y + pick_h > screen.bottom() - 8.0 {
+            pick_y = (popup.top() - 8.0 - pick_h).max(screen.top() + 8.0);
         }
-        let mut c32 = Color32::from_rgb(st.custom_rgb[0], st.custom_rgb[1], st.custom_rgb[2]);
+        let mut rgb = st.custom_rgb;
         egui::Area::new(egui::Id::unique("markd_tag_custom_picker"))
             .order(egui::Order::Foreground)
             .fixed_pos(Pos2::new(pick_x, pick_y))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(pal.card)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .corner_radius(egui::CornerRadius::same(14))
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(pick_w - 20.0);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "自定义颜色 {}",
-                                rgb_to_hex(st.custom_rgb)
-                            ))
-                            .size(11.5)
-                            .color(pal.ink),
-                        );
-                        ui.add_space(4.0);
-                        if egui::color_picker::color_picker_color32(
-                            ui,
-                            &mut c32,
-                            egui::widgets::color_picker::Alpha::Opaque,
-                        ) {
-                            custom_changed = Some([c32.r(), c32.g(), c32.b()]);
-                        }
-                    });
+                markd_ui_color_picker::frame(theme).show(ui, |ui| {
+                    let out = markd_ui_color_picker::panel(
+                        ui,
+                        "markd_tag_custom_picker",
+                        theme,
+                        &mut rgb,
+                    );
+                    if out.changed {
+                        custom_changed = Some(rgb);
+                    }
+                });
             });
         st.picker_rect = ctx
             .memory(|m| m.area_rect(egui::Id::unique("markd_tag_custom_picker")))

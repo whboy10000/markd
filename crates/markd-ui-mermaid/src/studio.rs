@@ -1619,7 +1619,7 @@ fn color_field(ui: &mut Ui, theme: &Theme, label: &str, rgb: &mut [u8; 3]) {
             ui.set_width(190.0);
             ui.label(RichText::new(label).size(12.0).color(theme.text));
         });
-        ui.color_edit_button_srgb(rgb);
+        markd_ui_color_picker::color_button(ui, ("mermaid_studio_color", label), theme, rgb);
         ui.label(
             RichText::new(hex_color(*rgb))
                 .monospace()

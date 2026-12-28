@@ -278,6 +278,11 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     // 光标位置传给排版器：紧挨光标的标记要显示出来，
     // 不然在加粗文字旁边按 Shift+8 打的星号会看不见。
     let caret = state.last_cursor;
+    // 拖选期间沿用按下那一刻冻结的光标决定标记露出（`**` / 反引号 / `<em>` 等）：
+    // 不能改成 None（全部收起），否则按下前光标若停在行内代码正文首字前、标记正
+    // 露着，起拖下一帧整行会凭空变窄，指针下的字符映射随之漂移，表现为拖选
+    // 行内代码时「有时只能选中一部分」。静态编辑仍按实时光标露出。
+    let drag_cursor = state.drag_reveal_cursor;
     // 上一帧的选区：行内代码被选中时用它把代码片底色换成选区色。
     let sel = state.sel;
     // 列表项正文跟随参考页 1.85 倍行高，与渲染态保持同一行框，
@@ -301,7 +306,11 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             base_size,
             theme.text,
             wrap,
-            if drag_in_progress { None } else { Some(caret) },
+            if drag_in_progress {
+                drag_cursor
+            } else {
+                Some(caret)
+            },
             sel,
         );
         if let Some(style) = paragraph_style_opt.as_ref() {

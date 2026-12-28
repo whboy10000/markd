@@ -68,6 +68,7 @@ impl MarkdApp {
 
     /// 一次从文件管理器拖入多张图片：按拖入顺序复制到资源目录、合成一组
     /// Markdown 一次插入，再在按设置批量后台上传图床（顺序与拖入一致）。
+    #[cfg(test)]
     pub(super) fn insert_dropped_images(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if self.readonly_blocks_edit() {
             return;

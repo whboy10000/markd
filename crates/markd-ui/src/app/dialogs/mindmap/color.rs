@@ -163,7 +163,14 @@ pub(crate) fn mind_text_color_button(
             }
             ui.label(egui::RichText::new("100%").color(theme.dim));
             let mut custom = current;
-            if ui.color_edit_button_srgba(&mut custom).changed() {
+            if markd_ui_color_picker::color_button_rgba(
+                ui,
+                ("mind_text_color",),
+                theme,
+                &mut custom,
+            )
+            .changed
+            {
                 style.text_color = Some(custom);
                 *hex = color_hex(custom);
             }
@@ -290,9 +297,21 @@ pub(crate) fn mind_color_picker(
         *more_open = !*more_open;
     }
     if *more_open {
-        let mut c = style.fill.unwrap_or_else(|| color_of(0x337AC9));
-        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
-            apply_fill(style, recent, hex, c);
+        let c = style.fill.unwrap_or_else(|| color_of(0x337AC9));
+        let mut rgb = [c.r(), c.g(), c.b()];
+        let out = markd_ui_color_picker::panel_body(
+            ui,
+            ("mind_fill_more",),
+            theme,
+            &mut rgb,
+        );
+        if out.changed {
+            apply_fill(
+                style,
+                recent,
+                hex,
+                egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+            );
         }
     }
     let r = ui.add(egui::Button::new("填充类型   ›").frame(false));
@@ -420,9 +439,21 @@ pub(crate) fn mind_style_color_picker(
     ui.separator();
     mind_more_colors_row(ui, more_open, theme);
     if *more_open {
-        let mut c = current.unwrap_or_else(|| color_of(0x808080));
-        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
-            apply_style_color(current, recent, hex, c);
+        let c = current.unwrap_or_else(|| color_of(0x808080));
+        let mut rgb = [c.r(), c.g(), c.b()];
+        let out = markd_ui_color_picker::panel_body(
+            ui,
+            ("mind_style_more",),
+            theme,
+            &mut rgb,
+        );
+        if out.changed {
+            apply_style_color(
+                current,
+                recent,
+                hex,
+                egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+            );
         }
     }
 }

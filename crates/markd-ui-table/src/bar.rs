@@ -260,46 +260,20 @@ fn paint_trash_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.line_segment([gp(o, s, 13.8, 10.5), gp(o, s, 13.4, 17.0)], sw);
 }
 
-/// 表格折叠按钮图标：展开态双箭头向内（折叠），折叠态双箭头向外（展开）。
-fn paint_fold_chevron_icon(p: &egui::Painter, rect: Rect, color: Color32, folded: bool) {
-    let cx = rect.center().x;
-    let cy = rect.center().y;
-    let stroke = Stroke::new(1.5, color);
-    let half = 4.2_f32;
-    let dy = 2.4_f32;
-    let gap = 3.0_f32;
-    // 向外展开时上箭头朝上、下箭头朝下；向内折叠时方向相反。
-    let up = if folded { -1.0 } else { 1.0 };
-    let top_y = cy - gap;
-    let bot_y = cy + gap;
-    p.line_segment(
-        [
-            Pos2::new(cx - half, top_y - up * dy),
-            Pos2::new(cx, top_y + up * dy),
+/// 表格折叠按钮图标：与代码块操作盒里的 `Ic::Fold` 完全同形（24 网格的向上折线 + 底线）。
+fn paint_fold_chevron_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - Vec2::splat(s / 2.0);
+    let sw = Stroke::new((1.9 * s / 24.0).max(1.0), color);
+    p.add(Shape::line(
+        vec![
+            gp(o, s, 7.0, 14.0),
+            gp(o, s, 12.0, 9.0),
+            gp(o, s, 17.0, 14.0),
         ],
-        stroke,
-    );
-    p.line_segment(
-        [
-            Pos2::new(cx, top_y + up * dy),
-            Pos2::new(cx + half, top_y - up * dy),
-        ],
-        stroke,
-    );
-    p.line_segment(
-        [
-            Pos2::new(cx - half, bot_y + up * dy),
-            Pos2::new(cx, bot_y - up * dy),
-        ],
-        stroke,
-    );
-    p.line_segment(
-        [
-            Pos2::new(cx, bot_y - up * dy),
-            Pos2::new(cx + half, bot_y + up * dy),
-        ],
-        stroke,
-    );
+        sw,
+    ));
+    p.line_segment([gp(o, s, 7.0, 18.0), gp(o, s, 17.0, 18.0)], sw);
 }
 
 fn paint_gear_icon(p: &egui::Painter, rect: Rect, color: Color32, angle: f32) {
@@ -1045,7 +1019,6 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
             Vec2::splat(RIGHT_ICON_SIZE),
         ),
         fold_color,
-        params.folded,
     );
     let fold_g = p.layout_no_wrap(fold_label.to_owned(), copy_font.clone(), fold_color);
     p.galley(

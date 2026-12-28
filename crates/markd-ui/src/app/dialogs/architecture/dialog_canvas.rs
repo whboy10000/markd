@@ -103,7 +103,14 @@ pub(crate) fn canvas_background_button(
             let mut custom = current.unwrap_or(style.background);
             ui.horizontal(|ui| {
                 ui.label("自定义");
-                if ui.color_edit_button_srgba(&mut custom).changed() {
+                if markd_ui_color_picker::color_button_rgba(
+                    ui,
+                    ("arch_canvas_bg_custom",),
+                    &picker_theme(ui),
+                    &mut custom,
+                )
+                .changed
+                {
                     picked = Some(BgPick::Color(custom));
                 }
             });
@@ -303,7 +310,12 @@ impl ArchitectureDialog {
                     );
                     ui.add_space(10.0);
                     ui.label("颜色");
-                    ui.color_edit_button_srgba(&mut draft.color);
+                    markd_ui_color_picker::color_button_rgba(
+                        ui,
+                        ("arch_watermark_color",),
+                        &picker_theme(ui),
+                        &mut draft.color,
+                    );
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

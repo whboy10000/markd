@@ -109,6 +109,7 @@ markd-ui = { path = "crates/markd-ui" }
 markd-ui-architecture = { path = "crates/markd-ui-architecture" }
 markd-ui-chart = { path = "crates/markd-ui-chart" }
 markd-ui-code = { path = "crates/markd-ui-code" }
+markd-ui-color-picker = { path = "crates/markd-ui-color-picker" }
 markd-ui-clipboard = { path = "crates/markd-ui-clipboard" }
 markd-ui-gitgraph = { path = "crates/markd-ui-gitgraph" }
 markd-ui-editor = { path = "crates/markd-ui-editor" }

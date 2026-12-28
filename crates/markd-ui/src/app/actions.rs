@@ -1075,16 +1075,6 @@ impl MarkdApp {
         }
     }
 
-    /// 阅读视图下拖放的图片/附件等非 Markdown 文件不应写入文档。
-    fn reading_view_blocks_drop(&mut self) -> bool {
-        if self.config.reading_view {
-            self.readonly_blocks_edit();
-            true
-        } else {
-            false
-        }
-    }
-
     /// 处理 Finder「打开方式」/ 双击关联文件传来的 Apple Event 路径，
     /// 与拖入 `.md` 文件走同一条即时渲染打开流程。
     pub(super) fn handle_macos_open_files(&mut self, ctx: &egui::Context) {
@@ -1119,7 +1109,7 @@ impl MarkdApp {
         if self.pdf_modal_active() || self.self_pdf_modal_active() {
             return;
         }
-        // 插入图片弹窗打开时，拖入的图片由弹窗本地页接收预览，不绕过弹窗直接插文档。
+        // 插入图片弹窗打开时，拖入的文件由弹窗本地页接收预览，不绕过弹窗直接插文档。
         if self.image_dialog.open {
             return;
         }
@@ -1128,15 +1118,10 @@ impl MarkdApp {
             return;
         }
         let drops: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
-        // 多张图片先攒起来：按拖入顺序一次性生成 Markdown 并批量上传，别一张一张插。
-        let mut dropped_images: Vec<PathBuf> = Vec::new();
+        let mut unsupported = false;
         for d in drops {
             let path = d.path().to_path_buf();
-            if path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("md"))
-                .unwrap_or(false)
-            {
+            if super::util::is_markdown_path(&path) {
                 // 拖进来的文档一律用即时渲染（Hybrid View）展示：源码模式是
                 // 全局持久配置，若用户正开着它，新拖入的文件会继承源码视图，
                 // 看起来像"拖进来只看到原始 Markdown"。这里先关掉它并保存，
@@ -1149,28 +1134,16 @@ impl MarkdApp {
                 // 拖入文档时会按导航窗格三态落位（默认/关闭收起，打开则显示大纲），
                 // 不会把上次会话残留的文件目录树带出来。
                 self.open_file(path);
-            } else if self.reading_view_blocks_drop() {
-                // 阅读视图下拖入图片/附件不写入文档，只提示退出阅读视图。
-                continue;
-            } else if workspace::is_image(&path.to_string_lossy()) {
-                dropped_images.push(path);
-            } else if crate::attachment::is_attachment(&path.to_string_lossy()) {
-                // 拖进来的 PDF / Office 文档按附件插入：与「插入 → 文件」同一条落文档路径。
-                let url = self.attachment_target(&path.to_string_lossy());
-                let name = crate::attachment::name_of(&url);
-                editor::insert_rendered_block(
-                    &mut self.doc,
-                    &mut self.editor,
-                    &crate::attachment::attachment_link(&name, &url),
-                );
-                self.on_changed();
-                self.status = format!("已插入附件 {name}（点卡片下载预览，或新标签页打开）");
+            } else {
+                // 只支持 .md / .markdown：图片、PDF、Office 文档等其他格式统一拒绝。
+                unsupported = true;
             }
         }
-        if !dropped_images.is_empty() {
-            self.insert_dropped_images(dropped_images, ctx);
+        if unsupported {
+            self.notify(ctx, super::util::UNSUPPORTED_FILE_TIP.to_string());
         }
     }
+
 }
 
 /// 公式工作室弹窗内的文本编辑剪贴板快捷键。

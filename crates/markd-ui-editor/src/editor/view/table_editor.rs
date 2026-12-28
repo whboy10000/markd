@@ -253,10 +253,11 @@ pub(in crate::editor) fn show_active_table(
             // 拖拽分隔线期间用实时列宽覆盖，松手后写回源码。
             let col_widths = render::table_col_drag_widths(ctx, idx, &col_widths);
             ui.set_min_width(avail_w);
-            // 与渲染态一致：表格表头和正文都用正文字号，
-            // 避免编辑态/渲染态切换时字号跳动，也解决小字发虚。
-            let head_size = theme.body;
-            let body_size = theme.body;
+            // 与渲染态一致：表格表头和正文都使用表格字号（默认跟随正文段落），
+            // 避免编辑态/渲染态切换时字号跳动。
+            let table_font_size = render::table_text_size(theme, &display);
+            let head_size = table_font_size;
+            let body_size = table_font_size;
             let grid_total_rows = grid.len();
             const CELL_MARGIN_Y: f32 = 8.0;
             let min_content_h = (body_size * 1.25).max(20.0);

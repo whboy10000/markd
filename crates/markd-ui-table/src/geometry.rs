@@ -50,8 +50,9 @@ pub fn table_column_widths_weighted(
     if !smart || cols <= 1 {
         return vec![equal; cols];
     }
-    let body_font = FontId::proportional(theme.body);
-    let head_font = FontId::new(theme.body, FontFamily::Name("markd-bold".into()));
+    let font_size = crate::config::table_text_size(theme, &crate::config::table_display(ui.ctx()));
+    let body_font = FontId::proportional(font_size);
+    let head_font = FontId::new(font_size, FontFamily::Name("markd-bold".into()));
     let mut desired = vec![0.0f32; cols];
     for (ri, row) in rows_plain.iter().enumerate() {
         let font = if ri == 0 { &head_font } else { &body_font };
@@ -463,7 +464,8 @@ pub fn paint_table_sticky_header(
     let p = ui.painter().clone();
     p.rect_filled(sticky_rect, 0.0, pal.paper);
     let ink = pal.head_ink();
-    let font = FontId::new(theme.body, FontFamily::Name("markd-bold".into()));
+    let font_size = crate::config::table_text_size(theme, &crate::config::table_display(ui.ctx()));
+    let font = FontId::new(font_size, FontFamily::Name("markd-bold".into()));
     let mut x = sticky_rect.left();
     let mut galleys = Vec::with_capacity(col_widths.len());
     for (ci, w) in col_widths.iter().enumerate() {
@@ -481,7 +483,7 @@ pub fn paint_table_sticky_header(
                 "—",
                 0.0,
                 TextFormat {
-                    font_id: FontId::proportional(theme.body),
+                    font_id: FontId::proportional(font_size),
                     color: pal.alpha(pal.muted, 0.5),
                     ..Default::default()
                 },

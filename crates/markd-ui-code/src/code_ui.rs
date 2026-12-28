@@ -5113,6 +5113,9 @@ fn lang_option_row(
 // 行号 gutter（含断点 / 书签预留边距）
 // ---------------------------------------------------------------------------
 
+/// 代码块 / 代码组行号栏宽度（含断点 / 书签位）。原 58pt 过宽，收紧为一半。
+pub const CODE_GUTTER_W: f32 = 29.0;
+
 /// 画行号栏并处理左侧圆点点击。`body` 是代码正文矩形（不含功能栏）。
 /// 返回点击的行号（1 起），由调用方上报 `ToggleCodeMark`。
 pub fn paint_code_gutter(
@@ -5127,7 +5130,7 @@ pub fn paint_code_gutter(
     actions: &mut Vec<Action>,
 ) -> bool {
     let cp = pal(theme.kind.is_dark());
-    let w = 58.0;
+    let w = CODE_GUTTER_W;
     let g = Rect::from_min_max(
         Pos2::new(body.left(), body.top()),
         Pos2::new(body.left() + w, body.bottom()),
@@ -5153,30 +5156,31 @@ pub fn paint_code_gutter(
         }
         let line_no = i + 1;
         let marked = marks.contains(&line_no);
-        let rail = Rect::from_min_size(Pos2::new(g.left(), y0), Vec2::new(22.0, line_h));
+        let rail = Rect::from_min_size(Pos2::new(g.left(), y0), Vec2::new(11.0, line_h));
         let rail_resp = ui.interact(
             rail,
             ui.make_persistent_id(("cb_ln_rail", idx, line_no)),
             Sense::click(),
         );
         let cy = y0 + line_h * 0.5;
+        let dot_x = g.left() + 5.5;
         if rail_resp.hovered() {
             rail_resp
                 .clone()
                 .on_hover_text(format!("第 {} 行 · 断点 / 书签位", line_no));
         }
         if marked {
-            p.circle_filled(Pos2::new(g.left() + 11.0, cy), 3.0, cp.a);
+            p.circle_filled(Pos2::new(dot_x, cy), 2.4, cp.a);
             p.circle_stroke(
-                Pos2::new(g.left() + 11.0, cy),
-                5.0,
-                Stroke::new(1.5, c_alpha(cp.a, 0.28)),
+                Pos2::new(dot_x, cy),
+                4.0,
+                Stroke::new(1.2, c_alpha(cp.a, 0.28)),
             );
         } else if rail_resp.hovered() {
-            p.circle_filled(Pos2::new(g.left() + 11.0, cy), 2.5, c_alpha(cp.a, 0.46));
+            p.circle_filled(Pos2::new(dot_x, cy), 2.0, c_alpha(cp.a, 0.46));
         }
         p.text(
-            Pos2::new(g.right() - 9.0, cy),
+            Pos2::new(g.right() - 3.0, cy),
             Align2::RIGHT_CENTER,
             line_no.to_string(),
             mono(10.5),

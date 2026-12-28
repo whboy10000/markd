@@ -46,6 +46,16 @@ pub(crate) use shape_icons::*;
 pub(crate) use shapes::*;
 pub(crate) use typography_widgets::*;
 
+/// 架构图弹窗里没有直接持有 `Theme` 时，从 egui 视觉状态推导当前主题，
+/// 供统一拾色器小窗口使用。
+pub(crate) fn picker_theme(ui: &egui::Ui) -> Theme {
+    Theme::get(if ui.visuals().dark_mode {
+        crate::theme::ThemeKind::Dark
+    } else {
+        crate::theme::ThemeKind::Light
+    })
+}
+
 /// 右侧抽屉宽度，与思维导图的样式面板同一量级。
 const ARCH_DRAWER_W: f32 = 220.0;
 /// 画布左侧图形库默认宽度；折叠后只留一条竖向入口。

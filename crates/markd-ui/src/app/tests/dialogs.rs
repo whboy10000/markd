@@ -1560,6 +1560,44 @@ fn find_panel_compact_options_toggle_and_close() {
     assert!(!app.find.open, "Esc 应关闭查找条");
 }
 
+/// 回归：在查找框里输入内容时只更新命中数量，绝不自动跳转/选中/滚动主编辑区；
+/// 主编辑区只在用户点击上一处 / 下一处或替换时才动。
+#[test]
+fn typing_in_find_query_does_not_move_editor() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("第一段 alpha\n\n第二段 alpha\n\n第三段 alpha", None);
+    app.editor.active = 2;
+    app.execute(Command::Find, &ctx);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let baseline_active = app.editor.active;
+    let baseline_scroll = app.editor.scroll_req;
+    let baseline_select = app.editor.select_req;
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("alpha".to_string())],
+    );
+    assert_eq!(app.find.query, "alpha", "输入应进入查找框");
+    assert_eq!(app.find.hits.len(), 3, "命中数量应实时更新");
+    assert_eq!(
+        app.editor.active, baseline_active,
+        "输入查找内容不应切换活动块"
+    );
+    assert_eq!(
+        app.editor.scroll_req, baseline_scroll,
+        "输入查找内容不应请求滚动主编辑区"
+    );
+    assert_eq!(
+        app.editor.select_req, baseline_select,
+        "输入查找内容不应选中/跳转命中"
+    );
+}
+
 /// 「插入 → 锚点」：命令一开就把本文锚点列出来（标题 + 手写 `<a id>`）。
 #[test]
 fn anchor_command_opens_dialog_with_heading_list() {

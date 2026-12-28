@@ -405,7 +405,7 @@ pub struct Theme {
     pub dim: Color32,
     pub accent: Color32,
     pub code_bg: Color32,
-    /// 代码块 / 代码组盒子统一背景色（浅色 #EDF1FD，深色 #0D1427）。
+    /// 代码块 / 代码组盒子统一背景色（浅色 #F6F7FF，深色 #0D1427）。
     /// 默认上下端相同，外壳与内卡共用这一底色；用户覆盖 `ThemeColor::CodeBg` 时
     /// 与 `code_bg_bottom` 一起改为所选纯色。
     pub code_bg_top: Color32,
@@ -718,12 +718,12 @@ impl Theme {
                 rgb(92, 74, 18),
             ),
         };
-        // 代码块 / 代码组盒子统一底色：浅色 #EDF1FD、深色 #0D1427。
+        // 代码块 / 代码组盒子统一底色：浅色 #F6F7FF、深色 #0D1427。
         // 外壳与内卡使用同一颜色，不再叠白色内卡或竖向渐变，避免双层盒子色差晃眼。
         let (code_bg_top, code_bg_bottom) = match kind {
             ThemeKind::Light => (
-                Color32::from_rgb(237, 241, 253),
-                Color32::from_rgb(237, 241, 253),
+                Color32::from_rgb(246, 247, 255),
+                Color32::from_rgb(246, 247, 255),
             ),
             ThemeKind::Dark => (Color32::from_rgb(13, 20, 39), Color32::from_rgb(13, 20, 39)),
         };

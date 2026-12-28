@@ -107,8 +107,16 @@ pub(crate) fn mind_canvas_picker(
     ui.separator();
     mind_more_colors_row(ui, more_open, theme);
     if *more_open {
-        let mut c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
-        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+        let c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
+        let mut rgb = [c.r(), c.g(), c.b()];
+        let out = markd_ui_color_picker::panel_body(
+            ui,
+            ("mind_canvas_bg_more",),
+            theme,
+            &mut rgb,
+        );
+        if out.changed {
+            let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             style.bg = Some(c);
             *hex = color_hex(c);
             push_recent(recent, c);
@@ -236,8 +244,16 @@ pub(crate) fn mind_background_picker(
         }
     });
     if *more_open {
-        let mut c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
-        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+        let c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
+        let mut rgb = [c.r(), c.g(), c.b()];
+        let out = markd_ui_color_picker::panel_body(
+            ui,
+            ("mind_canvas_bg_more2",),
+            theme,
+            &mut rgb,
+        );
+        if out.changed {
+            let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             style.bg = Some(c);
             *hex = color_hex(c);
             push_recent(recent, c);

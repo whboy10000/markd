@@ -853,9 +853,8 @@ struct FontColorDialog {
     rgb: [u8; 3],
     /// 「更多填充色 / 其他字体颜色」子页是否展开。
     custom_open: bool,
-    /// 子页里正在编辑的颜色与 Hex 输入缓冲。
-    custom_rgb: [u8; 3],
-    hex_buf: String,
+    /// 拾色器里刚改动、等待鼠标松开/关闭弹窗时提交的颜色。
+    pending_rgb: Option<[u8; 3]>,
     eyedropper: FontColorEyedropper,
 }
 
@@ -865,8 +864,7 @@ impl Default for FontColorDialog {
             open: false,
             rgb: [0xD9, 0x3A, 0x3A],
             custom_open: false,
-            custom_rgb: [0xD9, 0x3A, 0x3A],
-            hex_buf: "D93A3A".to_string(),
+            pending_rgb: None,
             eyedropper: FontColorEyedropper::default(),
         }
     }
@@ -879,6 +877,8 @@ struct HighlightDialog {
     /// 本帧弹窗的实际矩形：交给编辑区 `pointer_guard`，避免点选/关闭弹窗
     /// 被正文层误判为「点在编辑区」而清掉原本的选区。
     last_rect: Option<egui::Rect>,
+    /// 拾色器里刚改动、等待鼠标松开/关闭弹窗时提交的颜色。
+    pending_rgb: Option<[u8; 3]>,
 }
 
 /// 取色器状态：关闭调色板后先隐去浮层请求一帧窗口截图，再在覆盖层上点击取色。
@@ -1006,6 +1006,9 @@ pub struct MarkdApp {
     status: String,
     /// 轻提示弹窗：(文案, 弹出时间)。复制代码等操作的浮动反馈，淡出后自动清除。
     toast: Option<(String, f64)>,
+    /// 待弹出的轻提示：`open_file` 这类没有 `egui::Context` 的入口先记下文案，
+    /// 由下一帧统一转成 `notify` 弹出（带正确时间戳）。
+    pending_notice: Option<String>,
     about: bool,
     table_dialog: bool,
     /// 插入表格弹窗的可选标题 / 行数 / 列数输入缓冲（默认空标题、4 行、3 列）。

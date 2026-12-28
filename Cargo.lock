@@ -3029,6 +3029,7 @@ dependencies = [
  "markd-ui-chart",
  "markd-ui-clipboard",
  "markd-ui-code",
+ "markd-ui-color-picker",
  "markd-ui-editor",
  "markd-ui-features",
  "markd-ui-icons",
@@ -3095,12 +3096,21 @@ version = "2026.12.28"
 dependencies = [
  "egui",
  "markd-core",
+ "markd-ui-color-picker",
  "markd-ui-shared",
  "regex",
  "resvg",
  "syntect",
  "unicode-width",
  "vscode-theme-syntect",
+]
+
+[[package]]
+name = "markd-ui-color-picker"
+version = "2026.12.28"
+dependencies = [
+ "egui",
+ "markd-core-theme",
 ]
 
 [[package]]
@@ -3174,6 +3184,7 @@ version = "2026.12.28"
 dependencies = [
  "egui",
  "markd-core-theme",
+ "markd-ui-color-picker",
  "markd-ui-icons",
 ]
 
@@ -3224,6 +3235,7 @@ dependencies = [
  "markd-core-font",
  "markd-platform",
  "markd-ui-code",
+ "markd-ui-color-picker",
  "markd-ui-icons",
  "markd-ui-shared",
  "rfd",

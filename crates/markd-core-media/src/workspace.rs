@@ -387,6 +387,10 @@ pub struct Config {
     /// 折叠状态下最多显示的数据行数（不含表头）。
     #[serde(default = "default_table_partial_rows")]
     pub table_partial_rows: usize,
+    /// 表格单元格字体大小（px）。`None` 表示跟随正文普通段落字号（默认），
+    /// 用户单独调整后写入 `Some(px)`；范围 10–36，步进 0.5。
+    #[serde(default)]
+    pub table_font_size: Option<f32>,
     /// 行内代码轻弹窗的持久化偏好：上次使用的样式 / 「我的样式」。
     #[serde(default)]
     pub inline_code_prefs: markd_core_ast::inline_code::InlineCodePrefs,
@@ -612,6 +616,22 @@ pub fn clamp_code_shadow_size(v: f32) -> f32 {
 fn default_table_partial_rows() -> usize {
     10
 }
+
+/// 表格字体大小收敛到 10–36px（0.5 步进）；非有限值回落到正文默认 16px。
+pub fn clamp_table_font_size(v: f32) -> f32 {
+    if !v.is_finite() {
+        return default_paragraph_style().size;
+    }
+    ((v * 2.0).round() / 2.0).clamp(10.0, 36.0)
+}
+
+/// 当前配置下表格实际使用的字号：用户单独设置优先，否则跟随正文普通段落字号。
+pub fn table_font_size_px(cfg: &Config) -> f32 {
+    match cfg.table_font_size {
+        Some(v) => clamp_table_font_size(v),
+        None => ParagraphStyle::clamp_size(cfg.paragraph.size),
+    }
+}
 fn default_underline_color() -> String {
     "#111827".to_string()
 }
@@ -770,6 +790,7 @@ impl Default for Config {
             table_freeze_header: true,
             table_partial_display: true,
             table_partial_rows: 10,
+            table_font_size: None,
             inline_code_prefs: markd_core_ast::inline_code::InlineCodePrefs::default(),
             code_wrap: true,
             code_show_toolbar: true,
@@ -1506,6 +1527,25 @@ fn clear_dir_contents(dir: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_font_size_defaults_to_paragraph_and_clamps_custom_override() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.table_font_size, None);
+        assert!(
+            (table_font_size_px(&cfg) - cfg.paragraph.size).abs() < 0.001,
+            "默认表格字号应与正文普通段落一致"
+        );
+        cfg.paragraph.size = 13.5;
+        assert!(
+            (table_font_size_px(&cfg) - 13.5).abs() < 0.001,
+            "未单独设置时应跟随段落字号变化"
+        );
+        cfg.table_font_size = Some(11.26);
+        assert!((table_font_size_px(&cfg) - 11.5).abs() < 0.001);
+        cfg.table_font_size = Some(99.0);
+        assert!((table_font_size_px(&cfg) - 36.0).abs() < 0.001);
+    }
 
     #[test]
     fn legacy_small_heading_line_heights_migrate_but_custom_values_stay() {

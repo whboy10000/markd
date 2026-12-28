@@ -478,6 +478,7 @@ fn swatch_row(
     ui: &mut Ui,
     p: &egui::Painter,
     pal: &Pal,
+    theme: &Theme,
     row_y: f32,
     x0: f32,
     colors: &[(&str, &str)],
@@ -485,7 +486,6 @@ fn swatch_row(
     is_bg: bool,
     key: &'static str,
 ) -> Option<String> {
-    let ctx = ui.ctx().clone();
     let mut changed: Option<String> = None;
     for (i, (hex, _name)) in colors.iter().enumerate() {
         let cx = x0 + 11.5 + i as f32 * 28.0;
@@ -533,7 +533,7 @@ fn swatch_row(
             changed = Some((*hex).to_string());
         }
     }
-    // 自定义取色按钮（彩虹圈 + 加号），底层挂原生取色器，绘制覆盖为网页样式。
+    // 自定义取色按钮（彩虹圈 + 加号），弹出项目统一拾色器小窗口。
     let cx = x0 + 11.5 + colors.len() as f32 * 28.0;
     let center = Pos2::new(cx, row_y + 14.5);
     let rect = Rect::from_center_size(center, Vec2::splat(23.0));
@@ -544,20 +544,22 @@ fn swatch_row(
     };
     let matches = colors.iter().any(|(h, _)| h.eq_ignore_ascii_case(current));
     let mut rgb = parse_rgb_hex(&cur_hex);
-    let mut picked_by_ui = false;
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(rect.expand(1.0)).layout(
-            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-        ),
-        |ui| {
-            // 隐藏原生按钮本体（只保留它弹出的取色面板），外观由下面的彩虹圈 + 加号自绘。
-            ui.set_opacity(0.0);
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                picked_by_ui = true;
-            }
-        },
+    let ring_resp = hit(ui, rect.expand(2.5), (key, 99usize));
+    let popup_open_id = egui::Id::unique(("icp_custom_color_open", key));
+    let mut open = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(popup_open_id).unwrap_or(false));
+    if ring_resp.clicked() {
+        open = !open;
+    }
+    let picked = markd_ui_color_picker::popup(
+        &ring_resp,
+        &mut open,
+        ("icp_custom_color", key),
+        theme,
+        &mut rgb,
     );
+    ui.ctx().data_mut(|d| d.insert_temp(popup_open_id, open));
     let ring = [
         Color32::from_rgb(0xf4, 0x3f, 0x5e),
         Color32::from_rgb(0xf5, 0x9e, 0x0b),
@@ -590,8 +592,7 @@ fn swatch_row(
     if !matches {
         p.circle_stroke(center, 14.5, Stroke::new(2.0, pal.primary));
     }
-    let _ = ctx;
-    if picked_by_ui {
+    if picked.changed {
         changed = Some(hex_of(rgb));
     }
     changed
@@ -1246,6 +1247,7 @@ pub fn show(
                         ui,
                         &p,
                         &p_screen,
+                        theme,
                         y0,
                         x0,
                         &TEXT_COLORS,
@@ -1263,7 +1265,7 @@ pub fn show(
                         "背景颜色",
                     );
                     if let Some(new_bg) =
-                        swatch_row(ui, &p, &p_screen, y1, x1, &BG_COLORS, &c.bg, true, "icp_bg")
+                        swatch_row(ui, &p, &p_screen, theme, y1, x1, &BG_COLORS, &c.bg, true, "icp_bg")
                     {
                         c.bg = new_bg;
                     }

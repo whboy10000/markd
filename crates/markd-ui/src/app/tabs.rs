@@ -305,6 +305,14 @@ impl MarkdApp {
     /// 打开文件：已经开着的标签直接切过去；超大文档先走后台加载 + 进度条，
     /// 其余文件保持原来的同步打开。
     pub(super) fn open_file(&mut self, path: PathBuf) {
+        // Markd 只接受 .md / .markdown：其他格式（包括通过打开对话框、
+        // 系统「打开方式」或最近列表传入的文件）一律不打开，并弹出提示。
+        if !super::util::is_markdown_path(&path) {
+            let msg = super::util::UNSUPPORTED_FILE_TIP.to_string();
+            self.status = msg.clone();
+            self.pending_notice = Some(msg);
+            return;
+        }
         if let Some(i) = self
             .tabs
             .iter()

@@ -558,8 +558,19 @@ pub(crate) fn style_box(
                                 action = Some(StyleAction::FillColor(c));
                             });
                             ui.separator();
-                            let mut more = egui::Color32::WHITE;
-                            if ui.color_edit_button_srgba(&mut more).clicked() {
+                            let more_id = egui::Id::unique("arch_ribbon_fill_more");
+                            let mut more = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<egui::Color32>(more_id))
+                                .unwrap_or(egui::Color32::WHITE);
+                            let more_out = markd_ui_color_picker::color_button_rgba(
+                                ui,
+                                ("arch_ribbon_fill_color",),
+                                &picker_theme(ui),
+                                &mut more,
+                            );
+                            if more_out.changed {
+                                ui.ctx().data_mut(|d| d.insert_temp(more_id, more));
                                 action = Some(StyleAction::FillColor(more));
                             }
                             ui.label("更多颜色");
@@ -605,8 +616,19 @@ pub(crate) fn style_box(
                                 action = Some(StyleAction::StrokeColor(c));
                             });
                             ui.separator();
-                            let mut more = egui::Color32::BLACK;
-                            if ui.color_edit_button_srgba(&mut more).clicked() {
+                            let more_id = egui::Id::unique("arch_ribbon_stroke_more");
+                            let mut more = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<egui::Color32>(more_id))
+                                .unwrap_or(egui::Color32::BLACK);
+                            let more_out = markd_ui_color_picker::color_button_rgba(
+                                ui,
+                                ("arch_ribbon_stroke_color",),
+                                &picker_theme(ui),
+                                &mut more,
+                            );
+                            if more_out.changed {
+                                ui.ctx().data_mut(|d| d.insert_temp(more_id, more));
                                 action = Some(StyleAction::StrokeColor(more));
                             }
                             ui.label("更多颜色");

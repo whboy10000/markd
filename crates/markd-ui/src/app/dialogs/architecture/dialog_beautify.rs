@@ -639,7 +639,12 @@ impl ArchitectureDialog {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label("替换为");
-                    ui.color_edit_button_srgba(&mut state.replacement);
+                    markd_ui_color_picker::color_button_rgba(
+                        ui,
+                        ("arch_beautify_replacement",),
+                        &picker_theme(ui),
+                        &mut state.replacement,
+                    );
                     ui.label(
                         egui::RichText::new(match state.target {
                             Some(c) => format!("原色 #{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()),

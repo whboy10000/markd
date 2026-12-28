@@ -1041,9 +1041,7 @@ fn underline_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut String)
         .unwrap_or_else(|| UNDERLINE_PRESETS[0].to_string());
     let mut changed = false;
     const SLOT: f32 = 26.0;
-    let open_id = egui::Id::unique("underline_custom_open");
-    let mut custom_clicked = false;
-    let mut custom_rect = egui::Rect::NOTHING;
+    let mut custom_resp: Option<egui::Response> = None;
     let in_preset = UNDERLINE_PRESETS
         .iter()
         .any(|h| cur.eq_ignore_ascii_case(h));
@@ -1089,10 +1087,7 @@ fn underline_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut String)
 
         // 自定义颜色：虚线圆 + 加号；已选自定义色时圆内填该色并套选中环。
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(SLOT, SLOT), egui::Sense::click());
-        custom_rect = resp.rect;
-        if resp.clicked() {
-            custom_clicked = true;
-        }
+        custom_resp = Some(resp.clone());
         let hovered = resp.hovered();
         let t = ui.ctx().animate_bool_with_time(
             egui::Id::unique("underline_swatch_custom"),
@@ -1151,70 +1146,30 @@ fn underline_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut String)
         }
     });
 
-    let mut open = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-    if custom_clicked {
-        open = !open;
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(open_id, open);
-            d.insert_temp(
-                egui::Id::unique("underline_custom_pos"),
-                custom_rect.left_bottom() + egui::vec2(0.0, 8.0),
-            );
-        });
-    }
-
-    if open {
-        let pos = ui
+    if let Some(resp) = custom_resp {
+        let open_id = egui::Id::unique("underline_custom_open");
+        let mut open = ui
             .ctx()
-            .data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique("underline_custom_pos")))
-            .unwrap_or_else(|| custom_rect.left_bottom() + egui::vec2(0.0, 8.0));
-        let mut col = color_from_hex(&cur);
-        let mut close = false;
-        let area = egui::Area::new(egui::Id::unique("underline_custom_picker"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(pal.card)
-                    .stroke(egui::Stroke::new(1.0, pal.line))
-                    .corner_radius(10)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(220.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("自定义下划线颜色").strong().color(pal.ink));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("完成").clicked() {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        if egui::color_picker::color_picker_color32(
-                            ui,
-                            &mut col,
-                            egui::color_picker::Alpha::Opaque,
-                        ) {
-                            *value = format!("#{:02x}{:02x}{:02x}", col.r(), col.g(), col.b());
-                            changed = true;
-                        }
-                    });
-            });
-        let area_rect = area.response.rect;
-        let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-        let outside_click = ui.ctx().input(|i| {
-            i.pointer.any_click()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| !area_rect.contains(p))
-        });
-        if !custom_clicked && (close || esc || outside_click) {
-            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+            .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+        if resp.clicked() {
+            open = !open;
+        }
+        let mut rgb = [
+            color_from_hex(&cur).r(),
+            color_from_hex(&cur).g(),
+            color_from_hex(&cur).b(),
+        ];
+        let out = markd_ui_color_picker::popup(
+            &resp,
+            &mut open,
+            ("settings_picker", "underline_color"),
+            theme,
+            &mut rgb,
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+        if out.changed {
+            *value = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+            changed = true;
         }
     }
     changed
@@ -1266,16 +1221,12 @@ fn preset_color_control(
     default: [u8; 3],
     presets: &[[u8; 3]],
     id: &'static str,
-    picker_title: &str,
 ) -> bool {
     let pal = settings_palette(theme);
     let cur = value.unwrap_or(default);
     let mut changed = false;
     const SLOT: f32 = 24.0;
-    let open_id = egui::Id::unique((id, "custom_open"));
-    let pos_id = egui::Id::unique((id, "custom_pos"));
-    let mut custom_clicked = false;
-    let mut custom_rect = egui::Rect::NOTHING;
+    let mut custom_resp: Option<egui::Response> = None;
     let in_preset = presets.contains(&cur);
 
     ui.horizontal(|ui| {
@@ -1315,10 +1266,7 @@ fn preset_color_control(
         }
 
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(SLOT, SLOT), egui::Sense::click());
-        custom_rect = resp.rect;
-        if resp.clicked() {
-            custom_clicked = true;
-        }
+        custom_resp = Some(resp.clone());
         let hovered = resp.hovered();
         let t =
             ui.ctx()
@@ -1372,66 +1320,26 @@ fn preset_color_control(
         }
     });
 
-    let mut open = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-    if custom_clicked {
-        open = !open;
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(open_id, open);
-            d.insert_temp(pos_id, custom_rect.left_bottom() + egui::vec2(-120.0, 8.0));
-        });
-    }
-    if open {
-        let pos = ui
+    if let Some(resp) = custom_resp {
+        let open_id = egui::Id::unique((id, "custom_open"));
+        let mut open = ui
             .ctx()
-            .data(|d| d.get_temp::<egui::Pos2>(pos_id))
-            .unwrap_or_else(|| custom_rect.left_bottom() + egui::vec2(-120.0, 8.0));
-        let mut col = quote_rgb(cur);
-        let mut close = false;
-        let area = egui::Area::new(egui::Id::unique((id, "picker")))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(pal.card)
-                    .stroke(egui::Stroke::new(1.0, pal.line))
-                    .corner_radius(10)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(220.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(picker_title).strong().color(pal.ink));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("完成").clicked() {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        if egui::color_picker::color_picker_color32(
-                            ui,
-                            &mut col,
-                            egui::color_picker::Alpha::Opaque,
-                        ) {
-                            *value = Some([col.r(), col.g(), col.b()]);
-                            changed = true;
-                        }
-                    });
-            });
-        let area_rect = area.response.rect;
-        let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-        let outside_click = ui.ctx().input(|i| {
-            i.pointer.any_click()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| !area_rect.contains(p))
-        });
-        if !custom_clicked && (close || esc || outside_click) {
-            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+            .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+        if resp.clicked() {
+            open = !open;
+        }
+        let mut rgb = cur;
+        let out = markd_ui_color_picker::popup(
+            &resp,
+            &mut open,
+            ("settings_picker", id),
+            theme,
+            &mut rgb,
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+        if out.changed {
+            *value = Some(rgb);
+            changed = true;
         }
     }
     changed
@@ -1446,7 +1354,6 @@ fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<
         default_quote_bar_rgb(theme),
         &QUOTE_BAR_PRESETS,
         "quote_bar",
-        "自定义引用竖线颜色",
     )
 }
 
@@ -1469,7 +1376,6 @@ fn list_marker_color_control(
             LIST_MARKER_PRESETS[0],
             &LIST_MARKER_PRESETS,
             "list_marker",
-            "自定义列表标记颜色",
         ) {
             *value = opt;
             changed = true;
@@ -2645,16 +2551,6 @@ fn accent_dots(
     changed
 }
 
-/// 代码块背景色预设：首项为当前浅色默认底色 `#EDF1FD`。
-const CODE_BG_PRESETS: [[u8; 3]; 6] = [
-    [237, 241, 253], // #EDF1FD 默认
-    [255, 255, 255], // #FFFFFF
-    [247, 248, 250], // #F7F8FA
-    [245, 243, 255], // #F5F3FF
-    [255, 248, 230], // #FFF8E6
-    [240, 253, 244], // #F0FDF4
-];
-
 fn hex_of_rgb(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
@@ -2665,7 +2561,7 @@ fn hex_of_rgb(rgb: [u8; 3]) -> String {
 /// Front Matter 代码区共用同一份颜色。
 fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>) -> bool {
     let pal = settings_palette(theme);
-    // 未自定义背景色 = 主题默认的代码盒统一底色（浅色 #EDF1FD / 深色 #0D1427），
+    // 未自定义背景色 = 主题默认的代码盒统一底色（浅色 #F6F7FF / 深色 #0D1427），
     // 与代码块外壳、内卡绘制保持同一数据源。
     let default_theme = Theme::get(theme.kind);
     let grad_top = default_theme.code_bg_top;
@@ -2674,7 +2570,6 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
     let is_default_gradient = value.is_none();
     let mut changed = false;
     let open_id = egui::Id::unique("settings_code_bg_open");
-    let pos_id = egui::Id::unique("settings_code_bg_pos");
 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(138.0, 32.0), egui::Sense::click());
     let hover = ui.ctx().animate_bool_with_time(
@@ -2682,9 +2577,12 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
         resp.hovered(),
         0.16,
     );
-    let open = ui
+    let mut open = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    if resp.clicked() {
+        open = !open;
+    }
     let on = open || resp.has_focus();
     let p = ui.painter();
     p.rect_filled(rect, 10.0, mix_color(pal.card, pal.hover_bg, hover));
@@ -2760,196 +2658,103 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
     if resp.hovered() || on {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    const POPUP_W: f32 = 262.0;
-    const POPUP_H: f32 = 374.0;
-    let screen = ui.ctx().content_rect();
-    // 浮层与按钮右缘对齐，避免靠右的设置行把面板挤出窗口。
-    let popup_x =
-        (rect.right() - POPUP_W).clamp(screen.left() + 8.0, screen.right() - POPUP_W - 8.0);
-    let mut open_now = open;
-    if resp.clicked() {
-        open_now = !open;
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(open_id, open_now);
-            d.insert_temp(pos_id, egui::pos2(popup_x, rect.bottom() + 8.0));
-        });
-    }
 
-    if open_now {
-        let default_pos = egui::pos2(popup_x, rect.bottom() + 8.0);
-        let mut pos = ui
-            .ctx()
-            .data(|d| d.get_temp::<egui::Pos2>(pos_id))
-            .unwrap_or(default_pos);
-        // 设置窗口高度有限，下方放不下时翻到按钮上方，避免取色面板被视口截断。
-        if pos.y + POPUP_H > screen.bottom() - 8.0 {
-            pos.y = (rect.top() - POPUP_H).max(screen.top() + 8.0);
-        }
-        let mut picked: Option<Option<[u8; 3]>> = None;
-        let mut close = false;
-        let mut col = Color32::from_rgb(current[0], current[1], current[2]);
-        let area = egui::Area::new(egui::Id::unique("settings_code_bg_picker"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(pal.card)
-                    .stroke(egui::Stroke::new(1.0, pal.line_strong))
-                    .corner_radius(12)
-                    .inner_margin(12)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 12],
-                        blur: 32,
-                        spread: 0,
-                        color: if theme.kind.is_dark() {
-                            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 140)
+    let mut restore_default = false;
+    let mut picked: Option<[u8; 3]> = None;
+    if open {
+        let pos = markd_ui_color_picker::anchored_pos(
+            &resp,
+            egui::vec2(
+                markd_ui_color_picker::PANEL_WIDTH + 20.0,
+                markd_ui_color_picker::POPUP_HEIGHT + 6.0,
+            ),
+            6.0,
+        );
+        egui::Popup::from_response(&resp)
+            .open_bool(&mut open)
+            .at_position(pos)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(markd_ui_color_picker::PANEL_WIDTH)
+            .gap(6.0)
+            .frame(markd_ui_color_picker::frame(theme))
+            .show(|ui| {
+                ui.set_width(markd_ui_color_picker::PANEL_WIDTH);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let (head, _) = ui.allocate_exact_size(
+                    egui::vec2(markd_ui_color_picker::PANEL_WIDTH, 22.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().text(
+                    egui::pos2(head.left(), head.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "代码块背景色",
+                    egui::FontId::proportional(13.0),
+                    pal.ink,
+                );
+                if value.is_some() {
+                    let btn = egui::Rect::from_min_size(
+                        egui::pos2(head.right() - 58.0, head.top() + 1.0),
+                        egui::vec2(58.0, 20.0),
+                    );
+                    let bresp = ui.interact(
+                        btn,
+                        ui.scope_id().with("code_bg_restore"),
+                        egui::Sense::click(),
+                    );
+                    ui.painter().rect_filled(
+                        btn,
+                        5.0,
+                        if bresp.hovered() {
+                            pal.hover_bg
                         } else {
-                            egui::Color32::from_rgba_unmultiplied(25, 35, 80, 46)
+                            pal.card
                         },
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(238.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("代码块背景色").strong().color(pal.ink));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if value.is_some() && ui.small_button("恢复默认").clicked()
-                                    {
-                                        picked = Some(None);
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(8.0);
-                        // 默认项：主题统一代码盒底色（浅色 #EDF1FD / 深色 #0D1427）。
-                        {
-                            let (row, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 30.0),
-                                egui::Sense::click(),
-                            );
-                            let hl = ui.ctx().animate_bool_with_time(
-                                egui::Id::unique("settings_code_bg_grad_h"),
-                                resp.hovered(),
-                                0.16,
-                            );
-                            let rp = ui.painter();
-                            if hl > 0.0 {
-                                rp.rect_filled(row, 9.0, mix_color(pal.card, pal.hover_bg, hl));
-                            }
-                            let gsw = egui::Rect::from_center_size(
-                                egui::pos2(row.left() + 16.0, row.center().y),
-                                egui::vec2(22.0, 18.0),
-                            );
-                            rp.add(markd_core::theme::rounded_vertical_gradient_shape(
-                                gsw,
-                                5.0,
-                                grad_top,
-                                grad_bottom,
-                            ));
-                            rp.rect_stroke(
-                                gsw,
-                                5.0,
-                                egui::Stroke::new(1.0, mix_color(pal.line_strong, pal.ink, 0.16)),
-                                egui::StrokeKind::Inside,
-                            );
-                            rp.text(
-                                egui::pos2(row.left() + 34.0, row.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "默认底色（跟随主题）",
-                                egui::FontId::proportional(12.5),
-                                pal.ink,
-                            );
-                            if is_default_gradient {
-                                rp.text(
-                                    egui::pos2(row.right() - 10.0, row.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    "✓",
-                                    egui::FontId::proportional(13.0),
-                                    pal.primary,
-                                );
-                            }
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if resp.clicked() {
-                                picked = Some(None);
-                            }
-                        }
-                        ui.add_space(8.0);
-                        // 预设色块：与强调色圆点同一套选中环与悬停反馈。
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 9.0;
-                            for (i, &rgb) in CODE_BG_PRESETS.iter().enumerate() {
-                                let (r, resp) = ui.allocate_exact_size(
-                                    egui::vec2(26.0, 26.0),
-                                    egui::Sense::click(),
-                                );
-                                let center = r.center();
-                                let t = ui.ctx().animate_bool_with_time(
-                                    egui::Id::unique(("settings_code_bg_sw_h", i)),
-                                    resp.hovered(),
-                                    0.18,
-                                );
-                                let radius = 10.0 * (1.0 + 0.12 * t);
-                                let painted = ui.painter();
-                                let is_on = !is_default_gradient && current == rgb;
-                                if is_on {
-                                    painted.circle_filled(center, 13.0, pal.primary);
-                                    painted.circle_filled(center, 11.2, pal.card);
-                                }
-                                painted.circle_filled(
-                                    center,
-                                    radius,
-                                    Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                                );
-                                painted.circle_stroke(
-                                    center,
-                                    radius,
-                                    egui::Stroke::new(
-                                        1.0,
-                                        mix_color(pal.line_strong, pal.ink, 0.16),
-                                    ),
-                                );
-                                if resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if resp.clicked() {
-                                    picked = Some(Some(rgb));
-                                }
-                            }
-                        });
-                        ui.add_space(10.0);
-                        let picker_changed = egui::color_picker::color_picker_color32(
-                            ui,
-                            &mut col,
-                            egui::color_picker::Alpha::Opaque,
-                        );
-                        if picker_changed {
-                            picked = Some(Some([col.r(), col.g(), col.b()]));
-                        }
-                    });
+                    );
+                    ui.painter().rect_stroke(
+                        btn,
+                        5.0,
+                        egui::Stroke::new(1.0, pal.line_strong),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        btn.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "恢复默认",
+                        egui::FontId::proportional(11.0),
+                        pal.ink,
+                    );
+                    if bresp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if bresp.clicked() {
+                        restore_default = true;
+                    }
+                }
+                ui.add_space(6.0);
+                let mut rgb = current;
+                let out = markd_ui_color_picker::panel_body(
+                    ui,
+                    ("settings_picker", "code_bg"),
+                    theme,
+                    &mut rgb,
+                );
+                if out.changed {
+                    picked = Some(rgb);
+                }
             });
-        let area_rect = area.response.rect;
-        let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-        let outside = ui.ctx().input(|i| {
-            i.pointer.any_click()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| !area_rect.contains(p) && !rect.contains(p))
-        });
-        if let Some(v) = picked {
-            if *value != v {
-                *value = v;
-                changed = true;
-            }
-            if v.is_none() {
-                close = true;
-            }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+
+    if restore_default {
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+        if value.is_some() {
+            *value = None;
+            changed = true;
         }
-        if close || esc || outside {
-            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+    } else if let Some(rgb) = picked {
+        if *value != Some(rgb) {
+            *value = Some(rgb);
+            changed = true;
         }
     }
     changed
@@ -3128,16 +2933,12 @@ fn inline_code_color_control(
     value: &mut String,
     presets: &[&str],
     allow_transparent: bool,
-    picker_title: &str,
 ) -> bool {
     let pal = settings_palette(theme);
     let current = value.trim().to_ascii_lowercase();
     let mut changed = false;
     const SLOT: f32 = 26.0;
-    let open_id = id.with("open");
-    let pos_id = id.with("pos");
-    let mut custom_clicked = false;
-    let mut custom_rect = egui::Rect::NOTHING;
+    let mut custom_resp: Option<egui::Response> = None;
     let in_preset = presets.iter().any(|h| current.eq_ignore_ascii_case(h));
 
     ui.horizontal(|ui| {
@@ -3184,10 +2985,7 @@ fn inline_code_color_control(
         }
 
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(SLOT, SLOT), egui::Sense::click());
-        custom_rect = resp.rect;
-        if resp.clicked() {
-            custom_clicked = true;
-        }
+        custom_resp = Some(resp.clone());
         let hovered = resp.hovered();
         let t = ui
             .ctx()
@@ -3242,66 +3040,32 @@ fn inline_code_color_control(
         }
     });
 
-    let mut open = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-    if custom_clicked {
-        open = !open;
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(open_id, open);
-            d.insert_temp(pos_id, custom_rect.left_bottom() + egui::vec2(-140.0, 8.0));
-        });
-    }
-    if open {
-        let pos = ui
+    if let Some(resp) = custom_resp {
+        let open_id = id.with("open");
+        let mut open = ui
             .ctx()
-            .data(|d| d.get_temp::<egui::Pos2>(pos_id))
-            .unwrap_or_else(|| custom_rect.left_bottom() + egui::vec2(-140.0, 8.0));
-        let mut col = color_from_hex(&current);
-        let mut close = false;
-        let area = egui::Area::new(id.with("picker"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(pal.card)
-                    .stroke(egui::Stroke::new(1.0, pal.line))
-                    .corner_radius(10)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(220.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(picker_title).strong().color(pal.ink));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("完成").clicked() {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        if egui::color_picker::color_picker_color32(
-                            ui,
-                            &mut col,
-                            egui::color_picker::Alpha::Opaque,
-                        ) {
-                            *value = format!("#{:02x}{:02x}{:02x}", col.r(), col.g(), col.b());
-                            changed = true;
-                        }
-                    });
-            });
-        let area_rect = area.response.rect;
-        let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-        let outside_click = ui.ctx().input(|i| {
-            i.pointer.any_click()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| !area_rect.contains(p))
-        });
-        if !custom_clicked && (close || esc || outside_click) {
-            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+            .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+        if resp.clicked() {
+            open = !open;
+        }
+        let seed = if current.is_empty() || current.eq_ignore_ascii_case("transparent") {
+            "#7c3aed".to_string()
+        } else {
+            current.clone()
+        };
+        let c = color_from_hex(&seed);
+        let mut rgb = [c.r(), c.g(), c.b()];
+        let out = markd_ui_color_picker::popup(
+            &resp,
+            &mut open,
+            ("settings_picker", id),
+            theme,
+            &mut rgb,
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+        if out.changed {
+            *value = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+            changed = true;
         }
     }
     changed
@@ -7120,7 +6884,6 @@ impl Settings {
                             &mut draft.fg,
                             &INLINE_CODE_TEXT_PRESETS,
                             false,
-                            "自定义文字颜色",
                         )
                     })
                     .inner
@@ -7145,7 +6908,6 @@ impl Settings {
                             &mut draft.bg,
                             &INLINE_CODE_BG_PRESETS,
                             true,
-                            "自定义背景色",
                         )
                     })
                     .inner
@@ -7265,7 +7027,7 @@ impl Settings {
                 ui,
                 theme,
                 "代码块背景色",
-                "代码块与代码组统一使用 #EDF1FD 浅紫底色；也可选预设纯色、自定义取色或恢复默认。",
+                "代码块与代码组统一使用 #F6F7FF 浅紫底色；也可选预设纯色、自定义取色或恢复默认。",
                 focus,
                 |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -7632,6 +7394,62 @@ impl Settings {
                 section(ui, theme, "外观样式", "");
                 changed |= setting_group(ui, theme, |ui| {
                     let mut group_changed = false;
+                    let mut table_font = markd_core::workspace::table_font_size_px(cfg);
+                    let custom_font = cfg.table_font_size.is_some();
+                    let mut reset_follow = false;
+                    let font_desc = format!(
+                        "表格单元格文字大小；默认跟随正文普通段落字号（当前 {:.1}px），也可单独调整 10–36px。",
+                        cfg.paragraph.size
+                    );
+                    let font_changed = row(
+                        ui,
+                        theme,
+                        "表格字体大小",
+                        &font_desc,
+                        focus,
+                        |ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let changed = settings_stepper(
+                                        ui,
+                                        theme,
+                                        ui.make_persistent_id("settings_table_font_size"),
+                                        &mut table_font,
+                                        10.0,
+                                        36.0,
+                                        0.5,
+                                        "px",
+                                        1,
+                                    );
+                                    if custom_font {
+                                        let resp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new("跟随正文")
+                                                    .size(11.0)
+                                                    .color(pal.muted),
+                                            )
+                                            .frame(false),
+                                        );
+                                        if resp.clicked() {
+                                            reset_follow = true;
+                                        }
+                                    }
+                                    changed
+                                },
+                            )
+                            .inner
+                        },
+                    );
+                    if reset_follow {
+                        cfg.table_font_size = None;
+                        group_changed = true;
+                    } else if font_changed {
+                        cfg.table_font_size = Some(markd_core::workspace::clamp_table_font_size(
+                            table_font,
+                        ));
+                        group_changed = true;
+                    }
                     group_changed |= bool_row(
                         ui,
                         theme,

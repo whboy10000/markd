@@ -2929,7 +2929,7 @@ fn toolbar_start_tab_highlight_palette_default_wraps_selection() {
 
     // 弹窗里应有默认高亮、色板标题与清除高亮；点「默认高亮」应用 `==…==`。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in ["默认高亮", "高亮颜色", "清除高亮", "跟随主题"] {
+    for label in ["默认高亮", "清除高亮", "拾色器", "样本", "基本"] {
         assert!(
             any_text(&shapes, label).is_some(),
             "高亮弹窗应有「{label}」"
@@ -3003,25 +3003,29 @@ fn toolbar_start_tab_highlight_palette_applies_color_and_clears() {
     click(&ctx, &mut app, &mut frame, pos);
     assert!(app.highlight_dialog.open, "点「高亮」应展开颜色弹窗");
 
-    // 点薄荷绿（#BBF7D0）圆形色块。
+    // 点「基本」样本里的薄荷色块 #66FDE5。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let green = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Circle(c) if c.radius > 8.0 => {
-                let [r, g, b, _] = c.fill.to_srgba_unmultiplied();
-                ((r as i16 - 0xbb).abs() <= 2
-                    && (g as i16 - 0xf7).abs() <= 2
-                    && (b as i16 - 0xd0).abs() <= 2)
-                    .then_some(c.center)
+            egui::Shape::Rect(r)
+                if {
+                    let [rr, gg, bb, _] = r.fill.to_srgba_unmultiplied();
+                    (rr as i16 - 102).abs() <= 4
+                        && (gg as i16 - 253).abs() <= 4
+                        && (bb as i16 - 229).abs() <= 4
+                } && r.rect.width() > 20.0
+                    && r.rect.height() > 10.0 =>
+            {
+                Some(r.rect.center())
             }
             _ => None,
         })
-        .expect("弹窗应有薄荷绿圆形高亮色块");
+        .expect("样本色板应有薄荷色块 #66FDE5");
     click(&ctx, &mut app, &mut frame, green);
     assert_eq!(
         app.doc.blocks[0].source(),
-        "前缀<span style=\"background:#bbf7d0\">文字中段</span>后缀",
+        "前缀<span style=\"background:#66fde5\">文字中段</span>后缀",
         "选色应只给选中文字写背景 span，实际 {:?}",
         app.doc.blocks[0].source()
     );
@@ -3033,7 +3037,7 @@ fn toolbar_start_tab_highlight_palette_applies_color_and_clears() {
     );
 
     // 重新选中 span 内正文，点「清除高亮」应剥掉背景 span。
-    let open_chars = "前缀<span style=\"background:#bbf7d0\">".chars().count();
+    let open_chars = "前缀<span style=\"background:#66fde5\">".chars().count();
     app.editor.sel = Some((open_chars, open_chars + 4));
     app.editor.last_cursor = open_chars;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -3108,24 +3112,22 @@ fn toolbar_font_color_marks_text_with_span() {
     click(&ctx, &mut app, &mut frame, box_pos);
     assert!(app.font_color_dialog.open, "点盒子应打开调色板");
 
-    // 点盒子应展开调色板弹窗：自动 / 主题颜色 / 标准色 / 渐变填充 / 底部操作都在。
+    // 点盒子应展开统一拾色器小窗口：顶部快捷动作 + HSV/RGB/Hex + 样本色板。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in [
         "自动",
-        "主题颜色",
-        "标准色",
-        "渐变填充",
-        "更多填充色",
-        "其他字体颜色(M)...",
-        "取色器(E)",
+        "取色器",
+        "拾色器",
+        "样本",
+        "基本",
     ] {
         assert!(
             label_pos_after(&shapes, label, 150.0).is_some(),
-            "调色板应有「{label}」"
+            "拾色器小窗应有「{label}」"
         );
     }
 
-    // 点标准色里的蓝色色块（#036FC0）：应直接套色并关闭调色板。
+    // 点「基本」样本里的蓝色块 #379FF3：应直接套色并关闭小窗。
     let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let blue = shapes
@@ -3134,23 +3136,24 @@ fn toolbar_font_color_marks_text_with_span() {
             egui::Shape::Rect(r)
                 if {
                     let [rr, gg, bb, _] = r.fill.to_srgba_unmultiplied();
-                    (rr as i16 - 3).abs() <= 2
-                        && (gg as i16 - 111).abs() <= 2
-                        && (bb as i16 - 192).abs() <= 2
-                } && (r.rect.width() - 18.0).abs() < 2.0 =>
+                    (rr as i16 - 55).abs() <= 4
+                        && (gg as i16 - 159).abs() <= 4
+                        && (bb as i16 - 243).abs() <= 4
+                } && r.rect.width() > 20.0
+                    && r.rect.height() > 10.0 =>
             {
                 Some(r.rect.center())
             }
             _ => None,
         })
-        .expect("调色板应有蓝色色块");
+        .expect("样本色板应有蓝色色块 #379FF3");
     click(&ctx, &mut app, &mut frame, blue);
-    assert_eq!(app.font_color_dialog.rgb, [0x03, 0x6F, 0xC0]);
+    assert_eq!(app.font_color_dialog.rgb, [55, 159, 243]);
     assert_eq!(
         app.doc.source(),
-        "<span style=\"color:#036fc0\">第一行文字</span>"
+        "<span style=\"color:#379ff3\">第一行文字</span>"
     );
-    assert!(!app.font_color_dialog.open, "点色块应用后应关闭调色板");
+    assert!(!app.font_color_dialog.open, "点色块应用后应关闭拾色器");
 
     // 弹窗记住上次颜色：再次应用同色是开关，整行颜色被去掉。
     app.confirm_font_color_dialog();
@@ -3184,8 +3187,7 @@ fn toolbar_font_color_marks_text_with_span() {
     );
 }
 
-/// 字体颜色调色板：更多填充色进入自定义页（预览 + 应用）、自动恢复默认、
-/// 取色器进入覆盖层后 Esc 取消。
+/// 字体颜色拾色器：自动恢复默认、Hex 输入自定义颜色、取色器进入覆盖层后 Esc 取消。
 #[test]
 fn font_color_palette_custom_auto_and_eyedropper() {
     fn label_pos_after(
@@ -3219,7 +3221,8 @@ fn font_color_palette_custom_auto_and_eyedropper() {
     let mut app = test_app();
     app.home = false;
     app.toolbar_tab = ToolbarTab::Start;
-    app.doc = Document::new("第一行文字", None);
+    app.doc = Document::new("<span style=\"color:#123456\">第一行文字</span>", None);
+    app.editor = EditorState::default();
     app.editor.active = 0;
     let mut frame = eframe::Frame::_new_kittest();
 
@@ -3228,48 +3231,60 @@ fn font_color_palette_custom_auto_and_eyedropper() {
         label_pos_after(&shapes, "字体颜色", TOOLBOX_AREA_TOP).expect("开始页应有「字体颜色」盒子");
     click(&ctx, &mut app, &mut frame, box_pos);
 
-    // 更多填充色 → 自定义颜色页：预览、Hex、应用/取消都在。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let more = label_pos_after(&shapes, "更多填充色", 150.0).expect("应有「更多填充色」");
-    click(&ctx, &mut app, &mut frame, more);
-    assert!(app.font_color_dialog.custom_open, "应进入自定义颜色页");
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in ["自定义颜色", "预览", "Aa 文字颜色", "应用", "取消"] {
+    for label in ["自动", "取色器", "拾色器", "样本", "基本"] {
         assert!(
             label_pos_after(&shapes, label, 150.0).is_some(),
-            "自定义页应有「{label}」"
+            "拾色器小窗应有「{label}」"
         );
     }
 
-    // 自定义色应用：写回 span 并关闭。
-    app.font_color_dialog.custom_rgb = [0x12, 0x34, 0x56];
-    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let apply = label_pos_after(&shapes, "应用", 150.0).expect("自定义页应有「应用」");
-    click(&ctx, &mut app, &mut frame, apply);
-    assert_eq!(
-        app.doc.source(),
-        "<span style=\"color:#123456\">第一行文字</span>"
-    );
-    assert!(!app.font_color_dialog.open, "应用自定义色后应关闭");
-
-    // 「自动」恢复默认颜色：剥掉颜色 span。
-    app.open_font_color_dialog();
-    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let auto = label_pos_after(&shapes, "自动", 150.0).expect("调色板应有「自动」");
+    // 「自动」恢复默认颜色：剥掉颜色 span 并关闭小窗。
+    let auto = label_pos_after(&shapes, "自动", 150.0).expect("弹窗应有「自动」");
     click(&ctx, &mut app, &mut frame, auto);
     assert_eq!(app.doc.source(), "第一行文字", "自动应去掉颜色 span");
     assert!(!app.font_color_dialog.open);
 
+    // Hex 输入框输入自定义颜色 #123456，实时写回 dialog.rgb。
+    app.font_color_dialog.rgb = [0x11, 0x22, 0x33];
+    app.open_font_color_dialog();
+    for _ in 0..3 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let hex_pos = label_pos_after(&shapes, "112233", 150.0).expect("拾色器应有 Hex 输入框");
+    click(&ctx, &mut app, &mut frame, hex_pos);
+    let select_all = egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![select_all]);
+    let _ = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("123456".to_string())],
+    );
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.font_color_dialog.rgb,
+        [0x12, 0x34, 0x56],
+        "Hex 输入应实时更新拾色器颜色"
+    );
+
     // 取色器：打开覆盖层，Esc 取消。
     app.open_font_color_dialog();
-    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..2 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let picker = label_pos_after(&shapes, "取色器(E)", 150.0).expect("应有「取色器(E)」");
-    click(&ctx, &mut app, &mut frame, picker);
+    let eyedropper = label_pos_after(&shapes, "取色器", 150.0).expect("弹窗应有「取色器」");
+    click(&ctx, &mut app, &mut frame, eyedropper);
     assert!(app.font_color_dialog.eyedropper.active, "应进入取色模式");
-    assert!(!app.font_color_dialog.open, "取色时应收起调色板");
+    assert!(!app.font_color_dialog.open, "取色时应收起拾色器");
     // 测试环境不等待真实截图回调：跳过准备态，直接验证覆盖层 Esc 退出。
     app.font_color_dialog.eyedropper.capture_pending = false;
     app.font_color_dialog.eyedropper.skip_overlay_frame = false;

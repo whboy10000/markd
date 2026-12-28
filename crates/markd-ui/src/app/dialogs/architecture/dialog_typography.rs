@@ -605,7 +605,12 @@ impl ArchitectureDialog {
             color,
             "arch_text_color",
             |ui| {
-                ui.color_edit_button_srgba(&mut color);
+                markd_ui_color_picker::color_button_rgba(
+                    ui,
+                    ("arch_typo_text_color",),
+                    &picker_theme(ui),
+                    &mut color,
+                );
             },
         );
         style_menu_button(
