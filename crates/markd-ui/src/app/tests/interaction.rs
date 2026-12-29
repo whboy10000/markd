@@ -2448,6 +2448,7 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
         "删除当前列",
         "清空单元格内容",
         "设置对齐方式",
+        "设置标题",
     ] {
         assert!(
             texts.iter().any(|t| t == label),
@@ -2519,6 +2520,94 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
         }
         other => panic!("表格块不应被替换成其它类型：{other:?}"),
     }
+}
+
+/// 表格单元格右键菜单里的「设置标题」应打开标题弹窗，接替原先右上角的标题按钮。
+#[test]
+fn table_context_menu_opens_caption_dialog() {
+    let src = "| 名称 | 说明 |\n| --- | --- |\n| 苹果 | 红色 |\n";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    fn find_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                    *out = Some(t.pos + t.galley.rect.center().to_vec2());
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, needle, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = None;
+        for cs in shapes {
+            walk(&cs.shape, needle, &mut out);
+        }
+        out
+    }
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let arrow = find_text(&shapes, "苹果").expect("应渲染表格单元格「苹果」");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(arrow)],
+    );
+    for pressed in [true, false] {
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: arrow,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let set_title = find_text(&shapes, "设置标题").expect("右键菜单应有「设置标题」");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(set_title)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(set_title, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(set_title, false)],
+    );
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.table_ctx_menu.is_none(), "点击设置标题后右键菜单应关闭");
+    let dialog = app
+        .table_caption_dialog
+        .as_ref()
+        .expect("点击「设置标题」应打开表格标题弹窗");
+    assert_eq!(dialog.idx, 0, "标题弹窗应作用于刚右键的表格");
+    assert_eq!(dialog.text, "", "无标题表格的标题输入框应为空");
 }
 
 #[test]

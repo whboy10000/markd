@@ -125,6 +125,11 @@ pub(super) fn apply_cross_sel_edit(
     let tail_plain = doc.blocks[e].plain();
     let sc = sc.min(head_plain.chars().count());
     let ec = ec.min(tail_plain.chars().count());
+    // 零长度跨块选区不是真正的选区（多半是点击渲染态块时留下的瞬时锚点）：
+    // 不能当成「跨块删除」处理，否则退格会走这里做一次空替换并直接把按键吞掉。
+    if s == e && sc == ec {
+        return false;
+    }
     // 选区两侧剩下的文字用 Markdown 源码表示（不是所见文本）：剪切中间几个字时，
     // 旁边的 `**`、`[]()` 必须原样留着，否则整行格式会被抹平。
     // 纯图片段落按原子块整块选中：它的 `plain()` 只是 alt 文本，不能拿所见字符

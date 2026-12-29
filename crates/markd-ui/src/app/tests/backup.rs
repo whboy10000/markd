@@ -72,16 +72,6 @@ fn save_records_versions_and_window_lists_previews_without_rewriting_disk() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), v2);
     assert_eq!(app.backup.version_numbers_for_test(), vec![2, 1]);
 
-    // 窗口在真实 egui 帧里完整画一遍（列表 + 预览 + 底部动作区），没有点击恢复时不应误触发。
-    let theme = app.theme.clone();
-    let render_ctx = egui::Context::default();
-    let mut interval = app.config.backup_interval_mins;
-    let mut out = render_ctx.run_ui(Default::default(), |ctx| {
-        assert!(app.backup.show(ctx, &theme, &mut interval).is_none());
-    });
-    out.textures_delta.clear();
-    assert!(app.backup.open, "渲染一帧不应关闭窗口");
-
     // 重复保存相同内容触发内容哈希去重，不产生新版本。
     app.save_to(file.clone());
     assert_eq!(app.backup.version_numbers_for_test(), vec![2, 1]);
@@ -187,309 +177,219 @@ fn restore_only_updates_buffer_and_saving_creates_new_version() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn backup_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::Pos2> {
+fn all_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
     shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t),
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
             _ => None,
         })
-        .last()
-        .map(|t| t.pos + t.galley.rect.center().to_vec2())
+        .collect()
 }
 
-fn run_backup_frame(
-    ctx: &egui::Context,
-    backup: &mut crate::app::dialogs::backup::BackupUi,
-    theme: &Theme,
-    interval: &mut u64,
-    screen: egui::Rect,
-    events: Vec<egui::Event>,
-    capture: bool,
-) -> (
-    Vec<egui::epaint::ClippedShape>,
-    Option<crate::app::dialogs::backup::RestoreRequest>,
-) {
-    let mut restored = None;
-    let mut out = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        },
-        |ui_ctx| {
-            let req = backup.show(ui_ctx, theme, interval);
-            if let Some(req) = req {
-                assert!(capture, "非恢复点击不应返回恢复请求");
-                restored = Some(req);
-            }
-        },
-    );
-    out.textures_delta.clear();
-    (out.shapes, restored)
+fn occurrences(shapes: &[egui::epaint::ClippedShape], name: &str) -> usize {
+    shapes
+        .iter()
+        .filter(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == name))
+        .count()
 }
 
-/// 新建文档（未保存）打开备份恢复弹窗时应保持紧凑宽度，不能横跨整个编辑区。
-#[test]
-fn backup_dialog_empty_state_stays_compact() {
-    let mut app = test_app();
-    app.doc = Document::new("", None);
-    app.backup.open_for_doc(&app.doc);
-    let theme = app.theme.clone();
-    let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
-    let mut interval = app.config.backup_interval_mins;
-
-    for _ in 0..2 {
-        let _ = run_backup_frame(
-            &ctx,
-            &mut app.backup,
-            &theme,
-            &mut interval,
-            screen,
-            Vec::new(),
-            false,
-        );
-    }
-    let (shapes, _) = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        Vec::new(),
-        false,
-    );
-    let mut bounds: Option<egui::Rect> = None;
-    for cs in &shapes {
-        if let egui::Shape::Rect(r) = &cs.shape
-            && r.blur_width == 0.0
+fn first_caret_center(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Pos2> {
+    shapes.iter().rev().find_map(|cs| match &cs.shape {
+        egui::Shape::Path(path)
+            if path.points.len() == 3 && path.fill.a() > 0 && path.stroke.width == 0.0 =>
         {
-            bounds = Some(match bounds {
-                Some(b) => b.union(r.rect),
-                None => r.rect,
-            });
+            let sum = path
+                .points
+                .iter()
+                .fold(egui::Pos2::ZERO, |a, p| a + p.to_vec2());
+            Some(egui::pos2(sum.x / 3.0, sum.y / 3.0))
         }
-    }
-    let bounds = bounds.expect("应绘制备份恢复窗口");
-    assert!(
-        (560.0..=700.0).contains(&bounds.width()),
-        "未保存文档的备份恢复弹窗应保持紧凑宽度：width={} bounds={bounds:?}",
-        bounds.width()
-    );
-    assert!(
-        (bounds.center().x - screen.center().x).abs() <= 8.0,
-        "弹窗应保持水平居中：bounds={bounds:?}"
-    );
+        _ => None,
+    })
 }
 
-/// 主题化备份恢复弹窗：真实 egui 帧里可完整渲染，点击版本行切换预览，
-/// 点击「恢复到编辑器」返回对应版本的恢复请求，Esc 可关闭窗口。
+/// 备份中心窗口：按原型显示顶栏、左栏本地备份文档与折叠历史、右栏占位卡片。
 #[test]
-fn backup_dialog_renders_and_interacts_with_real_clicks() {
-    let dir = temp_backup_dir("ui-click");
+fn backup_center_shows_documents_and_collapsible_history() {
+    let dir = temp_backup_dir("center-view");
     let backup_root = dir.join("backup-root");
     let file = dir.join("doc.md");
     let mut app = test_app();
+    app.home = false;
     app.backup.enable_with_root(&backup_root).unwrap();
+    app.doc = Document::new("第一版正文\n", Some(file.clone()));
+    app.save_to(file.clone());
+    app.doc.set_source("第二版正文\n");
+    app.save_to(file.clone());
+    app.backup.open_for_doc(&app.doc);
 
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts = all_texts(&shapes);
+    for expected in [
+        "备份中心",
+        "本地备份",
+        "本地备份设置",
+        "全选",
+        "大小",
+        "备份时间",
+        "doc.md",
+        "深色|浅色",
+    ] {
+        assert!(
+            expected == "深色|浅色"
+                && (texts.iter().any(|t| t == "深色") || texts.iter().any(|t| t == "浅色"))
+                || texts.iter().any(|t| t == expected),
+            "备份中心应显示「{expected}」，实际文本：{texts:?}"
+        );
+    }
+    assert_eq!(
+        occurrences(&shapes, "doc.md"),
+        3,
+        "父行 + 两条历史版本默认展开，应显示 3 行文件名：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "1 KB" || t.ends_with(" B") || t.ends_with(" KB")),
+        "历史版本行应显示大小：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.len() == 5 && t.contains(':')),
+        "历史版本行应显示 HH:MM 时间：{texts:?}"
+    );
+
+    // 点击第一份文档的折叠箭头，历史子行应收起，只保留父行。
+    let caret = first_caret_center(&shapes).expect("应绘制折叠箭头");
+    click_at(&ctx, &mut app, &mut frame, caret);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        occurrences(&shapes, "doc.md"),
+        1,
+        "点击箭头后应只显示父行"
+    );
+    assert!(!app.backup.center.collapsed.is_empty());
+
+    // 搜索过滤：关键字不匹配时显示空态提示。
+    app.backup.center.search = "不存在的文档".to_string();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        all_texts(&shapes)
+            .iter()
+            .any(|t| t == "没有符合条件的备份文档"),
+        "搜索无结果时应显示原型空态文案"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 点击历史版本子行：只把旧内容恢复到编辑器缓冲区并关闭备份中心，不覆盖磁盘。
+#[test]
+fn backup_center_click_history_restores_buffer_without_rewriting_disk() {
+    let dir = temp_backup_dir("center-restore");
+    let backup_root = dir.join("backup-root");
+    let file = dir.join("doc.md");
+    let mut app = test_app();
+    app.home = false;
+    app.backup.enable_with_root(&backup_root).unwrap();
     app.doc = Document::new("旧版本正文\n", Some(file.clone()));
     let v1 = app.doc.source();
     app.save_to(file.clone());
     app.doc.set_source("最新版本正文\n");
     let v2 = app.doc.source();
     app.save_to(file.clone());
-
     app.backup.open_for_doc(&app.doc);
-    let theme = app.theme.clone();
+
     let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
-    let mut interval = app.config.backup_interval_mins;
-    assert_eq!(interval, 5, "默认自动备份间隔应为 5 分钟");
-
-    // 冷却两帧让无标题栏窗口完成居中布局。
-    let _ = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        Vec::new(),
-        false,
-    );
-    let (shapes, _) = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        Vec::new(),
-        false,
-    );
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    for expected in [
-        "备份恢复",
-        "历史版本",
-        "版本 #2",
-        "版本 #1",
-        "版本 #2 预览",
-        "恢复到编辑器",
-        "刷新",
-        "自动备份",
-        "每 5 分钟",
-        "+",
-        "−",
-    ] {
-        assert!(
-            texts.iter().any(|t| t == expected),
-            "备份恢复弹窗应显示「{expected}」，实际文本：{texts:?}"
-        );
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-
-    assert_eq!(app.backup.preview_for_test(), Some(v2.as_str()));
-
-    // 标题区自动备份间隔步进器：点 + 5 → 10 分钟，点 − 回到 5 分钟。
-    let plus = backup_text_center(&shapes, "+").expect("应能定位自动备份 + 按钮");
-    let click = |p: egui::Pos2,
-                 backup: &mut crate::app::dialogs::backup::BackupUi,
-                 interval: &mut u64,
-                 capture: bool| {
-        let _ = run_backup_frame(
-            &ctx,
-            backup,
-            &theme,
-            interval,
-            screen,
-            vec![egui::Event::PointerMoved(p)],
-            false,
-        );
-        let _ = run_backup_frame(
-            &ctx,
-            backup,
-            &theme,
-            interval,
-            screen,
-            vec![pointer_button(p, true)],
-            false,
-        );
-        run_backup_frame(
-            &ctx,
-            backup,
-            &theme,
-            interval,
-            screen,
-            vec![pointer_button(p, false)],
-            capture,
-        )
-    };
-    let _ = click(plus, &mut app.backup, &mut interval, false);
-    assert_eq!(interval, 10, "点 + 后自动备份间隔应从 5 增加到 10 分钟");
-    let (shapes, _) = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        Vec::new(),
-        false,
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 最靠下的一条子行是最旧版本 #1。
+    let old_row = all_text_center(&shapes, "doc.md").expect("应能定位旧版本历史子行");
+    click_at(&ctx, &mut app, &mut frame, old_row);
+    assert_eq!(app.doc.source(), v1, "点击历史版本应恢复旧内容到缓冲区");
+    assert!(app.doc.dirty, "恢复后应标记未保存");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        v2,
+        "恢复不能直接覆盖磁盘文件"
     );
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        texts.iter().any(|t| t == "每 10 分钟"),
-        "间隔修改后应显示每 10 分钟：{texts:?}"
-    );
-    let minus = backup_text_center(&shapes, "−").expect("应能定位自动备份 − 按钮");
-    let _ = click(minus, &mut app.backup, &mut interval, false);
-    assert_eq!(interval, 5, "点 − 后自动备份间隔应回到 5 分钟");
-    let (shapes, _) = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        Vec::new(),
-        false,
-    );
-
-    // 点击较早的版本行，预览应切换到版本 #1。
-    let row1 = backup_text_center(&shapes, "版本 #1").expect("应能定位版本 #1 行文字");
-    let _ = click(row1, &mut app.backup, &mut interval, false);
-    assert_eq!(app.backup.preview_for_test(), Some(v1.as_str()));
-
-    // 等一帧让选中态与预览内容刷新，再点击主按钮。
-    let _ = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        vec![egui::Event::PointerMoved(row1)],
-        false,
-    );
-    let (shapes, _) = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        Vec::new(),
-        false,
-    );
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        texts.iter().any(|t| t == "版本 #1 预览"),
-        "选中旧版本后右侧应切换为版本 #1 预览：{texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t.contains("旧版本正文")),
-        "预览区应显示版本 #1 的内容：{texts:?}"
-    );
-    let restore_pos = backup_text_center(&shapes, "恢复到编辑器").expect("应能定位恢复按钮文字");
-    let (_, req) = click(restore_pos, &mut app.backup, &mut interval, true);
-    let req = req.expect("点击恢复到编辑器应返回恢复请求");
-    assert_eq!(req.version_no, 1);
-    assert_eq!(req.content, v1);
-    assert_eq!(app.backup.preview_for_test(), Some(v1.as_str()));
-
-    // Esc 关闭弹窗。
-    let _ = run_backup_frame(
-        &ctx,
-        &mut app.backup,
-        &theme,
-        &mut interval,
-        screen,
-        vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-        false,
-    );
-    assert!(!app.backup.open, "按 Esc 应关闭备份恢复窗口");
+    assert!(!app.backup.open, "恢复后应关闭备份中心窗口");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 备份中心右上角「本地备份设置」打开原型样式的居中模态；点选关闭备份会更新状态栏。
+#[test]
+fn backup_center_settings_link_opens_modal_and_switches_off() {
+    let dir = temp_backup_dir("center-settings");
+    let backup_root = dir.join("backup-root");
+    let file = dir.join("doc.md");
+    let mut app = test_app();
+    app.home = false;
+    app.backup.enable_with_root(&backup_root).unwrap();
+    app.doc = Document::new("正文\n", Some(file.clone()));
+    app.save_to(file.clone());
+    app.backup.open_for_doc(&app.doc);
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let link = all_text_center(&shapes, "本地备份设置").expect("备份中心应有本地备份设置入口");
+    click_at(&ctx, &mut app, &mut frame, link);
+    assert!(app.local_backup_settings.open, "点击链接应打开本地备份设置模态");
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in [
+        "本地备份设置",
+        "备份方式",
+        "自动备份",
+        "定时备份",
+        "关闭备份",
+        "保存周期",
+        "仅保存最近",
+        "立即备份",
+    ] {
+        assert!(
+            all_text_center(&shapes, label).is_some(),
+            "设置弹窗缺少文字：{label}"
+        );
+    }
+    let title = all_text_center(&shapes, "本地备份设置").expect("设置弹窗标题");
+    assert!(
+        (title.x - 640.0).abs() <= 12.0,
+        "设置弹窗应水平居中：title={title:?}"
+    );
+    assert!(
+        title.y < 400.0 && title.y > 180.0,
+        "设置弹窗应垂直居中：title={title:?}"
+    );
+
+    let off = all_text_center(&shapes, "关闭备份").expect("关闭备份选项");
+    click_at(&ctx, &mut app, &mut frame, off);
+    assert_eq!(
+        app.config.backup_mode,
+        markd_core::workspace::BackupMode::Off,
+        "点「关闭备份」应切换到 Off"
+    );
+    // 关闭模态后再看状态栏胶囊。
+    app.local_backup_settings.close();
+    app.backup.open = false;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        all_text_center(&shapes, "本地备份关").is_some(),
+        "关闭备份后状态栏胶囊应显示「本地备份关」"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 fn all_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::Pos2> {
     shapes
@@ -542,7 +442,7 @@ fn statusbar_local_backup_blends_into_bar_and_has_leading_divider() {
 }
 
 #[test]
-fn statusbar_local_backup_pill_opens_settings_and_switches_off() {
+fn statusbar_local_backup_pill_opens_backup_center() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.home = false;
@@ -553,46 +453,17 @@ fn statusbar_local_backup_pill_opens_settings_and_switches_off() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let pill = all_text_center(&shapes, "本地备份开").expect("状态栏应显示「本地备份开」");
     click_at(&ctx, &mut app, &mut frame, pill);
-    assert!(app.local_backup_settings.open, "点状态栏胶囊应打开本地备份设置");
+    assert!(app.backup.open, "点状态栏胶囊应打开备份中心窗口");
+    assert!(!app.local_backup_settings.open, "不应直接打开旧设置轻弹窗");
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in [
-        "本地备份设置",
-        "备份方式",
-        "自动备份",
-        "定时备份",
-        "关闭备份",
-        "保存周期",
-        "仅保存最近",
-        "立即备份",
-    ] {
+    let texts = all_texts(&shapes);
+    for label in ["备份中心", "本地备份", "本地备份设置", "全选", "备份时间"] {
         assert!(
-            all_text_center(&shapes, label).is_some(),
-            "设置弹窗缺少文字：{label}"
+            texts.iter().any(|t| t == label),
+            "备份中心缺少文字：{label}，实际：{texts:?}"
         );
     }
-    // 轻弹窗应该贴在状态栏「本地备份」胶囊的正上方，而不是屏幕中央。
-    let title = all_text_center(&shapes, "本地备份设置").expect("轻弹窗标题");
-    assert!(
-        title.y < pill.y - 80.0,
-        "轻弹窗应位于本地备份胶囊上方：title={title:?}, pill={pill:?}"
-    );
-    assert!(
-        (title.x - pill.x).abs() < 260.0,
-        "轻弹窗应横向靠近本地备份胶囊：title={title:?}, pill={pill:?}"
-    );
-    let off = all_text_center(&shapes, "关闭备份").expect("关闭备份选项");
-    click_at(&ctx, &mut app, &mut frame, off);
-    assert_eq!(
-        app.config.backup_mode,
-        markd_core::workspace::BackupMode::Off,
-        "点「关闭备份」应切换到 Off"
-    );
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        all_text_center(&shapes, "本地备份关").is_some(),
-        "关闭备份后状态栏胶囊应显示「本地备份关」"
-    );
 }
 
 #[test]
@@ -670,8 +541,7 @@ fn local_backup_dialog_timed_interval_and_retention_fields_are_editable() {
     assert!(all_text_center(&shapes, "时间间隔").is_some());
     assert!(all_text_center(&shapes, "小时").is_some());
     assert!(all_text_center(&shapes, "分钟（小于12小时）").is_some());
-    assert!(all_text_center(&shapes, "天").is_some());
-    assert!(all_text_center(&shapes, "（范围7–120）").is_some());
+    assert!(all_text_center(&shapes, "天（范围7~120）").is_some());
     assert!(all_text_center(&shapes, "10").is_some(), "定时 610 分钟应拆成 10 小时 10 分钟");
     assert!(all_text_center(&shapes, "90").is_some(), "保存周期应显示 90 天");
 }
@@ -696,16 +566,16 @@ fn local_backup_dialog_immediate_backup_button_creates_version() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let btn = all_text_center(&shapes, "立即备份").expect("弹窗应有立即备份按钮");
     click_at(&ctx, &mut app, &mut frame, btn);
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     app.backup.open_for_doc(&app.doc);
-    eprintln!("versions={:?}", app.backup.version_numbers_for_test());
-    let texts: Vec<String> = shapes.iter().filter_map(|cs| match &cs.shape {
-        egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-        _ => None,
-    }).collect();
-    eprintln!("texts={texts:?}");
     assert_eq!(app.backup.version_numbers_for_test(), vec![1], "点击立即备份应生成版本 #1");
-    assert!(texts.iter().any(|t| t.contains("已手动备份")), "弹窗应显示手动备份成功反馈：{texts:?}");
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("已手动备份")),
+        "应弹出已手动备份反馈：toast={:?}",
+        app.toast
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -728,24 +598,13 @@ fn local_backup_immediate_backup_on_unsaved_document_gives_feedback() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let btn = all_text_center(&shapes, "立即备份").expect("弹窗应有立即备份按钮");
     click_at(&ctx, &mut app, &mut frame, btn);
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         app.toast
             .as_ref()
             .is_some_and(|(msg, _)| msg.contains("尚未保存")),
         "应弹出未保存提示：toast={:?}",
         app.toast
-    );
-    assert!(
-        texts.iter().any(|t| t.contains("尚未保存")),
-        "弹窗内也应显示反馈文字：{texts:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

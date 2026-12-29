@@ -555,4 +555,16 @@ pub(in crate::editor) fn handle_selection_frame(
             ctx.request_repaint();
         }
     }
+    // 松手后零长度的 cross_sel 只是「点了一下」留下的瞬时锚点，必须清掉：
+    // 渲染态块在 pointer-down 时就会先报一次 CrossDrag(start) 建零长选区，
+    // 普通文本块靠外层 resp.clicked() 把它清掉；脚注卡片这类外壳响应不携带
+    // inner clicked 的块会把它留到下一帧，之后键盘/原生 TextEdit 选中的文字
+    // 再按退格就命中了零长跨块选区分支，看起来完全删不掉。
+    if !pointer_down
+        && state
+            .cross_sel
+            .is_some_and(|(a, ac, b, bc)| a == b && ac == bc)
+    {
+        state.cross_sel = None;
+    }
 }

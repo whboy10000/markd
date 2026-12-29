@@ -5118,6 +5118,17 @@ fn lang_option_row(
 /// 代码块 / 代码组行号栏宽度（含断点 / 书签位）。原 58pt 过宽，收紧为一半。
 pub const CODE_GUTTER_W: f32 = 29.0;
 
+/// 行号栏右缘的主题色分隔竖线。隐藏行号时行号栏的底色、行号和断点圆点不画，
+/// 但这条竖线与固定 `CODE_GUTTER_W` 占位一起保留，避免代码区与空栏位失去分界。
+pub fn paint_code_gutter_divider(p: &egui::Painter, theme: &Theme, body: Rect) {
+    let cp = pal(theme.kind.is_dark());
+    let x = body.left() + CODE_GUTTER_W - 0.5;
+    p.line_segment(
+        [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
+        Stroke::new(1.0, cp.gutter_line),
+    );
+}
+
 /// 画行号栏并处理左侧圆点点击。`body` 是代码正文矩形（不含功能栏）。
 /// 返回点击的行号（1 起），由调用方上报 `ToggleCodeMark`。
 pub fn paint_code_gutter(
@@ -5191,13 +5202,7 @@ pub fn paint_code_gutter(
     }
     // 主题色分隔竖线最后画，避免被行悬停底色或断点圆点压淡；
     // 位置贴住行号栏右缘，正对代码首字母之前的留白边界。
-    p.line_segment(
-        [
-            Pos2::new(g.right() - 0.5, g.top()),
-            Pos2::new(g.right() - 0.5, g.bottom()),
-        ],
-        Stroke::new(1.0, cp.gutter_line),
-    );
+    paint_code_gutter_divider(p, theme, g);
     clicked
 }
 

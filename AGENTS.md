@@ -4,7 +4,7 @@ This file provides guidance to coding agents when working with code in this repo
 
 ## 项目
 
-`Markd`：纯 Rust + egui 0.37 从零实现的 Markdown 编辑器。Markdown 解析、块级实时渲染、代码高亮与流程图绘制均为自研，不依赖现成编辑器内核。GUI 使用 eframe 的 **wgpu 后端**（macOS Metal / Windows DX12·Vulkan / Linux Vulkan，`default-features = false` 只保留 `wgpu` 特性），`crates/markd-app/src/main.rs` 显式写 `renderer: Renderer::Wgpu`，并在 `wgpu_options` 里固定 `PowerPreference::HighPerformance`、使用适配器完整的 `adapter.limits()` 与 `MemoryHints::Performance`、表面走 `SurfaceConfig::HIGH_THROUGHPUT`；`multisampling: 4` 继续服务公式/图表的自绘 `Mesh`。不要再引入 glow/OpenGL 绘制路径。GPU 上下文沿用 eframe 默认的 `HardwareAcceleration::Preferred`。**注意：关掉 default-features 后必须显式保留 `x11` / `wayland` features，否则 Linux 上 winit 编译报 "The platform you're compiling for is not supported"。**仓库是 **Cargo workspace**，含 **26 个 crate**（`markd` 二进制 + `markd-platform` + 8 个 `markd-core-*` + 14 个 `markd-ui-*` + 门面 `markd-core` / `markd-ui`，详见「Workspace 结构」）；根 `Cargo.toml` 是虚拟清单（`members = ["crates/*"]`，无根 `src/`），`edition = "2024"`（需 Rust ≥ 1.85）。源码曾经历一次「大拆分」：原先单一的 `markd-core` / `markd-ui` 被切成多个细粒度子 crate，再用同名门面 crate 通过 `pub use` 重新聚合，因此下文大量 `crate::ast` / `crate::render` 模块路径依然有效，但**物理文件路径已变**（映射见「Workspace 结构」）。
+`Markd`：纯 Rust + egui 0.37 从零实现的 Markdown 编辑器。Markdown 解析、块级实时渲染、代码高亮与流程图绘制均为自研，不依赖现成编辑器内核。GUI 使用 eframe 的 **wgpu 后端**（macOS Metal / Windows DX12·Vulkan / Linux Vulkan，`default-features = false` 只保留 `wgpu` 特性），`crates/markd-app/src/main.rs` 显式写 `renderer: Renderer::Wgpu`，并在 `wgpu_options` 里固定 `PowerPreference::HighPerformance`、使用适配器完整的 `adapter.limits()` 与 `MemoryHints::Performance`、表面走 `SurfaceConfig::HIGH_THROUGHPUT`；`multisampling: 4` 继续服务公式/图表的自绘 `Mesh`。不要再引入 glow/OpenGL 绘制路径。GPU 上下文沿用 eframe 默认的 `HardwareAcceleration::Preferred`。**注意：关掉 default-features 后必须显式保留 `x11` / `wayland` features，否则 Linux 上 winit 编译报 "The platform you're compiling for is not supported"。**仓库是 **Cargo workspace**，含 **37 个 crate**（`markd` 二进制 1 + `markd-platform` 1 + `markd-core-*` 子 crate 12 + 门面 `markd-core` 1 + `markd-ui-*` 子 crate 20 + 门面 `markd-ui` 1 + `markd-formula-ocr` 1，详见「Workspace 结构」）；根 `Cargo.toml` 是虚拟清单（`members = ["crates/*"]`，无根 `src/`），`edition = "2024"`（需 Rust ≥ 1.85）。源码曾经历一次「大拆分」：原先单一的 `markd-core` / `markd-ui` 被切成多个细粒度子 crate，再用同名门面 crate 通过 `pub use` 重新聚合，因此下文大量 `crate::ast` / `crate::render` 模块路径依然有效，但**物理文件路径已变**（映射见「Workspace 结构」）。
 
 ## 常用命令
 
@@ -18,71 +18,92 @@ This file provides guidance to coding agents when working with code in this repo
 - Linux 构建依赖：`sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxinerama-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev libxcb-keysyms1-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libgtk-3-dev`
 - CI（`.github/workflows/build.yml`，runner 固定 `ubuntu-26.04`）：`test` job 跑 `cargo test --workspace`；`build` job 在 macOS/Windows/Linux 三平台编译 + 打包，产物传 Actions Artifacts；master 滚动构建发 `latest` Release，推 `v*` 或 `20*`（如 `2026.11.19.1`）标签时发带版本号的 Release 并附三平台安装包。**版本号用 `MARKD_VERSION` 环境变量在 workflow 里解析后传给打包脚本**（tag 名去掉 `v` 前缀，master 构建回落读 Cargo.toml 的 `version`）；不要把四段版本号写进 Cargo.toml——`cargo` 会因 semver 校验直接拒绝。产物文件名与 Release tag 一致。`package-macos.sh` 用 `${MARKD_VERSION:-$(从 Cargo.toml 读)}` 取值。
 
-首次构建需联网拉取 crates.io 依赖：`eframe`/`egui` 0.37、`rfd`、`muda`（仅 macOS target）、`image`、`serde`、`serde_json`、`regex`、`ureq`+`base64`（图床 HTTP）、`hmac`+`sha1`+`sha2`（阿里云 OSS 的 V1 签名 = base64(HMAC-SHA1)；七牛上传凭证 = urlsafe_base64(HMAC-SHA1)；火山 TOS 的 V4 签名 = HMAC-SHA256 链 + 请求体摘要）、`arboard`（读系统剪贴板）、`chrono`（图床路径日期占位符）、RaTeX 全家桶（`ratex-parser`/`ratex-layout`/`ratex-render`/`ratex-types`/`ratex-font`/`ratex-font-loader`）、`ab_glyph`+`lyon`（公式字形轮廓细分成 Mesh）、`portable-pty`+`vte`+`unicode-width`（终端 PTY / ANSI 解析 / CJK 双宽）。拆分与架构图/图表新增：`memmap2`（AST 大文件映射）、`slotmap`（架构图节点 id，删除后旧 key 不复用）、`resvg` 0.47（图标编译期栅格化 + 图表/思维导图/架构图导出 PNG；架构图与 BPMN 图集在 build.rs 里跑）、`git2`（`vendored-libgit2`，Git 历史图只读本地仓库、不引 OpenSSL）、`core-graphics`（仅 macOS，查询显示器物理毫米数）、`winresource`（Windows 图标资源段）。版本集中在根 `Cargo.toml` 的 `[workspace.dependencies]`，各 crate 用 `xxx.workspace = true` 引用；`[workspace.package]` 统一 version/edition/license。
+首次构建需联网拉取 crates.io 依赖：`eframe`/`egui` 0.37、`rfd`、`muda`（仅 macOS target）、`image`、`serde`、`serde_json`、`regex`、`ureq`+`base64`（图床 HTTP）、`hmac`+`sha1`+`sha2`（阿里云 OSS 的 V1 签名 = base64(HMAC-SHA1)；七牛上传凭证 = urlsafe_base64(HMAC-SHA1)；火山 TOS 的 V4 签名 = HMAC-SHA256 链 + 请求体摘要）、`arboard`（读系统剪贴板）、`chrono`（图床路径日期占位符）、RaTeX 全家桶（`ratex-parser`/`ratex-layout`/`ratex-render`/`ratex-types`/`ratex-font`/`ratex-font-loader`）、`ab_glyph`+`lyon`（公式字形轮廓细分成 Mesh）、`portable-pty`+`vte`+`unicode-width`（终端 PTY / ANSI 解析 / CJK 双宽）。拆分与架构图/图表新增：`memmap2`（AST 大文件映射）、`slotmap`（架构图节点 id，删除后旧 key 不复用）、`resvg` 0.47（图标编译期栅格化 + 图表/思维导图/架构图导出 PNG；架构图与 BPMN 图集在 build.rs 里跑）、`git2`（`vendored-libgit2`，Git 历史图与远程 fetch/pull/push/clone、不引 OpenSSL）、`core-graphics`（仅 macOS，查询显示器物理毫米数）、`winresource`（Windows 图标资源段）。后续新增子系统引入：`parley` + `icu_segmenter`（自研 PDF 的复杂脚本断行）、`printpdf`（PDF 底层写入）、`delta-compression` + `zstd` + `rusqlite` + `directories` + `toml`（本地版本备份与恢复，见 `markd-core-backup`）、`ort`（`markd-formula-ocr` 的 Pix2Text-MFR 1.5 ONNX CPU 推理；Intel macOS 走 `load-dynamic` 运行时下载 dylib）、`webp` + `vtracer`（有损 WebP 编码与 SVG 栅格化）、`tar` + `lzma-rs` + `zip`（Typst 一键安装与动态库解压）、`unicode-segmentation`（选区按字素簇对齐 emoji）、`md-5`（光鸭云盘 API 签名）。版本集中在根 `Cargo.toml` 的 `[workspace.dependencies]`，各 crate 用 `xxx.workspace = true` 引用；`[workspace.package]` 统一 version/edition/license。
 
 ## Workspace 结构
 
-26 个 crate 分三层，依赖严格向下、不反向、不循环。两层门面（`markd-core` / `markd-ui`）只是 `pub use` 聚合，**不是**被依赖的底座——子 crate 直接依赖具体模块 crate：
+37 个 crate 大体分三层，依赖整体向下、无循环，但**有 3 处跨层例外**（见图后）。两层门面（`markd-core` / `markd-ui`）只是 `pub use` 聚合，**不是**被依赖的底座——子 crate 直接依赖具体模块 crate：
 
 ```text
-                                  ┌ markd-core-ast ─────────┐
-  markd-core-*  (数据/逻辑层)      │ markd-core-command      │
-  ─────────────────────────────    │ markd-core-document     │  内部依赖:
-  ast / command / document /      │ markd-core-export       │  document→ast; export→ast+document+media
-  export / media / theme /        │ markd-core-media        │  media→ast+theme; theme 只依赖 egui
-  pandoc (+门面 markd-core)       │ markd-core-theme        │
-                                  │ markd-core-pandoc       │
-                                  └─────────────────────────┘
-          │                                   │
-          ▼                                   ▼
-  markd-platform ──────────► markd-ui-* (UI 层，各自只依赖所需 core 子 crate):
-  native_menu / fonts /             clipboard / editor / features / icons /
-  display (macOS 原生菜单          image_insert / render / settings / shared /
-  + 字体 + 显示器换算)              terminal / chart / mindmap / gitgraph / architecture
-                                          │
-                                          ▼
-                          markd-ui (门面 + app/ 外壳) ──► markd (bin)
+  ┌ 数据 / 逻辑层 ───────────────────────────────────────────────────────┐
+  │  无内部依赖: command / backup / remote / pandoc / font / theme       │
+  │  math → theme    ast → math    document → ast                        │
+  │  media → ast + theme    export → ast + document + media              │
+  │  markd-core (门面): pub use 上述 9 个模块 crate（不含 math/font/pdf） │
+  │                                                                      │
+  │  markd-core-pdf: 自研 PDF 引擎，唯一反向依赖 UI 绘图 crate 的 core    │
+  └──────────────────────────────┬───────────────────────────────────────┘
+                                 │
+  markd-platform ────────────────┤  原生菜单 / 文件关联 / macOS 打开 / 显示器换算
+  （只依赖 markd-core-command）   │
+                                 ▼
+  ┌ UI 层（20 个 markd-ui-* + 门面 markd-ui）────────────────────────────┐
+  │  基础: shared / icons / color-picker / emoji / selbar / clipboard    │
+  │  内容域: code / table / livetable / chart / mindmap / gitgraph /      │
+  │          architecture / mermaid / image-insert / features /          │
+  │          settings / terminal / render / editor                       │
+  │  门面 + 外壳: markd-ui (app/)                                         │
+  └──────────────────────────────┬───────────────────────────────────────┘
+                                 ▼
+                      markd (bin, crates/markd-app)
+
+  独立旁支: markd-formula-ocr（依赖 core-math + core-theme，自带 egui 识别弹窗）
 ```
 
-注意几个容易踩空的点：`markd-ui-editor` 依赖的是 `markd-core`（门面）而非直接依赖 `markd-core-document`；`markd-ui-render` 直接依赖 `markd-core` + `markd-ui-architecture` + `markd-ui-chart` + `markd-ui-shared` + `markd-ui-code`（代码域），并在 `render/mod.rs` 里重导出 `markd-ui-code` 与 `markd_ui_chart::{diagram, frames}`（chart 的 `frames` 只剩通用的 `panel_frame` / `selection_overlay`，代码外框来自 `markd-ui-code::frames`）——思维导图 / Git 图是 chart 再往下依赖的（`markd-ui-chart` → `markd-ui-mindmap` + `markd-ui-gitgraph`），不是 render 直接依赖；架构图 / 思维导图 / Git 图 / 图表这几个自绘 crate 各自独立，`markd-ui-render` 与 `markd-ui` 才把它们汇到渲染与外壳；Mermaid 工具条按钮与模板单独在 `markd-ui-mermaid`，`markd-ui` 依赖它。改依赖先看对应 crate 的 `Cargo.toml`，别照上面的简图猜。
+三处容易误判的跨层依赖（`cargo tree -p <crate>` 可复核）：
+1. `markd-core-pdf` → `markd-core`（门面）+ `markd-ui-architecture` / `markd-ui-chart` / `markd-ui-code`：自研 PDF 导出要复用架构图、图表、代码块的绘制能力，所以它不能进 `markd-core` 门面，由 `markd-ui` 直接依赖。
+2. `markd-ui-editor` → `markd-platform`（文件关联 / macOS 打开事件）；`markd-platform` 只依赖 `markd-core-command`，不反向依赖 UI，故无环。
+3. `markd-core-ast` → `markd-core-math` → `markd-core-theme`：core 子 crate 之间按细粒度逐级向下。
+
+注意几个容易踩空的点：`markd-ui-editor` 依赖的是 `markd-core`（门面）而非直接依赖 `markd-core-document`；`markd-ui-render` 直接依赖 `markd-core` + `markd-core-font` + `markd-core-math` + `markd-ui-architecture` + `markd-ui-chart` + `markd-ui-code` + `markd-ui-livetable` + `markd-ui-mermaid` + `markd-ui-shared` + `markd-ui-table`，并在 `render/mod.rs` 里把 `markd_ui_chart::{diagram, frames::*}`、`markd_ui_table::*`、`markd_ui_code::{code_image, code_ui, codeblock, frames, inline_code, language, mask_view, syntax}` 与 `markd_core_math::*` 重导出到 `render::*`——思维导图 / Git 图仍是 chart 再往下依赖的（`markd-ui-chart` → `markd-ui-mindmap` + `markd-ui-gitgraph`），不是 render 直接依赖；架构图 / 思维导图 / Git 图 / 图表这几个自绘 crate 各自独立，`markd-ui-render` 与 `markd-ui` 才把它们汇到渲染与外壳；Mermaid 工具条按钮、Studio 窗口与模板在 `markd-ui-mermaid`，`markd-ui-render` 与 `markd-ui` 都依赖它；`markd-ui-code` / `markd-ui-mermaid` / `markd-ui-settings` 共用 `markd-ui-color-picker`。改依赖先看对应 crate 的 `Cargo.toml`，别照上面的简图猜。
 
 ### crate 清单
 
 | crate | 路径 | 职责 |
 | --- | --- | --- |
-| `markd-core-ast` | `crates/markd-core-ast` | 自研 Markdown 解析，产出 `Vec<Block>`，每块保留原始 `source`（Hybrid View 无损往返的基础）；`anchor`（slugify / 显式 id / fragment 解析）、`html_style`、`percent_decode`。依赖 `memmap2`。 |
+| `markd-core-ast` | `crates/markd-core-ast` | 自研 Markdown 解析，产出 `Vec<Block>`，每块保留原始 `source`（Hybrid View 无损往返的基础）；`anchor`（slugify / 显式 id / fragment 解析）、`html_style`、`inline_code`（行内代码样式模型与 HTML 往返）、`code_mask`、`yfm`、`percent_decode`。依赖 `memmap2` 与 `markd-core-math`。 |
+| `markd-core-backup` | `crates/markd-core-backup` | 本地版本备份与恢复：`delta-compression`（字节级增量）+ zstd + SHA-256 去重 + 锚点快照 + Delta 链回溯 + SQLite 索引 + 分层保留 + 原子写入；`recovery` 管崩溃临时文件。无内部依赖。 |
 | `markd-core-command` | `crates/markd-core-command` | `Command` 枚举，UI 与原生菜单共用动作定义，无任何内部依赖。 |
-| `markd-core-document` | `crates/markd-core-document` | 文档模型：源码拼接、节流式撤销/重做、统计、大纲；`video` 视频信息。 |
-| `markd-core-export` | `crates/markd-core-export` | AST → 自包含 HTML；`pdf` 导出封装。 |
-| `markd-core-media` | `crates/markd-core-media` | `workspace`（文件树扫描、Markdown 读写、配置持久化、路径解析）、`attachment`（附件识别与 `~/.markd/attachments` 缓存下载）、`image_host`（Gitee / GitHub / 阿里云 OSS / 七牛 Kodo / 火山 TOS 图床上传）。仍链接 `egui`（`image_host.rs` 用 `Color32`/`ColorImage`/`Context`）。 |
+| `markd-core-document` | `crates/markd-core-document` | 文档模型：源码拼接、节流式撤销/重做、统计、大纲；`embed`、`video` 视频信息。 |
+| `markd-core-export` | `crates/markd-core-export` | AST → 自包含 HTML；`pdf` 导出封装（`cdp` 走浏览器打印通道）。自研 PDF 引擎另在 `markd-core-pdf`。 |
+| `markd-core-font` | `crates/markd-core-font` | 字体子系统：`fonts`（系统字体扫描、构造 egui `FontDefinitions`）、`font_download`（核心字体与开源字体库的按需下载 + SHA-256 校验）。**安装包不含任何字体文件。**无内部依赖。 |
+| `markd-core-math` | `crates/markd-core-math` | 公式域核心：`syntax`（LaTeX / 化学 / AI 定界符识别）、`engine`（RaTeX `DisplayList` → `lyon` → epaint `Mesh`，`transform_shapes` 物理像素栅格对齐）、`cache`、`inline` / `block`、`library` / `chem`（分学段公式库）、`studio`（模板与校验）、`toolbar`、`legacy_png`。依赖 `markd-core-theme`。 |
+| `markd-core-media` | `crates/markd-core-media` | `workspace`（文件树扫描、Markdown 读写、配置持久化、路径解析）、`attachment`（附件识别与 `~/.markd/attachments` 缓存下载）、`data_uri`、`image_host`（Gitee / GitHub / 阿里云 OSS / 七牛 Kodo / 火山 TOS / BOS 等图床上传）。仍链接 `egui`。 |
+| `markd-core-pandoc` | `crates/markd-core-pandoc` | Pandoc 多格式转换封装（`engine` / `pandoc`）。无内部依赖。 |
+| `markd-core-pdf` | `crates/markd-core-pdf` | **自研 PDF 导出引擎**：解析层（`markd-core-ast`）→ 样式层（`style` / `config`）→ 排版层（`text` / `layout` / `assets` / `raster` / `font`，parley + ICU4X 断行）→ 分页与 LayoutTree（`paginate` / `tree`）→ 渲染层（`render`，printpdf）。与浏览器打印 / Pandoc 完全隔离；**例外地依赖 `markd-ui-{architecture,chart,code}` 复用绘图**。 |
+| `markd-core-remote` | `crates/markd-core-remote` | 远程服务器连接层（云文件等远程服务通信）。无内部依赖。 |
 | `markd-core-theme` | `crates/markd-core-theme` | 主题与 Visuals（Light/Dark，对齐 VS Code 配色），只依赖 `egui` + `serde`。 |
-| `markd-core-pandoc` | `crates/markd-core-pandoc` | Pandoc 多格式转换封装。 |
-| `markd-core` | `crates/markd-core` | **门面**：`pub use` 上面 7 个子 crate 的模块到根，上层写 `markd_core::ast` / `::theme` / `::image_host` 等；本身几乎无代码。 |
-| `markd-core-font` | `crates/markd-core-font` | 字体子系统：`fonts`（系统字体扫描、构造 egui `FontDefinitions`）、`font_download`（核心字体与开源字体库的按需下载 + SHA-256 校验）。**安装包不含任何字体文件。**只依赖 `egui` / `memmap2` / `ureq` / `sha2`，不依赖 UI 层与平台层。 |
-| `markd-platform` | `crates/markd-platform` | 平台集成：`native_menu`（macOS 系统菜单栏 + 命令队列）、`display`（显示器物理尺寸换算）。`muda` / `core-graphics` 只在 `[target.'cfg(target_os = "macos")'.dependencies]` 引入。 |
-| `markd-ui-*` | `crates/markd-ui-*` | UI 子 crate（含代码域 `markd-ui-code`），见下表与「代码域 crate」一节。 |
-| `markd-ui` | `crates/markd-ui` | **门面 + 应用外壳**：`pub use` 聚合所有 UI 子 crate，自身只剩 `app/`（窗口布局、菜单、快捷键、命令分发、标签页、各浮层窗口）。 |
+| `markd-core` | `crates/markd-core` | **门面**：`pub use` 9 个子 crate（`ast` / `backup` / `command` / `document` / `export` / `media` / `pandoc` / `remote` / `theme`）到根，上层写 `markd_core::ast` / `::theme` / `::image_host` 等；`font` / `math` / `pdf` 不走门面，按需直接依赖。 |
+| `markd-formula-ocr` | `crates/markd-formula-ocr` | 公式识别：Pix2Text-MFR 1.5（ONNX Runtime CPU，模型按需下载 + SHA-256 校验）、图片预处理与 LaTeX 后处理，附 egui 识别弹窗（`dialog` / `state`）。依赖 `markd-core-math` + `markd-core-theme`。 |
+| `markd-platform` | `crates/markd-platform` | 平台集成：`native_menu`（macOS 系统菜单栏 + 命令队列）、`display`（显示器物理尺寸换算）、`file_assoc`（默认打开应用文件关联）、`macos_open`（Finder「打开方式」Apple Event）。只依赖 `markd-core-command`；`muda` / `core-graphics` / `objc2` 仅在 macOS target 引入。 |
+| `markd-ui-*` | `crates/markd-ui-*` | 20 个 UI 子 crate（含代码域 `markd-ui-code`），见下表与「代码域 crate」一节。 |
+| `markd-ui` | `crates/markd-ui` | **门面 + 应用外壳**：`pub use` 聚合 core 与 UI 子 crate，自身只剩 `app/`（窗口布局、菜单、快捷键、命令分发、标签页、各浮层窗口与公式工作室）。 |
 | `markd` | `crates/markd-app` | 二进制入口，只有 `main.rs` + `build.rs`：初始化字体、`NativeOptions`、`eframe::run_native`。默认窗口 1300×700、最小 720×480，图标 `assets/app-icon/icon.png`。 |
 
 ### UI 子 crate（均在 `crates/markd-ui-*`）
 
 | crate | 职责 |
 | --- | --- |
-| `markd-ui-shared` | 渲染层 / 编辑器 / 代码域共享的事件与几何辅助：`Action`、`TableOp` / `TableSel`、`layout_label` / `selection_shapes` / `press_cells` / `cross_sel_chars` / `pointer_on_ui_layer`。仅依赖 `egui` + `markd-core-ast`。 |
-| `markd-ui-icons` | 侧栏图标：SVG / PNG 编译期嵌入 + 运行时栅格化缓存（位图 PNG 以 alpha 蒙版按主题色 tint，如 Mermaid 按钮徽标）；`build.rs` 把 112 个 BPMN SVG 预光栅化成一张 RGBA 图集（大尺寸回退矢量重绘）。 |
-| `markd-ui-code` | **代码域 crate**：行内代码样式芯片与预览、代码块工作台（`code_ui`）、渲染态代码块/代码组（`panel`）、语言表与搜索（`language` / `codeblock`）、syntect + VS Code 2026 主题高亮（`syntax`）、代码外框（`frames`）、行内代码样式轻弹窗（`inline_code_popup`）。 |
-| `markd-ui-render` | egui 渲染层：富文本 / 表格 / 公式（RaTeX → `lyon` → Mesh 上 GPU）/ 图片 / 图表调度；代码域模块由 `markd-ui-code` 提供并经 `render/mod.rs` 重导出。`render/` 是目录模块。 |
-| `markd-ui-editor` | Hybrid View 编辑器、查找替换（`find`）、文件/大纲侧栏（`sidebar`）：`editor/` 目录（Hybrid View、块排版表与视口裁剪、按键交互）。 |
+| `markd-ui-shared` | 渲染层 / 编辑器 / 代码域共享的事件与几何辅助：`Action`、`TableOp` / `TableSel`、`layout_label` / `selection_shapes` / `press_cells` / `cross_sel_chars` / `pointer_on_ui_layer`、字素簇边界（`grapheme_*` / `word_bounds_graphemes` / `cursor_index_at_pos`），另有 `quote.rs` / `text.rs`。仅依赖 `egui` + `markd-core-ast`。 |
+| `markd-ui-icons` | 侧栏图标：SVG / PNG 编译期嵌入 + 运行时栅格化缓存（位图 PNG 以 alpha 蒙版按主题色 tint）；`icons` / `bpmn` / `aws3` / `colored_atlas` / `dataviz` / `networks` 多套图集，`build.rs` 把 112 个 BPMN SVG 预光栅化成一张 RGBA 图集（大尺寸回退矢量重绘）。无内部依赖。 |
+| `markd-ui-color-picker` | 统一拾色器小窗口：饱和度/明度方块、色相条、Hex / RGB 输入、分组样本色板与最近使用；需要选色的地方复用 `panel` / `popup` / `color_button`。仅依赖 `markd-core-theme`。 |
+| `markd-ui-emoji` | 插入表情弹窗：`data`（数据加载/搜索/分组视图与肤色变体）、`paint`（主题色板与自绘工具），导出 `EmojiPickerState` / `show`。仅依赖 `markd-core-theme`。 |
+| `markd-ui-selbar` | 选中文字后的轻量快捷工具栏：胶囊玻璃底、13 个「图标 + 文字」按钮、字体颜色 / 高亮弹出调色板；只画界面与收集动作，格式化由 `markd-ui` 映射到编辑器命令。无内部依赖。 |
+| `markd-ui-code` | **代码域 crate**：行内代码样式芯片与预览、代码块工作台（`code_ui`）、渲染态代码块/代码组（`panel`）、语言表与搜索（`language` / `codeblock`）、syntect + VS Code 2026 主题高亮（`syntax`）、代码外框（`frames`）、行内代码轻弹窗（`inline_code_popup`）、代码转图片与掩码视图（`code_image` / `mask_view`）。 |
+| `markd-ui-table` | **表格域 crate**：`config`（显示配置与主题配色）、`geometry`（列宽拖拽、网格线、吸顶表头）、`bar`（快捷工具条 / 设置浮层 / TSV）、`image`（表格转图片 SVG）、`ops`（与编辑器状态无关的纯表格操作与源码重建）。 |
+| `markd-ui-livetable` | **活表（Live Table）动态数据块**：模板选择 / 调整 / 字段配置弹窗与文档内嵌块（KPI 统计、搜索筛选、图形分析侧栏）；文档存储形态是标准 GFM 表格 + 紧随的 `^ live-table ...` 元数据行，兼容旧 ```` ```livetable ```` JSON 围栏。 |
+| `markd-ui-render` | egui 渲染层：富文本 / 表格 / 公式（RaTeX → `lyon` → Mesh 上 GPU）/ 图片 / 视频 / 图表调度；代码域、表格域、图表、公式实现分别由 `markd-ui-code` / `markd-ui-table` / `markd-ui-chart` / `markd-core-math` 提供并经 `render/mod.rs` 重导出。`render/` 是目录模块。 |
+| `markd-ui-editor` | Hybrid View 编辑器、查找替换（`find`）、文件/大纲侧栏（`sidebar`）：`editor/` 目录（Hybrid View、块排版表与视口裁剪、按键交互）。是唯一依赖 `markd-platform` 的 UI 子 crate。 |
 | `markd-ui-clipboard` | 剪贴板：选区在 Markdown / HTML / 纯文本之间转换（`copy_rich` 的文本备选必须是 Markdown 源码）。带 `test-support` feature 供上层测试绕开系统剪贴板。 |
-| `markd-ui-image-insert` | 插入图片：决定写本地路径还是云端 URL，维护资源目录。 |
-| `markd-ui-settings` | 偏好设置弹窗（`settings.rs`）。 |
-| `markd-ui-features` | 快照、命令面板、全文搜索、关系图、写作统计、专注/打字机模式等。 |
+| `markd-ui-image-insert` | 插入图片：决定写本地路径还是云端 URL，维护资源目录；`optimize` 在后台线程做无损优化、上传前压缩与有损 WebP 转换、一键瘦身。 |
+| `markd-ui-settings` | 偏好设置窗口（`settings.rs` + `settings/` 目录）：左侧「搜索 + 分组导航」、右侧设置项，独立系统窗口（副视口），WorkBuddy 风格左右分栏。 |
+| `markd-ui-features` | 快照、命令面板、全文搜索、关系图、写作统计（`writing_stats.rs`）、专注/打字机模式等。 |
 | `markd-ui-terminal` | PTY 交互式集成终端：`terminal/` 目录（`keys` / `screen` / `session` / `layout`）。 |
 | `markd-ui-chart` | Mermaid 图表自绘：`diagram/` 目录按类型各一文件（流程、时序、饼、类、ER、甘特、Git、看板、桑基、雷达、时间线、XY、C4、框线等 20+ 种）；`frames` 只保留通用的 `panel_frame` / `selection_overlay`（代码块外框已迁到 `markd-ui-code::frames`）；下拉模板数据不再放这里。 |
-| `markd-ui-mermaid` | Mermaid 工具条按钮与模板：图表选项卡的按钮本体、下拉菜单、23 种标准模板（`MERMAID_TEMPLATES`）及默认模板回退；`markd-ui` 经门面以 `crate::mermaid` 调用，渲染层测试直接依赖它遍历模板。 |
+| `markd-ui-mermaid` | Mermaid 工具条按钮、独立 Mermaid Studio 窗口与模板：按 Mermaid V13 语法生成带 YAML frontmatter 的完整代码（`button` / `studio` / `templates`）；`markd-ui` 经门面以 `crate::mermaid` 调用，渲染层直接依赖它遍历模板。 |
 | `markd-ui-mindmap` | 原生思维导图：样式、布局、画布绘制、SVG 导出。 |
-| `markd-ui-gitgraph` | 原生 Git 提交历史图：自研解析、布局、画布绘制，`git2` 只读本地仓库。 |
-| `markd-ui-architecture` | **原生架构图**：`model`（SlotMap 节点 + Vec 边）、`geometry`（锚点/命中/贝塞尔/箭头纯函数）、`canvas/`（画布、拖拽、平移缩放、拉连线）、`codec`（`@node`/`@edge`/`@glyph`/`@code`/`@arrow` 源码往返）、`export`（SVG/PNG/JSON/Mermaid 互转；ER glyph 有专用 SVG 路径保证导出与画布一致）、`glyph`（ShapeGlyph 参数化符号：基本图形 + 流程图 + **47 个 UML 2.5.1 符号** + **14 个 ER 符号** [Chen 记法 9 + Crow's Foot 表格框 1 + 基数标记 4]，全代码绘制）、`style`、`templates`。文档里是 ```` ```architecture ```` 围栏块。ER 图基础符号全用 `paint_glyph` 代码画（同 UML，不引图标库）；图形库里旧的 3 项 ER 预设（矩形/菱形/椭圆）已被完整 ER 符号集替换，Mermaid `erDiagram` 渲染在 `markd-ui-chart`，两者独立。 |
+| `markd-ui-gitgraph` | 原生 Git 提交历史图：自研 DAG 解析、布局、画布绘制与源码往返；`rebase` / `squash` 为纯 DAG 操作，`remote` 用 `git2`（vendored libgit2）做 fetch / pull / push / clone，不 fork 外部 git 进程。 |
+| `markd-ui-architecture` | **原生架构图**：`model`（SlotMap 节点 + Vec 边）、`geometry`（锚点/命中/贝塞尔/箭头纯函数）、`canvas/`（画布、拖拽、平移缩放、拉连线）、`map/` + `map_data.rs`（离线矢量地图与 SVG/PNG 导出）、`chart`（21 种原生图表，含金融级 K 线/技术指标）、`formula`（架构图内公式）、`codec`（`@node`/`@edge`/`@glyph`/`@code`/`@arrow` 源码往返）、`export` / `export_pack` / `image_codec`（SVG/PNG/JSON/Mermaid 互转与图片编解码）、`glyph`（ShapeGlyph 参数化符号：基本图形 + 流程图 + **47 个 UML 2.5.1 符号** + **14 个 ER 符号** [Chen 记法 9 + Crow's Foot 表格框 1 + 基数标记 4]，全代码绘制）、`style` / `theme` / `templates` / `rotate`。文档里是 ```` ```architecture ```` 围栏块。ER 图基础符号全用 `paint_glyph` 代码画（同 UML，不引图标库）；图形库里旧的 3 项 ER 预设（矩形/菱形/椭圆）已被完整 ER 符号集替换，Mermaid `erDiagram` 渲染在 `markd-ui-chart`，两者独立。 |
 
 ### 代码域 crate（`markd-ui-code`）
 
@@ -105,7 +126,7 @@ markd-ui        ─┘                    └► markd-ui-shared（Action 与文
 
 - **「折叠正文」总览模式（与代码块折叠 `folds.rs` 完全分离，不持久化、不改源码）**：工具条「开始」第 1 组为 3 件组（`导航窗格` / `折叠正文`↔激活态`展开正文` / `正文段落`，`groups` 为 `&[3, 6, 6, 2, 1]`），图标走 `toolbar_reference_icons` 的 `fold_titles` / `fold_titles_open`（参考页双箭头 SVG 及其旋转 180° 版本）。核心状态在每个标签页的 `EditorState::body_fold`（`markd-ui-editor/src/editor/body_fold.rs`）：章节口径同参考页 `collectHeadingSection`（到下一个级别 `<=` 本级的标题为止，子标题正文同属本章），缓动用精确求解的 CSS `cubic-bezier(.22,1,.36,1)`，250ms 时长 + 4ms 错峰（上限 90ms）；中途反向用 `from_p` 插值不跳变。排版通过 `BlockLayout` 独立的 `fold_h: Vec<Option<f32>>` 高度覆盖层推进（允许覆盖为 0，绝不覆盖 `heights` 自然块高，`height_of` 优先读覆盖、`natural_height` 读自然值）：点击切换帧 `pre_layout_sync_active` 做一次全量覆盖保证 `total_height`/`visible_range` 立即精确，动画期间 `sync_visible_overrides` 只更新视口 `order` 内块并 `ctx.request_repaint()`，彻底展开后清除全部覆盖恢复原生布局。`view.rs` 中折叠态强制 `editing = false`、不强塞隐藏 `active` 块，`p <= 0.08` 直接 `continue`（不回写 `measured` 以免污染自然块高），部分展开块只裁剪绘制静态预览；标题卡片（圆角 9 + 主题 `accent` 浅底/描边 + 右侧旋转 chevron）点击不走叠加 `ui.interact`（避免与 Label 命中错配），统一在帧末用现成 `block_rects`（标题块 push 卡片矩形）配合 `primary_clicked` + `pointer` 几何命中 `toggle_section`，因此点标题文字或卡片右侧留白都生效。注意动画途中的子 Ui 裁剪带高度很薄，`text_response` 的指针钳制已做非退化保护，不要再对窄裁剪带直接 `clamp(top+1, bottom-1)`。回归：`editor::tests::body_fold` 与 `app::tests::toolbar::toolbar_fold_body_titles_only_and_section_expand_work`。
 - **`Command` 放在 `markd-core-command`**（经 `markd-core` 门面暴露），让 `markd-platform` 的原生菜单和 `markd-ui` 共享动作定义，避免 crate 间循环依赖。
-- **门面 re-export 是拆分后路径不变的关键**：`markd-core/src/lib.rs` 用 `pub use markd_core_ast::{anchor, ast, ...}` 等把子 crate 模块挂到根；`markd-ui/src/lib.rs` 用 `pub use markd_core::{...}` + `pub use markd_ui_editor::{editor, find, sidebar}` 等把 core 与 UI 子 crate 一并挂到本 crate 根。所以各模块内仍写 `crate::ast`、`crate::theme`、`crate::render`、`crate::editor`、`crate::native_menu`。新增子模块时优先沿用这种 re-export 方式，不要逐文件改 import。
+- **门面 re-export 是拆分后路径不变的关键**：`markd-core/src/lib.rs` 用 `pub use markd_core_ast::{anchor, ast, ...}` 等把 9 个子 crate 模块挂到根；`markd-ui/src/lib.rs` 用 `pub use markd_core::{...}` + `pub use markd_ui_editor::{editor, find, sidebar}` 等把 core 与部分 UI 子 crate 挂到本 crate 根。所以各模块内仍写 `crate::ast`、`crate::theme`、`crate::render`、`crate::editor`、`crate::native_menu`。注意 `markd-ui` **没有**重导出全部 20 个 UI 子 crate（如 `architecture` / `chart` / `code` / `table` / `livetable` / `color-picker` / `emoji` / `selbar` / `mermaid` 等由调用方直接依赖）；`markd-ui-render/src/render/mod.rs` 则把 code / chart / table / math / shared 的公开项重导出到 `render::*`。新增子模块时优先沿用这种 re-export 方式，不要逐文件改 import。
 - **`app` / `editor` / `render` / `terminal` / `canvas` 都是目录模块**：各自 `mod.rs` 声明子模块并 `pub use` 重新导出，外部仍写 `crate::editor::{EditorState, EditorEvent}`、`crate::render::{Action, RenderEnv}`、`crate::terminal::Terminal`。
 
 ### 拆分后物理路径映射（旧 → 新）
@@ -164,7 +185,7 @@ markd-ui        ─┘                    └► markd-ui-shared（Action 与文
 - **源码模式按视口切片**（`editor/source_mode.rs`）：`TextEdit::multiline` 若喂整篇，egui 一次性排版 1000 万字要 6 秒。现在 `show_viewport` 拿视口，只把附近约两百行切给 TextEdit，上下 `add_space` 撑出等价高度保证滚动条长度正确。`SourceCache.byte_starts` 记行首字节偏移用于切片（中文 3 字节），`starts` 仍是 char 偏移给 `CCursor`。**进帧前把 cursor 从全文坐标减去 `char_first`，帧末加回来**，否则跨片段滚动会跳。行号 = `first + vfirst + k + 1`。编辑写回走 `src.replace_range(byte_first..byte_last, &chunk)`。不变量由 `source_mode::tests::byte_starts_slice_roundtrip` 守护。实测冷首帧 5859ms → 460ms。
 - `Document::source()` = 所有 `Block::source()` 用 `\n` 拼接。**`edit_block` 走增量路径**：只 `parse(new_src)`，解析出单块就原地替换，不再全文重解析（10 万字时 26ms → ~5µs）；只有单块解析出多块（例如粘贴空行）才回退全文重解析。`insert_block_after` / `remove_block` 同样不重解析全文。`record()` 存整篇源码字符串（去重、上限 200 条），`maybe_record()` 按 450ms 节流。
 - 配置、版本快照写在用户目录 `~/.markd/`，不写入项目目录（`config.json`、`panic.log`、`folds.json` 都在这里）。
-- **公式与图表不再是「自绘近似」**：公式走 RaTeX 引擎做真正的 LaTeX 解析 + 布局（`render/math.rs`），把 `DisplayList` 的字形轮廓经 `lyon` 细分成 epaint `Mesh` 直接上 GPU，不走 PNG 栅格化/纹理上传，任意缩放清晰；行内与块级（`\displaystyle` vs `\textstyle`）分别用 `MathDisplay::Inline/Display`。**公式的一切形状都必须在 `transform_shapes` 里对齐物理像素栅格**（该函数收 `pixels_per_point` 参数，两个调用点从 `ui.ctx()` 取）：落点 `round_to_pixels`，直角实心矩形（分数线 / 根号横线 / `\colorbox`）转成栅格对齐的四顶点 `Mesh`。原因是 epaint 对 `Shape::Mesh` 顶点原样透传（不 feathering、不吸附），而对「厚度 ≤ 2×feathering」的矩形会退化成画一条线、线宽再 ≤ 0.9×feathering 时索性摊成 ±1 物理像素的渐隐三角脊——14pt 字号的分数线只有 0.56pt，实测 1x 屏上中心仅 67% 墨量、上下各多一行 11% 灰边，就是用户说的「蒲公英绒毛」。回归口径见 `render::math::tests`：`fraction_bar_inks_exactly_one_row`（逐像素灰度剖面，修复后恰好占满整数行且零过渡）、`bars_produce_no_translucent_feather_ring`（数 feathering 渐隐顶点，含「修复前必须数得出来」的对照组）、`sub_pixel_placement_is_quantized`（同一物理像素内的落点必须画出完全相同的顶点）。`main.rs` 的 `multisampling: 4` 是字形曲线唯一的抗锯齿来源（Mesh 不吃 feathering），轴对齐且栅格对齐的线条在 MSAA 下覆盖率非 0 即 1，不会再叠加第二层柔化。Mermaid 图表在 `render/diagram/` 按类型各占一个文件（流程图、时序、饼图、类图、ER、甘特、旅程、Git、看板、思维导图、桑基、雷达、时间线、树图、XY 图、C4、状态/框线图等 20+ 种），全部 egui 画布自绘，无法识别的源码走 `raw_code()` 原样显示（绝不乱画）。导出仍是自包含 HTML，PDF 由浏览器打印完成。
+- **公式与图表不再是「自绘近似」**：公式走 RaTeX 引擎做真正的 LaTeX 解析 + 布局（`markd-core-math/src/engine.rs`），把 `DisplayList` 的字形轮廓经 `lyon` 细分成 epaint `Mesh` 直接上 GPU，不走 PNG 栅格化/纹理上传，任意缩放清晰；行内与块级（`\displaystyle` vs `\textstyle`）分别用 `MathDisplay::Inline/Display`。**公式的一切形状都必须在 `transform_shapes` 里对齐物理像素栅格**（该函数收 `pixels_per_point` 参数，两个调用点从 `ui.ctx()` 取）：落点 `round_to_pixels`，直角实心矩形（分数线 / 根号横线 / `\colorbox`）转成栅格对齐的四顶点 `Mesh`。原因是 epaint 对 `Shape::Mesh` 顶点原样透传（不 feathering、不吸附），而对「厚度 ≤ 2×feathering」的矩形会退化成画一条线、线宽再 ≤ 0.9×feathering 时索性摊成 ±1 物理像素的渐隐三角脊——14pt 字号的分数线只有 0.56pt，实测 1x 屏上中心仅 67% 墨量、上下各多一行 11% 灰边，就是用户说的「蒲公英绒毛」。回归口径见 `markd_core_math::engine::tests`：`fraction_bar_inks_exactly_one_row`（逐像素灰度剖面，修复后恰好占满整数行且零过渡）、`bars_produce_no_translucent_feather_ring`（数 feathering 渐隐顶点，含「修复前必须数得出来」的对照组）、`sub_pixel_placement_is_quantized`（同一物理像素内的落点必须画出完全相同的顶点）。`main.rs` 的 `multisampling: 4` 是字形曲线唯一的抗锯齿来源（Mesh 不吃 feathering），轴对齐且栅格对齐的线条在 MSAA 下覆盖率非 0 即 1，不会再叠加第二层柔化。Mermaid 图表在 `markd-ui-chart/src/diagram/` 按类型各占一个文件（流程图、时序、饼图、类图、ER、甘特、旅程、Git、看板、思维导图、桑基、雷达、时间线、树图、XY 图、C4、状态/框线图等 20+ 种），全部 egui 画布自绘，无法识别的源码走 `raw_code()` 原样显示（绝不乱画）。导出仍是自包含 HTML；PDF 有三条实现：浏览器打印（`markd-core-export/src/pdf.rs` 的 CDP 通道）、Pandoc、以及 `markd-core-pdf` 自研引擎（不依赖外部浏览器）。
 - `App::ui`（`impl eframe::App`，在 `app/update.rs`）中 panel 的声明顺序固定为 `top(menubar) → top(toolbar) → bottom(状态栏) → bottom(终端面板，条件) → left(侧栏) → top(tabbar，条件，声明在 left 之后) → CentralPanel`。0.37 的 `Panel` 按声明顺序切父 `Ui` 矩形：`bottom` 只收窄 y 轴，`left` 只把 x 起点推到侧栏右缘。若把 `bottom` 放到 `left` 之后，状态栏宽度会被侧栏截断、无法横跨整窗。
 - macOS 使用**自定义标题栏**：`crates/markd-app/src/main.rs` 在 macOS 下设置 `with_fullsize_content_view(true)` + `with_titlebar_shown(false)` + `with_title_shown(false)`，让窗口内容延伸到标题栏下方；`App::ui` 每帧调用 `frame.set_traffic_lights_position()` 把系统红绿灯垂直居中于 menubar 这一行。`menubar` 左侧预留 78pt 给红绿灯，紧接是文档标题；右侧只固定「保存」和 `>_`（终端）两个按钮，其余空白用 `ViewportCommand::StartDrag` 支持拖动窗口。非 macOS 仍在窗口内显示「文件/编辑/视图/主题/帮助」菜单分类。
 - 编辑区上方的格式工具条（`app/ui.rs::toolbar`）：上半区（选项卡行）只有六个功能区选项卡 **开始 / 插入 / 高级 / 视图 / 工具 / AI** 与最右侧折叠 chevron，没有快捷图标——之前的撤销/重做 + 新建/打开/保存/另存 + 打印/导出/快速打开/命令面板/查找那排图标已按用户要求全部移除，这些功能仍走快捷键与菜单（Cmd+Z 撤销、Cmd+Shift+Z / Ctrl+Y 重做、Cmd+N 新建、Cmd+O 打开、Cmd+S 保存、Cmd+Shift+O 快速打开、Cmd+P 命令面板、Cmd+F 查找）。下半区各选项卡的按钮盒子保持不变；「橡皮擦（清除格式）」按钮已移除（用户反馈作用不大），清除格式仍可通过「格式」菜单与 `Command::ClearFormat` 使用，逻辑在 `editor::clear_format`。工作区全文搜索（`Command::Search` / `SearchPanel`）只剩「视图」菜单与命令面板入口。

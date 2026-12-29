@@ -462,21 +462,27 @@ pub(crate) fn show(
                 );
             }
             let search_resp = {
+                // 输入框自身撑满 34pt 搜索栏高度，再用 LEFT_CENTER 把文字/占位符
+                // 垂直居中；centered_and_justified 会让文字贴到顶部。
                 let mut sui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(egui::Rect::from_min_max(
                             egui::pos2(search_rect.left() + 29.0, search_rect.top()),
                             egui::pos2(search_rect.right() - 8.0, search_rect.bottom()),
                         ))
-                        .layout(egui::Layout::centered_and_justified(
-                            egui::Direction::LeftToRight,
-                        )),
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
+                sui.spacing_mut().item_spacing.x = 0.0;
+                sui.style_mut().visuals.weak_text_color = Some(pal.muted);
+                sui.style_mut().visuals.selection.bg_fill = pal.rgba(pal.primary, 70);
+                sui.style_mut().visuals.selection.stroke = egui::Stroke::new(1.0, pal.primary);
                 sui.add(
                     egui::TextEdit::singleline(&mut state.query)
                         .id(egui::Id::unique("embed_dialog_search"))
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::same(0))
+                        .min_size(egui::vec2(0.0, search_rect.height()))
+                        .align(egui::Align2::LEFT_CENTER)
                         .desired_width(f32::INFINITY)
                         .hint_text(
                             egui::RichText::new("搜索块名称、摘要或 ID…")

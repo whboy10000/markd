@@ -91,7 +91,11 @@ impl Index {
                  stored_size   INTEGER NOT NULL,
                  UNIQUE(doc_key, version_no)
              );
-             CREATE INDEX IF NOT EXISTS idx_doc_time ON versions(doc_key, timestamp);",
+             CREATE INDEX IF NOT EXISTS idx_doc_time ON versions(doc_key, timestamp);
+             CREATE TABLE IF NOT EXISTS doc_paths (
+                 doc_key TEXT PRIMARY KEY,
+                 path    TEXT NOT NULL
+             );",
         )?;
         Ok(Self { conn })
     }
@@ -185,6 +189,29 @@ impl Index {
             doc_key,
             None,
         )
+    }
+
+    /// 记住文档键对应的源文件路径，备份中心据此展示真实文件名并定位恢复目标。
+    pub fn remember_doc_path(&mut self, doc_key: &str, path: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO doc_paths(doc_key, path) VALUES (?1, ?2)
+             ON CONFLICT(doc_key) DO UPDATE SET path = excluded.path",
+            params![doc_key, path],
+        )?;
+        Ok(())
+    }
+
+    /// 返回所有曾经记录过的 `doc_key -> 源文件路径` 映射。
+    pub fn doc_paths(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT doc_key, path FROM doc_paths ORDER BY doc_key ASC")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().collect())
     }
 
     pub fn all_versions(&self) -> Result<Vec<VersionMeta>> {

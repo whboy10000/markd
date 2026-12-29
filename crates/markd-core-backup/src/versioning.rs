@@ -127,6 +127,23 @@ impl Versioning {
         self.index.list_versions(doc_key)
     }
 
+    /// 列出备份库中的全部版本（按 doc_key 分组前的原始顺序）。
+    pub fn all_versions(&self) -> Result<Vec<VersionMeta>> {
+        self.index.all_versions()
+    }
+
+    /// 记录文档键对应的源文件路径，供备份中心展示与恢复定位。
+    pub fn remember_doc_path(&mut self, doc_key: &str, path: &Path) -> Result<()> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.index
+            .remember_doc_path(doc_key, &path.to_string_lossy())
+    }
+
+    /// 返回备份库中记录的 `doc_key -> 源文件路径` 映射。
+    pub fn doc_paths(&self) -> Result<HashMap<String, String>> {
+        self.index.doc_paths()
+    }
+
     /// 恢复任意版本：从最近锚点出发沿 Delta 链重建，最终校验 SHA-256。
     pub fn restore_version(&self, doc_key: &str, version_no: u32) -> Result<Vec<u8>> {
         let target =

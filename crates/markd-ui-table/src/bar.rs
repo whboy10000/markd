@@ -1,8 +1,8 @@
 //! 表格快捷工具条与齿轮设置浮层。
 //!
 //! 渲染态与编辑态共用这一套绘制逻辑，颜色、尺寸和交互按
-//! `table-block-preview.html` 对齐：顶部 44px 工具条（表格标签、标题、折叠、复制、
-//! 删除表格、设置齿轮）以及齿轮打开的 `.tbl-pop` 浮层；行列增删与对齐收进单元格右键菜单。
+//! `table-block-preview.html` 对齐：顶部 44px 工具条（表格标签、折叠、复制、
+//! 删除表格、设置齿轮）以及齿轮打开的 `.tbl-pop` 浮层；行列增删、对齐与标题设置收进单元格右键菜单。
 
 use crate::ast::Align;
 use crate::theme::{Theme, ThemeKind};
@@ -74,23 +74,6 @@ fn paint_table_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.line_segment([gp(o, s, 10.0, 10.0), gp(o, s, 10.0, 19.0)], sw);
 }
 
-
-/// 表格标题图标：上方一条实心圆角标题条 + 下方简洁的表格卡片轮廓与表头分隔线。
-/// 去掉细密的三列网格线，小尺寸（14px）下仍然干净利落，不再糊成一团。
-fn paint_caption_icon(p: &egui::Painter, rect: Rect, color: Color32) {
-    let s = rect.width().min(rect.height()).max(10.0);
-    let o = rect.center() - Vec2::splat(s / 2.0);
-    let unit = s / 24.0;
-    // 顶部标题短条：实心圆角，宽窄适中。
-    let bar = Rect::from_min_max(gp(o, s, 5.6, 3.2), gp(o, s, 18.4, 5.6));
-    p.rect_filled(bar, 1.2 * unit, color);
-    // 下方表格卡片外框：只留一条表头分隔线，告别拥挤的九宫格。
-    let sw = Stroke::new((1.65 * unit).max(1.0), color);
-    let frame = Rect::from_min_max(gp(o, s, 3.2, 8.6), gp(o, s, 20.8, 20.6));
-    p.rect_stroke(frame, 2.8 * unit, sw, StrokeKind::Inside);
-    let thin = Stroke::new((1.15 * unit).max(0.85), color);
-    p.line_segment([gp(o, s, 4.2, 13.4), gp(o, s, 19.8, 13.4)], thin);
-}
 
 fn paint_pen_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height());
@@ -310,10 +293,6 @@ pub struct TableBarParams<'a> {
     pub whole_table_selected: bool,
     pub aligns: &'a [Align],
     pub show_bar: bool,
-    /// 表格当前是否有标题（「标题」按钮高亮与提示用）
-    pub has_caption: bool,
-    /// 表格当前标题文本（标题按钮悬停提示用）
-    pub caption: &'a str,
     /// 当前表格是否处于折叠态（右上角折叠按钮显示「展开」/「折叠」）。
     pub folded: bool,
 }
@@ -322,7 +301,6 @@ pub struct TableBarParams<'a> {
 pub struct TableBarOut {
     pub op: Option<TableOp>,
     pub copy: bool,
-    pub edit_caption: bool,
     pub delete: bool,
     pub set_show: Option<bool>,
     pub open_settings: bool,
@@ -658,10 +636,11 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         pal.ink_soft,
     );
 
-    // 右侧按钮从右向左排：齿轮、删除、复制、标题。
-    // 统一内边距、图标尺寸与按钮间距：四个按钮的视觉间距完全等距，
-    // 不再因为标题按钮单独带紫底而显得疏密不一。
+    // 右侧按钮从左向右排：复制、删除、竖线、折叠、齿轮；标题设置走单元格右键菜单。
+    // 统一内边距、图标尺寸与按钮间距，普通相邻按钮的视觉间距保持等距，
+    // 删除与折叠之间额外留出竖线分隔的呼吸位。
     const RIGHT_BTN_GAP: f32 = 4.0;
+    const RIGHT_SEP_GAP: f32 = 5.0;
     const RIGHT_BTN_PAD_X: f32 = 7.0;
     const RIGHT_ICON_SIZE: f32 = 14.0;
     const RIGHT_ICON_TEXT_GAP: f32 = 5.0;
@@ -688,7 +667,6 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     let copy_label_w = text_size(ui, if copied { "已复制" } else { "复制" }, &copy_font);
     let copy_w = right_btn_w(copy_label_w);
     let del_w = right_btn_w(text_size(ui, "删除", &copy_font));
-    let cap_w = right_btn_w(text_size(ui, "标题", &copy_font));
     let fold_label = if params.folded { "展开" } else { "折叠" };
     let fold_w = right_btn_w(text_size(ui, fold_label, &copy_font));
     let gear_w = GEAR_W;
@@ -696,21 +674,18 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         Pos2::new(bar_rect.right() - 9.0 - gear_w, cy - 14.0),
         Vec2::new(gear_w, 28.0),
     );
+    let fold_rect = Rect::from_min_size(
+        Pos2::new(gear_rect.left() - RIGHT_BTN_GAP - fold_w, cy - 14.0),
+        Vec2::new(fold_w, 28.0),
+    );
+    let sep_x = fold_rect.left() - RIGHT_SEP_GAP;
     let del_rect = Rect::from_min_size(
-        Pos2::new(gear_rect.left() - RIGHT_BTN_GAP - del_w, cy - 14.0),
+        Pos2::new(sep_x - RIGHT_SEP_GAP - del_w, cy - 14.0),
         Vec2::new(del_w, 28.0),
     );
     let copy_rect = Rect::from_min_size(
         Pos2::new(del_rect.left() - RIGHT_BTN_GAP - copy_w, cy - 14.0),
         Vec2::new(copy_w, 28.0),
-    );
-    let cap_rect = Rect::from_min_size(
-        Pos2::new(copy_rect.left() - RIGHT_BTN_GAP - cap_w, cy - 14.0),
-        Vec2::new(cap_w, 28.0),
-    );
-    let fold_rect = Rect::from_min_size(
-        Pos2::new(cap_rect.left() - RIGHT_BTN_GAP - fold_w, cy - 14.0),
-        Vec2::new(fold_w, 28.0),
     );
 
     // 折叠按钮：与代码块一致，点击切换当前表格的折叠 / 展开态。
@@ -745,35 +720,6 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     );
     if fold_click {
         out.toggle_fold = true;
-    }
-
-    // 标题按钮：与复制 / 删除使用同一套中性底色和悬停反馈（不再常驻紫底），
-    // 点击弹出添加 / 编辑 / 移除标题弹窗。
-    let cap_id = Id::unique(("tbl_bar_caption", params.idx));
-    let cap_tip = if params.has_caption {
-        format!("编辑表格标题：{}", params.caption)
-    } else {
-        "设置表格标题（可选，居中显示在表格上方）".to_string()
-    };
-    let (cap_hover, cap_click) = interact_btn(ui, cap_rect, cap_id, true, &cap_tip);
-    paint_btn_bg(&p, cap_rect, &pal, cap_hover, None);
-    let cap_color = if cap_hover { pal.ink } else { pal.ink_soft };
-    paint_caption_icon(
-        &p,
-        Rect::from_center_size(
-            Pos2::new(right_icon_center_x(cap_rect), cy),
-            Vec2::splat(RIGHT_ICON_SIZE),
-        ),
-        cap_color,
-    );
-    let cap_g = p.layout_no_wrap("标题".to_owned(), copy_font.clone(), cap_color);
-    p.galley(
-        Pos2::new(right_content_x(cap_rect), cy - cap_g.size().y / 2.0),
-        cap_g,
-        cap_color,
-    );
-    if cap_click {
-        out.edit_caption = true;
     }
 
     // 复制
@@ -866,6 +812,12 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     if del_click {
         out.delete = true;
     }
+
+    // 删除与折叠之间的小竖线：分隔危险操作和折叠 / 设置入口。
+    p.line_segment(
+        [Pos2::new(sep_x, cy - 8.0), Pos2::new(sep_x, cy + 8.0)],
+        Stroke::new(1.0, mix(pal.line, pal.ink_soft, 0.4)),
+    );
 
     // 齿轮
     let pop_idx: Option<usize> = ctx.data(|d| d.get_temp::<usize>(pop_key));
@@ -1762,8 +1714,8 @@ mod tests {
         );
     }
 
-    /// 工具条不再绘制加行/减行、加列/减列与对齐按钮（这些操作走单元格右键菜单），
-    /// 只保留表格标签与右侧的标题 / 折叠 / 复制 / 删除 / 设置入口。
+    /// 工具条不再绘制加行/减行、加列/减列、对齐与标题按钮（这些操作走单元格右键菜单），
+    /// 只保留表格标签与右侧的折叠 / 复制 / 删除 / 设置入口。
     #[test]
     fn toolbar_hides_row_col_ops_and_alignment_buttons() {
         let theme = Theme::get(ThemeKind::Light);
@@ -1789,8 +1741,6 @@ mod tests {
                             whole_table_selected: false,
                             aligns: &aligns,
                             show_bar: true,
-                            has_caption: false,
-                            caption: "",
                             folded: false,
                         },
                     );
@@ -1809,10 +1759,12 @@ mod tests {
             }
         }
         let has = |label: &str| texts.iter().any(|t| t == label);
-        for label in ["表格", "标题", "折叠", "复制", "删除"] {
+        for label in ["表格", "折叠", "复制", "删除"] {
             assert!(has(label), "工具条应保留「{label}」按钮，当前文字：{texts:?}");
         }
-        for removed in ["+ 行", "− 行", "+ 列", "− 列", "左对齐", "居中", "右对齐"] {
+        for removed in [
+            "+ 行", "− 行", "+ 列", "− 列", "左对齐", "居中", "右对齐", "标题",
+        ] {
             assert!(
                 !texts.iter().any(|t| t.contains(removed)),
                 "工具条不应再显示「{removed}」：{texts:?}"
@@ -1841,8 +1793,8 @@ mod tests {
         assert_eq!(align_bars, 0, "对齐图标横杠也应全部移除");
     }
 
-    /// 右侧四个按钮（标题 / 复制 / 删除 / 齿轮）的可见内容间距必须一致：
-    /// 以前复制按钮按「已复制」的较宽文案预留宽度，把复制到删除的间距撑大了 12px。
+    /// 右侧按钮顺序应为复制、删除、折叠、齿轮，删除和折叠之间有竖向分隔线；
+    /// 普通相邻按钮（复制→删除、折叠→齿轮）的可见内容间距保持一致。
     #[test]
     fn right_bar_buttons_have_even_visual_spacing() {
         let theme = Theme::get(ThemeKind::Light);
@@ -1867,8 +1819,6 @@ mod tests {
                             whole_table_selected: false,
                             aligns: &aligns,
                             show_bar: true,
-                            has_caption: false,
-                            caption: "",
                             folded: false,
                         },
                     );
@@ -1901,10 +1851,39 @@ mod tests {
                 .unwrap_or_else(|| panic!("缺少按钮文字：{label}"))
         };
         let fold_text = text_rect("折叠");
-        let cap_text = text_rect("标题");
         let copy_text = text_rect("复制");
         let del_text = text_rect("删除");
+        assert!(
+            copy_text.max.x < del_text.min.x && del_text.max.x < fold_text.min.x,
+            "右侧按钮顺序应为复制、删除、折叠：copy={copy_text:?} del={del_text:?} fold={fold_text:?}"
+        );
         let cy = fold_text.center().y;
+        // 删除与折叠之间的竖向分隔线。
+        let divider = flat
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke } => {
+                    let [a, b] = points;
+                    ((a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() >= 10.0).then_some((
+                        a.x,
+                        a.y.min(b.y),
+                        a.y.max(b.y),
+                        stroke.width,
+                    ))
+                }
+                _ => None,
+            })
+            .find(|(x, ..)| *x > del_text.max.x && *x < fold_text.min.x)
+            .expect("删除与折叠之间应绘制竖向分隔线");
+        assert!(
+            (divider.1 - cy).abs() < 9.5 && (divider.2 - cy).abs() < 9.5,
+            "分隔竖线应落在工具条垂直中心附近"
+        );
+        assert!(
+            (0.8..=1.4).contains(&divider.3),
+            "分隔竖线应是细线，实际宽度 {}",
+            divider.3
+        );
         // 取指定横向窗口内、按钮行高度范围内的非文字图形，返回其最左可见坐标。
         let icon_left = |x0: f32, x1: f32| -> f32 {
             flat.iter()
@@ -1912,6 +1891,7 @@ mod tests {
                 .map(|s| s.visual_bounding_rect())
                 .filter(|r| {
                     r.width() < 40.0
+                        && r.width() > 2.0
                         && r.height() < 40.0
                         && r.center().x >= x0
                         && r.center().x <= x1
@@ -1920,125 +1900,73 @@ mod tests {
                 .map(|r| r.min.x)
                 .fold(f32::INFINITY, f32::min)
         };
-        let cap_icon_x = icon_left(fold_text.max.x, cap_text.min.x);
-        let copy_icon_x = icon_left(cap_text.max.x, copy_text.min.x);
         let del_icon_x = icon_left(copy_text.max.x, del_text.min.x);
-        let gear_icon_x = icon_left(del_text.max.x, del_text.max.x + 48.0);
-        let g_fold_cap = cap_icon_x - fold_text.max.x;
-        let g_cap_copy = copy_icon_x - cap_text.max.x;
-        let g_copy_del = del_icon_x - copy_text.max.x;
-        let g_del_gear = gear_icon_x - del_text.max.x;
-        for (name, g) in [
-            ("折叠→标题", g_fold_cap),
-            ("标题→复制", g_cap_copy),
-            ("复制→删除", g_copy_del),
-            ("删除→齿轮", g_del_gear),
-        ] {
-            assert!(
-                (g - g_cap_copy).abs() < 1.5,
-                "{name} 可见间距 {g:.1} 应与标题→复制 {g_cap_copy:.1} 一致"
-            );
-        }
+        let fold_icon_x = icon_left(divider.0 + 0.5, fold_text.min.x);
+        let gear_icon_x = icon_left(fold_text.max.x, fold_text.max.x + 48.0);
         assert!(
-            (16.0..=23.0).contains(&g_cap_copy),
-            "右侧按钮可见间距应保持紧凑一致，实际 {g_cap_copy:.1}"
+            divider.0 < fold_icon_x,
+            "分隔竖线应位于删除按钮右侧、折叠按钮左侧：divider={} fold_icon={fold_icon_x}",
+            divider.0
+        );
+        assert!(
+            gear_icon_x > fold_text.max.x,
+            "齿轮按钮应位于折叠按钮右侧：gear_icon={gear_icon_x} fold_text={:?}",
+            fold_text
+        );
+        let g_copy_del = del_icon_x - copy_text.max.x;
+        let g_fold_gear = gear_icon_x - fold_text.max.x;
+        assert!(
+            (g_copy_del - g_fold_gear).abs() < 3.0,
+            "复制→删除 {g_copy_del:.1} 与折叠→齿轮 {g_fold_gear:.1} 的可见间距应接近"
+        );
+        assert!(
+            (16.0..=23.0).contains(&g_copy_del) && (16.0..=23.0).contains(&g_fold_gear),
+            "右侧按钮可见间距应保持紧凑一致，实际 copy→del={g_copy_del:.1} fold→gear={g_fold_gear:.1}"
         );
     }
 
-    /// 标题按钮与复制 / 删除使用同一套中性底色：已有标题时不再常驻紫底胶囊，
-    /// 悬停时才出现与其他按钮一致的浅色底与描边。
+    /// 表格已有标题时也不在右上角绘制「标题」按钮：标题设置入口已收进单元格右键菜单。
     #[test]
-    fn caption_button_uses_neutral_background_and_hover_feedback() {
+    fn toolbar_hides_caption_button_even_when_table_has_caption() {
         let theme = Theme::get(ThemeKind::Light);
-        let pal = TablePalette::new(false);
         let aligns = [Align::Left, Align::Left, Align::Left];
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
-        let show = |events: Vec<egui::Event>| {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |root| {
-                    egui::CentralPanel::default().show(root, |ui| {
-                        let _ = table_bar(
-                            ui,
-                            &theme,
-                            TableBarParams {
-                                idx: 0,
-                                rows: 3,
-                                cols: 3,
-                                active: Some((1, 1)),
-                                whole_table_selected: false,
-                                aligns: &aligns,
-                                show_bar: true,
-                                has_caption: true,
-                                caption: "示例标题",
-                                folded: false,
-                            },
-                        );
-                    });
-                },
-            );
-            out.textures_delta.clear();
-            out
-        };
-        let flatten = |out: &egui::FullOutput| {
-            let mut flat: Vec<egui::Shape> = Vec::new();
-            fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
-                match shape {
-                    egui::Shape::Vec(v) => {
-                        for s in v {
-                            walk(s, out);
-                        }
-                    }
-                    other => out.push(other.clone()),
-                }
-            }
-            for cs in &out.shapes {
-                walk(&cs.shape, &mut flat);
-            }
-            flat
-        };
-
-        let out = show(Vec::new());
-        let flat = flatten(&out);
-        let stale_bg = pal.alpha(pal.primary, 0.08);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let _ = table_bar(
+                        ui,
+                        &theme,
+                        TableBarParams {
+                            idx: 0,
+                            rows: 3,
+                            cols: 3,
+                            active: Some((1, 1)),
+                            whole_table_selected: false,
+                            aligns: &aligns,
+                            show_bar: true,
+                            folded: false,
+                        },
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let mut flat: Vec<&egui::Shape> = Vec::new();
+        for cs in &out.shapes {
+            flatten_shape(&cs.shape, &mut flat);
+        }
         assert!(
             !flat.iter().any(|s| matches!(
                 s,
-                egui::Shape::Rect(r)
-                    if r.fill == stale_bg && (r.rect.height() - 28.0).abs() < 0.5
+                egui::Shape::Text(t) if t.galley.text() == "标题"
             )),
-            "有标题时标题按钮也不应常驻紫色胶囊底"
-        );
-        let (text_pos, text_size) = flat
-            .iter()
-            .find_map(|s| match s {
-                egui::Shape::Text(t) if t.galley.text() == "标题" => {
-                    Some((t.pos, t.galley.size()))
-                }
-                _ => None,
-            })
-            .expect("应绘制标题按钮文字");
-        let cap_center = Pos2::new(
-            text_pos.x + text_size.x * 0.5,
-            text_pos.y + text_size.y * 0.5,
-        );
-
-        // 移动指针到标题按钮上，应出现与复制 / 删除相同的 hover 底色。
-        let _ = show(vec![egui::Event::PointerMoved(cap_center)]);
-        let out = show(vec![egui::Event::PointerMoved(cap_center)]);
-        let flat = flatten(&out);
-        assert!(
-            flat.iter().any(|s| matches!(
-                s,
-                egui::Shape::Rect(r)
-                    if r.fill == pal.hover && r.rect.contains(cap_center)
-            )),
-            "悬停标题按钮时应出现与其它按钮一致的中性 hover 底色"
+            "工具条右上方不应再显示「标题」按钮"
         );
     }
 

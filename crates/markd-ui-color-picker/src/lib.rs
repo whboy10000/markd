@@ -413,7 +413,6 @@ struct State {
     swatch_open: bool,
     category: usize,
     category_open: bool,
-    menu_open: bool,
     recent: Vec<[u8; 3]>,
 }
 
@@ -432,7 +431,6 @@ impl Default for State {
             swatch_open: true,
             category: 0,
             category_open: false,
-            menu_open: false,
             recent: Vec::new(),
         }
     }
@@ -861,15 +859,13 @@ fn panel_impl(
     if sh_resp.clicked() {
         st.swatch_open = !st.swatch_open;
         st.category_open = false;
-        st.menu_open = false;
     }
 
     if st.swatch_open {
         ui.add_space(5.0);
         // ---------- 分类下拉 ----------
-        let ell_w = 24.0;
-        let sel_w = PANEL_WIDTH - ell_w - 6.0;
-        let (sel_rect, sel_resp) = ui.allocate_exact_size(Vec2::new(sel_w, 24.0), Sense::click());
+        let (sel_rect, sel_resp) =
+            ui.allocate_exact_size(Vec2::new(PANEL_WIDTH, 24.0), Sense::click());
         let sel_bg = if sel_resp.hovered() {
             c.control_hover
         } else {
@@ -904,47 +900,28 @@ fn panel_impl(
         }
         if sel_resp.clicked() {
             st.category_open = !st.category_open;
-            st.menu_open = false;
-        }
-        // 省略号圆按钮
-        let ell_rect = Rect::from_min_size(
-            Pos2::new(sel_rect.right() + 6.0, sel_rect.top()),
-            Vec2::new(ell_w, 24.0),
-        );
-        let ell_resp = ui.interact(ell_rect, sid.with("ellipsis"), Sense::click());
-        ui.painter().rect_filled(
-            ell_rect,
-            5.0,
-            if ell_resp.hovered() {
-                c.control_hover
-            } else {
-                c.control
-            },
-        );
-        for dx in [-5.0, 0.0, 5.0] {
-            ui.painter().circle_filled(
-                Pos2::new(ell_rect.center().x + dx, ell_rect.center().y),
-                1.35,
-                c.muted,
-            );
-        }
-        if ell_resp.clicked() {
-            st.menu_open = !st.menu_open;
-            st.category_open = false;
         }
 
         ui.add_space(6.0);
-        // 分类下拉列表（深色卡片，选中项蓝底 + 勾）
+        // 分类下拉列表（不透明主题卡片，选中项蓝底 + 勾）
         if st.category_open {
             let row_h = 27.0;
             let list_h = row_h * PALETTE_NAMES.len() as f32 + 8.0;
             let (list_rect, _) =
                 ui.allocate_exact_size(Vec2::new(PANEL_WIDTH, list_h), Sense::hover());
-            ui.painter().rect_filled(list_rect, 6.0, c.control);
+            // 浅色主题用纯白卡片 + 更深描边，深色主题用比面板略亮的不透明卡片；
+            // 避免沿用 control 浅灰底导致文字发灰、发虚。
+            let list_bg = if c.dark { c.control } else { Color32::WHITE };
+            let list_border = if c.dark {
+                mix(c.surface, Color32::WHITE, 0.16)
+            } else {
+                mix(c.surface, Color32::BLACK, 0.18)
+            };
+            ui.painter().rect_filled(list_rect, 6.0, list_bg);
             ui.painter().rect_stroke(
                 list_rect,
                 6.0,
-                Stroke::new(1.0, c.border),
+                Stroke::new(1.0, list_border),
                 StrokeKind::Inside,
             );
             for (i, name) in PALETTE_NAMES.iter().enumerate() {
@@ -970,12 +947,13 @@ fn panel_impl(
                     ui.painter()
                         .line_segment([cc + Vec2::new(-1.2, 2.8), cc + Vec2::new(4.2, -3.0)], stk);
                 }
+                let text_color = if on { Color32::WHITE } else { c.text };
                 ui.painter().text(
                     Pos2::new(r.left() + 24.0, r.center().y),
                     Align2::LEFT_CENTER,
                     *name,
-                    FontId::proportional(12.5),
-                    Color32::WHITE,
+                    FontId::proportional(13.0),
+                    text_color,
                 );
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -984,30 +962,6 @@ fn panel_impl(
                     st.category = i;
                     st.category_open = false;
                 }
-            }
-            ui.add_space(6.0);
-        }
-        if st.menu_open {
-            let (mr, mresp) = ui.allocate_exact_size(Vec2::new(PANEL_WIDTH, 26.0), Sense::click());
-            ui.painter().rect_filled(
-                mr,
-                5.0,
-                if mresp.hovered() {
-                    c.control_hover
-                } else {
-                    c.control
-                },
-            );
-            ui.painter().text(
-                Pos2::new(mr.left() + 9.0, mr.center().y),
-                Align2::LEFT_CENTER,
-                "清除最近使用颜色",
-                FontId::proportional(12.0),
-                c.text,
-            );
-            if mresp.clicked() {
-                st.recent.clear();
-                st.menu_open = false;
             }
             ui.add_space(6.0);
         }

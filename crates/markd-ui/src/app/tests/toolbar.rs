@@ -3114,13 +3114,7 @@ fn toolbar_font_color_marks_text_with_span() {
 
     // 点盒子应展开统一拾色器小窗口：顶部快捷动作 + HSV/RGB/Hex + 样本色板。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in [
-        "自动",
-        "取色器",
-        "拾色器",
-        "样本",
-        "基本",
-    ] {
+    for label in ["自动", "取色器", "拾色器", "样本", "基本"] {
         assert!(
             label_pos_after(&shapes, label, 150.0).is_some(),
             "拾色器小窗应有「{label}」"
@@ -4745,6 +4739,57 @@ fn embed_dialog_indexes_current_doc_and_inserts_embed_card() {
     app.editor = EditorState::default();
     app.insert_embed_syntax(&heading.syntax);
     assert_eq!(app.doc.source().trim(), "![[概览#架构]]");
+}
+
+/// 块嵌入弹窗的搜索框：占位文字必须与 34pt 搜索框垂直居中，不能贴到顶部。
+#[test]
+fn embed_dialog_search_placeholder_is_vertically_centered() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::open("# 概览\n\n正文。\n".to_string(), None);
+    app.open_embed_dialog();
+    for _ in 0..2 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn walk(
+        shape: &egui::Shape,
+        rects: &mut Vec<egui::Rect>,
+        texts: &mut Vec<(String, egui::Pos2, egui::Vec2)>,
+    ) {
+        match shape {
+            egui::Shape::Rect(r) => rects.push(r.rect),
+            egui::Shape::Text(t) => {
+                texts.push((t.galley.text().to_string(), t.pos, t.galley.size()))
+            }
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    walk(s, rects, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    let mut texts = Vec::new();
+    for cs in &shapes {
+        walk(&cs.shape, &mut rects, &mut texts);
+    }
+    let search = rects
+        .iter()
+        .find(|r| (r.width() - 248.0).abs() < 2.0 && (r.height() - 34.0).abs() < 0.5)
+        .expect("块嵌入弹窗应绘制 248×34 的搜索框");
+    let (_, pos, size) = texts
+        .iter()
+        .find(|(text, _, _)| text.contains("搜索块名称"))
+        .expect("空查询时应绘制搜索占位文字");
+    let text_center = pos.y + size.y * 0.5;
+    assert!(
+        (text_center - search.center().y).abs() <= 1.0,
+        "搜索占位文字应与搜索框垂直居中：search={search:?}, text_center={text_center}"
+    );
 }
 
 #[test]

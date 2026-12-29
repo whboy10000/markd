@@ -1610,6 +1610,93 @@ fn code_gutter_width_constant_when_line_numbers_toggled() {
     }
 }
 
+/// 隐藏行号时行号栏不再画行号/断点/底色，但右侧主题色分隔竖线必须保留，
+/// 且渲染态与活动编辑态（代码块 / 代码组）都要画出来。
+#[test]
+fn code_gutter_divider_stays_visible_when_line_numbers_hidden() {
+    let group = "````code-group\n```rust\nfn a() {}\n```\n```js\nlet b = 2;\n```\n````";
+    let cases = [
+        ("代码块渲染态", "说明\n\n```rust\nfn a() {}\n```", false),
+        ("代码块编辑态", "说明\n\n```rust\nfn a() {}\n```", true),
+        (
+            "代码组渲染态",
+            &format!("说明\n\n{group}"),
+            false,
+        ),
+        (
+            "代码组编辑态",
+            &format!("说明\n\n{group}"),
+            true,
+        ),
+    ];
+    fn collect_gutter_lines(shape: &egui::Shape, out: &mut Vec<egui::Stroke>) {
+        match shape {
+            egui::Shape::LineSegment { points, stroke }
+                if (points[0].x - points[1].x).abs() < 0.5
+                    && (points[0].y - points[1].y).abs() > 10.0
+                    && stroke.color.a() >= 70
+                    && stroke.color.b() > stroke.color.r() =>
+            {
+                out.push(*stroke);
+            }
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_gutter_lines(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    for (label, src, editing) in cases {
+        let mut doc = Document::new(src, None);
+        let code_idx = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Code { .. } | Block::CodeGroup { .. }))
+            .expect("夹具应包含代码块或代码组");
+        let mut state = EditorState::default();
+        state.active = if editing { code_idx } else { 0 };
+        let ctx = egui::Context::default();
+        crate::render::set_code_prefs(
+            &ctx,
+            crate::render::CodePrefs {
+                show_line_numbers: false,
+                ..Default::default()
+            },
+        );
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+        let shapes = run_editor_frame_shapes(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+        let mut strokes = Vec::new();
+        for cs in &shapes {
+            collect_gutter_lines(&cs.shape, &mut strokes);
+        }
+        assert!(
+            !strokes.is_empty(),
+            "{label}：不显示行号时行号栏右侧的主题色分隔竖线不能消失"
+        );
+    }
+}
+
 fn collect_selection_rect(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {
     match shape {
         egui::Shape::Rect(r) if r.fill == color => out.push(r.rect),

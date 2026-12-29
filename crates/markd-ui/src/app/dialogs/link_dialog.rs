@@ -1,4 +1,4 @@
-//! 「插入超链接」轻弹窗：锚定在光标（或选区）上方，宽度 340 的主题卡片。
+//! 「插入超链接」轻弹窗：紧贴光标右侧弹出，宽度 340 的主题卡片。
 //!
 //! 与文档内轻弹窗（本地备份 / 行内代码样式）保持同一套视觉：主题卡片底、
 //! 细描边、柔和阴影、圆角；顶部是图标 + 标题 + 关闭按钮，中间是
@@ -14,7 +14,7 @@ const INNER_W: f32 = POPUP_W - PAD_X * 2.0;
 const FIELD_H: f32 = 32.0;
 const BUTTON_H: f32 = 28.0;
 const ANCHOR_GAP: f32 = 10.0;
-/// 定位时用的高度估算（仅用于判断光标上方是否放得下）。
+/// 定位时用的高度估算（仅用于把弹窗夹在窗口可视区域内）。
 const POPUP_H_EST: f32 = 212.0;
 
 enum LinkDialogAction {
@@ -77,7 +77,7 @@ impl LinkPal {
 }
 
 impl MarkdApp {
-    /// 每帧在 `windows()` 里调用：轻弹窗打开时把它悬停在光标上方绘制。
+    /// 每帧在 `windows()` 里调用：轻弹窗打开时把它贴在光标右侧绘制。
     pub(super) fn link_dialog_modal(&mut self, ctx: &egui::Context) {
         if !self.link_dialog.open {
             return;
@@ -97,9 +97,7 @@ impl MarkdApp {
         });
         if self.link_dialog.just_opened {
             self.link_dialog.just_opened = false;
-        } else if pointer_clicked_outside
-            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        {
+        } else if pointer_clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.link_dialog.open = false;
             self.link_dialog.popup_rect = None;
             return;
@@ -112,22 +110,23 @@ impl MarkdApp {
                 egui::vec2(1.0, 18.0),
             )
         });
-        // 优先放光标上方；上方放不下就翻到光标下方，并夹在窗口内。
-        let fits_above = anchor.top() - ANCHOR_GAP - POPUP_H_EST >= screen.top() + 8.0;
-        let place_below = !fits_above;
-        let min_cx = screen.left() + 8.0 + POPUP_W * 0.5;
-        let max_cx = (screen.right() - 8.0 - POPUP_W * 0.5).max(min_cx);
-        let cx = anchor.center().x.clamp(min_cx, max_cx);
-        let (pivot, pos) = if place_below {
-            let y = (anchor.bottom() + ANCHOR_GAP)
-                .min((screen.bottom() - 8.0 - POPUP_H_EST).max(screen.top() + 8.0));
-            (egui::Align2::CENTER_TOP, egui::pos2(cx, y))
+        let margin = 8.0;
+        let min_left = screen.left() + margin;
+        let max_left = (screen.right() - margin - POPUP_W).max(min_left);
+        let right_of_caret = anchor.right() + ANCHOR_GAP;
+        let left_of_caret = anchor.left() - ANCHOR_GAP - POPUP_W;
+        // 优先贴在光标右侧；右边空间不够时翻到光标左侧，最后再夹在窗口内。
+        let left = if right_of_caret <= max_left {
+            right_of_caret
+        } else if left_of_caret >= min_left {
+            left_of_caret
         } else {
-            let y = (anchor.top() - ANCHOR_GAP)
-                .max(screen.top() + POPUP_H_EST + 8.0)
-                .min(screen.bottom() - 8.0);
-            (egui::Align2::CENTER_BOTTOM, egui::pos2(cx, y))
+            right_of_caret.clamp(min_left, max_left)
         };
+        // 顶部与光标所在行对齐；靠近窗口底部时向上夹紧，保证弹窗完整可见。
+        let max_top = (screen.bottom() - margin - POPUP_H_EST).max(screen.top() + margin);
+        let top = anchor.top().clamp(screen.top() + margin, max_top);
+        let pos = egui::pos2(left, top);
 
         let shadow = if pal.dark {
             Color32::from_rgba_unmultiplied(0, 0, 0, 120)
@@ -154,7 +153,7 @@ impl MarkdApp {
         let mut action = LinkDialogAction::None;
         let output = egui::Area::new(egui::Id::unique("markd_link_popup"))
             .order(egui::Order::Foreground)
-            .pivot(pivot)
+            .pivot(egui::Align2::LEFT_TOP)
             .fixed_pos(pos)
             .interactable(true)
             .show(ctx, |ui| {
@@ -174,12 +173,7 @@ impl MarkdApp {
         }
     }
 
-    fn link_dialog_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: &LinkPal,
-        action: &mut LinkDialogAction,
-    ) {
+    fn link_dialog_ui(&mut self, ui: &mut egui::Ui, pal: &LinkPal, action: &mut LinkDialogAction) {
         ui.set_width(INNER_W);
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         ui.style_mut().interaction.selectable_labels = false;
@@ -232,7 +226,11 @@ impl MarkdApp {
         let s = 4.5;
         let x_stroke = egui::Stroke::new(
             1.4,
-            if close_resp.hovered() { pal.text } else { pal.dim },
+            if close_resp.hovered() {
+                pal.text
+            } else {
+                pal.dim
+            },
         );
         ui.painter().line_segment(
             [egui::pos2(c.x - s, c.y - s), egui::pos2(c.x + s, c.y + s)],
@@ -283,8 +281,7 @@ impl MarkdApp {
         }
 
         ui.add_space(12.0);
-        let (foot, _) =
-            ui.allocate_exact_size(egui::vec2(INNER_W, BUTTON_H), egui::Sense::hover());
+        let (foot, _) = ui.allocate_exact_size(egui::vec2(INNER_W, BUTTON_H), egui::Sense::hover());
         let confirm_w = button_width(ui.painter(), "确定");
         let cancel_w = button_width(ui.painter(), "取消");
         let confirm_rect = egui::Rect::from_min_size(

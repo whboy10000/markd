@@ -1060,10 +1060,10 @@ fn table_insert_picker_sits_above_caret_and_grid_click_inserts_selected_size() {
     );
 }
 
-/// 超链接轻弹窗应悬停在光标上方（不是居中模态框），并且在输入框里打字时
+/// 超链接轻弹窗应紧贴光标右侧（不是居中模态框、也不在光标左上方），并且在输入框里打字时
 /// 主编辑区的内容、光标与滚动位置都不能动。
 #[test]
-fn hyperlink_popup_sits_above_caret_and_typing_keeps_editor_still() {
+fn hyperlink_popup_sits_right_of_caret_and_typing_keeps_editor_still() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1093,12 +1093,12 @@ fn hyperlink_popup_sits_above_caret_and_typing_keeps_editor_still() {
     }
     let popup = app.link_dialog.popup_rect.expect("轻弹窗应有卡片矩形");
     assert!(
-        popup.bottom() <= caret.top() - 4.0,
-        "轻弹窗应悬停在光标上方：popup={popup:?}, caret={caret:?}"
+        popup.left() >= caret.right() + 4.0 && popup.left() <= caret.right() + 32.0,
+        "轻弹窗应紧贴在光标右侧：popup={popup:?}, caret={caret:?}"
     );
     assert!(
-        (popup.center().x - caret.center().x).abs() < 120.0,
-        "轻弹窗应横向贴近光标：popup={popup:?}, caret={caret:?}"
+        popup.top() <= caret.bottom() + 8.0 && popup.bottom() >= caret.top() - 8.0,
+        "轻弹窗应与光标所在行垂直对齐：popup={popup:?}, caret={caret:?}"
     );
 
     // 焦点已在「链接文字」输入框：敲字只进弹窗，不动主编辑区。
@@ -1110,8 +1110,14 @@ fn hyperlink_popup_sits_above_caret_and_typing_keeps_editor_still() {
     );
     assert_eq!(app.link_dialog.text, "官网");
     assert_eq!(app.doc.source(), source_before, "弹窗输入不能改动主编辑区");
-    assert_eq!(app.editor.last_cursor, cursor_before, "弹窗输入不能移动光标");
-    assert_eq!(app.editor.scroll_offset, scroll_before, "弹窗输入不能让编辑区滚动");
+    assert_eq!(
+        app.editor.last_cursor, cursor_before,
+        "弹窗输入不能移动光标"
+    );
+    assert_eq!(
+        app.editor.scroll_offset, scroll_before,
+        "弹窗输入不能让编辑区滚动"
+    );
 
     // Esc 关闭轻弹窗。
     let esc = egui::Event::Key {
@@ -1886,12 +1892,9 @@ fn anchor_dialog_reference_layout_renders_in_light_and_dark() {
                 .iter()
                 .rev()
                 .find_map(|cs| match &cs.shape {
-                    egui::Shape::Text(t) if t.galley.text() == needle => t
-                        .galley
-                        .job
-                        .sections
-                        .first()
-                        .map(|sec| sec.format.color),
+                    egui::Shape::Text(t) if t.galley.text() == needle => {
+                        t.galley.job.sections.first().map(|sec| sec.format.color)
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("kind={kind:?} 应画出独立文字 {needle}"))
@@ -11117,7 +11120,11 @@ fn table_insert_picker_is_compact_and_enter_inserts_default_table() {
             "插入表格轻弹窗缺少「{want}」：{labels:?}"
         );
     }
-    for old in ["选择行数与列数；标题可选，留空则只插入纯表格，不生成标题或占位文字。", "取消", "确定"] {
+    for old in [
+        "选择行数与列数；标题可选，留空则只插入纯表格，不生成标题或占位文字。",
+        "取消",
+        "确定",
+    ] {
         assert!(
             !labels.iter().any(|s| s == old),
             "新轻弹窗不应再出现旧弹窗文案「{old}」"

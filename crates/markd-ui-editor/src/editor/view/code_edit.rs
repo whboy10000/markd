@@ -276,19 +276,19 @@ where
                             );
                             let code_card_rect = card.response.rect;
                             if let Some(out) = te_out {
+                                let lines = active_buf.lines().count().max(1);
+                                let gutter_body = egui::Rect::from_min_max(
+                                    egui::pos2(
+                                        code_card_rect.left() + 2.0,
+                                        code_card_rect.top() + 8.0,
+                                    ),
+                                    egui::pos2(
+                                        code_card_rect.left() + 2.0 + render::CODE_GUTTER_W,
+                                        code_card_rect.bottom() - 8.0,
+                                    ),
+                                );
+                                let line_h = theme.code_line_height();
                                 if show_ln {
-                                    let lines = active_buf.lines().count().max(1);
-                                    let gutter_body = egui::Rect::from_min_max(
-                                        egui::pos2(
-                                            code_card_rect.left() + 2.0,
-                                            code_card_rect.top() + 8.0,
-                                        ),
-                                        egui::pos2(
-                                            code_card_rect.left() + 2.0 + render::CODE_GUTTER_W,
-                                            code_card_rect.bottom() - 8.0,
-                                        ),
-                                    );
-                                    let line_h = theme.code_line_height();
                                     let _ = render::paint_code_gutter(
                                         ui,
                                         &ui.painter().clone(),
@@ -299,6 +299,12 @@ where
                                         line_h,
                                         &marks,
                                         actions,
+                                    );
+                                } else {
+                                    render::paint_code_gutter_divider(
+                                        &ui.painter().clone(),
+                                        theme,
+                                        gutter_body,
                                     );
                                 }
                                 out
@@ -677,19 +683,19 @@ where
                             );
                             let code_card_rect = card.response.rect;
                             if let Some(out) = te_out {
+                                let lines = active_buf.lines().count().max(1);
+                                let gutter_body = egui::Rect::from_min_max(
+                                    egui::pos2(
+                                        code_card_rect.left() + 2.0,
+                                        code_card_rect.top() + 8.0,
+                                    ),
+                                    egui::pos2(
+                                        code_card_rect.left() + 2.0 + render::CODE_GUTTER_W,
+                                        code_card_rect.bottom() - 8.0,
+                                    ),
+                                );
+                                let line_h = theme.code_line_height();
                                 if show_ln {
-                                    let lines = active_buf.lines().count().max(1);
-                                    let gutter_body = egui::Rect::from_min_max(
-                                        egui::pos2(
-                                            code_card_rect.left() + 2.0,
-                                            code_card_rect.top() + 8.0,
-                                        ),
-                                        egui::pos2(
-                                            code_card_rect.left() + 2.0 + render::CODE_GUTTER_W,
-                                            code_card_rect.bottom() - 8.0,
-                                        ),
-                                    );
-                                    let line_h = theme.code_line_height();
                                     let _ = render::paint_code_gutter(
                                         ui,
                                         &ui.painter().clone(),
@@ -700,6 +706,12 @@ where
                                         line_h,
                                         &marks,
                                         actions,
+                                    );
+                                } else {
+                                    render::paint_code_gutter_divider(
+                                        &ui.painter().clone(),
+                                        theme,
+                                        gutter_body,
                                     );
                                 }
                                 out

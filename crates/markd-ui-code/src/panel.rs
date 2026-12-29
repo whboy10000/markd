@@ -18,7 +18,7 @@ use markd_ui_shared::{
 
 use crate::code_ui::{
     CODE_GUTTER_W, code_bar, code_block_overlay, code_float_probe, code_group_overlay, code_prefs,
-    paint_code_group_marker, paint_code_gutter,
+    paint_code_group_marker, paint_code_gutter, paint_code_gutter_divider,
 };
 use crate::frames::{
     CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_inner_card_blended,
@@ -706,17 +706,14 @@ fn render_code_inner(
                                 {
                                     env.actions.push(Action::FoldToggle(idx));
                                 }
+                                let gutter_body = Rect::from_min_max(
+                                    Pos2::new(preview_rect.left() + 2.0, preview_rect.top() + 8.0),
+                                    Pos2::new(
+                                        preview_rect.left() + 2.0 + CODE_GUTTER_W,
+                                        preview_rect.bottom() - 4.0,
+                                    ),
+                                );
                                 if show_ln {
-                                    let gutter_body = Rect::from_min_max(
-                                        Pos2::new(
-                                            preview_rect.left() + 2.0,
-                                            preview_rect.top() + 8.0,
-                                        ),
-                                        Pos2::new(
-                                            preview_rect.left() + 2.0 + CODE_GUTTER_W,
-                                            preview_rect.bottom() - 4.0,
-                                        ),
-                                    );
                                     let _ = paint_code_gutter(
                                         ui,
                                         &ui.painter().clone(),
@@ -727,6 +724,12 @@ fn render_code_inner(
                                         line_h,
                                         &marks,
                                         env.actions,
+                                    );
+                                } else {
+                                    paint_code_gutter_divider(
+                                        &ui.painter().clone(),
+                                        theme,
+                                        gutter_body,
                                     );
                                 }
                                 ui.add_space(5.0);
@@ -800,15 +803,15 @@ fn render_code_inner(
                             let text_origin = body.resp.rect.min;
                             mask_hits = body.mask_hits.clone();
                             galley_at = Some((body.galley.clone(), text_origin, body.clip));
+                            let line_h = theme.code_line_height();
+                            let gutter_body = Rect::from_min_max(
+                                Pos2::new(card_rect.left() + 2.0, card_rect.top() + 8.0),
+                                Pos2::new(
+                                    card_rect.left() + 2.0 + CODE_GUTTER_W,
+                                    card_rect.bottom() - 8.0,
+                                ),
+                            );
                             if show_ln {
-                                let line_h = theme.code_line_height();
-                                let gutter_body = Rect::from_min_max(
-                                    Pos2::new(card_rect.left() + 2.0, card_rect.top() + 8.0),
-                                    Pos2::new(
-                                        card_rect.left() + 2.0 + CODE_GUTTER_W,
-                                        card_rect.bottom() - 8.0,
-                                    ),
-                                );
                                 let _ = paint_code_gutter(
                                     ui,
                                     &ui.painter().clone(),
@@ -819,6 +822,12 @@ fn render_code_inner(
                                     line_h,
                                     &marks,
                                     env.actions,
+                                );
+                            } else {
+                                paint_code_gutter_divider(
+                                    &ui.painter().clone(),
+                                    theme,
+                                    gutter_body,
                                 );
                             }
                         }

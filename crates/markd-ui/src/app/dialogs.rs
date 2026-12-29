@@ -8,6 +8,7 @@ use super::*;
 pub(crate) mod anchor_dialog;
 pub(crate) mod architecture;
 pub(crate) mod backup;
+pub(crate) mod backup_center;
 pub(crate) mod callout_picker;
 pub(crate) mod comment;
 pub(crate) mod delete_confirm;

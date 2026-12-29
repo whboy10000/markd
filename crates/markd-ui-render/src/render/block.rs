@@ -1642,7 +1642,6 @@ pub fn render_block(
                 let mut bar_fold_preview: Option<bool> = None;
                 let mut bar_fold_rows: Option<usize> = None;
                 let mut bar_fold_all: Option<bool> = None;
-                let mut bar_caption = false;
                 let mut caption_clicked = false;
                 let mut caption_resp: Option<egui::Response> = None;
                 if let Some((clicked, resp)) = table_caption_ui(ui, theme, idx, caption, avail) {
@@ -1671,8 +1670,6 @@ pub fn render_block(
                                     whole_table_selected,
                                     aligns: align,
                                     show_bar: true,
-                                    has_caption: !caption.trim().is_empty(),
-                                    caption: caption.as_str(),
                                     folded,
                                 },
                             );
@@ -1681,9 +1678,6 @@ pub fn render_block(
                             }
                             if out.copy {
                                 copy_req = true;
-                            }
-                            if out.edit_caption {
-                                bar_caption = true;
                             }
                             if out.delete {
                                 delete_req = true;
@@ -2090,7 +2084,7 @@ pub fn render_block(
                 if let Some(op_done) = op {
                     env.actions.push(Action::TableOp(idx, op_done));
                 }
-                if bar_caption || caption_clicked {
+                if caption_clicked {
                     env.actions.push(Action::OpenTableCaption(idx));
                 }
                 if delete_req {

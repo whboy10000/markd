@@ -2410,15 +2410,11 @@ impl MarkdApp {
             }
             // 小竖线把主题切换与本地备份分开，样式与其他状态栏分隔线一致。
             status_vsep(ui, &pal);
-            // 本地备份：透明幽灵按钮（与状态栏底色一致、无边框），点击在正上方弹出轻弹窗。
+            // 本地备份：透明幽灵按钮（与状态栏底色一致、无边框），点击打开「备份中心」窗口。
             let backup_on = self.config.backup_mode != markd_core::workspace::BackupMode::Off;
             let backup_resp = local_backup_pill(ui, &self.theme, &pal, backup_on);
             if backup_resp.clicked() {
-                self.local_backup_settings
-                    .toggle_with(&self.config, backup_resp.rect);
-            }
-            if self.local_backup_settings.open {
-                self.local_backup_settings.set_anchor(backup_resp.rect);
+                self.backup.open_for_doc(&self.doc);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -107,6 +107,7 @@ enum ContextAction {
 #[derive(Clone, Copy)]
 enum TableMenuChoice {
     Op(editor::TableOp),
+    EditCaption,
     DeleteTable,
 }
 
@@ -116,6 +117,7 @@ enum TblGlyph {
     Minus,
     Clear,
     Align,
+    Caption,
     Trash,
 }
 
@@ -166,7 +168,7 @@ impl MarkdApp {
         ctx.request_repaint();
     }
 
-    /// 表格单元格右键菜单：插入/删除行列、清空单元格、设置对齐方式、删除表格。
+    /// 表格单元格右键菜单：插入/删除行列、清空单元格、设置对齐方式、设置标题、删除表格。
     /// 视觉与图片右键菜单同一套品牌卡片语言：白卡 / 深蓝黑卡、16px 大圆角、
     /// 柔和蓝紫投影、淡紫渐变信息头和带圆角图标底的动效菜单行。
     pub(super) fn table_context_menu(&mut self, ctx: &egui::Context) {
@@ -187,7 +189,11 @@ impl MarkdApp {
             return;
         }
         let Some(Block::Table {
-            head, rows, align, ..
+            head,
+            rows,
+            align,
+            caption,
+            ..
         }) = self.doc.blocks.get(block)
         else {
             self.table_ctx_menu = None;
@@ -583,6 +589,19 @@ impl MarkdApp {
 
                         image_menu_separator(ui, &tp);
 
+                        let caption_label = if caption.trim().is_empty() {
+                            "设置标题"
+                        } else {
+                            "编辑标题"
+                        };
+                        if paint_row(ui, TblGlyph::Caption, caption_label, true, false, false)
+                            .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::EditCaption);
+                        }
+
+                        image_menu_separator(ui, &tp);
+
                         if paint_row(ui, TblGlyph::Trash, "删除表格", true, true, false).clicked()
                         {
                             chosen = Some(TableMenuChoice::DeleteTable);
@@ -611,6 +630,18 @@ impl MarkdApp {
         match chosen {
             Some(TableMenuChoice::Op(op)) => {
                 self.apply_table_operation(ctx, block, op, Some((row, col)));
+            }
+            Some(TableMenuChoice::EditCaption) => {
+                if let Some(Block::Table { caption, .. }) = self.doc.blocks.get(block) {
+                    self.table_caption_dialog = Some(
+                        crate::app::dialogs::table_dialog::TableCaptionDialogState {
+                            idx: block,
+                            text: caption.clone(),
+                            focus: true,
+                        },
+                    );
+                    ctx.request_repaint();
+                }
             }
             Some(TableMenuChoice::DeleteTable) => {
                 self.table_delete_confirm = Some(block);
@@ -3580,6 +3611,26 @@ fn paint_table_menu_glyph(painter: &egui::Painter, rect: Rect, glyph: TblGlyph, 
                     Pos2::new(c.x - 1.0, c.y + 4.0),
                 ],
                 Stroke::new(1.4, color),
+            );
+        }
+        TblGlyph::Caption => {
+            // 与右上角旧标题按钮同造型：上方实心短标题条 + 下方表格卡片轮廓。
+            let s = rect.width().min(rect.height()).max(10.0);
+            let o = rect.center() - Vec2::splat(s / 2.0);
+            let unit = s / 24.0;
+            let at = |x: f32, y: f32| Pos2::new(o.x + x * unit, o.y + y * unit);
+            let bar = Rect::from_min_max(at(5.6, 3.2), at(18.4, 5.6));
+            painter.rect_filled(bar, 1.2 * unit, color);
+            let frame = Rect::from_min_max(at(3.2, 8.6), at(20.8, 20.6));
+            painter.rect_stroke(
+                frame,
+                2.8 * unit,
+                Stroke::new((1.65 * unit).max(1.0), color),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [at(4.2, 13.4), at(19.8, 13.4)],
+                Stroke::new((1.15 * unit).max(0.85), color),
             );
         }
         TblGlyph::Trash => paint_trash_icon(painter, rect, color),

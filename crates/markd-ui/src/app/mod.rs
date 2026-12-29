@@ -303,7 +303,7 @@ struct LinkDialog {
     focus_text: bool,
     /// 校验失败（链接地址为空）时把焦点交给地址输入框。
     focus_url: bool,
-    /// 轻弹窗锚点：打开时记下光标（或选区）的屏幕矩形，弹窗悬停在它上方。
+    /// 轻弹窗锚点：打开时记下光标（或选区）的屏幕矩形，弹窗贴在它右侧。
     anchor: Option<egui::Rect>,
     /// 上一帧轻弹窗卡片矩形，用于点击外部关闭。
     popup_rect: Option<egui::Rect>,

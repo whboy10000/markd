@@ -152,8 +152,6 @@ pub(in crate::editor) fn show_active_table(
                         whole_table_selected,
                         aligns,
                         show_bar: true,
-                        has_caption: !table_caption.trim().is_empty(),
-                        caption: table_caption.as_str(),
                         folded: table_folded,
                     },
                 );
@@ -175,9 +173,6 @@ pub(in crate::editor) fn show_active_table(
                     actions.push(render::Action::Notify(
                         "已复制表格内容（含表头）".to_string(),
                     ));
-                }
-                if out.edit_caption {
-                    actions.push(render::Action::OpenTableCaption(idx));
                 }
                 if out.delete {
                     // 交给 app 层弹确认窗，避免误点直接丢数据。

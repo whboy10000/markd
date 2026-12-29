@@ -284,12 +284,10 @@ pub fn code_image_svg(
     let max_cols = lines.iter().map(Line::cols).max().unwrap_or(1).max(12);
     let lang_name = lang_meta(lang).name;
     let digits = line_count.to_string().len();
-    let gutter_w = if show_line_numbers {
-        16.0 + digits as f32 * char_w + 14.0
-    } else {
-        0.0
-    };
-    let code_pad_left = if show_line_numbers { 16.0 } else { 18.0 };
+    // 与编辑器一致：隐藏行号时仍保留行号栏宽度与分隔竖线，只是不画行号和栏底色，
+    // 这样导出图里的代码列与编辑器对齐，不会在开关行号时左右跳。
+    let gutter_w = 16.0 + digits as f32 * char_w + 14.0;
+    let code_pad_left = 16.0;
     let code_pad_right = 22.0;
     let text_w = max_cols as f32 * char_w;
     let inner_need_w = gutter_w + code_pad_left + text_w + code_pad_right;
@@ -391,22 +389,23 @@ pub fn code_image_svg(
         "  <rect x=\"{inner_x:.2}\" y=\"{inner_y:.2}\" width=\"{inner_w:.2}\" height=\"{inner_h:.2}\" rx=\"{INNER_RADIUS}\" fill=\"url(#innerGrad)\"/>"
     );
 
-    // 行号 gutter 背景与分隔线
+    // 行号 gutter 背景（仅显示行号时铺底色）与分隔线（始终保留）。
+    out.push_str("  <g clip-path=\"url(#innerClip)\">\n");
     if show_line_numbers {
         let (g_hex, g_a) = rgba_hex_alpha(cp.gutter_fill);
         let _ = writeln!(
             out,
-            "  <g clip-path=\"url(#innerClip)\">\n    <rect x=\"{inner_x:.2}\" y=\"{inner_y:.2}\" width=\"{gutter_w:.2}\" height=\"{inner_h:.2}\" fill=\"{g_hex}\" fill-opacity=\"{g_a:.3}\"/>"
-        );
-        let (gl_hex, gl_a) = rgba_hex_alpha(cp.gutter_line);
-        let _ = writeln!(
-            out,
-            "    <line x1=\"{:.2}\" y1=\"{inner_y:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{gl_hex}\" stroke-opacity=\"{gl_a:.3}\" stroke-width=\"1\"/>\n  </g>",
-            inner_x + gutter_w,
-            inner_x + gutter_w,
-            inner_y + inner_h
+            "    <rect x=\"{inner_x:.2}\" y=\"{inner_y:.2}\" width=\"{gutter_w:.2}\" height=\"{inner_h:.2}\" fill=\"{g_hex}\" fill-opacity=\"{g_a:.3}\"/>"
         );
     }
+    let (gl_hex, gl_a) = rgba_hex_alpha(cp.gutter_line);
+    let _ = writeln!(
+        out,
+        "    <line x1=\"{:.2}\" y1=\"{inner_y:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{gl_hex}\" stroke-opacity=\"{gl_a:.3}\" stroke-width=\"1\"/>\n  </g>",
+        inner_x + gutter_w,
+        inner_x + gutter_w,
+        inner_y + inner_h
+    );
 
     // 代码文本
     let code_x = inner_x + gutter_w + code_pad_left;
@@ -479,6 +478,15 @@ mod tests {
         assert!(svg.contains(">Plain&#160;Text<"));
         assert!(svg.contains(">1 行<"));
         assert!(!svg.contains("gutterClip"));
+        // 隐藏行号时只去掉行号栏底色，行号栏右侧的主题色分隔竖线仍要保留。
+        let (gl_hex, gl_a) = rgba_hex_alpha(palette(&theme).gutter_line);
+        let line = format!(
+            "stroke=\"{gl_hex}\" stroke-opacity=\"{gl_a:.3}\" stroke-width=\"1\""
+        );
+        assert!(
+            svg.contains(&line),
+            "隐藏行号时导出的代码图仍应保留行号栏分隔竖线"
+        );
     }
 
     #[test]

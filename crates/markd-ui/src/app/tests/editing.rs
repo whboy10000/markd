@@ -1621,3 +1621,98 @@ fn font_color_on_duplicate_text_after_block_ref_colors_the_selected_occurrence()
         "span 不能插进块引用标记内部: {src}"
     );
 }
+
+/// 回归：点击渲染态脚注卡片进入编辑后，再选中脚注源码按退格必须能删掉。
+/// 脚注卡片外层 Frame 响应不携带 inner clicked，pointer-down 上报的零长度
+/// cross_sel 一度残留到松手后，导致原生选区被跨块选区分支吞掉、退格完全无效。
+#[test]
+fn backspace_deletes_footnote_selected_after_clicking_card() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("正文段落\n\n[^1]: 脚注内容", None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("脚注内容") && t.pos.y > EDITOR_TOP =>
+            {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染脚注卡片");
+
+    // 点击脚注卡片右侧进入编辑（此前会留下零长度 cross_sel）。
+    let p = pos + egui::vec2(size.x - 2.0, size.y * 0.5);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, true)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 2, "点击应激活脚注块");
+    assert!(
+        app.editor.cross_sel.is_none(),
+        "单击脚注卡片不应残留零长度跨块选区: {:?}",
+        app.editor.cross_sel
+    );
+
+    // 键盘选中整条脚注源码（End → Shift+Home），再按退格。
+    let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::End, egui::Modifiers::NONE)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::Home, egui::Modifiers::SHIFT)],
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.editor.sel.is_some_and(|(a, b)| a == 0 && b == 10),
+        "应选中整条脚注源码: {:?}",
+        app.editor.sel
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::Backspace, egui::Modifiers::NONE)],
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        !app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::Footnote { .. })),
+        "选中脚注源码按退格后应删除脚注: {:?}",
+        app.doc.source()
+    );
+    assert!(
+        !app.doc.source().contains("脚注内容"),
+        "脚注正文不应残留: {:?}",
+        app.doc.source()
+    );
+}

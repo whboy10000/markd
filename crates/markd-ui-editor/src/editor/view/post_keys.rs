@@ -232,7 +232,19 @@ pub(in crate::editor) fn handle_post_keys(
     // 拖选出的跨块选区存在时，键盘输入优先作用于选区（Typora 行为）：
     // 打字 → 删除选中内容并插入新文字；退格 → 删除选中内容；
     // 选区由拖选建立时编辑框已失焦，不会与 TextEdit 的输入处理冲突。
-    if state.cross_sel.is_some() {
+    // 零长度 cross_sel 只是点击/起拖的瞬时锚点，不是真正选区：松手后清掉，
+    // 让退格/输入继续交给活动 TextEdit 的原生选区或普通按键逻辑；按住鼠标
+    // 起拖中的零长锚点必须保留，否则下一帧延伸选区时锚点会丢。
+    if let Some(sel) = state.cross_sel {
+        let (a, ac, b, bc) = crate::editor::selection::cross_sel_range(sel);
+        if a == b && ac == bc && !ctx.input(|i| i.pointer.primary_down()) {
+            state.cross_sel = None;
+        }
+    }
+    if state.cross_sel.is_some_and(|sel| {
+        let (a, ac, b, bc) = crate::editor::selection::cross_sel_range(sel);
+        a != b || ac != bc
+    }) {
         let typed: Option<String> = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Text(t) => Some(t.clone()),
