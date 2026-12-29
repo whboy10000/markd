@@ -838,6 +838,7 @@ pub(super) fn show_source_mode(
             scroll.state.offset().y,
             marker_y,
             scrollbar_alpha,
+            0.0,
         );
     }
     // 横向悬浮条与竖向共用一套主题色胶囊；只在真的能横向滚动时才出现。

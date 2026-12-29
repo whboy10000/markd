@@ -18,8 +18,8 @@ pub mod image;
 pub mod ops;
 
 pub use bar::{
-    TABLE_BAR_RECT_KEY, TableBarIcon, TableBarOut, TableBarParams, table_bar, table_bar_rect_id,
-    table_caption_ui, table_edge_plus_menu, table_tsv,
+    TABLE_BAR_RECT_KEY, TableBarIcon, TableBarOut, TableFloatParams, dismiss_table_settings_pop, table_float_bar,
+    table_bar_rect_id, table_caption_ui, table_edge_plus_menu, table_tsv,
 };
 pub use config::{
     TableDisplayConfig, TablePalette, apply_table_scroll_style, set_table_bar_visible, set_table_display, table_bar_visible,

@@ -178,6 +178,20 @@ const HOME_BUTTON_WIDTH: f32 = 113.4;
 const TITLEBAR_HOME_GAP: f32 = 2.0;
 /// 标题栏「+ 新建」按钮宽度：标签条末尾的小方块，约 40 pt。
 const NEW_TAB_BUTTON_WIDTH: f32 = 40.0;
+/// 标题栏右上角控件组：终端图标 | 竖线 | VIP 标志 | 头像。
+const TITLEBAR_RIGHT_PAD: f32 = 8.0;
+const TITLEBAR_TERMINAL_W: f32 = 22.0;
+const TITLEBAR_TERMINAL_H: f32 = 18.0;
+const TITLEBAR_AVATAR_W: f32 = 26.0;
+const TITLEBAR_AVATAR_H: f32 = 26.0;
+const TITLEBAR_VIP_W: f32 = 26.0;
+const TITLEBAR_VIP_H: f32 = 20.0;
+const TITLEBAR_DIVIDER_W: f32 = 1.0;
+const TITLEBAR_DIVIDER_H: f32 = 14.0;
+const TITLEBAR_VIP_AVATAR_GAP: f32 = 2.0;
+const TITLEBAR_DIVIDER_GAP: f32 = 4.0;
+/// 标签条给右上角控件组预留的宽度（终端 + 竖线 + VIP + 头像 + 右侧留白）。
+const TITLEBAR_RIGHT_RESERVE: f32 = 104.0;
 /// 标题栏标签宽度：所有标签同宽的圆角胶囊，默认物理宽度 6.5 cm
 /// （6.5 / 2.54 × 96 ≈ 245.7 pt）。
 const TAB_CHIP_WIDTH: f32 = 245.7;

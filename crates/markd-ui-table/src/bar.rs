@@ -1,8 +1,8 @@
-//! 表格快捷工具条与齿轮设置浮层。
+//! 表格右上角悬浮操作盒与齿轮设置浮层。
 //!
-//! 渲染态与编辑态共用这一套绘制逻辑，颜色、尺寸和交互按
-//! `table-block-preview.html` 对齐：顶部 44px 工具条（表格标签、折叠、复制、
-//! 删除表格、设置齿轮）以及齿轮打开的 `.tbl-pop` 浮层；行列增删、对齐与标题设置收进单元格右键菜单。
+//! 操作盒只在表格处于活动编辑态（点击单元格后）显示，视觉尺寸对齐代码块
+//! 右上角操作盒：复制、删除、竖线分隔、折叠与设置齿轮；齿轮打开 `.tbl-pop` 浮层，
+//! 行列增删、对齐与标题设置仍收进单元格右键菜单。
 
 use crate::ast::Align;
 use crate::theme::{Theme, ThemeKind};
@@ -245,18 +245,6 @@ fn paint_gear_icon(p: &egui::Painter, rect: Rect, color: Color32, angle: f32) {
     }
 }
 
-fn paint_info_icon(p: &egui::Painter, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.5;
-    let sw = Stroke::new(1.35, color);
-    p.circle_stroke(c, r * 0.78, sw);
-    p.line_segment(
-        [c + Vec2::new(0.0, r * 0.08), c + Vec2::new(0.0, r * 0.5)],
-        sw,
-    );
-    p.circle_filled(c - Vec2::new(0.0, r * 0.32), 0.95, color);
-}
-
 fn paint_arrow_right(p: &egui::Painter, rect: Rect, color: Color32) {
     let c = rect.center();
     let h = rect.height() * 0.28;
@@ -344,21 +332,6 @@ fn interact_btn(ui: &mut Ui, rect: Rect, id: Id, enabled: bool, tip: &str) -> (b
         resp.clone().on_hover_text(tip);
     }
     (enabled && resp.hovered(), enabled && resp.clicked())
-}
-
-fn paint_btn_bg(
-    p: &egui::Painter,
-    rect: Rect,
-    pal: &TablePalette,
-    hovered: bool,
-    active_accent: Option<Color32>,
-) {
-    if let Some(c) = active_accent {
-        p.rect_filled(rect, 8.0, c);
-    } else if hovered {
-        p.rect_filled(rect, 8.0, pal.hover);
-        p.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -585,76 +558,48 @@ pub fn table_edge_plus_menu(
     clicked
 }
 
-/// 绘制顶部快捷工具条，返回这一帧产生的操作。
-pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> TableBarOut {
+/// 表格退出活动编辑态（变成静止渲染态）时收起设置浮层，避免下次进入表格又自动打开。
+pub fn dismiss_table_settings_pop(ctx: &egui::Context, idx: usize) {
+    let key = pop_key();
+    if ctx.data(|d| d.get_temp::<usize>(key)) == Some(idx) {
+        ctx.data_mut(|d| d.remove::<usize>(key));
+    }
+}
+
+/// 表格右上角悬浮操作盒的定位信息。
+#[derive(Clone, Copy)]
+pub struct TableFloatParams {
+    pub idx: usize,
+    pub folded: bool,
+    /// 表格外框矩形：按钮固定在视口右缘，不随多列横向滚动移动。
+    pub table_rect: Rect,
+    /// 首行（表头）可视矩形：按钮与表头顶边对齐。
+    pub header_rect: Rect,
+}
+
+/// 表格右上角的「复制 / 删除 / 折叠 / 设置」悬浮操作盒。
+///
+/// 视觉尺寸与代码块右上角操作盒一致（高 28、按钮高 24、圆角 10、紧凑图标 +
+/// 文字），只在表格进入活动编辑态（点击单元格）后由编辑态调用。
+pub fn table_float_bar(ui: &mut Ui, theme: &Theme, params: TableFloatParams) -> TableBarOut {
     let pal = TablePalette::new(theme.kind == ThemeKind::Dark);
     let ctx = ui.ctx().clone();
     let mut out = TableBarOut::default();
     let pop_key = pop_key();
-    if !params.show_bar {
-        if ctx.data(|d| d.get_temp::<usize>(pop_key)) == Some(params.idx) {
-            ctx.data_mut(|d| d.remove::<usize>(pop_key));
-        }
-        ctx.data_mut(|d| d.remove::<egui::Rect>(table_bar_rect_id()));
-        return out;
-    }
-    let width = ui.available_width().max(360.0);
-    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
-    out.bar_rect = Some(bar_rect);
-    ctx.data_mut(|d| d.insert_temp(table_bar_rect_id(), bar_rect));
-    let p = ui.painter().clone();
-    let bar_fill = mix(pal.card, pal.primary, if pal.dark { 0.045 } else { 0.035 });
-    p.rect_filled(
-        bar_rect,
-        CornerRadius {
-            nw: 16,
-            ne: 16,
-            sw: 0,
-            se: 0,
-        },
-        bar_fill,
-    );
-    p.line_segment(
-        [
-            Pos2::new(bar_rect.left(), bar_rect.bottom() - 0.5),
-            Pos2::new(bar_rect.right(), bar_rect.bottom() - 0.5),
-        ],
-        Stroke::new(1.0, pal.line),
-    );
 
-    let cy = bar_rect.center().y;
-    let btn_font = bold(11.5);
-    let x = bar_rect.left() + 10.0;
+    const BOX_H: f32 = 28.0;
+    const BTN_H: f32 = 24.0;
+    const ICON: f32 = 12.5;
+    const FONT_SIZE: f32 = 10.5;
+    const TEXT_GAP: f32 = 4.0;
+    const BTN_PAD: f32 = 5.0;
+    const BOX_PAD_X: f32 = 3.0;
+    const BTN_GAP: f32 = 1.0;
+    const SEP_GAP: f32 = 4.0;
+    const SET_W: f32 = 26.0;
 
-    // 表格标签
-    let lead_icon = Rect::from_center_size(Pos2::new(x + 9.5, cy), Vec2::splat(15.0));
-    paint_table_icon(&p, lead_icon, pal.ink_soft);
-    let lead_g = p.layout_no_wrap("表格".to_owned(), bold(11.0), pal.ink_soft);
-    p.galley(
-        Pos2::new(x + 22.0, cy - lead_g.size().y / 2.0),
-        lead_g.clone(),
-        pal.ink_soft,
-    );
-
-    // 右侧按钮从左向右排：复制、删除、竖线、折叠、齿轮；标题设置走单元格右键菜单。
-    // 统一内边距、图标尺寸与按钮间距，普通相邻按钮的视觉间距保持等距，
-    // 删除与折叠之间额外留出竖线分隔的呼吸位。
-    const RIGHT_BTN_GAP: f32 = 4.0;
-    const RIGHT_SEP_GAP: f32 = 5.0;
-    const RIGHT_BTN_PAD_X: f32 = 7.0;
-    const RIGHT_ICON_SIZE: f32 = 14.0;
-    const RIGHT_ICON_TEXT_GAP: f32 = 5.0;
-    // 齿轮盒宽 28、图标 14，单边恰好也是 7px，与带文字按钮的内容间距完全一致。
-    const GEAR_W: f32 = 28.0;
-    let right_btn_w = |label_w: f32| {
-        RIGHT_BTN_PAD_X + RIGHT_ICON_SIZE + RIGHT_ICON_TEXT_GAP + label_w + RIGHT_BTN_PAD_X
-    };
-    let right_content_x = |rect: Rect| -> f32 {
-        rect.left() + RIGHT_BTN_PAD_X + RIGHT_ICON_SIZE + RIGHT_ICON_TEXT_GAP
-    };
-    let right_icon_center_x =
-        |rect: Rect| -> f32 { rect.left() + RIGHT_BTN_PAD_X + RIGHT_ICON_SIZE * 0.5 };
-    let copy_font = btn_font.clone();
+    let font = bold(FONT_SIZE);
+    let btn_w = |label: &str| ICON + TEXT_GAP + text_size(ui, label, &font) + BTN_PAD * 2.0;
     let now = ctx.input(|i| i.time);
     let copied = ctx
         .data(|d| d.get_temp::<f64>(copied_key(params.idx)))
@@ -662,34 +607,147 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     if copied {
         ctx.request_repaint_after(std::time::Duration::from_millis(60));
     }
-    // 复制按钮按当前文案量宽：平时「复制」不额外预留「已复制」的宽度，
-    // 否则会把复制与删除之间的间距撑大 12px，四个按钮看起来疏密不均。
-    let copy_label_w = text_size(ui, if copied { "已复制" } else { "复制" }, &copy_font);
-    let copy_w = right_btn_w(copy_label_w);
-    let del_w = right_btn_w(text_size(ui, "删除", &copy_font));
+    let copy_label = if copied { "已复制" } else { "复制" };
     let fold_label = if params.folded { "展开" } else { "折叠" };
-    let fold_w = right_btn_w(text_size(ui, fold_label, &copy_font));
-    let gear_w = GEAR_W;
-    let gear_rect = Rect::from_min_size(
-        Pos2::new(bar_rect.right() - 9.0 - gear_w, cy - 14.0),
-        Vec2::new(gear_w, 28.0),
+    // 复制按钮按「已复制」预留固定宽度，点击后文字变长不会把整盒按钮挤移位。
+    let copy_w = btn_w("已复制");
+    let del_w = btn_w("删除");
+    let fold_w = btn_w(fold_label);
+    // 盒内左右各 3；按钮间隔 1，分隔线占 1 + 两侧各 2（与代码块操作盒同口径）。
+    let inner_w =
+        copy_w + BTN_GAP + del_w + BTN_GAP + SEP_GAP + 1.0 + fold_w + BTN_GAP + SET_W;
+    let box_w = inner_w + BOX_PAD_X * 2.0;
+    // 表格外框是 16px 圆角，操作盒再往里缩一点（右 10、上 2–4），避免被圆角遮罩切角。
+    let top = params.header_rect.top()
+        + ((params.header_rect.height() - BOX_H) * 0.5).clamp(2.0, 4.0);
+    let right = params.table_rect.right() - 10.0;
+    let left = (right - box_w).max(params.table_rect.left() + 4.0);
+    let act_box = Rect::from_min_size(Pos2::new(left, top), Vec2::new(box_w, BOX_H));
+    out.bar_rect = Some(act_box);
+    ctx.data_mut(|d| d.insert_temp(table_bar_rect_id(), act_box));
+
+    let p = ui.painter().clone();
+    let radius = CornerRadius::same(10);
+    let shadow_col = if pal.dark {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 130)
+    } else {
+        Color32::from_rgba_unmultiplied(28, 40, 90, 42)
+    };
+    p.add(
+        egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: 14,
+            spread: 0,
+            color: shadow_col,
+        }
+        .as_shape(act_box, 10.0),
     );
-    let fold_rect = Rect::from_min_size(
-        Pos2::new(gear_rect.left() - RIGHT_BTN_GAP - fold_w, cy - 14.0),
-        Vec2::new(fold_w, 28.0),
+    p.rect_filled(act_box, radius, pal.alpha(pal.card, 0.94));
+    p.rect_stroke(
+        act_box,
+        radius,
+        Stroke::new(
+            1.0,
+            mix(pal.line, pal.alpha(pal.primary, 0.24), 0.55),
+        ),
+        StrokeKind::Inside,
     );
-    let sep_x = fold_rect.left() - RIGHT_SEP_GAP;
-    let del_rect = Rect::from_min_size(
-        Pos2::new(sep_x - RIGHT_SEP_GAP - del_w, cy - 14.0),
-        Vec2::new(del_w, 28.0),
-    );
-    let copy_rect = Rect::from_min_size(
-        Pos2::new(del_rect.left() - RIGHT_BTN_GAP - copy_w, cy - 14.0),
-        Vec2::new(copy_w, 28.0),
+    let hl = if pal.dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 148)
+    };
+    p.line_segment(
+        [
+            Pos2::new(act_box.left() + 10.0, act_box.top() + 1.0),
+            Pos2::new(act_box.right() - 10.0, act_box.top() + 1.0),
+        ],
+        Stroke::new(1.0, hl),
     );
 
-    // 折叠按钮：与代码块一致，点击切换当前表格的折叠 / 展开态。
-    let fold_id = Id::unique(("tbl_bar_fold", params.idx));
+    let btn_y = act_box.top() + (BOX_H - BTN_H) * 0.5;
+    let mut x = act_box.left() + BOX_PAD_X;
+    let copy_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(copy_w, BTN_H));
+    x = copy_r.right() + BTN_GAP;
+    let del_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(del_w, BTN_H));
+    x = del_r.right() + BTN_GAP;
+    let sep_x = x + SEP_GAP * 0.5;
+    x += SEP_GAP + 1.0;
+    let fold_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(fold_w, BTN_H));
+    x = fold_r.right() + BTN_GAP;
+    let set_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(SET_W, BTN_H));
+
+    // 复制
+    let copy_id = Id::unique(("tbl_float_copy", params.idx));
+    let (copy_click, copy_fg) = float_btn_frame(
+        ui,
+        &p,
+        &pal,
+        copy_r,
+        copy_id,
+        copied,
+        false,
+        false,
+        if copied {
+            "已复制"
+        } else {
+            "复制表格内容（含表头）"
+        },
+    );
+    float_btn_label(
+        &p,
+        copy_r,
+        copy_label,
+        &font,
+        copy_fg,
+        if copied {
+            Some(paint_check_icon as fn(&egui::Painter, Rect, Color32))
+        } else {
+            Some(paint_copy_icon as fn(&egui::Painter, Rect, Color32))
+        },
+    );
+    if copy_click && !copied {
+        ctx.data_mut(|d| d.insert_temp(copied_key(params.idx), now));
+        out.copy = true;
+        ctx.request_repaint_after(std::time::Duration::from_millis(1560));
+    }
+
+    // 删除
+    let del_id = Id::unique(("tbl_float_del", params.idx));
+    let (del_click, del_fg) = float_btn_frame(
+        ui,
+        &p,
+        &pal,
+        del_r,
+        del_id,
+        false,
+        true,
+        false,
+        "删除表格",
+    );
+    float_btn_label(
+        &p,
+        del_r,
+        "删除",
+        &font,
+        del_fg,
+        Some(paint_trash_icon as fn(&egui::Painter, Rect, Color32)),
+    );
+    if del_click {
+        out.delete = true;
+    }
+
+    // 删除与折叠之间的小竖线
+    p.line_segment(
+        [
+            Pos2::new(sep_x, act_box.center().y - 8.0),
+            Pos2::new(sep_x, act_box.center().y + 8.0),
+        ],
+        Stroke::new(1.0, mix(pal.line, pal.ink_soft, 0.4)),
+    );
+
+    // 折叠
+    let fold_id = Id::unique(("tbl_float_fold", params.idx));
     let fold_cfg = table_display(&ctx);
     let fold_tip = if params.folded {
         "展开表格（显示全部数据行）".to_string()
@@ -701,162 +759,32 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     } else {
         "折叠表格（收起全部数据行）".to_string()
     };
-    let (fold_hover, fold_click) = interact_btn(ui, fold_rect, fold_id, true, &fold_tip);
-    paint_btn_bg(&p, fold_rect, &pal, fold_hover, None);
-    let fold_color = if fold_hover { pal.ink } else { pal.ink_soft };
-    paint_fold_chevron_icon(
-        &p,
-        Rect::from_center_size(
-            Pos2::new(right_icon_center_x(fold_rect), cy),
-            Vec2::splat(RIGHT_ICON_SIZE),
-        ),
-        fold_color,
+    let (fold_click, fold_fg) = float_btn_frame(
+        ui, &p, &pal, fold_r, fold_id, false, false, false, &fold_tip,
     );
-    let fold_g = p.layout_no_wrap(fold_label.to_owned(), copy_font.clone(), fold_color);
-    p.galley(
-        Pos2::new(right_content_x(fold_rect), cy - fold_g.size().y / 2.0),
-        fold_g,
-        fold_color,
+    float_btn_label(
+        &p,
+        fold_r,
+        fold_label,
+        &font,
+        fold_fg,
+        Some(paint_fold_chevron_icon as fn(&egui::Painter, Rect, Color32)),
     );
     if fold_click {
         out.toggle_fold = true;
     }
 
-    // 复制
-    let copy_id = Id::unique(("tbl_bar_copy", params.idx));
-    let (copy_hover, copy_click) = interact_btn(
-        ui,
-        copy_rect,
-        copy_id,
-        true,
-        if copied {
-            "已复制"
-        } else {
-            "复制表格内容（含表头）"
-        },
-    );
-    if copied {
-        p.rect_filled(copy_rect, 8.0, pal.green_soft);
-        p.rect_stroke(
-            copy_rect,
-            8.0,
-            Stroke::new(1.0, pal.green_line),
-            StrokeKind::Inside,
-        );
-        paint_check_icon(
-            &p,
-            Rect::from_center_size(
-                Pos2::new(right_icon_center_x(copy_rect), cy),
-                Vec2::splat(RIGHT_ICON_SIZE),
-            ),
-            pal.green,
-        );
-        let g = p.layout_no_wrap("已复制".to_owned(), copy_font.clone(), pal.green);
-        p.galley(
-            Pos2::new(right_content_x(copy_rect), cy - g.size().y / 2.0),
-            g,
-            pal.green,
-        );
-    } else {
-        let copy_color = if copy_hover { pal.ink } else { pal.ink_soft };
-        paint_btn_bg(&p, copy_rect, &pal, copy_hover, None);
-        paint_copy_icon(
-            &p,
-            Rect::from_center_size(
-                Pos2::new(right_icon_center_x(copy_rect), cy),
-                Vec2::splat(RIGHT_ICON_SIZE),
-            ),
-            copy_color,
-        );
-        let g = p.layout_no_wrap("复制".to_owned(), copy_font.clone(), copy_color);
-        p.galley(
-            Pos2::new(right_content_x(copy_rect), cy - g.size().y / 2.0),
-            g,
-            copy_color,
-        );
-    }
-    if copy_click && !copied {
-        ctx.data_mut(|d| d.insert_temp(copied_key(params.idx), now));
-        out.copy = true;
-        ctx.request_repaint_after(std::time::Duration::from_millis(1560));
-    }
-
-    // 删除
-    let del_id = Id::unique(("tbl_bar_del", params.idx));
-    let (del_hover, del_click) =
-        interact_btn(ui, del_rect, del_id, true, "删除（可在设置中重新插入）");
-    if del_hover {
-        p.rect_filled(del_rect, 8.0, pal.danger_soft);
-        p.rect_stroke(
-            del_rect,
-            8.0,
-            Stroke::new(1.0, pal.alpha(pal.danger, 0.25)),
-            StrokeKind::Inside,
-        );
-    }
-    let del_color = if del_hover { pal.danger } else { pal.ink_soft };
-    paint_trash_icon(
-        &p,
-        Rect::from_center_size(
-            Pos2::new(right_icon_center_x(del_rect), cy),
-            Vec2::splat(RIGHT_ICON_SIZE),
-        ),
-        del_color,
-    );
-    let g = p.layout_no_wrap("删除".to_owned(), copy_font.clone(), del_color);
-    p.galley(
-        Pos2::new(right_content_x(del_rect), cy - g.size().y / 2.0),
-        g,
-        del_color,
-    );
-    if del_click {
-        out.delete = true;
-    }
-
-    // 删除与折叠之间的小竖线：分隔危险操作和折叠 / 设置入口。
-    p.line_segment(
-        [Pos2::new(sep_x, cy - 8.0), Pos2::new(sep_x, cy + 8.0)],
-        Stroke::new(1.0, mix(pal.line, pal.ink_soft, 0.4)),
-    );
-
     // 齿轮
     let pop_idx: Option<usize> = ctx.data(|d| d.get_temp::<usize>(pop_key));
     let mut pop_open = pop_idx == Some(params.idx);
-    let gear_id = Id::unique(("tbl_bar_gear", params.idx));
-    let gear_resp = ui.interact(gear_rect, gear_id, Sense::click());
+    let gear_id = Id::unique(("tbl_float_gear", params.idx));
+    let gear_resp = ui.interact(set_r, gear_id, Sense::click());
     let gear_hover = gear_resp.hovered();
-    let gear_click = gear_resp.clicked();
     if gear_hover {
         ctx.set_cursor_icon(CursorIcon::PointingHand);
+        let _ = gear_resp.clone().on_hover_text("表格设置");
     }
-    let gear_hover_amt = ctx.animate_bool_with_time(
-        Id::unique(("tbl_bar_gear_hover", params.idx)),
-        gear_hover || pop_open,
-        0.2,
-    );
-    if pop_open {
-        p.rect_filled(gear_rect, 8.0, pal.primary_soft);
-        p.rect_stroke(
-            gear_rect.expand(1.5),
-            9.5,
-            Stroke::new(3.0, pal.alpha(pal.primary, 0.16)),
-            StrokeKind::Outside,
-        );
-    } else if gear_hover {
-        p.rect_filled(gear_rect, 8.0, pal.hover);
-    }
-    let gear_color = if pop_open || gear_hover {
-        pal.primary
-    } else {
-        pal.ink_soft
-    };
-    paint_gear_icon(
-        &p,
-        Rect::from_center_size(gear_rect.center(), Vec2::splat(14.0)),
-        gear_color,
-        gear_hover_amt * 0.2 * std::f32::consts::TAU / 2.0,
-    );
-    if gear_click {
+    if gear_resp.clicked() {
         pop_open = !pop_open;
         if pop_open {
             ctx.data_mut(|d| d.insert_temp(pop_key, params.idx));
@@ -864,28 +792,142 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
             ctx.data_mut(|d| d.remove::<usize>(pop_key));
         }
     }
+    let gear_ht = ctx.animate_bool_with_time(
+        Id::unique(("tbl_float_gear_hover", params.idx)),
+        gear_hover || pop_open,
+        0.2,
+    );
+    if pop_open {
+        p.rect_filled(set_r, 8.0, pal.primary_soft);
+        p.rect_stroke(
+            set_r,
+            8.0,
+            Stroke::new(1.0, pal.alpha(pal.primary, 0.34)),
+            StrokeKind::Inside,
+        );
+    } else if gear_ht > 0.001 {
+        p.rect_filled(set_r, 8.0, pal.alpha(pal.hover, gear_ht));
+    }
+    let gear_color = if pop_open {
+        pal.primary
+    } else {
+        mix(pal.ink_soft, pal.ink, gear_ht)
+    };
+    paint_gear_icon(
+        &p,
+        Rect::from_center_size(set_r.center(), Vec2::splat(ICON)),
+        gear_color,
+        gear_ht * 0.2 * std::f32::consts::TAU / 2.0,
+    );
 
     if pop_open {
-        table_settings_pop(&ctx, &pal, params.idx, gear_rect, &mut out);
+        table_settings_pop(&ctx, &pal, params.idx, set_r, &mut out);
     }
 
     out
 }
 
-fn job_wrapped(text: &str, font: FontId, color: Color32, max_w: f32, lh: f32) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = max_w;
-    job.append(
-        text,
-        0.0,
-        TextFormat {
-            font_id: font,
+/// 悬浮操作盒按钮的底与描边、悬停文字与点击状态；返回 `(clicked, fg)`。
+#[allow(clippy::too_many_arguments)]
+fn float_btn_frame(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    pal: &TablePalette,
+    rect: Rect,
+    id: Id,
+    success: bool,
+    danger: bool,
+    active: bool,
+    tip: &str,
+) -> (bool, Color32) {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        let _ = resp.clone().on_hover_text(tip);
+    }
+    let ht = ui
+        .ctx()
+        .animate_bool_with_time(id.with("gh"), resp.hovered(), 0.16);
+    let down = resp.is_pointer_button_down_on();
+    let radius = CornerRadius::same(8);
+    let (bg, border, fg) = if success {
+        (pal.green_soft, Some(Stroke::new(1.0, pal.green_line)), pal.green)
+    } else if active {
+        (
+            pal.primary_soft,
+            Some(Stroke::new(1.0, pal.alpha(pal.primary, 0.34))),
+            pal.primary,
+        )
+    } else if ht > 0.001 || down {
+        let amt = if down { ht.max(0.75) } else { ht };
+        let bg = if danger {
+            pal.alpha(pal.danger, 0.08 * amt)
+        } else {
+            pal.alpha(pal.hover, amt)
+        };
+        let border = if danger {
+            Stroke::new(1.0, pal.alpha(pal.danger, 0.28 * amt))
+        } else {
+            Stroke::new(1.0, mix(Color32::TRANSPARENT, pal.line, amt))
+        };
+        let fg = if danger {
+            mix(pal.ink_soft, pal.danger, amt)
+        } else {
+            mix(pal.ink_soft, pal.ink, amt)
+        };
+        (bg, Some(border), fg)
+    } else {
+        (Color32::TRANSPARENT, None, pal.ink_soft)
+    };
+    if bg != Color32::TRANSPARENT || border.is_some() {
+        p.rect_filled(rect, radius, bg);
+        if let Some(st) = border
+            && st.width > 0.0
+            && st.color.a() > 0
+        {
+            p.rect_stroke(rect, radius, st, StrokeKind::Inside);
+        }
+    }
+    (resp.clicked(), fg)
+}
+
+fn float_btn_label(
+    p: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    font: &FontId,
+    color: Color32,
+    icon: Option<fn(&egui::Painter, Rect, Color32)>,
+) {
+    let tw = text_size_from_painter(p, label, font);
+    let total = ICON_FLOAT + FLOAT_TEXT_GAP + tw;
+    let start = rect.center().x - total * 0.5;
+    if let Some(paint) = icon {
+        paint(
+            p,
+            Rect::from_center_size(
+                Pos2::new(start + ICON_FLOAT * 0.5, rect.center().y),
+                Vec2::splat(ICON_FLOAT),
+            ),
             color,
-            line_height: Some(lh),
-            ..Default::default()
-        },
+        );
+    }
+    p.text(
+        Pos2::new(start + ICON_FLOAT + FLOAT_TEXT_GAP, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        color,
     );
-    job
+}
+
+const ICON_FLOAT: f32 = 12.5;
+const FLOAT_TEXT_GAP: f32 = 4.0;
+
+fn text_size_from_painter(p: &egui::Painter, text: &str, font: &FontId) -> f32 {
+    p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+        .size()
+        .x
 }
 
 fn paint_switch(ui: &mut Ui, rect: Rect, id: Id, on: bool, pal: &TablePalette) -> bool {
@@ -971,80 +1013,18 @@ fn table_settings_pop(
                 paint_text(
                     &hp,
                     Pos2::new(head_rect.left() + 39.0, head_rect.top() - 1.0),
-                    "表格快捷工具条",
+                    "表格设置",
                     bold(12.5),
                     pal.ink,
                 );
                 paint_text(
                     &hp,
                     Pos2::new(head_rect.left() + 39.0, head_rect.top() + 15.0),
-                    "显示在表格上方的操作条",
+                    "样式与快捷操作",
                     regular(10.5),
                     pal.muted,
                 );
-                let sw_rect = Rect::from_min_size(
-                    Pos2::new(head_rect.right() - 34.0, head_rect.center().y - 10.0),
-                    Vec2::new(34.0, 20.0),
-                );
-                let toggled =
-                    paint_switch(ui, sw_rect, Id::unique(("tbl_pop_switch", idx)), true, pal);
-                if toggled {
-                    out.set_show = Some(false);
-                    ctx.data_mut(|d| d.remove::<usize>(pop_key()));
-                }
-
-                ui.add_space(11.0);
-                // 说明
-                let desc_job = job_wrapped(
-                    "包含复制、折叠、删除表格等快捷操作；行列增删与对齐可在单元格右键菜单中完成。",
-                    regular(11.5),
-                    pal.ink_soft,
-                    274.0,
-                    19.0,
-                );
-                let desc_g = ui.painter().layout_job(desc_job);
-                let (desc_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(274.0, desc_g.size().y), Sense::hover());
-                ui.painter().galley(desc_rect.min, desc_g, pal.ink_soft);
-                ui.add_space(10.0);
-
-                // 提示框
-                let note_job = job_wrapped(
-                    "关闭后工具条会立即隐藏，可在「设置 → 编辑」里重新开启。",
-                    regular(10.5),
-                    pal.muted,
-                    274.0 - 18.0 - 12.0 - 6.0,
-                    16.5,
-                );
-                let note_g = ui.painter().layout_job(note_job);
-                let note_h = (note_g.size().y.max(13.0) + 16.0).max(32.0);
-                let (note_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(274.0, note_h), Sense::hover());
-                let np = ui.painter().clone();
-                np.rect_filled(note_rect, 9.0, pal.pill);
-                np.rect_stroke(
-                    note_rect,
-                    9.0,
-                    Stroke::new(1.0, pal.pill_line),
-                    StrokeKind::Inside,
-                );
-                paint_info_icon(
-                    &np,
-                    Rect::from_center_size(
-                        Pos2::new(note_rect.left() + 9.0 + 6.0, note_rect.center().y),
-                        Vec2::splat(12.0),
-                    ),
-                    pal.muted,
-                );
-                np.galley(
-                    Pos2::new(
-                        note_rect.left() + 9.0 + 12.0 + 6.0,
-                        note_rect.center().y - note_g.size().y / 2.0,
-                    ),
-                    note_g,
-                    pal.muted,
-                );
-                ui.add_space(8.0);
+                ui.add_space(12.0);
 
                 // ---------- 折叠时保留预览卡片（与代码块设置浮层同结构） ----------
                 let display_cfg = table_display(ctx);
@@ -1488,7 +1468,7 @@ fn table_settings_pop(
                     link_rect,
                     link_id,
                     true,
-                    "打开设置的编辑页定位到表格开关",
+                    "打开设置的表格页",
                 );
                 if lhov {
                     fp.rect_filled(link_rect, 8.0, pal.hover);
@@ -1714,15 +1694,17 @@ mod tests {
         );
     }
 
-    /// 工具条不再绘制加行/减行、加列/减列、对齐与标题按钮（这些操作走单元格右键菜单），
-    /// 只保留表格标签与右侧的折叠 / 复制 / 删除 / 设置入口。
+    /// 表格右上角悬浮操作盒：只保留「复制 / 删除 / 折叠 / 设置」，按钮顺序正确、
+    /// 删除与折叠之间有竖分隔线，并贴在表格表头右上角（不再有表格标签与顶部 44px 工具条）。
     #[test]
-    fn toolbar_hides_row_col_ops_and_alignment_buttons() {
+    fn floating_bar_shows_compact_actions_at_table_top_right() {
         let theme = Theme::get(ThemeKind::Light);
         let pal = TablePalette::new(false);
-        let aligns = [Align::Left, Align::Left, Align::Left];
         let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0));
+        let table_rect = Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(820.0, 120.0));
+        let header_rect = Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(820.0, 34.0));
+        let mut bar_rect: Option<Rect> = None;
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -1730,20 +1712,17 @@ mod tests {
             },
             |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    let _ = table_bar(
+                    let res = table_float_bar(
                         ui,
                         &theme,
-                        TableBarParams {
+                        TableFloatParams {
                             idx: 0,
-                            rows: 3,
-                            cols: 3,
-                            active: Some((1, 1)),
-                            whole_table_selected: false,
-                            aligns: &aligns,
-                            show_bar: true,
                             folded: false,
+                            table_rect,
+                            header_rect,
                         },
                     );
+                    bar_rect = res.bar_rect;
                 });
             },
         );
@@ -1759,86 +1738,16 @@ mod tests {
             }
         }
         let has = |label: &str| texts.iter().any(|t| t == label);
-        for label in ["表格", "折叠", "复制", "删除"] {
-            assert!(has(label), "工具条应保留「{label}」按钮，当前文字：{texts:?}");
+        for label in ["复制", "删除", "折叠"] {
+            assert!(has(label), "悬浮操作盒应包含「{label}」：{texts:?}");
         }
         for removed in [
-            "+ 行", "− 行", "+ 列", "− 列", "左对齐", "居中", "右对齐", "标题",
+            "表格", "+ 行", "− 行", "+ 列", "− 列", "左对齐", "居中", "右对齐", "标题",
         ] {
             assert!(
-                !texts.iter().any(|t| t.contains(removed)),
-                "工具条不应再显示「{removed}」：{texts:?}"
+                !texts.iter().any(|t| t == removed || t.contains(removed)),
+                "悬浮操作盒不应显示「{removed}」：{texts:?}"
             );
-        }
-        let legacy_box = flat.iter().any(|s| {
-            matches!(
-                s,
-                egui::Shape::Rect(r)
-                    if (r.rect.width() - 100.0).abs() < 0.5
-                        && (r.rect.height() - 30.0).abs() < 0.5
-                        && r.corner_radius.nw == 10
-            )
-        });
-        assert!(!legacy_box, "不应再画行列操作盒或对齐分段盒");
-        let align_bars = flat
-            .iter()
-            .filter(|s| {
-                matches!(
-                    s,
-                    egui::Shape::Rect(r)
-                        if r.rect.height() == 2.0 && r.fill == pal.primary
-                )
-            })
-            .count();
-        assert_eq!(align_bars, 0, "对齐图标横杠也应全部移除");
-    }
-
-    /// 右侧按钮顺序应为复制、删除、折叠、齿轮，删除和折叠之间有竖向分隔线；
-    /// 普通相邻按钮（复制→删除、折叠→齿轮）的可见内容间距保持一致。
-    #[test]
-    fn right_bar_buttons_have_even_visual_spacing() {
-        let theme = Theme::get(ThemeKind::Light);
-        let aligns = [Align::Left, Align::Left, Align::Left];
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let _ = table_bar(
-                        ui,
-                        &theme,
-                        TableBarParams {
-                            idx: 0,
-                            rows: 3,
-                            cols: 3,
-                            active: Some((1, 1)),
-                            whole_table_selected: false,
-                            aligns: &aligns,
-                            show_bar: true,
-                            folded: false,
-                        },
-                    );
-                });
-            },
-        );
-        out.textures_delta.clear();
-        let mut flat: Vec<egui::Shape> = Vec::new();
-        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
-            match shape {
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        walk(s, out);
-                    }
-                }
-                other => out.push(other.clone()),
-            }
-        }
-        for cs in &out.shapes {
-            walk(&cs.shape, &mut flat);
         }
         let text_rect = |label: &str| -> Rect {
             flat.iter()
@@ -1850,15 +1759,15 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("缺少按钮文字：{label}"))
         };
-        let fold_text = text_rect("折叠");
         let copy_text = text_rect("复制");
         let del_text = text_rect("删除");
+        let fold_text = text_rect("折叠");
         assert!(
             copy_text.max.x < del_text.min.x && del_text.max.x < fold_text.min.x,
-            "右侧按钮顺序应为复制、删除、折叠：copy={copy_text:?} del={del_text:?} fold={fold_text:?}"
+            "按钮顺序应为复制、删除、折叠：copy={copy_text:?} del={del_text:?} fold={fold_text:?}"
         );
-        let cy = fold_text.center().y;
         // 删除与折叠之间的竖向分隔线。
+        let cy = fold_text.center().y;
         let divider = flat
             .iter()
             .filter_map(|s| match s {
@@ -1875,99 +1784,37 @@ mod tests {
             })
             .find(|(x, ..)| *x > del_text.max.x && *x < fold_text.min.x)
             .expect("删除与折叠之间应绘制竖向分隔线");
+        assert!((0.8..=1.4).contains(&divider.3), "分隔竖线应是细线");
         assert!(
             (divider.1 - cy).abs() < 9.5 && (divider.2 - cy).abs() < 9.5,
-            "分隔竖线应落在工具条垂直中心附近"
+            "分隔线应落在操作盒垂直中心附近"
+        );
+        // 操作盒贴表头右上角：按钮行中心与表头中心接近，按钮文字整体靠右半区。
+        assert!(
+            (cy - header_rect.center().y).abs() <= 6.0,
+            "按钮应与表头垂直对齐：cy={cy} header={header_rect:?}"
         );
         assert!(
-            (0.8..=1.4).contains(&divider.3),
-            "分隔竖线应是细线，实际宽度 {}",
-            divider.3
+            fold_text.max.x > table_rect.center().x + 150.0,
+            "按钮应位于表格右上角：fold={fold_text:?} table={table_rect:?}"
         );
-        // 取指定横向窗口内、按钮行高度范围内的非文字图形，返回其最左可见坐标。
-        let icon_left = |x0: f32, x1: f32| -> f32 {
-            flat.iter()
-                .filter(|s| !matches!(s, egui::Shape::Text(_)))
-                .map(|s| s.visual_bounding_rect())
-                .filter(|r| {
-                    r.width() < 40.0
-                        && r.width() > 2.0
-                        && r.height() < 40.0
-                        && r.center().x >= x0
-                        && r.center().x <= x1
-                        && (r.center().y - cy).abs() < 12.0
-                })
-                .map(|r| r.min.x)
-                .fold(f32::INFINITY, f32::min)
-        };
-        let del_icon_x = icon_left(copy_text.max.x, del_text.min.x);
-        let fold_icon_x = icon_left(divider.0 + 0.5, fold_text.min.x);
-        let gear_icon_x = icon_left(fold_text.max.x, fold_text.max.x + 48.0);
+        // 操作盒贴表格右缘、且完整落在表头行高度内，齿轮留在折叠右侧的盒内空间。
+        let bar = bar_rect.expect("应返回悬浮操作盒矩形");
+        assert!((bar.height() - 28.0).abs() < 0.5, "操作盒高度应为 28：{bar:?}");
         assert!(
-            divider.0 < fold_icon_x,
-            "分隔竖线应位于删除按钮右侧、折叠按钮左侧：divider={} fold_icon={fold_icon_x}",
-            divider.0
+            (bar.right() - (table_rect.right() - 10.0)).abs() < 1.0,
+            "操作盒右缘应贴表格右侧内缘：bar={bar:?} table={table_rect:?}"
         );
         assert!(
-            gear_icon_x > fold_text.max.x,
-            "齿轮按钮应位于折叠按钮右侧：gear_icon={gear_icon_x} fold_text={:?}",
-            fold_text
-        );
-        let g_copy_del = del_icon_x - copy_text.max.x;
-        let g_fold_gear = gear_icon_x - fold_text.max.x;
-        assert!(
-            (g_copy_del - g_fold_gear).abs() < 3.0,
-            "复制→删除 {g_copy_del:.1} 与折叠→齿轮 {g_fold_gear:.1} 的可见间距应接近"
+            bar.top() >= header_rect.top() - 0.1
+                && bar.bottom() <= header_rect.bottom() + 0.1,
+            "操作盒应落在表头行内：bar={bar:?} header={header_rect:?}"
         );
         assert!(
-            (16.0..=23.0).contains(&g_copy_del) && (16.0..=23.0).contains(&g_fold_gear),
-            "右侧按钮可见间距应保持紧凑一致，实际 copy→del={g_copy_del:.1} fold→gear={g_fold_gear:.1}"
+            fold_text.max.x + 30.0 < bar.right(),
+            "折叠按钮右侧应留出齿轮按钮空间：fold={fold_text:?} bar={bar:?}"
         );
-    }
-
-    /// 表格已有标题时也不在右上角绘制「标题」按钮：标题设置入口已收进单元格右键菜单。
-    #[test]
-    fn toolbar_hides_caption_button_even_when_table_has_caption() {
-        let theme = Theme::get(ThemeKind::Light);
-        let aligns = [Align::Left, Align::Left, Align::Left];
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let _ = table_bar(
-                        ui,
-                        &theme,
-                        TableBarParams {
-                            idx: 0,
-                            rows: 3,
-                            cols: 3,
-                            active: Some((1, 1)),
-                            whole_table_selected: false,
-                            aligns: &aligns,
-                            show_bar: true,
-                            folded: false,
-                        },
-                    );
-                });
-            },
-        );
-        out.textures_delta.clear();
-        let mut flat: Vec<&egui::Shape> = Vec::new();
-        for cs in &out.shapes {
-            flatten_shape(&cs.shape, &mut flat);
-        }
-        assert!(
-            !flat.iter().any(|s| matches!(
-                s,
-                egui::Shape::Text(t) if t.galley.text() == "标题"
-            )),
-            "工具条右上方不应再显示「标题」按钮"
-        );
+        let _ = pal;
     }
 
     fn flatten_shape<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {

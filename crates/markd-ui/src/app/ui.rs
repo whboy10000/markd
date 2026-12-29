@@ -98,6 +98,86 @@ fn tab_chip_bg(theme: &crate::theme::Theme, hovered: bool) -> Color32 {
     }
 }
 
+/// 标题栏右上角图标按钮的悬停底色：浅色沿用终端按钮的 #E9E9E9，深色跟随主题。
+fn titlebar_icon_hover_bg(theme: &crate::theme::Theme) -> Color32 {
+    if theme.kind.is_dark() {
+        theme.border
+    } else {
+        Color32::from_rgb(0xE9, 0xE9, 0xE9)
+    }
+}
+
+/// 画标题栏的 VIP 标志：金色六边形徽章 + 深棕「VIP」字样。
+fn paint_titlebar_vip(painter: &egui::Painter, rect: egui::Rect, hovered: bool) {
+    let c = rect.center();
+    let w = rect.width() * 0.5;
+    let h = rect.height() * 0.5;
+    let pts = vec![
+        egui::pos2(c.x - w, c.y),
+        egui::pos2(c.x - w * 0.58, c.y - h),
+        egui::pos2(c.x + w * 0.58, c.y - h),
+        egui::pos2(c.x + w, c.y),
+        egui::pos2(c.x + w * 0.58, c.y + h),
+        egui::pos2(c.x - w * 0.58, c.y + h),
+    ];
+    let fill = if hovered {
+        Color32::from_rgb(0xFF, 0xD6, 0x66)
+    } else {
+        Color32::from_rgb(0xF5, 0xBA, 0x49)
+    };
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        fill,
+        egui::Stroke::new(1.0, Color32::from_rgb(0xFF, 0xEE, 0xB0)),
+    ));
+    painter.text(
+        c,
+        egui::Align2::CENTER_CENTER,
+        "VIP",
+        egui::FontId::new(
+            8.0,
+            egui::FontFamily::Name("markd-bold".into()),
+        ),
+        Color32::from_rgb(0x5A, 0x36, 0x00),
+    );
+}
+
+/// 画标题栏的占位头像：靛紫圆形底 + 白色人像剪影 + 浅色描边（悬停亮起强调色环）。
+fn paint_titlebar_avatar(painter: &egui::Painter, center: egui::Pos2, radius: f32, theme: &crate::theme::Theme, hovered: bool) {
+    let base = Color32::from_rgb(0x63, 0x66, 0xF1);
+    let top = Color32::from_rgb(0x8B, 0x8D, 0xFF);
+    painter.circle_filled(center, radius, base);
+    // 左上淡紫高光，给圆形头像一点层次（仍是纯代码绘制，不依赖外部图片）。
+    painter.circle_filled(
+        egui::pos2(center.x - radius * 0.22, center.y - radius * 0.34),
+        radius * 0.62,
+        top.gamma_multiply(0.55),
+    );
+    let fg = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+    // 头
+    painter.circle_filled(
+        egui::pos2(center.x, center.y - radius * 0.18),
+        radius * 0.29,
+        fg,
+    );
+    // 肩：一个收敛在圆内的椭圆
+    let mut shoulders = Vec::with_capacity(20);
+    for k in 0..20 {
+        let a = std::f32::consts::TAU * k as f32 / 20.0;
+        shoulders.push(egui::pos2(
+            center.x + radius * 0.56 * a.cos(),
+            center.y + radius * 0.48 + radius * 0.38 * a.sin(),
+        ));
+    }
+    painter.add(egui::Shape::convex_polygon(shoulders, fg, egui::Stroke::NONE));
+    let ring = if hovered {
+        theme.accent
+    } else {
+        theme.panel.lerp_to_gamma(Color32::WHITE, 0.45)
+    };
+    painter.circle_stroke(center, radius - 0.75, egui::Stroke::new(1.5, ring));
+}
+
 impl MarkdApp {
     /// 固定在窗口最顶部的单行菜单栏（VS Code 风格）。
     /// macOS 下这一行同时充当标题栏：系统红绿灯浮在左端，快捷按钮紧跟其右侧。
@@ -214,7 +294,8 @@ impl MarkdApp {
                 let mut to_switch: Option<usize> = None;
                 let mut to_close: Option<usize> = None;
                 // 给右侧的「+ 新建」和终端图标留够位置；标签多时等宽收缩而不是直接隐藏。
-                let budget = (ui.available_width() - NEW_TAB_BUTTON_WIDTH - 60.0).max(0.0);
+                let budget = (ui.available_width() - NEW_TAB_BUTTON_WIDTH - TITLEBAR_RIGHT_RESERVE)
+                    .max(0.0);
                 let count = self.tabs.len();
                 let min_needed = count as f32 * (TAB_CHIP_MIN_WIDTH + TAB_CHIP_GAP) - TAB_CHIP_GAP;
                 // 极端情况下连最小宽度都放不下：可见标签数按最小宽度算，剩余仍用省略号兜底。
@@ -410,19 +491,94 @@ impl MarkdApp {
                 clicked = true;
             }
 
-            // 右侧：终端图标
+            // 右侧：终端图标 | 竖线 | VIP 标志 | 头像（后两个是功能占位）
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
+                // 这一段自己控制间距，保证从头像到终端、分隔线的位置精确可控。
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(TITLEBAR_RIGHT_PAD);
+                let hover_bg = titlebar_icon_hover_bg(&self.theme);
+
+                // 头像按钮（占位）：后期承载用户登录 / 用户中心。
+                let (avatar_rect, avatar_resp) = ui.allocate_exact_size(
+                    egui::vec2(TITLEBAR_AVATAR_W, TITLEBAR_AVATAR_H),
+                    egui::Sense::click(),
+                );
+                if avatar_resp.hovered() {
+                    ui.painter().rect_filled(
+                        avatar_rect,
+                        egui::CornerRadius::same(7),
+                        hover_bg,
+                    );
+                }
+                let avatar_painter = ui.painter().clone();
+                paint_titlebar_avatar(
+                    &avatar_painter,
+                    avatar_rect.center(),
+                    11.0,
+                    &self.theme,
+                    avatar_resp.hovered(),
+                );
+                if avatar_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("用户中心（登录功能即将上线）")
+                    .clicked()
+                {
+                    self.status = "用户登录功能即将上线".into();
+                    clicked = true;
+                }
+                ui.add_space(TITLEBAR_VIP_AVATAR_GAP);
+
+                // VIP 标志（占位）：后期承载会员机制。
+                let (vip_rect, vip_resp) = ui.allocate_exact_size(
+                    egui::vec2(TITLEBAR_VIP_W, TITLEBAR_VIP_H),
+                    egui::Sense::click(),
+                );
+                if vip_resp.hovered() {
+                    ui.painter().rect_filled(
+                        vip_rect,
+                        egui::CornerRadius::same(6),
+                        hover_bg,
+                    );
+                }
+                let vip_badge = egui::Rect::from_center_size(
+                    vip_rect.center(),
+                    egui::vec2(24.0, 16.0),
+                );
+                paint_titlebar_vip(ui.painter(), vip_badge, vip_resp.hovered());
+                if vip_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("会员中心（即将上线）")
+                    .clicked()
+                {
+                    self.status = "会员中心即将上线".into();
+                    clicked = true;
+                }
+                ui.add_space(TITLEBAR_DIVIDER_GAP);
+
+                // 终端与右侧两个占位按钮之间的细分隔线。
+                let (divider_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(TITLEBAR_DIVIDER_W, TITLEBAR_DIVIDER_H),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    divider_rect,
+                    egui::CornerRadius::same(1),
+                    self.theme.border,
+                );
+                ui.add_space(TITLEBAR_DIVIDER_GAP);
+
                 // 保存按钮已移除，保存仍可通过菜单 / Cmd+S 触发。
                 // 终端开关：编译期嵌入的 terminal-fill.svg（Prompt 符号），
-                // 16px、默认无边框；悬停时盒子底色变为 #E9E9E9。
-                let (icon_rect, icon_resp) =
-                    ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::click());
+                // 16px、默认无边框；悬停时盒子底色变为 #E9E9E9（深色跟随主题）。
+                let (icon_rect, icon_resp) = ui.allocate_exact_size(
+                    egui::vec2(TITLEBAR_TERMINAL_W, TITLEBAR_TERMINAL_H),
+                    egui::Sense::click(),
+                );
                 if icon_resp.hovered() {
                     ui.painter().rect_filled(
                         icon_rect,
                         egui::CornerRadius::same(5),
-                        egui::Color32::from_rgb(0xE9, 0xE9, 0xE9),
+                        hover_bg,
                     );
                 }
                 let icon_tint = if icon_resp.hovered() {

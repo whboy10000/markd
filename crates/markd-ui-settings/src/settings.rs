@@ -7371,7 +7371,7 @@ impl Settings {
                         ui,
                         theme,
                         "表格快捷工具条",
-                        "显示在表格上方的操作条。包含 +行 / −行 / +列 / −列、对齐、复制与删除表格等快捷操作。",
+                        "点击表格单元格时，在表格右上角显示复制、删除、折叠与设置按钮。",
                         focus,
                         &mut cfg.table_quick_bar,
                     );
@@ -9251,7 +9251,7 @@ fn table_preview_card(ui: &mut egui::Ui, theme: &Theme, cfg: &Config) {
         });
 }
 
-/// 预览占位高度：示例表格（工具条 22 + 表头 19 + 4 行 × 17）刚好放下。
+/// 预览占位高度：示例表格（表头 19 + 4 行 × 17 + 折叠摘要）刚好放下。
 const PREVIEW_STAGE_H: f32 = 132.0;
 
 fn on_off(v: bool) -> &'static str {
@@ -9279,41 +9279,7 @@ fn paint_table_preview_stage(ui: &mut egui::Ui, theme: &Theme, cfg: &Config) {
     let x0 = stage.left() + 14.0;
     let x1 = stage.right() - 14.0;
     let table_w = (x1 - x0).max(40.0);
-    let mut y = stage.top() + 8.0;
-
-    // 快捷工具条：开启时在预览里画一条同结构的迷你操作条。
-    if cfg.table_quick_bar {
-        let bar = egui::Rect::from_min_size(egui::pos2(x0, y), egui::vec2(table_w, 22.0));
-        let bar_fill = if pal.dark {
-            rgba(255, 255, 255, 14)
-        } else {
-            Color32::WHITE
-        };
-        p.rect_filled(bar, 6.0, bar_fill);
-        p.rect_stroke(
-            bar,
-            6.0,
-            egui::Stroke::new(1.0, pal.line_strong),
-            egui::StrokeKind::Inside,
-        );
-        p.text(
-            egui::pos2(bar.left() + 9.0, bar.center().y),
-            egui::Align2::LEFT_CENTER,
-            "＋行  −行  │  ＋列  −列",
-            egui::FontId::proportional(10.0),
-            pal.ink_soft,
-        );
-        if table_w > 250.0 {
-            p.text(
-                egui::pos2(bar.right() - 9.0, bar.center().y),
-                egui::Align2::RIGHT_CENTER,
-                "对齐  复制  删除",
-                egui::FontId::proportional(10.0),
-                pal.muted,
-            );
-        }
-        y = bar.bottom() + 6.0;
-    }
+    let y = stage.top() + 8.0;
 
     let head = ["阶段", "负责", "状态"];
     let data = [

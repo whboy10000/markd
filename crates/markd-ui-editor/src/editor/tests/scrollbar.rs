@@ -4,12 +4,14 @@
 
 use super::*;
 
-/// 悬浮条宽度（pt）：0.22 cm × 37.8，测试里写死数值以抓住常量/绘制脱节。
-const TRACK_W: f32 = 0.22 * 37.8;
+/// 悬浮条宽度（pt）：0.25 cm × 37.8，测试里写死数值以抓住常量/绘制脱节。
+const TRACK_W: f32 = 0.25 * 37.8;
 /// 测试窗口 800×800，CentralPanel 默认内边距 8：滚动视口内容矩形。
 const VIEW_TOP: f32 = 8.0;
 const VIEW_RIGHT: f32 = 792.0;
 const VIEW_BOTTOM: f32 = 792.0;
+/// 编辑区卡片右边框：正文矩形右缘 + CentralPanel 右内边距 8。
+const CARD_RIGHT: f32 = 800.0;
 
 #[derive(Debug)]
 struct Seg {
@@ -274,10 +276,11 @@ fn first_visible_item(b: &Bar) -> Option<usize> {
 #[test]
 fn scrollbar_width_is_tuned_so_thumb_and_marker_fill_the_strip() {
     assert_eq!(SCROLLBAR_WIDTH, TRACK_W);
-    assert!((SCROLLBAR_WIDTH - 8.316).abs() < 0.001);
+    assert!((SCROLLBAR_WIDTH - 9.45).abs() < 0.001);
+    assert_eq!(SCROLLBAR_CARD_PAD, 8.0);
     assert_eq!(SCROLLBAR_THUMB_INSET, 1.0);
     assert_eq!(SCROLLBAR_MARKER_INSET, 1.0);
-    assert_eq!(SCROLLBAR_THUMB_RADIUS, 3);
+    assert_eq!(SCROLLBAR_THUMB_RADIUS, 4);
     assert_eq!(SCROLLBAR_MARKER, 2.0);
     assert_eq!(SCROLLBAR_MARKER_HALO, 4.0);
 }
@@ -434,8 +437,8 @@ fn thumb_is_an_inset_pill_inside_the_overlay() {
     let (rect, _, radius) = thumb(&b.shapes).expect("滑块");
     assert_eq!(radius, egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS));
     assert!(
-        (rect.right() + SCROLLBAR_THUMB_INSET - VIEW_RIGHT).abs() < 0.05,
-        "滑块应贴在视口右缘内侧：right={}，视口右缘 {VIEW_RIGHT}",
+        (rect.right() + SCROLLBAR_THUMB_INSET - CARD_RIGHT).abs() < 0.05,
+        "滑块应贴住编辑区卡片右边框：right={}，卡片右边框 {CARD_RIGHT}",
         rect.right()
     );
     assert!(

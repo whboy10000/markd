@@ -2,12 +2,17 @@
 
 use super::super::*;
 
-/// 编辑区悬浮滚动条的宽度：0.22 cm（仓库口径 1 cm ≈ 37.8 pt）。
+/// 编辑区悬浮滚动条的宽度：0.25 cm（仓库口径 1 cm ≈ 37.8 pt，约 9.45 pt）。
 ///
 /// 参照网页里的原生悬浮滚动条：默认完全不显示、不占正文宽度，只有滚动（滚轮 /
 /// 触控板滑动）时才淡入一条胶囊滑块，停止滚动后自动淡出。单纯把鼠标移进编辑区
-/// 或悬停不会显形。滚动条浮在内容右缘，因此编辑区可用宽度比“常显实条”多出这 8.316 pt。
-pub(in crate::editor) const SCROLLBAR_WIDTH: f32 = 0.22 * 37.8;
+/// 或悬停不会显形。滚动条浮在内容右缘，因此编辑区可用宽度比“常显实条”多出这 9.45 pt。
+pub(in crate::editor) const SCROLLBAR_WIDTH: f32 = 0.25 * 37.8;
+
+/// CentralPanel 在编辑区右侧的内边距（见 `markd-ui` 的 `update.rs`）：正文矩形
+/// 到编辑区卡片右边框还隔着这 8pt。悬浮滚动条要贴到卡片右边框，需要越过正文矩形
+/// 右侧这 8pt 画进内边距里，否则会像旧版一样和右边框之间空出约 9pt。
+pub(in crate::editor) const SCROLLBAR_CARD_PAD: f32 = 8.0;
 
 /// 滑块在悬浮条区域内的左右留白：只留 1pt 呼吸缝，视觉上几乎充满整条。
 pub(in crate::editor) const SCROLLBAR_THUMB_INSET: f32 = 1.0;
@@ -16,7 +21,7 @@ pub(in crate::editor) const SCROLLBAR_THUMB_INSET: f32 = 1.0;
 pub(in crate::editor) const SCROLLBAR_MARKER_INSET: f32 = 1.0;
 
 /// 滑块圆角半径（加宽后仍是半圆胶囊的两端）。
-pub(in crate::editor) const SCROLLBAR_THUMB_RADIUS: u8 = 3;
+pub(in crate::editor) const SCROLLBAR_THUMB_RADIUS: u8 = 4;
 
 /// 光标位置标记的线宽（横穿滚动条的一条短横线）。
 pub(in crate::editor) const SCROLLBAR_MARKER: f32 = 2.0;
@@ -85,13 +90,17 @@ pub(in crate::editor) fn note_scrollbar_activity(
     let was_visible = state
         .scrollbar_active_at
         .is_some_and(|t| now - t <= SCROLLBAR_HOLD_SECS + SCROLLBAR_FADE_SECS);
+    let card_right = rect.right() + SCROLLBAR_CARD_PAD;
     let dragging_bar = was_visible
         && ctx.input(|i| {
             i.pointer.primary_down()
                 && i.pointer.interact_pos().is_some_and(|p| {
-                    rect.contains(p)
-                        && (p.x >= rect.right() - SCROLLBAR_WIDTH
-                            || p.y >= rect.bottom() - SCROLLBAR_WIDTH)
+                    let vertical = p.y >= rect.top()
+                        && p.y <= rect.bottom()
+                        && p.x >= card_right - SCROLLBAR_WIDTH
+                        && p.x <= card_right;
+                    vertical
+                        || (rect.contains(p) && p.y >= rect.bottom() - SCROLLBAR_WIDTH)
                 })
         });
     if wheeled || dragging_bar {
@@ -173,15 +182,23 @@ pub(in crate::editor) fn paint_scrollbar_marks(
     offset_y: f32,
     caret_y: f32,
     opacity: f32,
+    right_pad: f32,
 ) {
     if opacity <= 0.0 {
         return;
     }
-    // 浮在视口右缘内侧：与 egui 浮动滚动条的交互区（outer_rect 右缘）对齐。
+    // 浮在视口右缘、贴住编辑区卡片右边框：`right_pad` 把条带从正文矩形
+    // 右侧内边距一直推到卡片边框内侧（混合模式传 `SCROLLBAR_CARD_PAD`；
+    // 源码模式沿用原来的贴正文右缘位置）。
+    let strip_right = inner.right() + right_pad;
     let strip = egui::Rect::from_min_max(
-        egui::pos2(inner.right() - SCROLLBAR_WIDTH, inner.top()),
-        egui::pos2(inner.right(), inner.bottom()),
+        egui::pos2(strip_right - SCROLLBAR_WIDTH, inner.top()),
+        egui::pos2(strip_right, inner.bottom()),
     );
+    // 条带伸进了 CentralPanel 的右内边距，默认内容裁剪区会把它切掉，这里把
+    // 画笔裁剪区扩到条带右缘再绘制。
+    let clip = ui.clip_rect().union(strip);
+    let painter = ui.painter().with_clip_rect(clip);
 
     let from_content = |c: f32| egui::remap_clamp(c, 0.0..=total_h, strip.top()..=strip.bottom());
     let max_off = (total_h - inner.height()).max(0.0);
@@ -196,10 +213,15 @@ pub(in crate::editor) fn paint_scrollbar_marks(
         egui::pos2(strip.left() + SCROLLBAR_THUMB_INSET, start),
         egui::pos2(strip.right() - SCROLLBAR_THUMB_INSET, start + len),
     );
+    let pointer = ui.input(|i| {
+        i.pointer
+            .hover_pos()
+            .or_else(|| i.pointer.interact_pos())
+    });
     let pressed = ui.input(|i| i.pointer.any_down());
-    let dragging = pressed && ui.rect_contains_pointer(strip);
-    let hover = ui.rect_contains_pointer(thumb) || dragging;
-    ui.painter().rect_filled(
+    let dragging = pressed && pointer.is_some_and(|p| strip.contains(p));
+    let hover = pointer.is_some_and(|p| thumb.contains(p)) || dragging;
+    painter.rect_filled(
         thumb,
         egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS),
         scrollbar_thumb_color(theme, hover, dragging).gamma_multiply(opacity),
@@ -216,11 +238,11 @@ pub(in crate::editor) fn paint_scrollbar_marks(
         egui::pos2(strip.left() + SCROLLBAR_MARKER_INSET, y),
         egui::pos2(strip.right() - SCROLLBAR_MARKER_INSET, y),
     ];
-    ui.painter().line_segment(
+    painter.line_segment(
         seg,
         egui::Stroke::new(SCROLLBAR_MARKER_HALO, theme.bg.gamma_multiply(opacity)),
     );
-    ui.painter().line_segment(
+    painter.line_segment(
         seg,
         egui::Stroke::new(
             SCROLLBAR_MARKER,
@@ -279,6 +301,94 @@ pub(in crate::editor) fn paint_hscrollbar_thumb(
         egui::CornerRadius::same(radius),
         scrollbar_thumb_color(theme, hover, dragging).gamma_multiply(opacity),
     );
+}
+
+/// 混编编辑区右侧悬浮条的交互区（已越过正文矩形 8pt 内边距，贴住卡片右边框）。
+pub(in crate::editor) fn scrollbar_strip_rect(inner: egui::Rect) -> egui::Rect {
+    let right = inner.right() + SCROLLBAR_CARD_PAD;
+    egui::Rect::from_min_max(
+        egui::pos2(right - SCROLLBAR_WIDTH, inner.top()),
+        egui::pos2(right, inner.bottom()),
+    )
+}
+
+fn scrollbar_drag_grab_id() -> egui::Id {
+    egui::Id::unique("markd_editor_scrollbar_drag_grab")
+}
+
+/// 处理自绘悬浮条（已挪到卡片右内边距里）的按住拖动：egui 自带滚动条的交互区
+/// 仍停在正文矩形右缘，够不到贴边框这条新位置，所以这里直接按指针 y 换算偏移，
+/// 在构造 ScrollArea 前通过 `vertical_scroll_offset` 写回。返回 `Some(offset)` 时
+/// 调用方应停止回顶/到底动画并立即应用该偏移。
+pub(in crate::editor) fn scrollbar_drag_offset(
+    state: &mut EditorState,
+    ctx: &egui::Context,
+    inner: egui::Rect,
+    now: f64,
+    visible: bool,
+    min_len: f32,
+) -> Option<f32> {
+    let id = scrollbar_drag_grab_id();
+    let pointer = ctx.input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.hover_pos())
+    });
+    let pressed = ctx.input(|i| i.pointer.primary_pressed());
+    let down = ctx.input(|i| i.pointer.primary_down());
+    let viewport_h = state.scroll_viewport_h.max(1.0);
+    let content_h = state.scroll_content_h.max(viewport_h);
+    let max_off = (content_h - viewport_h).max(0.0);
+    if max_off <= 0.5 {
+        ctx.data_mut(|d| d.remove::<f32>(id));
+        return None;
+    }
+    let strip = scrollbar_strip_rect(inner);
+    let len = (viewport_h / content_h * strip.height())
+        .max(min_len)
+        .min(strip.height());
+    let track_span = (strip.height() - len).max(0.0);
+    let start = if track_span <= 0.0 {
+        strip.top()
+    } else {
+        egui::remap_clamp(
+            state.scroll_offset,
+            0.0..=max_off,
+            strip.top()..=(strip.top() + track_span),
+        )
+    };
+    let thumb = egui::Rect::from_min_max(
+        egui::pos2(strip.left() + SCROLLBAR_THUMB_INSET, start),
+        egui::pos2(strip.right() - SCROLLBAR_THUMB_INSET, start + len),
+    );
+    if pressed && visible && let Some(p) = pointer && strip.contains(p) {
+        let grab = if thumb.contains(p) {
+            (p.y - thumb.top()).clamp(0.0, len)
+        } else {
+            len * 0.5
+        };
+        ctx.data_mut(|d| d.insert_temp(id, grab));
+        state.scrollbar_active_at = Some(now);
+    }
+    let grab: Option<f32> = ctx.data(|d| d.get_temp(id));
+    let Some(grab) = grab else {
+        return None;
+    };
+    if !down {
+        ctx.data_mut(|d| d.remove::<f32>(id));
+        return None;
+    }
+    let p = pointer?;
+    state.scrollbar_active_at = Some(now);
+    if track_span <= 0.0 {
+        return Some(0.0);
+    }
+    let new_start = (p.y - grab).clamp(strip.top(), strip.top() + track_span);
+    Some(egui::remap_clamp(
+        new_start,
+        strip.top()..=(strip.top() + track_span),
+        0.0..=max_off,
+    ))
 }
 
 /// 竖向悬浮条所在的区域（编辑区右缘内侧）：可见时点这里交给滚动条，

@@ -598,8 +598,8 @@ fn draw_table_once(
     draw_table_collect(ctx, theme, block, screen, events, scroll).0
 }
 
-/// 表格默认展开全部数据行；右上角折叠按钮切换折叠态，折叠时保留前 10 行
-/// 并在底部给展开入口，点击发出 `FoldToggle`（与代码块同一套交互）。
+/// 静止渲染态不再绘制表格顶部/右上角操作条；折叠态保留前 10 行，
+/// 底部展开栏点击仍发出 `FoldToggle`（右上角折叠按钮在活动编辑态悬浮盒里）。
 #[test]
 fn long_table_fold_button_collapses_to_ten_rows_and_footer_expands() {
     let theme = Theme::get(ThemeKind::Light);
@@ -608,13 +608,16 @@ fn long_table_fold_button_collapses_to_ten_rows_and_footer_expands() {
     let block = long_table_block(15);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 700.0));
 
-    // 默认展开：全部数据行可见，右上角按钮叫「折叠」。
+    // 默认展开：全部数据行可见，静止渲染态不再画「折叠」等快捷按钮。
     let (shapes, _) = draw_table_collect(&ctx, &theme, &block, screen, vec![], None);
     assert!(
         table_shape_text_center(&shapes, "行14").is_some(),
         "默认展开态应显示全部 15 行"
     );
-    let fold_btn = table_shape_text_center(&shapes, "折叠").expect("右上角应有折叠按钮");
+    assert!(
+        table_shape_text_center(&shapes, "折叠").is_none(),
+        "静止渲染态不应再显示右上角折叠按钮"
+    );
 
     let press = |pos| {
         vec![
@@ -635,13 +638,6 @@ fn long_table_fold_button_collapses_to_ten_rows_and_footer_expands() {
             modifiers: egui::Modifiers::default(),
         }]
     };
-    let _ = draw_table_collect(&ctx, &theme, &block, screen, press(fold_btn), None);
-    let (_, actions) = draw_table_collect(&ctx, &theme, &block, screen, release(fold_btn), None);
-    assert!(
-        actions.iter().any(|a| matches!(a, Action::FoldToggle(0))),
-        "点击右上角折叠按钮应发出 FoldToggle：{actions:?}"
-    );
-
     // 折叠态（由 EditorState.folded 提供）：只保留前 10 行预览 + 底部展开栏。
     let shapes = draw_table_collect_folded(&ctx, &theme, &block, screen, vec![], None).0;
     assert!(
@@ -895,7 +891,10 @@ fn table_frame_and_grid_share_the_same_width() {
             if rect.height() > 100.0 && rect.width() > 100.0 && rect.width() < screen.width() {
                 card = Some(card.map_or(rect, |c| c.union(rect)));
             }
-            if (rect.height() - 28.0).abs() < 0.5 && (rect.top() - 52.0).abs() < 0.5 {
+            if (rect.height() - 28.0).abs() < 0.5
+                && rect.width() > 100.0
+                && rect.top() < 60.0
+            {
                 header_right = header_right.max(rect.right());
             }
         }
@@ -943,7 +942,7 @@ fn wrapped_table_row_stretches_short_cells_and_grid_lines() {
             egui::Shape::Rect(r)
                 if r.rect.width() > 30.0
                     && r.rect.height() > 10.0
-                    && r.rect.top() > 45.0
+                    && r.rect.top() > 20.0
                     && r.fill.a() > 0 =>
             {
                 Some(r.rect)
@@ -1033,7 +1032,6 @@ fn single_line_table_rows_are_compact() {
         .filter_map(|s| match s {
             egui::Shape::Rect(r)
                 if r.rect.width() > 30.0
-                    && r.rect.top() >= 50.0
                     && r.rect.height() >= 20.0
                     && r.rect.height() <= 34.0
                     && r.fill.a() > 0 =>
@@ -1084,7 +1082,7 @@ fn table_over_five_columns_shows_horizontal_scrollbar() {
                 r.rect.height() > 1.0
                     && r.rect.height() <= 6.0
                     && r.rect.width() > 100.0
-                    && r.rect.top() > 70.0
+                    && r.rect.top() > 50.0
                     && r.fill.a() > 24
             }
             _ => false,
@@ -1139,7 +1137,7 @@ fn dragging_table_horizontal_scrollbar_scrolls_columns() {
                 if r.rect.height() > 1.0
                     && r.rect.height() <= 6.0
                     && r.rect.width() > 100.0
-                    && r.rect.top() > 70.0
+                    && r.rect.top() > 50.0
                     && r.fill.a() > 24 =>
             {
                 Some(r.rect)

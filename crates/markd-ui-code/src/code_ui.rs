@@ -5185,8 +5185,9 @@ pub fn paint_code_gutter(
         } else if rail_resp.hovered() {
             p.circle_filled(Pos2::new(dot_x, cy), 2.0, c_alpha(cp.a, 0.46));
         }
+        // 行号与右侧分隔竖线之间留出一点呼吸间距，避免数字紧贴竖线。
         p.text(
-            Pos2::new(g.right() - 3.0, cy),
+            Pos2::new(g.right() - 6.0, cy),
             Align2::RIGHT_CENTER,
             line_no.to_string(),
             mono(10.5),

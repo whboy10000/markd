@@ -633,6 +633,20 @@ pub fn show_editor(
         ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         ctx.request_repaint();
     }
+    let scroll_min_len = ui.spacing().scroll.handle_min_length;
+    if let Some(y) = scrollbar_drag_offset(
+        state,
+        ctx,
+        ui.max_rect(),
+        now,
+        bar_interactive,
+        scroll_min_len,
+    ) {
+        state.scroll_anim = None;
+        editor_scroll = editor_scroll.vertical_scroll_offset(y);
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        ctx.request_repaint();
+    }
     let scroll_out = editor_scroll
         // `show_viewport` 而不是 `show`：回调里能拿到「内容坐标系中的视口矩形」，
         // 于是可以只排版看得见的那几十块。帧成本原先与块数成正比
@@ -1552,6 +1566,7 @@ pub fn show_editor(
             scroll_out.state.offset().y,
             caret_y,
             scrollbar_alpha,
+            SCROLLBAR_CARD_PAD,
         );
     }
 

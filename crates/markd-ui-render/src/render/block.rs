@@ -1534,9 +1534,12 @@ pub fn render_block(
                 source,
             } => {
                 // 表格块按 table-block-preview.html 的样式绘制：外框 16px 圆角、
-                // 顶部 44px 快捷工具条、表头淡靛蓝底、当前列/活动格高亮。
+                // 表头淡靛蓝底、当前列/活动格高亮；复制/删除/折叠/设置按钮
+                // 收进活动编辑态右上角的悬浮操作盒，静止态不再占用顶部工具条高度。
                 // 列宽支持「智能列宽」（按内容分配，渲染态/编辑态共用同一套口径）。
                 let pal = table_palette(theme);
+                // 静止渲染态说明这张表不在活动编辑：顺手收起上一帧可能开着的设置浮层。
+                dismiss_table_settings_pop(env.ctx, idx);
                 let display = table_display(env.ctx);
                 let cols = head
                     .len()
@@ -1574,15 +1577,6 @@ pub fn render_block(
                     .ctx()
                     .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
                     .filter(|(r, c)| *r <= visible_data_rows && *c < cols);
-                let show_bar = table_bar_visible(env.ctx);
-                let whole_table_selected = env
-                    .ctx
-                    .memory(|m| m.data.get_temp::<markd_ui_shared::TableSel>(table_sel_id()))
-                    .filter(|sel| sel.0 == idx)
-                    .is_some_and(|sel| {
-                        markd_ui_shared::table_sel_rect(sel)
-                            == ((0, 0), (rows.len(), cols.saturating_sub(1)))
-                    });
                 // 表格字号默认跟随正文普通段落并自动小一档（比主题 body 更准确），
                 // 用户也可在设置里单独动态调整。
                 let table_font_size = table_text_size(theme, &display);
@@ -1628,20 +1622,6 @@ pub fn render_block(
                 let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
                 let mut sticky_header_rect: Option<egui::Rect> = None;
                 let mut footer_clicked = false;
-                let mut op: Option<markd_ui_shared::TableOp> = None;
-                let mut copy_req = false;
-                let mut delete_req = false;
-                let mut bar_notify: Option<String> = None;
-                let mut bar_show: Option<bool> = None;
-                let mut bar_settings = false;
-                let mut bar_export_csv = false;
-                let mut bar_import_csv = false;
-                let mut bar_export_image = false;
-                let mut bar_fold_toggle = false;
-                let mut bar_hscroll: Option<bool> = None;
-                let mut bar_fold_preview: Option<bool> = None;
-                let mut bar_fold_rows: Option<usize> = None;
-                let mut bar_fold_all: Option<bool> = None;
                 let mut caption_clicked = false;
                 let mut caption_resp: Option<egui::Response> = None;
                 if let Some((clicked, resp)) = table_caption_ui(ui, theme, idx, caption, avail) {
@@ -1658,65 +1638,6 @@ pub fn render_block(
                         ui.set_min_width(avail);
                         ui.set_max_width(avail);
                         ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
-                        if show_bar {
-                            let out = table_bar(
-                                ui,
-                                theme,
-                                TableBarParams {
-                                    idx,
-                                    rows: rows.len() + 1,
-                                    cols,
-                                    active: active_cell,
-                                    whole_table_selected,
-                                    aligns: align,
-                                    show_bar: true,
-                                    folded,
-                                },
-                            );
-                            if out.op.is_some() {
-                                op = out.op;
-                            }
-                            if out.copy {
-                                copy_req = true;
-                            }
-                            if out.delete {
-                                delete_req = true;
-                            }
-                            if let Some(v) = out.set_show {
-                                bar_show = Some(v);
-                                set_table_bar_visible(env.ctx, v);
-                            }
-                            if out.open_settings {
-                                bar_settings = true;
-                            }
-                            if out.export_csv {
-                                bar_export_csv = true;
-                            }
-                            if out.import_csv {
-                                bar_import_csv = true;
-                            }
-                            if out.export_image {
-                                bar_export_image = true;
-                            }
-                            if out.toggle_fold {
-                                bar_fold_toggle = true;
-                            }
-                            if out.set_hscroll_over_five.is_some() {
-                                bar_hscroll = out.set_hscroll_over_five;
-                            }
-                            if out.set_fold_preview.is_some() {
-                                bar_fold_preview = out.set_fold_preview;
-                            }
-                            if out.set_fold_rows.is_some() {
-                                bar_fold_rows = out.set_fold_rows;
-                            }
-                            if out.fold_all_tables.is_some() {
-                                bar_fold_all = out.fold_all_tables;
-                            }
-                            if out.notify.is_some() {
-                                bar_notify = out.notify;
-                            }
-                        }
                         apply_table_scroll_style(ui, theme);
                         egui::ScrollArea::horizontal()
                             .id_salt(("md_table_scroll", idx))
@@ -2064,60 +1985,11 @@ pub fn render_block(
                     env.actions.push(Action::TableColumnWidths(idx, widths));
                 }
 
-                if footer_clicked || bar_fold_toggle {
+                if footer_clicked {
                     env.actions.push(Action::FoldToggle(idx));
-                }
-                if let Some(v) = bar_hscroll {
-                    env.actions.push(Action::SetTableHScroll(v));
-                }
-                if let Some(v) = bar_fold_preview {
-                    env.actions.push(Action::SetTableFoldPreview(v));
-                }
-                if let Some(n) = bar_fold_rows {
-                    env.actions.push(Action::SetTableFoldRows(n));
-                }
-                if let Some(v) = bar_fold_all {
-                    env.actions.push(Action::FoldAllTables(v));
-                }
-
-                // 工具条动作交给 app 层统一处理。
-                if let Some(op_done) = op {
-                    env.actions.push(Action::TableOp(idx, op_done));
                 }
                 if caption_clicked {
                     env.actions.push(Action::OpenTableCaption(idx));
-                }
-                if delete_req {
-                    env.actions.push(Action::AskDeleteTable(idx));
-                }
-                if let Some(v) = bar_show {
-                    env.actions.push(Action::SetTableQuickBar(v));
-                }
-                if bar_settings {
-                    env.actions.push(Action::OpenTableSettings);
-                }
-                if bar_export_csv {
-                    env.actions.push(Action::TableExportCsv(idx));
-                }
-                if bar_import_csv {
-                    env.actions.push(Action::TableImportCsv(idx));
-                }
-                if bar_export_image {
-                    env.actions.push(Action::TableExportImage(idx));
-                }
-                if let Some(msg) = bar_notify {
-                    env.actions.push(Action::Notify(msg));
-                }
-                if copy_req {
-                    // 复制整张表（包括折叠隐藏的行），与用户预期一致。
-                    let mut grid_s: Vec<Vec<String>> = Vec::new();
-                    grid_s.push(head.iter().map(|c| crate::ast::inline_plain(c)).collect());
-                    for row in rows {
-                        grid_s.push(row.iter().map(|c| crate::ast::inline_plain(c)).collect());
-                    }
-                    env.ctx.copy_text(table_tsv(&grid_s));
-                    env.actions
-                        .push(Action::Notify("已复制表格内容（含表头）".to_string()));
                 }
 
                 // 单元格点击与悬停：逐格登记交互，而不是给整张表再盖一层

@@ -1629,7 +1629,9 @@ fn titlebar_tabs_draw_no_status_dot() {
         .iter()
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Circle(c)
-                if c.center.y < TITLEBAR_HEIGHT && (c.radius - 3.0).abs() < 0.5 =>
+                if c.center.y < TITLEBAR_HEIGHT
+                    && c.center.x < 1280.0 - 4.0 - TITLEBAR_RIGHT_RESERVE
+                    && (c.radius - 3.0).abs() < 0.5 =>
             {
                 Some(*c)
             }
@@ -1682,7 +1684,18 @@ fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    let p = egui::pos2(1280.0 - 8.0 - 11.0, TITLEBAR_HEIGHT * 0.5);
+    // 标题栏面板左右各有 4pt inner_margin，可用右缘是 1276。
+    let terminal_center_x = 1280.0
+        - 4.0
+        - TITLEBAR_RIGHT_PAD
+        - TITLEBAR_AVATAR_W
+        - TITLEBAR_VIP_AVATAR_GAP
+        - TITLEBAR_VIP_W
+        - TITLEBAR_DIVIDER_GAP
+        - TITLEBAR_DIVIDER_W
+        - TITLEBAR_DIVIDER_GAP
+        - TITLEBAR_TERMINAL_W * 0.5;
+    let p = egui::pos2(terminal_center_x, TITLEBAR_HEIGHT * 0.5);
     run_real_frame(
         &ctx,
         &mut app,
@@ -1703,6 +1716,74 @@ fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
                 && r.rect.height() >= 16.0
                 && r.rect.top() < TITLEBAR_HEIGHT)),
         "终端按钮悬停底色应为 #E9E9E9"
+    );
+}
+
+/// 标题栏终端按钮右侧应有竖线、VIP 标志与占位头像，顺序为 终端 | VIP 头像。
+#[test]
+fn titlebar_vip_and_avatar_sit_right_of_terminal_with_divider() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let vip = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "VIP" && t.pos.y < TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("标题栏右上角应有 VIP 标志");
+    let avatar = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Circle(c)
+                if c.center.y < TITLEBAR_HEIGHT
+                    && c.radius >= 10.0
+                    && c.fill == egui::Color32::from_rgb(0x63, 0x66, 0xF1) =>
+            {
+                Some(c.center)
+            }
+            _ => None,
+        })
+        .expect("标题栏右上角应有占位头像");
+    let divider = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.top() < TITLEBAR_HEIGHT
+                    && r.rect.width() <= 1.5
+                    && (r.rect.height() - TITLEBAR_DIVIDER_H).abs() < 0.5
+                    && r.fill == app.theme.border =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("终端与 VIP 之间应有竖线分隔");
+
+    assert!(
+        divider.center().x < vip.x && vip.x < avatar.x,
+        "右上角控件顺序应从左到右为 竖线 → VIP → 头像：divider={} vip={} avatar={}",
+        divider.center().x,
+        vip.x,
+        avatar.x
+    );
+    let terminal_right = 1280.0
+        - 4.0
+        - TITLEBAR_RIGHT_PAD
+        - TITLEBAR_AVATAR_W
+        - TITLEBAR_VIP_AVATAR_GAP
+        - TITLEBAR_VIP_W
+        - TITLEBAR_DIVIDER_GAP
+        - TITLEBAR_DIVIDER_W
+        - TITLEBAR_DIVIDER_GAP;
+    assert!(
+        (divider.left() - TITLEBAR_DIVIDER_GAP - terminal_right).abs() < 0.5,
+        "竖线应紧跟在终端按钮右侧：divider.left={} terminal_right={terminal_right}",
+        divider.left()
     );
 }
 

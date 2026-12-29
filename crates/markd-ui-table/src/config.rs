@@ -13,7 +13,7 @@ pub fn table_bar_visible_id() -> Id {
     Id::unique(TABLE_BAR_VISIBLE_KEY)
 }
 
-/// 渲染层读取的「表格快捷工具条是否显示」开关；未注入时默认显示。
+/// 表格右上角悬浮操作盒开关（由编辑器从 `Config.table_quick_bar` 注入）；未注入时默认显示。
 pub fn table_bar_visible(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(table_bar_visible_id()).unwrap_or(true))
 }
@@ -68,14 +68,17 @@ pub fn apply_table_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
     s.dormant_background_opacity = 0.0;
     s.active_background_opacity = 0.0;
     s.interact_background_opacity = 0.0;
-    s.dormant_handle_opacity = 0.55;
-    s.active_handle_opacity = 0.72;
-    s.interact_handle_opacity = 0.95;
+    // 滑块颜色统一由主题 `dim` 向背景 / 正文淡出推导，并压低不透明度；
+    // 不能直接用 `text`（浅色主题是纯黑）或往 `text` 混太多，
+    // 否则指针悬停 / 拖动时滑块会变成一条扎眼的黑条。
+    s.dormant_handle_opacity = 0.68;
+    s.active_handle_opacity = 0.80;
+    s.interact_handle_opacity = 0.90;
     s.fade.strength = 0.0;
     let v = &mut ui.visuals_mut().widgets;
-    v.inactive.fg_stroke.color = theme.dim;
-    v.hovered.fg_stroke.color = theme.dim.lerp_to_gamma(theme.text, 0.55);
-    v.active.fg_stroke.color = theme.text;
+    v.inactive.fg_stroke.color = theme.dim.lerp_to_gamma(theme.bg, 0.18);
+    v.hovered.fg_stroke.color = theme.dim.lerp_to_gamma(theme.bg, 0.06);
+    v.active.fg_stroke.color = theme.dim.lerp_to_gamma(theme.text, 0.18);
     let radius = egui::CornerRadius::same(4);
     v.inactive.corner_radius = radius;
     v.hovered.corner_radius = radius;

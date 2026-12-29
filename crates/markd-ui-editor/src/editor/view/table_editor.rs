@@ -115,7 +115,6 @@ pub(in crate::editor) fn show_active_table(
     let mut op_origin: Option<(usize, usize)> = None;
     let mut any_cell_focus = false;
     let inner = frame.show(ui, |ui| {
-        let mut deleted = false;
         if let Some((_, grid, aligns)) = state.table_draft.as_mut() {
             ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 0.0);
             let cols = grid.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
@@ -132,88 +131,8 @@ pub(in crate::editor) fn show_active_table(
                 })
                 .map(|(r, c)| (r.min(grid.len().saturating_sub(1)), c.min(cols - 1)));
             // ---------------- 快捷工具条 ----------------
-            if !state.table_bar_hidden {
-                let whole_table_selected = state.table_sel.is_some_and(|sel| {
-                    sel.0 == idx
-                        && table_sel_rect(sel)
-                            == (
-                                (0, 0),
-                                (grid.len().saturating_sub(1), cols.saturating_sub(1)),
-                            )
-                });
-                let out = render::table_bar(
-                    ui,
-                    theme,
-                    render::TableBarParams {
-                        idx,
-                        rows: grid.len(),
-                        cols,
-                        active: active_cell,
-                        whole_table_selected,
-                        aligns,
-                        show_bar: true,
-                        folded: table_folded,
-                    },
-                );
-                if let Some(op) = out.op {
-                    match op {
-                        TableOp::Delete => deleted = true,
-                        other => {
-                            if table_op_on_grid(grid, aligns, other) {
-                                edited = true;
-                                op_done = Some(other);
-                            }
-                        }
-                    }
-                }
-                if out.copy {
-                    // 草稿里是 Markdown 行内源码；复制给 Excel/WPS 时先剥成可见纯文本。
-                    let plain = table_draft_plain_grid(grid);
-                    ctx.copy_text(render::table_tsv(&plain));
-                    actions.push(render::Action::Notify(
-                        "已复制表格内容（含表头）".to_string(),
-                    ));
-                }
-                if out.delete {
-                    // 交给 app 层弹确认窗，避免误点直接丢数据。
-                    actions.push(render::Action::AskDeleteTable(idx));
-                }
-                if let Some(v) = out.set_show {
-                    state.table_bar_hidden = !v;
-                    render::set_table_bar_visible(ctx, v);
-                    actions.push(render::Action::SetTableQuickBar(v));
-                }
-                if out.open_settings {
-                    actions.push(render::Action::OpenTableSettings);
-                }
-                if out.export_csv {
-                    actions.push(render::Action::TableExportCsv(idx));
-                }
-                if out.import_csv {
-                    actions.push(render::Action::TableImportCsv(idx));
-                }
-                if out.export_image {
-                    actions.push(render::Action::TableExportImage(idx));
-                }
-                if out.toggle_fold {
-                    actions.push(render::Action::FoldToggle(idx));
-                }
-                if let Some(v) = out.set_hscroll_over_five {
-                    actions.push(render::Action::SetTableHScroll(v));
-                }
-                if let Some(v) = out.set_fold_preview {
-                    actions.push(render::Action::SetTableFoldPreview(v));
-                }
-                if let Some(n) = out.set_fold_rows {
-                    actions.push(render::Action::SetTableFoldRows(n));
-                }
-                if let Some(v) = out.fold_all_tables {
-                    actions.push(render::Action::FoldAllTables(v));
-                }
-                if let Some(msg) = out.notify {
-                    actions.push(render::Action::Notify(msg));
-                }
-            }
+            // 复制 / 删除 / 折叠 / 设置收进表格右上角悬浮操作盒，等网格
+            // 画完拿到表头矩形后再绘制（见下方 `table_float_bar`）。
             // 结构操作可能改变行列数，绘图前重新取一遍。
             let cols = grid.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
             let total_data_rows = grid.len().saturating_sub(1);
@@ -254,6 +173,7 @@ pub(in crate::editor) fn show_active_table(
             let col_widths = render::table_col_drag_widths(ctx, idx, &col_widths);
             ui.set_min_width(viewport_w);
             ui.set_max_width(viewport_w);
+            let viewport_left = ui.max_rect().left();
             // 与渲染态一致：表格表头和正文都使用表格字号（默认比正文段落小一档），
             // 避免编辑态/渲染态切换时字号跳动。
             let table_font_size = render::table_text_size(theme, &display);
@@ -809,14 +729,68 @@ pub(in crate::editor) fn show_active_table(
                     ctx.request_repaint();
                 }
             }
+            // 复制 / 删除 / 折叠 / 设置：悬浮在表格右上角，只在活动编辑态（点击单元格后）显示。
+            if !state.table_bar_hidden
+                && let Some(head_cell) = edge_row_rects.first().and_then(|r| r.first()).copied()
+            {
+                let header_rect = egui::Rect::from_min_max(
+                    egui::Pos2::new(viewport_left, head_cell.top()),
+                    egui::Pos2::new(viewport_left + viewport_w, head_cell.bottom()),
+                );
+                let out = render::table_float_bar(
+                    ui,
+                    theme,
+                    render::TableFloatParams {
+                        idx,
+                        folded: table_folded,
+                        table_rect: header_rect,
+                        header_rect,
+                    },
+                );
+                if out.copy {
+                    // 草稿里是 Markdown 行内源码；复制给 Excel / WPS 时先剥成可见纯文本。
+                    let plain = table_draft_plain_grid(grid);
+                    ctx.copy_text(render::table_tsv(&plain));
+                    actions.push(render::Action::Notify(
+                        "已复制表格内容（含表头）".to_string(),
+                    ));
+                }
+                if out.delete {
+                    // 交给 app 层弹确认窗，避免误点直接丢数据。
+                    actions.push(render::Action::AskDeleteTable(idx));
+                }
+                if out.open_settings {
+                    actions.push(render::Action::OpenTableSettings);
+                }
+                if out.export_csv {
+                    actions.push(render::Action::TableExportCsv(idx));
+                }
+                if out.import_csv {
+                    actions.push(render::Action::TableImportCsv(idx));
+                }
+                if out.export_image {
+                    actions.push(render::Action::TableExportImage(idx));
+                }
+                if out.toggle_fold {
+                    actions.push(render::Action::FoldToggle(idx));
+                }
+                if let Some(v) = out.set_hscroll_over_five {
+                    actions.push(render::Action::SetTableHScroll(v));
+                }
+                if let Some(v) = out.set_fold_preview {
+                    actions.push(render::Action::SetTableFoldPreview(v));
+                }
+                if let Some(n) = out.set_fold_rows {
+                    actions.push(render::Action::SetTableFoldRows(n));
+                }
+                if let Some(v) = out.fold_all_tables {
+                    actions.push(render::Action::FoldAllTables(v));
+                }
+                if let Some(msg) = out.notify {
+                    actions.push(render::Action::Notify(msg));
+                }
+            }
             state.table_keyboard_focus = any_cell_focus;
-        }
-        // 删除表格：清空草稿并把写回源码置空（整块变空段落）
-        if deleted {
-            state.table_draft = None;
-            state.table_text_sel = None;
-            table_edit_src = Some(String::new());
-            changed = true;
         }
     });
     // 编辑态单元格背景同样是直角矩形，会遮住圆角描边：

@@ -2167,18 +2167,18 @@ fn table_settings_popup_shows_csv_entries() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    // 从「删除」文字反推最右侧齿轮按钮的中心：文字在按钮左边 25px，按钮右边距齿轮 4px，
-    // 齿轮宽 28（中心 +14），合计文字右缘再往右 26px。
+    // 从「折叠」文字反推右侧齿轮按钮的中心：文字右侧留 5px 内边距、按钮间 1px，
+    // 齿轮宽 26（中心 +13），合计文字右缘再往右 19px。
     let gear = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "删除" => Some(egui::Pos2::new(
-                t.pos.x + t.galley.size().x + 26.0,
+            egui::Shape::Text(t) if t.galley.text() == "折叠" => Some(egui::Pos2::new(
+                t.pos.x + t.galley.size().x + 19.0,
                 t.pos.y + t.galley.size().y / 2.0,
             )),
             _ => None,
         })
-        .expect("应渲染出删除按钮");
+        .expect("应渲染出悬浮操作盒的折叠按钮");
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
@@ -2202,8 +2202,12 @@ fn table_settings_popup_shows_csv_entries() {
         .collect();
     let has = |name: &str| texts.iter().any(|t| t == name);
     assert!(
-        has("表格快捷工具条"),
+        has("表格设置"),
         "点击齿轮后浮层应打开；当前文字：{texts:?}"
+    );
+    assert!(
+        !has("表格快捷工具条"),
+        "表格设置浮层不应再出现已被移除的顶部工具条开关；当前文字：{texts:?}"
     );
     assert!(has("数据互通"), "浮层里应有数据互通分组");
     assert!(has("导出 CSV"), "浮层里应有导出 CSV 按钮");
@@ -2252,6 +2256,32 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
         texts.iter().any(|t| t == "行12"),
         "默认展开态应能看到全部数据行；当前文字：{texts:?}"
     );
+    assert!(
+        !texts.iter().any(|t| t == "折叠"),
+        "静止态表格不应再显示顶部或悬浮操作条；当前文字：{texts:?}"
+    );
+    // 点击表格单元格进入活动编辑态后，右上角才出现悬浮操作盒。
+    let cell = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "编号" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应渲染表头单元格");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(cell)],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(cell, true)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(cell, false)]);
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
     let fold_btn = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
@@ -2260,7 +2290,7 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
             }
             _ => None,
         })
-        .expect("表格右上角应有折叠按钮");
+        .expect("点击单元格后表格右上角应有折叠按钮");
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
