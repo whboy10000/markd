@@ -650,7 +650,7 @@ fn render_code_inner(
                                 // 中间代码卡：只画前 keep 行并裁切，整卡可点击展开。
                                 let show_ln = prefs.show_line_numbers;
                                 let line_h = theme.code_line_height();
-                                let left_pad = if show_ln { 8.0 } else { 18.0 };
+                                let left_pad = 8.0;
                                 let preview_card = render_inner_card(
                                     ui,
                                     theme,
@@ -664,16 +664,15 @@ fn render_code_inner(
                                     |ui| {
                                         ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
-                                            if show_ln {
-                                                ui.add_space(CODE_GUTTER_W);
-                                            }
+                                            // 行号栏宽度恒定占位：关闭行号时也保留同样宽度，切换时正文不横移。
+                                            ui.add_space(CODE_GUTTER_W);
                                             ui.vertical(|ui| {
                                                 let body_w = (env.max_width
                                                     - 12.0
                                                     - left_pad
                                                     - 14.0
-                                                    - if show_ln { CODE_GUTTER_W } else { 0.0 })
-                                                .max(120.0);
+                                                    - CODE_GUTTER_W)
+                                                    .max(120.0);
                                                 let preview_src = code
                                                     .lines()
                                                     .take(keep)
@@ -752,7 +751,7 @@ fn render_code_inner(
                         }
                         // 展开态：中间代码卡（与外壳同色的 #F6F7FF 底 + 圆角，无内描边）。
                         let show_ln = prefs.show_line_numbers;
-                        let left_pad = if show_ln { 8.0 } else { 18.0 };
+                        let left_pad = 8.0;
                         let mut code_body_out: Option<CodeBody> = None;
                         let card = render_inner_card(
                             ui,
@@ -767,16 +766,15 @@ fn render_code_inner(
                             |ui| {
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
-                                    if show_ln {
-                                        ui.add_space(CODE_GUTTER_W);
-                                    }
+                                    // 行号栏宽度恒定占位：关闭行号时也保留同样宽度，切换时正文不横移。
+                                    ui.add_space(CODE_GUTTER_W);
                                     ui.vertical(|ui| {
                                         let body_w = (env.max_width
                                             - 12.0
                                             - left_pad
                                             - 14.0
-                                            - if show_ln { CODE_GUTTER_W } else { 0.0 })
-                                        .max(120.0);
+                                            - CODE_GUTTER_W)
+                                            .max(120.0);
                                         let body = code_body(
                                             ui,
                                             theme,
@@ -806,7 +804,10 @@ fn render_code_inner(
                                 let line_h = theme.code_line_height();
                                 let gutter_body = Rect::from_min_max(
                                     Pos2::new(card_rect.left() + 2.0, card_rect.top() + 8.0),
-                                    Pos2::new(card_rect.left() + 2.0 + CODE_GUTTER_W, card_rect.bottom() - 8.0),
+                                    Pos2::new(
+                                        card_rect.left() + 2.0 + CODE_GUTTER_W,
+                                        card_rect.bottom() - 8.0,
+                                    ),
                                 );
                                 let _ = paint_code_gutter(
                                     ui,

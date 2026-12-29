@@ -1,0 +1,12 @@
+[package]
+name = "markd-ui-emoji"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 插入表情弹窗：表情数据检索、虚拟化网格、肤色与最近使用"
+
+[dependencies]
+egui.workspace = true
+markd-core-theme.workspace = true
+serde.workspace = true
+serde_json.workspace = true

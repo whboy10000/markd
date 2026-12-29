@@ -7,11 +7,45 @@ use super::super::paint::{
     paint_crisp_rounded_fill, paint_crisp_rounded_stroke, paint_gradient_rounded,
 };
 use super::image_insert::{ImPalette, paint_close_button, paint_soft_shadow};
+use super::super::toolbar_reference_icons;
 use super::*;
 
-const CARD_W: f32 = 440.0;
-const PAD_X: f32 = 24.0;
-const CONTENT_W: f32 = CARD_W - PAD_X * 2.0;
+// 「插入表格」光标轻弹窗：10×8 快速网格 + 行列步进器 + 可选标题。
+const PICKER_PAD_X: f32 = 12.0;
+const PICKER_GRID_COLS: usize = 10;
+const PICKER_GRID_ROWS: usize = 8;
+const PICKER_CELL: f32 = 17.0;
+const PICKER_CELL_GAP: f32 = 4.0;
+const PICKER_GRID_W: f32 =
+    PICKER_GRID_COLS as f32 * PICKER_CELL + (PICKER_GRID_COLS - 1) as f32 * PICKER_CELL_GAP;
+const PICKER_GRID_H: f32 =
+    PICKER_GRID_ROWS as f32 * PICKER_CELL + (PICKER_GRID_ROWS - 1) as f32 * PICKER_CELL_GAP;
+const PICKER_W: f32 = PICKER_GRID_W + PICKER_PAD_X * 2.0;
+const PICKER_HEADER_H: f32 = 26.0;
+const PICKER_CAPTION_H: f32 = 30.0;
+const PICKER_STEPPER_H: f32 = 24.0;
+const PICKER_FOOTER_H: f32 = 26.0;
+/// 实际高度：上下内边距 + 各段高度与 8px 间距（定位时用于判断光标上下空间）。
+const PICKER_H_EST: f32 = 12.0
+    + PICKER_HEADER_H
+    + 8.0
+    + PICKER_CAPTION_H
+    + 8.0
+    + PICKER_GRID_H
+    + 8.0
+    + PICKER_STEPPER_H
+    + 8.0
+    + PICKER_FOOTER_H
+    + 10.0;
+const PICKER_ANCHOR_GAP: f32 = 10.0;
+const TABLE_MIN_ROWS: usize = 2;
+const TABLE_MAX_ROWS: usize = 20;
+const TABLE_MIN_COLS: usize = 1;
+const TABLE_MAX_COLS: usize = 10;
+
+fn accent_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 /// 表格标题弹窗（添加 / 编辑 / 移除可选标题）。
 #[derive(Clone, Default)]
@@ -52,11 +86,23 @@ impl MarkdApp {
     pub(crate) fn open_table_dialog(&mut self) {
         self.table_dialog = true;
         self.table_caption_text.clear();
-        self.table_rows_text = "4".to_string();
-        self.table_cols_text = "3".to_string();
-        self.table_dialog_focus = true;
+        self.table_picker_rows = 4;
+        self.table_picker_cols = 3;
+        // 轻弹窗贴着当前光标（有选区时退到选区锚点）。
+        self.table_picker_anchor = self.editor.caret_anchor.or(self.editor.selbar_anchor);
+        self.table_picker_rect = None;
+        self.table_picker_just_opened = true;
     }
 
+    fn close_table_picker(&mut self) {
+        self.table_dialog = false;
+        self.table_picker_anchor = None;
+        self.table_picker_rect = None;
+        self.table_picker_just_opened = false;
+    }
+
+    /// 「插入表格」轻弹窗：锚定在光标上方，10×8 网格悬停选行列、点击即插入；
+    /// 下方步进器可微调（2–20 行含表头 / 1–10 列），标题输入可选。
     pub(super) fn table_insert_dialog(&mut self, ctx: &egui::Context) {
         if !self.table_dialog {
             return;
@@ -64,332 +110,464 @@ impl MarkdApp {
         let dark = self.theme.kind == crate::theme::ThemeKind::Dark;
         let pal = ImPalette::new(dark);
         let screen = ctx.content_rect();
+
+        // 点击弹窗外关闭；打开当帧的点击来自工具条，不算点击外面。
+        let pointer_clicked_outside = ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    !self
+                        .table_picker_rect
+                        .is_some_and(|rect| rect.contains(pos))
+                })
+        });
+        if self.table_picker_just_opened {
+            self.table_picker_just_opened = false;
+        } else if pointer_clicked_outside {
+            self.close_table_picker();
+            return;
+        }
+
+        let anchor = self.table_picker_anchor.unwrap_or_else(|| {
+            egui::Rect::from_min_size(
+                egui::pos2(screen.center().x, screen.center().y),
+                egui::vec2(1.0, 18.0),
+            )
+        });
+        let fits_above =
+            anchor.top() - PICKER_ANCHOR_GAP - PICKER_H_EST >= screen.top() + 8.0;
+        let place_below = !fits_above;
+        let min_cx = screen.left() + 8.0 + PICKER_W * 0.5;
+        let max_cx = (screen.right() - 8.0 - PICKER_W * 0.5).max(min_cx);
+        let cx = anchor.center().x.clamp(min_cx, max_cx);
+        let (pivot, pos) = if place_below {
+            let y = (anchor.bottom() + PICKER_ANCHOR_GAP)
+                .min((screen.bottom() - 8.0 - PICKER_H_EST).max(screen.top() + 8.0));
+            (egui::Align2::CENTER_TOP, egui::pos2(cx, y))
+        } else {
+            let y = (anchor.top() - PICKER_ANCHOR_GAP)
+                .max(screen.top() + PICKER_H_EST + 8.0)
+                .min(screen.bottom() - 8.0);
+            (egui::Align2::CENTER_BOTTOM, egui::pos2(cx, y))
+        };
+
+        let mut caption = self.table_caption_text.clone();
+        let mut rows = self
+            .table_picker_rows
+            .clamp(TABLE_MIN_ROWS, TABLE_MAX_ROWS);
+        let mut cols = self
+            .table_picker_cols
+            .clamp(TABLE_MIN_COLS, TABLE_MAX_COLS);
         let mut cancel = false;
         let mut confirm = false;
 
-        // 遮罩：点击空白关闭。
-        let mask_resp = egui::Area::new(egui::Id::unique("table_insert_mask"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (r, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(r, 0.0, pal.mask);
-                resp.clicked()
+        let shadow = if dark {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+        } else {
+            Color32::from_rgba_unmultiplied(25, 35, 80, 38)
+        };
+        let frame = egui::Frame::new()
+            .fill(pal.card)
+            .stroke(egui::Stroke::new(1.0, pal.card_border))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin {
+                left: PICKER_PAD_X as i8,
+                right: PICKER_PAD_X as i8,
+                top: 12,
+                bottom: 10,
+            })
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 8],
+                blur: 22,
+                spread: 0,
+                color: shadow,
             });
-        if mask_resp.inner {
-            cancel = true;
-        }
 
-        let mut caption_text = self.table_caption_text.clone();
-        let mut rows_text = self.table_rows_text.clone();
-        let mut cols_text = self.table_cols_text.clone();
-        let mut focus_first = self.table_dialog_focus;
-        self.table_dialog_focus = false;
-
-        let card_resp = egui::Area::new(egui::Id::unique("table_insert_card"))
+        let output = egui::Area::new(egui::Id::unique("markd_table_insert_popup"))
             .order(egui::Order::Foreground)
-            .fixed_pos(screen.center())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .pivot(pivot)
+            .fixed_pos(pos)
+            .interactable(true)
             .show(ctx, |ui| {
-                let shadow = egui::epaint::Shadow {
-                    offset: [0, 24],
-                    blur: 48,
-                    spread: 0,
-                    color: if dark {
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 150)
-                    } else {
-                        Color32::from_rgba_unmultiplied(30, 40, 100, 70)
-                    },
-                };
-                let frame = egui::Frame::new()
-                    .fill(pal.card)
-                    .stroke(egui::Stroke::new(1.0, pal.card_border))
-                    .corner_radius(20.0)
-                    .inner_margin(egui::Margin {
-                        left: PAD_X as i8,
-                        right: PAD_X as i8,
-                        top: 22,
-                        bottom: 18,
-                    })
-                    .shadow(shadow);
-                let inner = frame.show(ui, |ui| {
-                    ui.set_width(CONTENT_W);
-                    // ---- 头部：标题 + 说明（右侧给 × 留 34px）----
-                    let title_g =
-                        ui.painter()
-                            .layout_no_wrap("插入表格".to_owned(), bold(16.0), pal.ink);
-                    let (title_rect, _) = ui.allocate_exact_size(
-                        egui::Vec2::new(CONTENT_W, title_g.size().y),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().galley(title_rect.min, title_g, pal.ink);
-                    ui.add_space(3.0);
-                    let sub_g = layout_wrapped(
-                        ui.painter(),
-                        "选择行数与列数；标题可选，留空则只插入纯表格，不生成标题或占位文字。",
-                        egui::FontId::proportional(12.0),
-                        pal.muted,
-                        CONTENT_W - 34.0,
-                        19.0,
-                    );
-                    let (sub_rect, _) = ui.allocate_exact_size(
-                        egui::Vec2::new(CONTENT_W, sub_g.size().y),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().galley(sub_rect.min, sub_g, pal.muted);
-                    ui.add_space(16.0);
+                frame.show(ui, |ui| {
+                    ui.set_width(PICKER_GRID_W);
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.style_mut().visuals.selection.bg_fill = accent_alpha(pal.primary, 70);
+                    ui.style_mut().visuals.selection.stroke = egui::Stroke::new(1.0, pal.primary);
+                    let p = ui.painter().clone();
 
-                    // ---- 行数（含表头） ----
-                    let field = |ui: &mut egui::Ui,
-                                 id_salt: &'static str,
-                                 label: &str,
-                                 hint: &str,
-                                 text: &mut String,
-                                 focus: &mut bool|
-                     -> egui::Response {
-                        ui.add_space(10.0);
-                        let lg =
-                            ui.painter()
-                                .layout_no_wrap(label.to_owned(), bold(12.0), pal.ink_soft);
-                        let (lr, _) = ui.allocate_exact_size(
-                            egui::Vec2::new(CONTENT_W, lg.size().y),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().galley(lr.min, lg, pal.ink_soft);
-                        ui.add_space(7.0);
-                        let resp = ui
-                            .push_id(id_salt, |ui| {
-                                let edit = egui::TextEdit::singleline(text)
-                                    .font(egui::FontId::proportional(13.0))
-                                    .text_color(pal.ink)
-                                    .hint_text(egui::RichText::new(hint).color(pal.muted))
-                                    .frame(egui::Frame::NONE.fill(pal.hover_bg).inner_margin(
-                                        egui::Margin {
-                                            left: 13,
-                                            right: 13,
-                                            top: 11,
-                                            bottom: 11,
-                                        },
-                                    ))
-                                    .desired_width(CONTENT_W);
-                                ui.add(edit)
-                            })
-                            .inner;
-                        if *focus {
-                            resp.request_focus();
-                        }
-                        let focused = *focus || resp.has_focus();
-                        *focus = false;
-                        let p = ui.painter();
-                        // 边框：聚焦时主题色 + 4px 柔光，否则 1px 细线。
-                        if focused {
-                            paint_crisp_rounded_stroke(p, resp.rect.expand(4.0), 15, 4.0, pal.glow);
-                            paint_crisp_rounded_stroke(p, resp.rect, 11, 1.0, pal.primary);
-                        } else {
-                            paint_crisp_rounded_stroke(p, resp.rect, 11, 1.0, pal.card_border);
-                        }
-                        ui.add_space(12.0);
-                        resp
-                    };
-
-                    // 标题可选：默认留空，不生成任何占位标题。
-                    let caption_resp = field(
-                        ui,
-                        "table_dialog_caption",
-                        "表格标题（可选）",
-                        "留空则不添加标题，例如：核心模块交付进度一览",
-                        &mut caption_text,
-                        &mut focus_first,
-                    );
-                    if caption_resp.changed() {
-                        caption_text = caption_text.chars().take(80).collect();
-                    }
-                    let mut focus_rows = false;
-                    let rows_resp = field(
-                        ui,
-                        "table_dialog_rows",
-                        "行数（含表头）",
-                        "",
-                        &mut rows_text,
-                        &mut focus_rows,
-                    );
-                    if rows_resp.changed() {
-                        rows_text = rows_text
-                            .chars()
-                            .filter(|c| c.is_ascii_digit())
-                            .take(3)
-                            .collect();
-                    }
-                    // 列数字段不需要单独自动聚焦，但若用户点了它仍是正常输入框。
-                    let mut cols_focus = false;
-                    let cols_resp = field(
-                        ui,
-                        "table_dialog_cols",
-                        "列数",
-                        "",
-                        &mut cols_text,
-                        &mut cols_focus,
-                    );
-                    if cols_resp.changed() {
-                        cols_text = cols_text
-                            .chars()
-                            .filter(|c| c.is_ascii_digit())
-                            .take(3)
-                            .collect();
-                    }
-
-                    // ---- 底部：分隔线 + 取消 / 确定 ----
-                    ui.add_space(6.0);
-                    let (line_rect, _) = ui.allocate_exact_size(
-                        egui::Vec2::new(CONTENT_W, 15.0),
+                    // ---- 头部：表格图标 + 标题 + 关闭 ----
+                    let (head, _) = ui.allocate_exact_size(
+                        egui::vec2(PICKER_GRID_W, PICKER_HEADER_H),
                         egui::Sense::hover(),
                     );
-                    ui.painter().line_segment(
-                        [
-                            egui::Pos2::new(line_rect.left(), line_rect.top() + 0.5),
-                            egui::Pos2::new(line_rect.right(), line_rect.top() + 0.5),
-                        ],
-                        egui::Stroke::new(1.0, pal.line),
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(head.left() + 11.0, head.center().y),
+                        egui::vec2(22.0, 22.0),
                     );
-                    ui.add_space(14.0);
-                    let (foot_rect, _) = ui.allocate_exact_size(
-                        egui::Vec2::new(CONTENT_W, 36.0),
-                        egui::Sense::hover(),
+                    p.rect_filled(
+                        icon_rect,
+                        egui::CornerRadius::same(6),
+                        accent_alpha(pal.primary, 30),
                     );
-                    let btn_font = egui::FontId::proportional(12.5);
-                    let cancel_w = (ui
-                        .painter()
-                        .layout_no_wrap("取消".to_owned(), btn_font.clone(), pal.ink_soft)
-                        .size()
-                        .x
-                        + 36.0)
-                        .max(60.0);
-                    let ok_w = (ui
-                        .painter()
-                        .layout_no_wrap("确定".to_owned(), btn_font.clone(), Color32::WHITE)
-                        .size()
-                        .x
-                        + 36.0)
-                        .max(60.0);
-                    let ok_rect = egui::Rect::from_min_size(
-                        egui::Pos2::new(foot_rect.right() - ok_w, foot_rect.top()),
-                        egui::Vec2::new(ok_w, 36.0),
+                    let _ = toolbar_reference_icons::paint_reference_icon(
+                        &p,
+                        egui::Rect::from_center_size(icon_rect.center(), egui::vec2(13.0, 13.0)),
+                        pal.primary,
+                        "ref_table",
                     );
-                    let cancel_rect = egui::Rect::from_min_size(
-                        egui::Pos2::new(ok_rect.left() - 10.0 - cancel_w, foot_rect.top()),
-                        egui::Vec2::new(cancel_w, 36.0),
+                    let title = p.layout_no_wrap(
+                        "插入表格".to_owned(),
+                        bold(13.5),
+                        pal.ink,
                     );
-                    let cancel_id = egui::Id::unique("table_dialog_cancel_btn");
-                    let ok_id = egui::Id::unique("table_dialog_ok_btn");
-                    let c_resp = ui.interact(cancel_rect, cancel_id, egui::Sense::click());
-                    let o_resp = ui.interact(ok_rect, ok_id, egui::Sense::click());
-                    let p = ui.painter();
-                    if c_resp.hovered() || o_resp.hovered() {
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    // 取消按钮
-                    let cr = if c_resp.hovered() {
-                        cancel_rect.translate(egui::vec2(0.0, -1.0))
-                    } else {
-                        cancel_rect
-                    };
-                    if c_resp.hovered() {
-                        paint_soft_shadow(p, cr, 11, pal.glow, 4.0, 14.0);
-                    }
-                    paint_crisp_rounded_fill(p, cr, 11, pal.hover_bg);
-                    paint_crisp_rounded_stroke(
-                        p,
-                        cr,
-                        11,
-                        1.0,
-                        if c_resp.hovered() {
-                            pal.primary
-                        } else {
-                            pal.card_border
-                        },
-                    );
-                    let cc = if c_resp.hovered() {
-                        pal.primary
-                    } else {
-                        pal.ink_soft
-                    };
-                    let cg = p.layout_no_wrap("取消".to_owned(), btn_font.clone(), cc);
                     p.galley(
-                        egui::Pos2::new(
-                            cr.center().x - cg.size().x / 2.0,
-                            cr.center().y - cg.size().y / 2.0,
+                        egui::pos2(
+                            icon_rect.right() + 8.0,
+                            head.center().y - title.size().y * 0.5,
                         ),
-                        cg,
-                        cc,
+                        title,
+                        pal.ink,
                     );
-                    if c_resp.clicked() {
+                    let close_rect = egui::Rect::from_center_size(
+                        egui::pos2(head.right() - 10.0, head.center().y),
+                        egui::vec2(24.0, 24.0),
+                    );
+                    let close_resp = ui
+                        .interact(
+                            close_rect,
+                            ui.make_persistent_id("table_picker_close"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    paint_close_button(&p, close_rect, &pal, close_resp.hovered());
+                    if close_resp.clicked() {
                         cancel = true;
                     }
-                    // 确定按钮：主题渐变 + 柔光阴影
-                    let or = if o_resp.hovered() {
-                        ok_rect.translate(egui::vec2(0.0, -1.0))
-                    } else {
-                        ok_rect
-                    };
-                    paint_soft_shadow(
-                        p,
-                        or,
-                        11,
-                        if o_resp.hovered() {
-                            Color32::from_rgba_unmultiplied(
-                                pal.primary.r(),
-                                pal.primary.g(),
-                                pal.primary.b(),
-                                150,
-                            )
-                        } else {
-                            Color32::from_rgba_unmultiplied(
-                                pal.primary.r(),
-                                pal.primary.g(),
-                                pal.primary.b(),
-                                100,
-                            )
-                        },
-                        8.0,
-                        18.0,
+                    ui.add_space(8.0);
+
+                    // ---- 可选标题（单行紧凑输入框）----
+                    let (cap_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(PICKER_GRID_W, PICKER_CAPTION_H),
+                        egui::Sense::hover(),
                     );
-                    paint_gradient_rounded(p, or, 11, pal.primary, pal.primary2);
-                    let og = p.layout_no_wrap("确定".to_owned(), btn_font.clone(), Color32::WHITE);
+                    paint_crisp_rounded_fill(&p, cap_rect, 8, pal.hover_bg);
+                    let cap_resp = {
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(egui::Rect::from_min_max(
+                                    egui::pos2(cap_rect.left() + 10.0, cap_rect.top()),
+                                    egui::pos2(cap_rect.right() - 10.0, cap_rect.bottom()),
+                                ))
+                                .layout(egui::Layout::left_to_right(egui::Align::Center))
+                                .id_salt("table_picker_caption_child"),
+                        );
+                        child.spacing_mut().item_spacing.x = 0.0;
+                        child.style_mut().visuals.selection.bg_fill =
+                            accent_alpha(pal.primary, 70);
+                        child.style_mut().visuals.selection.stroke =
+                            egui::Stroke::new(1.0, pal.primary);
+                        let edit = egui::TextEdit::singleline(&mut caption)
+                            .id(egui::Id::unique("markd_table_picker_caption"))
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::same(0))
+                            .desired_width((cap_rect.width() - 20.0).max(10.0))
+                            .font(egui::FontId::proportional(12.0))
+                            .text_color(pal.ink)
+                            .char_limit(80)
+                            .hint_text(
+                                egui::RichText::new("表格标题（可选）").color(pal.muted),
+                            );
+                        child.add(edit).on_hover_cursor(egui::CursorIcon::Text)
+                    };
+                    if cap_resp.changed() {
+                        caption = caption.chars().take(80).collect();
+                    }
+                    if cap_resp.has_focus() {
+                        paint_crisp_rounded_stroke(&p, cap_rect.expand(3.0), 10, 3.0, pal.glow);
+                        paint_crisp_rounded_stroke(&p, cap_rect, 8, 1.0, pal.primary);
+                    } else {
+                        paint_crisp_rounded_stroke(&p, cap_rect, 8, 1.0, pal.card_border);
+                    }
+                    ui.add_space(8.0);
+
+                    // ---- 10×8 网格选择器：悬停预览、点击直接插入 ----
+                    let (grid_rect, grid_resp) = ui.allocate_exact_size(
+                        egui::vec2(PICKER_GRID_W, PICKER_GRID_H),
+                        egui::Sense::click(),
+                    );
+                    let hover_cell = ui.ctx().pointer_hover_pos().and_then(|ptr| {
+                        if !grid_rect.contains(ptr) {
+                            return None;
+                        }
+                        let stride = PICKER_CELL + PICKER_CELL_GAP;
+                        let col = (((ptr.x - grid_rect.left()) / stride).floor() as isize)
+                            .clamp(0, PICKER_GRID_COLS as isize - 1)
+                            as usize;
+                        let row = (((ptr.y - grid_rect.top()) / stride).floor() as isize)
+                            .clamp(0, PICKER_GRID_ROWS as isize - 1)
+                            as usize;
+                        Some((row, col))
+                    });
+                    if let Some((row, col)) = hover_cell {
+                        rows = (row + 1).max(TABLE_MIN_ROWS).min(TABLE_MAX_ROWS);
+                        cols = (col + 1).clamp(TABLE_MIN_COLS, TABLE_MAX_COLS);
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let hovered_active = hover_cell.is_some();
+                    let stride = PICKER_CELL + PICKER_CELL_GAP;
+                    for r in 0..PICKER_GRID_ROWS {
+                        for c in 0..PICKER_GRID_COLS {
+                            let rect = egui::Rect::from_min_size(
+                                egui::pos2(
+                                    grid_rect.left() + c as f32 * stride,
+                                    grid_rect.top() + r as f32 * stride,
+                                ),
+                                egui::vec2(PICKER_CELL, PICKER_CELL),
+                            );
+                            let active = r < rows && c < cols;
+                            let (fill, stroke_color) = if active && hovered_active {
+                                (
+                                    accent_alpha(pal.primary, if dark { 95 } else { 72 }),
+                                    pal.primary,
+                                )
+                            } else if active {
+                                (
+                                    accent_alpha(pal.primary, if dark { 45 } else { 28 }),
+                                    accent_alpha(pal.primary, if dark { 150 } else { 120 }),
+                                )
+                            } else {
+                                (pal.hover_bg, pal.card_border)
+                            };
+                            paint_crisp_rounded_fill(&p, rect, 4, fill);
+                            paint_crisp_rounded_stroke(&p, rect, 4, 1.0, stroke_color);
+                        }
+                    }
+                    if grid_resp.clicked() {
+                        confirm = true;
+                    }
+                    ui.add_space(8.0);
+
+                    // ---- 行列步进器：2–20 行（含表头）/ 1–10 列 ----
+                    let (step_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(PICKER_GRID_W, PICKER_STEPPER_H),
+                        egui::Sense::hover(),
+                    );
+                    let group_gap = 8.0;
+                    let group_w = (PICKER_GRID_W - group_gap) * 0.5;
+                    let paint_stepper = |ui: &mut egui::Ui,
+                                         group: egui::Rect,
+                                         label: &str,
+                                         value: usize,
+                                         min: usize,
+                                         max: usize,
+                                         salt: &'static str,
+                                         painter: &egui::Painter|
+                     -> isize {
+                        paint_crisp_rounded_fill(painter, group, 7, pal.hover_bg);
+                        paint_crisp_rounded_stroke(painter, group, 7, 1.0, pal.card_border);
+                        let lg = painter.layout_no_wrap(
+                            label.to_owned(),
+                            egui::FontId::proportional(11.0),
+                            pal.muted,
+                        );
+                        painter.galley(
+                            egui::pos2(group.left() + 8.0, group.center().y - lg.size().y * 0.5),
+                            lg,
+                            pal.muted,
+                        );
+                        let minus_rect = egui::Rect::from_center_size(
+                            egui::pos2(group.left() + 36.0, group.center().y),
+                            egui::vec2(20.0, 20.0),
+                        );
+                        let plus_rect = egui::Rect::from_center_size(
+                            egui::pos2(group.right() - 18.0, group.center().y),
+                            egui::vec2(20.0, 20.0),
+                        );
+                        let minus_resp = ui
+                            .interact(
+                                minus_rect,
+                                ui.make_persistent_id(("table_picker_minus", salt)),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_cursor(if value > min {
+                                egui::CursorIcon::PointingHand
+                            } else {
+                                egui::CursorIcon::Default
+                            });
+                        let plus_resp = ui
+                            .interact(
+                                plus_rect,
+                                ui.make_persistent_id(("table_picker_plus", salt)),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_cursor(if value < max {
+                                egui::CursorIcon::PointingHand
+                            } else {
+                                egui::CursorIcon::Default
+                            });
+                        for (btn_rect, hovered, enabled, is_plus) in [
+                            (minus_rect, minus_resp.hovered(), value > min, false),
+                            (plus_rect, plus_resp.hovered(), value < max, true),
+                        ] {
+                            if hovered && enabled {
+                                painter.rect_filled(
+                                    btn_rect,
+                                    egui::CornerRadius::same(5),
+                                    accent_alpha(pal.primary, 36),
+                                );
+                            }
+                            let color = if !enabled {
+                                pal.muted
+                            } else if hovered {
+                                pal.primary
+                            } else {
+                                pal.ink_soft
+                            };
+                            let stroke = egui::Stroke::new(1.6, color);
+                            let c = btn_rect.center();
+                            painter.line_segment(
+                                [
+                                    egui::pos2(c.x - 3.8, c.y),
+                                    egui::pos2(c.x + 3.8, c.y),
+                                ],
+                                stroke,
+                            );
+                            if is_plus {
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(c.x, c.y - 3.8),
+                                        egui::pos2(c.x, c.y + 3.8),
+                                    ],
+                                    stroke,
+                                );
+                            }
+                        }
+                        let value_g = painter.layout_no_wrap(
+                            value.to_string(),
+                            bold(11.5),
+                            pal.ink,
+                        );
+                        painter.galley(
+                            egui::pos2(
+                                ((minus_rect.right() + plus_rect.left()) * 0.5)
+                                    - value_g.size().x * 0.5,
+                                group.center().y - value_g.size().y * 0.5,
+                            ),
+                            value_g,
+                            pal.ink,
+                        );
+                        let mut delta = 0isize;
+                        if minus_resp.clicked() && value > min {
+                            delta -= 1;
+                        }
+                        if plus_resp.clicked() && value < max {
+                            delta += 1;
+                        }
+                        delta
+                    };
+                    let rows_group =
+                        egui::Rect::from_min_size(step_rect.min, egui::vec2(group_w, PICKER_STEPPER_H));
+                    let cols_group = egui::Rect::from_min_size(
+                        egui::pos2(step_rect.left() + group_w + group_gap, step_rect.top()),
+                        egui::vec2(group_w, PICKER_STEPPER_H),
+                    );
+                    rows = (rows as isize
+                        + paint_stepper(
+                            ui,
+                            rows_group,
+                            "行",
+                            rows,
+                            TABLE_MIN_ROWS,
+                            TABLE_MAX_ROWS,
+                            "rows",
+                            &p,
+                        ))
+                    .clamp(TABLE_MIN_ROWS as isize, TABLE_MAX_ROWS as isize)
+                        as usize;
+                    cols = (cols as isize
+                        + paint_stepper(
+                            ui,
+                            cols_group,
+                            "列",
+                            cols,
+                            TABLE_MIN_COLS,
+                            TABLE_MAX_COLS,
+                            "cols",
+                            &p,
+                        ))
+                    .clamp(TABLE_MIN_COLS as isize, TABLE_MAX_COLS as isize)
+                        as usize;
+                    ui.add_space(8.0);
+
+                    // ---- 底部：当前尺寸 + 插入按钮 ----
+                    let (foot, _) = ui.allocate_exact_size(
+                        egui::vec2(PICKER_GRID_W, PICKER_FOOTER_H),
+                        egui::Sense::hover(),
+                    );
+                    let summary = format!("{rows} 行 × {cols} 列");
+                    let sg = p.layout_no_wrap(
+                        summary,
+                        egui::FontId::proportional(11.5),
+                        pal.ink_soft,
+                    );
                     p.galley(
-                        egui::Pos2::new(
-                            or.center().x - og.size().x / 2.0,
-                            or.center().y - og.size().y / 2.0,
-                        ),
-                        og,
+                        egui::pos2(foot.left() + 2.0, foot.center().y - sg.size().y * 0.5),
+                        sg.clone(),
+                        pal.ink_soft,
+                    );
+                    let btn_w = 56.0;
+                    let btn_rect = egui::Rect::from_min_size(
+                        egui::pos2(foot.right() - btn_w, foot.center().y - 13.0),
+                        egui::vec2(btn_w, 26.0),
+                    );
+                    let btn_resp = ui
+                        .interact(
+                            btn_rect,
+                            ui.make_persistent_id("table_picker_insert"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let br = if btn_resp.hovered() {
+                        btn_rect.translate(egui::vec2(0.0, -1.0))
+                    } else {
+                        btn_rect
+                    };
+                    if btn_resp.hovered() {
+                        paint_soft_shadow(
+                            &p,
+                            br,
+                            7,
+                            accent_alpha(pal.primary, 90),
+                            6.0,
+                            14.0,
+                        );
+                    }
+                    paint_gradient_rounded(&p, br, 7, pal.primary, pal.primary2);
+                    let ig = p.layout_no_wrap(
+                        "插入".to_owned(),
+                        egui::FontId::proportional(12.0),
                         Color32::WHITE,
                     );
-                    if o_resp.clicked() {
+                    p.galley(
+                        egui::pos2(
+                            br.center().x - ig.size().x * 0.5,
+                            br.center().y - ig.size().y * 0.5,
+                        ),
+                        ig,
+                        Color32::WHITE,
+                    );
+                    if btn_resp.clicked() {
                         confirm = true;
                     }
                 });
-                // 右上角 ×（绝对定位在卡片右上）。
-                let card = inner.response.rect;
-                let x_rect = egui::Rect::from_min_size(
-                    egui::Pos2::new(card.right() - 14.0 - 30.0, card.top() + 14.0),
-                    egui::Vec2::splat(30.0),
-                );
-                let x_id = egui::Id::unique("table_dialog_close_btn");
-                let x_resp = ui.interact(x_rect, x_id, egui::Sense::click());
-                if x_resp.hovered() {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                paint_close_button(ui.painter(), x_rect, &pal, x_resp.hovered());
-                if x_resp.clicked() {
-                    cancel = true;
-                }
-                inner
             });
+        self.table_picker_rect = Some(output.response.rect);
+        self.table_caption_text = caption;
+        self.table_picker_rows = rows;
+        self.table_picker_cols = cols;
 
-        self.table_caption_text = caption_text;
-        self.table_rows_text = rows_text;
-        self.table_cols_text = cols_text;
-
-        // Enter 提交（非 textarea）；Esc 关闭。
+        // Enter 按当前尺寸插入；Esc 关闭。
         let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if enter {
@@ -400,19 +578,8 @@ impl MarkdApp {
         }
 
         if confirm && !cancel {
-            let parse = |s: &str, fallback: i32| -> i32 {
-                let v = s
-                    .trim()
-                    .parse::<i32>()
-                    .ok()
-                    .filter(|n| *n != 0)
-                    .unwrap_or(fallback);
-                v
-            };
-            let r = parse(&self.table_rows_text, 3).clamp(2, 20) as usize;
-            let c = parse(&self.table_cols_text, 3).clamp(1, 10) as usize;
             let cap = crate::ast::normalize_table_caption(&self.table_caption_text);
-            let table_src = table_template(r, c);
+            let table_src = table_template(rows, cols);
             let src = if cap.is_empty() {
                 table_src
             } else {
@@ -420,10 +587,11 @@ impl MarkdApp {
             };
             editor::insert_template(&mut self.doc, &mut self.editor, &src);
             self.on_changed();
+            self.close_table_picker();
+            return;
         }
-        let _ = &card_resp;
-        if confirm || cancel {
-            self.table_dialog = false;
+        if cancel {
+            self.close_table_picker();
         }
     }
     /// 表格标题弹窗：插入后可随时添加 / 修改 / 移除可选标题。

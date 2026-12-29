@@ -1550,11 +1550,15 @@ pub fn render_block(
                     plain_grid.push(row.iter().map(|c| crate::ast::inline_plain(c)).collect());
                 }
                 let saved_weights = crate::ast::table_width_weights(source.as_str());
+                // 列数超过 5 且开启「多列横向滚动」时，表格内容比视口更宽，
+                // 由内层横向 ScrollArea 承载滚动条；外框与工具条仍保持视口宽度。
+                let content_w =
+                    table_scroll_content_width(avail, cols, display.hscroll_over_five);
                 let col_widths = table_column_widths_weighted(
                     ui,
                     theme,
                     cols,
-                    avail,
+                    content_w,
                     display.smart_width,
                     &plain_grid,
                     saved_weights.as_deref(),
@@ -1579,7 +1583,7 @@ pub fn render_block(
                         markd_ui_shared::table_sel_rect(sel)
                             == ((0, 0), (rows.len(), cols.saturating_sub(1)))
                     });
-                // 表格字号默认跟随正文普通段落（比主题 body 更准确），
+                // 表格字号默认跟随正文普通段落并自动小一档（比主题 body 更准确），
                 // 用户也可在设置里单独动态调整。
                 let table_font_size = table_text_size(theme, &display);
                 let text_size = table_font_size;
@@ -1634,6 +1638,7 @@ pub fn render_block(
                 let mut bar_import_csv = false;
                 let mut bar_export_image = false;
                 let mut bar_fold_toggle = false;
+                let mut bar_hscroll: Option<bool> = None;
                 let mut bar_fold_preview: Option<bool> = None;
                 let mut bar_fold_rows: Option<usize> = None;
                 let mut bar_fold_all: Option<bool> = None;
@@ -1702,6 +1707,9 @@ pub fn render_block(
                             if out.toggle_fold {
                                 bar_fold_toggle = true;
                             }
+                            if out.set_hscroll_over_five.is_some() {
+                                bar_hscroll = out.set_hscroll_over_five;
+                            }
                             if out.set_fold_preview.is_some() {
                                 bar_fold_preview = out.set_fold_preview;
                             }
@@ -1715,10 +1723,23 @@ pub fn render_block(
                                 bar_notify = out.notify;
                             }
                         }
+                        apply_table_scroll_style(ui, theme);
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("md_table_scroll", idx))
+                            .max_width(avail)
+                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(if content_w > avail + 0.5 {
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                            } else {
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                            })
+                            .show(ui, |ui| {
+                        ui.set_min_width(content_w);
+                        ui.set_max_width(content_w);
                         egui::Grid::new(("md_table", idx))
                             .spacing(Vec2::new(0.0, 0.0))
                             .min_col_width(0.0)
-                            .max_col_width(avail)
+                            .max_col_width(content_w)
                             .show(ui, |ui| {
                                 // ---- 表头行 ----
                                 let mut rects = Vec::new();
@@ -1898,21 +1919,6 @@ pub fn render_block(
                             });
                         normalize_table_row_rects(&mut row_rects);
 
-                        // 长表格折叠入口：全宽一行，点击展开全部 / 收起到前 N 行。
-                        if folded {
-                            footer_clicked = table_partial_footer(
-                                ui,
-                                theme,
-                                &pal,
-                                idx,
-                                avail,
-                                rows.len(),
-                                visible_data_rows,
-                                display.partial_rows.max(1),
-                                false,
-                            );
-                        }
-
                         // 单线分隔 + 活动单元格描边：按「框线样式」决定是否画列线/行线。
                         let p = ui.painter().clone();
                         let grid_top = row_rects
@@ -2032,6 +2038,21 @@ pub fn render_block(
                                 sticky_header_rect = Some(sticky_rect);
                             }
                         }
+                            });
+                        // 长表格折叠入口：固定在视口宽度内，不随横向滚动移动。
+                        if folded {
+                            footer_clicked = table_partial_footer(
+                                ui,
+                                theme,
+                                &pal,
+                                idx,
+                                avail,
+                                rows.len(),
+                                visible_data_rows,
+                                display.partial_rows.max(1),
+                                false,
+                            );
+                        }
                     });
                 // 子单元格底色/线条会盖掉 Frame 的圆角描边：在内容之上裁圆角并重描外框。
                 paint_table_rounded_frame(
@@ -2051,6 +2072,9 @@ pub fn render_block(
 
                 if footer_clicked || bar_fold_toggle {
                     env.actions.push(Action::FoldToggle(idx));
+                }
+                if let Some(v) = bar_hscroll {
+                    env.actions.push(Action::SetTableHScroll(v));
                 }
                 if let Some(v) = bar_fold_preview {
                     env.actions.push(Action::SetTableFoldPreview(v));

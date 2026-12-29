@@ -503,6 +503,45 @@ fn all_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<
 }
 
 #[test]
+fn statusbar_local_backup_blends_into_bar_and_has_leading_divider() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pill = all_text_center(&shapes, "本地备份开").expect("状态栏应显示「本地备份开」");
+
+    // 旧版浅色胶囊的绿色底与绿色描边都不应再出现。
+    let old_fill = egui::Color32::from_rgb(236, 247, 240);
+    let old_stroke = egui::Color32::from_rgba_unmultiplied(22, 163, 74, 55);
+    let shaped_pill = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => {
+            (r.fill == old_fill || r.stroke.color == old_stroke)
+                && r.rect.y_range().contains(pill.y)
+        }
+        _ => false,
+    });
+    assert!(
+        !shaped_pill,
+        "本地备份不应再绘制独立胶囊底色或绿色描边，应与状态栏背景一致"
+    );
+
+    // 主题切换与本地备份之间应有一条竖向分隔线。
+    let has_divider = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::LineSegment { points, .. } => {
+            let vertical = (points[0].x - points[1].x).abs() < 0.5;
+            let near_y = points[0].y < pill.y + 14.0 && points[1].y > pill.y - 14.0;
+            vertical && near_y && points[0].x > pill.x - 120.0 && points[0].x < pill.x
+        }
+        _ => false,
+    });
+    assert!(has_divider, "本地备份文字左侧应有一条小竖线作分隔");
+}
+
+#[test]
 fn statusbar_local_backup_pill_opens_settings_and_switches_off() {
     let ctx = egui::Context::default();
     let mut app = test_app();

@@ -34,7 +34,9 @@ pub use self::{attachment::*, diagram::*, video::*, yfm::*};
 pub use self::{block::*, inline::*, lists::*, media::*};
 pub use markd_ui_table::{
     TABLE_BAR_RECT_KEY, TABLE_MIN_COL_WIDTH, TableBarIcon, TableBarOut, TableBarParams,
+    apply_table_scroll_style,
     TableColDrag, TableDisplayConfig, TablePalette, TableResizeOutcome, normalize_table_row_rects,
+    table_scroll_content_width,
     paint_table_grid_lines, paint_table_rounded_frame, paint_table_sticky_header,
     set_table_bar_visible, set_table_display, table_bar, table_bar_rect_id, table_bar_visible,
     table_caption_ui, table_cell_fill, table_col_drag_widths, table_col_resize_busy,

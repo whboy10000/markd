@@ -97,6 +97,21 @@ pub fn table_column_widths_weighted(
     }
 }
 
+/// 表格超过该列数时启用横向滚动（默认 5 列）。
+pub const TABLE_HSCROLL_COL_THRESHOLD: usize = 5;
+
+/// 列数超过阈值且开启「多列横向滚动」时，给表格内容分配比视口更宽的宽度，
+/// 多出的列通过底部横向滚动条查看。每多一列增加约 0.18 个视口宽度，
+/// 既保证 6 列起一定出现滚动条，也避免列被压得过窄。
+pub fn table_scroll_content_width(viewport_w: f32, cols: usize, enabled: bool) -> f32 {
+    let viewport_w = viewport_w.max(60.0);
+    if enabled && cols > TABLE_HSCROLL_COL_THRESHOLD {
+        viewport_w * (1.0 + 0.18 * (cols - TABLE_HSCROLL_COL_THRESHOLD) as f32)
+    } else {
+        viewport_w
+    }
+}
+
 /// 最小列宽：用户拖拽时不会把任何一列压得完全无法阅读。
 pub const TABLE_MIN_COL_WIDTH: f32 = 48.0;
 
@@ -672,4 +687,20 @@ pub fn paint_table_rounded_frame(
         mask(bl);
     }
     painter.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+}
+
+
+#[cfg(test)]
+mod hscroll_tests {
+    use super::*;
+
+    #[test]
+    fn content_width_only_expands_over_five_columns_when_enabled() {
+        assert!((table_scroll_content_width(800.0, 5, true) - 800.0).abs() < 0.01);
+        assert!((table_scroll_content_width(800.0, 6, false) - 800.0).abs() < 0.01);
+        let six = table_scroll_content_width(800.0, 6, true);
+        assert!(six > 800.0, "6 列开启滚动后内容应比视口更宽：{six}");
+        let eight = table_scroll_content_width(800.0, 8, true);
+        assert!(eight > six, "列数越多内容应越宽，保证每列仍可读：six={six} eight={eight}");
+    }
 }

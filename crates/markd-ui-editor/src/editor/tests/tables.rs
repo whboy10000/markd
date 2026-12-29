@@ -296,165 +296,6 @@ fn drag_in_table_selects_cells_not_whole_table() {
         );
     }
 }
-/// 拖选整张表后点工具条的「居中」：必须整表所有列都居中，不能只在活动单元格
-/// 所在的第一列生效；而且按下工具条时不能把刚拖好的表格选区提前清掉。
-#[test]
-fn whole_table_selection_then_center_aligns_every_column() {
-    use crate::ast::Align;
-    let theme = Theme::get(crate::theme::ThemeKind::Light);
-    let mut images = ImageCache::new();
-    let mut actions: Vec<crate::render::Action> = Vec::new();
-    let mut doc = Document::new(
-        "| 甲列 | 乙列 |\n| --- | --- |\n| 丙 | 丁 |\n| 戊 | 己 |",
-        None,
-    );
-    let mut state = EditorState::default(); // active=0 → 表格编辑态
-    let ctx = egui::Context::default();
-    let mut run = |doc: &mut Document,
-                   state: &mut EditorState,
-                   events: Vec<egui::Event>|
-     -> Vec<egui::epaint::ClippedShape> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 900.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |root| {
-            egui::CentralPanel::default().show(root, |ui| {
-                let c = ui.ctx().clone();
-                let _ = show_editor(
-                    ui,
-                    doc,
-                    state,
-                    &theme,
-                    &c,
-                    &mut images,
-                    None,
-                    &[],
-                    false,
-                    false,
-                    false,
-                    false,
-                    1,
-                    &mut actions,
-                );
-            });
-        });
-        out.textures_delta.clear();
-        out.shapes
-    };
-    let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    fn cell_of(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option<egui::Rect> {
-        shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text().trim() == want => {
-                Some(egui::Rect::from_min_size(t.pos, t.galley.rect.size()))
-            }
-            _ => None,
-        })
-    }
-    fn boxes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
-            match shape {
-                egui::Shape::Rect(r)
-                    if (r.rect.width() - 100.0).abs() < 0.5
-                        && (r.rect.height() - 30.0).abs() < 0.5
-                        && r.corner_radius.nw == 10 =>
-                {
-                    out.push(r.rect);
-                }
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        walk(s, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for cs in shapes {
-            walk(&cs.shape, &mut out);
-        }
-        out.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        out
-    }
-
-    // 静置两帧，让编辑态草稿与工具条建起来。
-    run(&mut doc, &mut state, vec![]);
-    let shapes = run(&mut doc, &mut state, vec![]);
-    let start = cell_of(&shapes, "甲列").expect("应找到表头第一格").center();
-    let end = cell_of(&shapes, "己").expect("应找到数据最后一格").center();
-    let step = |k: usize| {
-        let t = k as f32 / 8.0;
-        egui::pos2(
-            start.x + (end.x - start.x) * t,
-            start.y + (end.y - start.y) * t,
-        )
-    };
-    run(
-        &mut doc,
-        &mut state,
-        vec![egui::Event::PointerMoved(start), btn(start, true)],
-    );
-    for k in 1..=8 {
-        run(
-            &mut doc,
-            &mut state,
-            vec![egui::Event::PointerMoved(step(k))],
-        );
-    }
-    run(&mut doc, &mut state, vec![btn(end, false)]);
-    run(&mut doc, &mut state, vec![]);
-    assert_eq!(
-        state.table_sel,
-        Some((0, (0, 0), (2, 1))),
-        "从表头第一格拖到最后一格应选中整张表"
-    );
-
-    // 工具条渲染一帧并记录矩形；对齐分段控件是第三个 100×30 圆角盒子。
-    let shapes = run(&mut doc, &mut state, vec![]);
-    let seg = *boxes(&shapes).last().expect("应画出对齐分段控件");
-    let pos = seg.center();
-    run(&mut doc, &mut state, vec![egui::Event::PointerMoved(pos)]);
-    run(
-        &mut doc,
-        &mut state,
-        vec![egui::Event::PointerMoved(pos), btn(pos, true)],
-    );
-    run(
-        &mut doc,
-        &mut state,
-        vec![egui::Event::PointerMoved(pos), btn(pos, false)],
-    );
-    run(&mut doc, &mut state, vec![]);
-    run(&mut doc, &mut state, vec![]);
-
-    let draft_aligns = state
-        .table_draft
-        .as_ref()
-        .map(|(_, _, a)| a.clone())
-        .unwrap_or_default();
-    assert_eq!(
-        draft_aligns,
-        vec![Align::Center, Align::Center],
-        "整表选中后点居中应让草稿里所有列都居中"
-    );
-    match &doc.blocks[0] {
-        Block::Table { align, .. } => assert!(
-            align.iter().all(|a| *a == Align::Center),
-            "写回源码后整表所有列都应居中，实际 {align:?}"
-        ),
-        other => panic!("应仍是表格块：{other:?}"),
-    }
-}
-
 /// 编辑态表格单元格也要按对齐设置排版：之前点「居中/右对齐」只改了源码，
 /// 单元格 TextEdit 永远左对齐，看起来像按钮失效。
 #[test]
@@ -1089,7 +930,9 @@ fn wrapped_table_row_fills_full_height_in_edit_mode() {
     let mut images = ImageCache::new();
     let mut actions: Vec<crate::render::Action> = Vec::new();
     let mut doc = Document::new(
-        "| 元素 | 初始化前 | 初始化后 |\n| --- | --- | --- |\n| 数据库列表 | 无 | 出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行 |",
+        // 足够长，确保即使默认字体度量较窄也会真实折成多行，而不是靠
+        // 旧版「每格至少撑两行」的默认高度碰巧超过高度阈值。
+        "| 元素 | 初始化前 | 初始化后 |\n| --- | --- | --- |\n| 数据库列表 | 无 | 出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行 |",
         None,
     );
     let mut state = EditorState::default(); // active=0 → 表格编辑态
@@ -1195,4 +1038,112 @@ fn wrapped_table_row_fills_full_height_in_edit_mode() {
             "编辑态列分隔线应止于行底 {row_bottom:.1}，实际 {bottom:.1}"
         );
     }
+}
+
+/// 编辑态六列表格在开启「多列横向滚动」时，应显示横向滚动条，
+/// 且表格内容宽度超出卡片视口（由内层横向滚动承载）。
+#[test]
+fn six_col_table_in_edit_mode_gets_horizontal_scrollbar() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(
+        "| 列0 | 列1 | 列2 | 列3 | 列4 | 列5 |\n| --- | --- | --- | --- | --- | --- |\n| 值0 | 值1 | 值2 | 值3 | 值4 | 值5 |",
+        None,
+    );
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    crate::render::set_table_display(
+        &ctx,
+        crate::render::TableDisplayConfig {
+            hscroll_over_five: true,
+            ..Default::default()
+        },
+    );
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    &mut doc,
+                    &mut state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    true,
+                    1,
+                    &mut actions,
+                );
+            });
+        },
+    );
+    out.textures_delta.clear();
+    fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &out.shapes {
+        collect(&cs.shape, &mut rects);
+    }
+    let handle = rects.iter().find(|r| {
+        r.rect.height() > 1.0
+            && r.rect.height() <= 6.0
+            && r.rect.width() > 100.0
+            && r.rect.top() > 70.0
+            && r.fill.a() > 24
+    });
+    assert!(
+        handle.is_some(),
+        "六列表格编辑态应画出横向滚动条滑块"
+    );
+    let card = rects
+        .iter()
+        .filter(|r| {
+            r.fill.a() > 0
+                && r.corner_radius.nw > 0
+                && r.rect.width() > 500.0
+                && r.rect.height() > 40.0
+                && r.rect.top() < 100.0
+        })
+        .max_by(|a, b| {
+            (a.rect.width() * a.rect.height())
+                .partial_cmp(&(b.rect.width() * b.rect.height()))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("应找到表格外层卡片");
+    let max_cell_right = rects
+        .iter()
+        .filter(|r| {
+            r.fill.a() > 0
+                && r.corner_radius.nw == 0
+                && r.rect.width() > 30.0
+                && r.rect.height() > 10.0
+                && r.rect.top() >= card.rect.top() + 30.0
+        })
+        .map(|r| r.rect.right())
+        .fold(f32::MIN, f32::max);
+    assert!(
+        max_cell_right > card.rect.right() + 20.0,
+        "六列内容应比卡片视口更宽：cell_right={max_cell_right} card_right={}",
+        card.rect.right()
+    );
 }

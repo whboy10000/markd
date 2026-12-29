@@ -561,7 +561,8 @@ fn code_group_preview_blends_inner_card_with_shell() {
     );
 }
 
-/// 代码正文位于外壳内独立代码卡里：外壳 6px + 代码卡 18px 内边距 = 距外壳左缘 24px。
+/// 代码正文位于外壳内独立代码卡里：外壳 6px + 代码卡 8px 内边距 + 恒定占位的行号栏 29px
+/// = 距外壳左缘 43px（关闭行号也保留同样宽度，切换时正文不横移）。
 #[test]
 fn code_body_text_hugs_panel_left_border() {
     let block = long_code_block();
@@ -589,8 +590,8 @@ fn code_body_text_hugs_panel_left_border() {
         .expect("应画出代码正文");
     let gap = text_left - panel.left();
     assert!(
-        (gap - 24.0).abs() <= 1.5,
-        "代码正文应位于独立代码卡内（期望距外壳左缘 24px，实际 {gap:.2}px，面板 left={:.2}，文字 left={text_left:.2}）",
+        (gap - 43.0).abs() <= 1.5,
+        "代码正文应位于独立代码卡内（期望距外壳左缘 43px，实际 {gap:.2}px，面板 left={:.2}，文字 left={text_left:.2}）",
         panel.left()
     );
 }

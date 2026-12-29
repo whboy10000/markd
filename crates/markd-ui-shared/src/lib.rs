@@ -169,6 +169,8 @@ pub enum Action {
     FoldAllCodes(bool),
     /// 一键折叠 / 展开全部表格。
     FoldAllTables(bool),
+    /// 列数超过 5 列时是否启用横向滚动条。
+    SetTableHScroll(bool),
     /// 切换表格折叠时是否保留前 N 行预览。
     SetTableFoldPreview(bool),
     /// 修改表格折叠时保留的预览行数（1–50）。

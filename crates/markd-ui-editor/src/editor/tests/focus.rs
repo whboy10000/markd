@@ -1149,6 +1149,76 @@ fn callout_line_highlight_starts_at_content_column() {
     );
 }
 
+/// 行号栏显隐切换时，活动代码块 / 代码组的文字起点必须完全一致（编辑光标不横跳）。
+#[test]
+fn code_gutter_width_does_not_shift_edit_caret_when_line_numbers_toggled() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    for (label, src) in [
+        ("代码块", "```rust\nabcdef\n```"),
+        (
+            "代码组",
+            "````code-group\n```java\nabcdef\n```\n```python\nxyz\n```\n````",
+        ),
+    ] {
+        let mut caret_x = Vec::new();
+        for show_line_numbers in [false, true] {
+            let mut doc = Document::new(src, None);
+            let mut state = EditorState {
+                active: 0,
+                focus_req: Some(0),
+                caret_req: Some((0, 3)),
+                ..Default::default()
+            };
+            let mut images = ImageCache::new();
+            let mut actions: Vec<crate::render::Action> = Vec::new();
+            let ctx = egui::Context::default();
+            crate::render::set_code_prefs(
+                &ctx,
+                crate::render::CodePrefs {
+                    show_line_numbers,
+                    ..Default::default()
+                },
+            );
+            for _ in 0..3 {
+                run_editor_frame(
+                    &ctx,
+                    &mut doc,
+                    &mut state,
+                    &theme,
+                    &mut images,
+                    &mut actions,
+                    vec![],
+                );
+            }
+            let shapes = run_editor_frame_shapes(
+                &ctx,
+                &mut doc,
+                &mut state,
+                &theme,
+                &mut images,
+                &mut actions,
+                vec![],
+            );
+            let caret = shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} 行号={show_line_numbers} 应绘制自定义光标"));
+            caret_x.push(caret.center().x);
+        }
+        assert!(
+            (caret_x[0] - caret_x[1]).abs() < 0.5,
+            "{label} 光标 x 随行号开关横跳：隐藏={} 显示={}",
+            caret_x[0],
+            caret_x[1]
+        );
+    }
+}
+
 /// 代码块 / 代码组的当前行浅蓝高亮带固定从代码正文首字母列开始铺，
 /// 不能从卡片最左边一路盖过来，也不能随光标在行内移动而左右伸缩。
 #[test]

@@ -217,13 +217,8 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("显示工作区栏", "工作区 顶栏", Page::Personalize),
     ("显示格式工具条", "工具条 按钮", Page::Personalize),
     (
-        "显示右下角「回到开头」按钮",
-        "右下角 回到开头 悬浮按钮 悬浮跳转 隐藏",
-        Page::Personalize,
-    ),
-    (
-        "显示右上角「前往结尾」按钮",
-        "右上角 前往结尾 悬浮按钮 悬浮跳转 隐藏",
+        "显示右下角跳转按钮",
+        "右下角 回到开头 前往结尾 悬浮按钮 悬浮跳转 自动切换 隐藏",
         Page::Personalize,
     ),
     ("字体大小（正文）", "字号 font 文字大小", Page::Editor),
@@ -7398,8 +7393,8 @@ impl Settings {
                     let custom_font = cfg.table_font_size.is_some();
                     let mut reset_follow = false;
                     let font_desc = format!(
-                        "表格单元格文字大小；默认跟随正文普通段落字号（当前 {:.1}px），也可单独调整 10–36px。",
-                        cfg.paragraph.size
+                        "表格单元格文字大小；默认跟随正文普通段落并自动小一档（当前 {:.1}px），也可单独调整 10–36px。",
+                        markd_core::workspace::table_font_size_for_body(cfg.paragraph.size)
                     );
                     let font_changed = row(
                         ui,
@@ -7425,7 +7420,7 @@ impl Settings {
                                     if custom_font {
                                         let resp = ui.add(
                                             egui::Button::new(
-                                                RichText::new("跟随正文")
+                                                RichText::new("恢复默认")
                                                     .size(11.0)
                                                     .color(pal.muted),
                                             )
@@ -7504,6 +7499,14 @@ impl Settings {
                         "按各列内容的实际长度分配宽度，而不是所有列平均分；关闭后回到等宽列。",
                         focus,
                         &mut cfg.table_smart_width,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "多列横向滚动",
+                        "列数超过 5 列时显示横向滚动条，可左右拖动查看全部列。",
+                        focus,
+                        &mut cfg.table_hscroll_over_five,
                     );
                     group_changed
                 });
@@ -7986,18 +7989,10 @@ impl Settings {
                     group_changed |= bool_row(
                         ui,
                         theme,
-                        "显示右下角「回到开头」按钮",
-                        "鼠标移到编辑区右下角时出现的悬浮跳转按钮；也可在按钮上右键隐藏。",
+                        "显示右下角跳转按钮",
+                        "鼠标移到编辑区右下角时出现的悬浮跳转按钮，按滚动位置自动在「前往结尾 / 回到开头」间切换；也可在按钮上右键隐藏。",
                         focus,
-                        &mut cfg.show_jump_to_start,
-                    );
-                    group_changed |= bool_row(
-                        ui,
-                        theme,
-                        "显示右上角「前往结尾」按钮",
-                        "鼠标移到编辑区右上角时出现的悬浮跳转按钮；也可在按钮上右键隐藏。",
-                        focus,
-                        &mut cfg.show_jump_to_end,
+                        &mut cfg.show_jump_button,
                     );
                     group_changed
                 });

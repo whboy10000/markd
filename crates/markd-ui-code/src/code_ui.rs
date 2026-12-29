@@ -277,7 +277,8 @@ fn pal(dark: bool) -> CP {
             danger: Color32::from_rgb(0xfb, 0x71, 0x85),
             danger_soft: Color32::from_rgba_unmultiplied(251, 113, 133, 33),
             gutter: Color32::from_rgba_unmultiplied(255, 255, 255, 8),
-            gutter_line: Color32::from_rgba_unmultiplied(255, 255, 255, 19),
+            // 行号栏与代码区之间的主题色竖线：用可见的强调色而不是几乎看不见的灰线。
+            gutter_line: Color32::from_rgba_unmultiplied(154, 162, 255, 92),
             dark: true,
         }
     } else {
@@ -300,7 +301,8 @@ fn pal(dark: bool) -> CP {
             danger: Color32::from_rgb(0xe1, 0x1d, 0x48),
             danger_soft: Color32::from_rgba_unmultiplied(225, 29, 72, 22),
             gutter: Color32::from_rgb(0xf6, 0xf8, 0xfe),
-            gutter_line: Color32::from_rgba_unmultiplied(27, 34, 51, 19),
+            // 行号栏与代码区之间的主题色竖线：用可见的强调色而不是几乎看不见的灰线。
+            gutter_line: Color32::from_rgba_unmultiplied(99, 102, 241, 88),
             dark: false,
         }
     }
@@ -5136,13 +5138,6 @@ pub fn paint_code_gutter(
         Pos2::new(body.left() + w, body.bottom()),
     );
     p.rect_filled(g, egui::CornerRadius::same(0), cp.gutter);
-    p.line_segment(
-        [
-            Pos2::new(g.right() - 0.5, g.top()),
-            Pos2::new(g.right() - 0.5, g.bottom()),
-        ],
-        Stroke::new(1.0, cp.gutter_line),
-    );
     let mut clicked = false;
     for i in 0..lines {
         let y0 = body.top() + i as f32 * line_h;
@@ -5194,6 +5189,15 @@ pub fn paint_code_gutter(
             clicked = true;
         }
     }
+    // 主题色分隔竖线最后画，避免被行悬停底色或断点圆点压淡；
+    // 位置贴住行号栏右缘，正对代码首字母之前的留白边界。
+    p.line_segment(
+        [
+            Pos2::new(g.right() - 0.5, g.top()),
+            Pos2::new(g.right() - 0.5, g.bottom()),
+        ],
+        Stroke::new(1.0, cp.gutter_line),
+    );
     clicked
 }
 
@@ -5372,5 +5376,73 @@ mod tests {
                 .abs()
                 <= 0.01
         );
+    }
+
+    /// 行号栏与代码区之间必须有一条清晰可见的主题色竖线，位置贴住行号栏右缘。
+    #[test]
+    fn gutter_divider_draws_visible_theme_accent_line() {
+        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0));
+        let body = Rect::from_min_size(
+            Pos2::new(100.0, 100.0),
+            Vec2::new(CODE_GUTTER_W, 90.0),
+        );
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let p = ui.painter().clone();
+                    let mut actions = Vec::new();
+                    let _ = paint_code_gutter(
+                        ui,
+                        &p,
+                        &theme,
+                        0,
+                        3,
+                        body,
+                        30.0,
+                        &[],
+                        &mut actions,
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        fn find_line(shape: &egui::Shape, want_x: f32) -> Option<egui::Stroke> {
+            match shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if (points[0].x - want_x).abs() < 0.75
+                        && (points[1].x - want_x).abs() < 0.75
+                        && (points[0].y - points[1].y).abs() > 20.0 =>
+                {
+                    Some(*stroke)
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find_line(s, want_x)),
+                _ => None,
+            }
+        }
+        let want_x = body.right() - 0.5;
+        let stroke = out
+            .shapes
+            .iter()
+            .find_map(|cs| find_line(&cs.shape, want_x))
+            .expect("行号栏右缘应画出一条贯通的分隔竖线");
+        let cp = pal(false);
+        assert_eq!(stroke.color, cp.gutter_line, "分隔线应使用主题强调色");
+        assert!(
+            stroke.color.a() >= 70,
+            "分隔线不透明度应足够可见，实际 {}",
+            stroke.color.a()
+        );
+        assert!(
+            stroke.color.b() > stroke.color.r(),
+            "浅色主题的分隔线应呈主题靛紫色，而不是灰色：{:?}",
+            stroke.color
+        );
+        assert!(stroke.width >= 1.0);
     }
 }

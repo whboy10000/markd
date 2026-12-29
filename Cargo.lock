@@ -3031,6 +3031,7 @@ dependencies = [
  "markd-ui-code",
  "markd-ui-color-picker",
  "markd-ui-editor",
+ "markd-ui-emoji",
  "markd-ui-features",
  "markd-ui-icons",
  "markd-ui-image-insert",
@@ -3128,6 +3129,16 @@ dependencies = [
  "markd-ui-shared",
  "markd-ui-table",
  "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "markd-ui-emoji"
+version = "2026.12.28"
+dependencies = [
+ "egui",
+ "markd-core-theme",
+ "serde",
  "serde_json",
 ]
 

@@ -37,6 +37,7 @@ markd-ui-selbar.workspace = true
 markd-ui-settings.workspace = true
 markd-ui-shared.workspace = true
 markd-ui-color-picker.workspace = true
+markd-ui-emoji.workspace = true
 markd-ui-table.workspace = true
 markd-ui-terminal.workspace = true
 

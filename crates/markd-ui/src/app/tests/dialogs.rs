@@ -994,67 +994,70 @@ fn sidebar_click_toggles_and_switches() {
     assert!(outline);
 }
 
-/// 模态对话框要开在视口正中，而不是 egui 级联出来的左上角。
-/// 「插入超链接」已改为光标上方的轻弹窗，单独由下面的锚点测试覆盖。
-/// 对话框外框用它的三处文字（标题 +「插入」+「取消」）的并集近似；
-/// 菜单栏的「插入」在窗口顶部 80px 内，按 y 排除，标题取最后一个同名文字。
+/// 插入表格现在是光标轻弹窗：悬停在光标上方、贴近光标 x，不再是大尺寸居中模态框；
+/// 10×8 网格悬停选行列后点击直接插入对应尺寸。
 #[test]
-fn modal_dialogs_open_at_viewport_center() {
-    let openers: Vec<(&str, fn(&mut MarkdApp))> = vec![("插入表格", |a| a.table_dialog = true)];
-    for (title, open) in openers {
-        let ctx = egui::Context::default();
-        let mut app = test_app();
-        let mut frame = eframe::Frame::_new_kittest();
-        app.doc = Document::new("段落", None);
-        app.home = false;
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-        open(&mut app);
-        let mut shapes = Vec::new();
-        for _ in 0..4 {
-            let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-            shapes = s;
-        }
-        let mut box_rect = egui::Rect::NOTHING;
-        let mut found: Vec<String> = Vec::new();
-        for cs in shapes.iter().rev() {
-            let egui::Shape::Text(t) = &cs.shape else {
-                continue;
-            };
-            let text = t.galley.text().to_string();
-            let in_body = t.pos.y >= EDITOR_TOP;
-            let take = if text == title {
-                // 只取最靠后的一个（弹层在菜单之后绘制）
-                found.iter().all(|s| s != "标题")
-            } else {
-                in_body && matches!(text.as_str(), "插入" | "取消" | "确定") && found.len() < 3
-            };
-            if take {
-                box_rect = box_rect.union(t.galley.rect.translate(t.pos.to_vec2()));
-                found.push(if text == title {
-                    "标题".to_string()
-                } else {
-                    text
-                });
-            }
-        }
-        assert_eq!(
-            found.len(),
-            3,
-            "{title} 应渲染出标题与两个按钮，实际 {found:?}"
-        );
-        let area = ctx.content_rect();
-        let off = box_rect.center().to_vec2() - area.center().to_vec2();
-        assert!(
-            off.x.abs() < 80.0 && off.y.abs() < 80.0,
-            "{title} 应居中弹出：对话框外框 {box_rect:?}（中心 {:.0}, {:.0}），内容区 {area:?}（中心 {:.0}, {:.0}），偏移 ({:.0}, {:.0})",
-            box_rect.center().x,
-            box_rect.center().y,
-            area.center().x,
-            area.center().y,
-            off.x,
-            off.y
-        );
+fn table_insert_picker_sits_above_caret_and_grid_click_inserts_selected_size() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut src = String::new();
+    for i in 0..12 {
+        src.push_str(&format!("第{i}段文字\n\n"));
     }
+    app.home = false;
+    app.doc = Document::new(&src, None);
+    app.editor.active = 10;
+    app.editor.focus_req = Some(10);
+    app.editor.last_cursor = 3;
+    for _ in 0..6 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let caret = app
+        .editor
+        .caret_anchor
+        .expect("编辑态聚焦后应记录光标屏幕矩形");
+
+    app.open_table_dialog();
+    for _ in 0..3 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let popup = app.table_picker_rect.expect("插入表格轻弹窗应有卡片矩形");
+    assert!(
+        popup.width() < 300.0 && popup.height() < 400.0,
+        "插入表格应是紧凑小弹窗，实际 {popup:?}"
+    );
+    assert!(
+        popup.bottom() <= caret.top() - 4.0,
+        "轻弹窗应悬停在光标上方：popup={popup:?}, caret={caret:?}"
+    );
+    assert!(
+        (popup.center().x - caret.center().x).abs() < 140.0,
+        "轻弹窗应横向贴近光标：popup={popup:?}, caret={caret:?}"
+    );
+
+    // 网格位置：弹窗内边距 12 + 头部 26 + 间距 8 + 标题框 30 + 间距 8。
+    let grid_left = popup.left() + 12.0;
+    let grid_top = popup.top() + 12.0 + 26.0 + 8.0 + 30.0 + 8.0;
+    let stride = 17.0 + 4.0;
+    // 悬停第 5 行第 4 列（行列从 1 开始）并点击：应插入 5 行（含表头）× 4 列。
+    let cell = egui::pos2(
+        grid_left + 3.0 * stride + 8.5,
+        grid_top + 4.0 * stride + 8.5,
+    );
+    click_at(&ctx, &mut app, &mut frame, cell);
+    assert!(!app.table_dialog, "点击网格后弹窗应关闭");
+    let out = app.doc.source();
+    let table_lines: Vec<&str> = out
+        .lines()
+        .filter(|l| l.trim_start().starts_with('|'))
+        .collect();
+    assert_eq!(table_lines.len(), 6, "应生成表头 + 5 行数据：{out}");
+    assert_eq!(
+        table_lines[0].matches("标题").count(),
+        4,
+        "表头应有 4 列：{out}"
+    );
 }
 
 /// 超链接轻弹窗应悬停在光标上方（不是居中模态框），并且在输入框里打字时
@@ -11085,10 +11088,10 @@ fn architecture_notice_shows_as_toast_and_auto_dismisses() {
     assert!(!has_toast, "自动消失后不应再绘制提示文字");
 }
 
-/// 插入表格弹窗：标题、说明、两个数字输入与按钮按参考页呈现；
+/// 插入表格轻弹窗：只有紧凑的标题、可选标题输入、行列步进器与网格；
 /// 默认 4 行×3 列，按 Enter 直接生成含表头 + 3 行空白数据的 Markdown 表格。
 #[test]
-fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
+fn table_insert_picker_is_compact_and_enter_inserts_default_table() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -11108,20 +11111,21 @@ fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
             _ => None,
         })
         .collect();
-    for want in [
-        "插入表格",
-        "选择行数与列数；标题可选，留空则只插入纯表格，不生成标题或占位文字。",
-        "表格标题（可选）",
-        "行数（含表头）",
-        "列数",
-        "取消",
-        "确定",
-    ] {
+    for want in ["插入表格", "行", "列", "4 行 × 3 列", "插入"] {
         assert!(
             labels.iter().any(|s| s == want),
-            "插入表格弹窗缺少「{want}」"
+            "插入表格轻弹窗缺少「{want}」：{labels:?}"
         );
     }
+    for old in ["选择行数与列数；标题可选，留空则只插入纯表格，不生成标题或占位文字。", "取消", "确定"] {
+        assert!(
+            !labels.iter().any(|s| s == old),
+            "新轻弹窗不应再出现旧弹窗文案「{old}」"
+        );
+    }
+    let popup = app.table_picker_rect.expect("轻弹窗应有卡片矩形");
+    assert!(popup.width() < 300.0, "轻弹窗应保持紧凑宽度：{popup:?}");
+
     let enter = egui::Event::Key {
         key: egui::Key::Enter,
         physical_key: None,
@@ -11137,7 +11141,11 @@ fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
         .filter(|l| l.trim_start().starts_with('|'))
         .collect();
     assert_eq!(table_lines.len(), 5, "默认应生成表头 + 3 行数据：{src}");
-    assert!(table_lines[0].contains("标题"), "表头应写「标题」：{src}");
+    assert_eq!(
+        table_lines[0].matches("标题").count(),
+        3,
+        "表头应有 3 列：{src}"
+    );
     assert!(
         table_lines[1].replace(' ', "").contains("---"),
         "第二行应为分隔行：{src}"

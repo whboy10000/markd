@@ -2408,8 +2408,9 @@ impl MarkdApp {
             if super::paint::theme_switch_button(ui, &self.theme).clicked() {
                 chosen = Some(Command::ThemeNext);
             }
-            ui.add_space(8.0);
-            // 本地备份：状态胶囊，点击在胶囊正上方弹出轻弹窗（备份方式 / 保存周期 / 手动备份）。
+            // 小竖线把主题切换与本地备份分开，样式与其他状态栏分隔线一致。
+            status_vsep(ui, &pal);
+            // 本地备份：透明幽灵按钮（与状态栏底色一致、无边框），点击在正上方弹出轻弹窗。
             let backup_on = self.config.backup_mode != markd_core::workspace::BackupMode::Off;
             let backup_resp = local_backup_pill(ui, &self.theme, &pal, backup_on);
             if backup_resp.clicked() {
@@ -2528,14 +2529,14 @@ fn file_encoding_label(doc: &Document) -> &'static str {
     }
 }
 
-/// 状态栏「本地备份开/关」胶囊：深色药丸 + 绿色开关圆点，点击打开本地备份设置。
+/// 状态栏「本地备份开/关」幽灵按钮：透明底、无边框（与状态栏背景完全一致），
+/// 仅保留状态圆点 + 文字；悬停时与主题切换按钮一样铺柔和圆角底并转强调色。
 fn local_backup_pill(
     ui: &mut egui::Ui,
     theme: &Theme,
     pal: &ToolbarPalette,
     on: bool,
 ) -> egui::Response {
-    let dark = theme.kind.is_dark();
     let label = if on { "本地备份开" } else { "本地备份关" };
     let font = egui::FontId::proportional(12.0);
     let text_w = ui
@@ -2544,61 +2545,48 @@ fn local_backup_pill(
         .size()
         .x;
     let h = 24.0;
-    let w = 10.0 + 10.0 + 5.0 + text_w + 11.0;
+    let pad_x = 8.0;
+    let dot_d = 9.6;
+    let gap = 6.0;
+    let w = pad_x * 2.0 + dot_d + gap + text_w;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         let p = ui.painter();
-        let (bg, border, fg) = if dark {
-            (
-                Color32::from_rgb(29, 34, 31),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-                if on {
-                    Color32::from_rgb(212, 218, 214)
-                } else {
-                    Color32::from_rgb(150, 158, 153)
-                },
-            )
-        } else if on {
-            (
-                Color32::from_rgb(236, 247, 240),
-                Color32::from_rgba_unmultiplied(22, 163, 74, 55),
-                Color32::from_rgb(31, 78, 52),
-            )
+        let radius = egui::CornerRadius::same(6);
+        if hovered {
+            p.rect_filled(rect, radius, pal.hover_bg);
+        }
+        let fg = if hovered {
+            theme.accent
         } else {
-            (
-                Color32::from_rgba_unmultiplied(pal.ink.r(), pal.ink.g(), pal.ink.b(), 10),
-                pal.pill_border,
-                pal.tool_label,
-            )
+            pal.tool_label
         };
-        p.rect_filled(rect, 12.0, bg);
-        p.rect_stroke(
-            rect,
-            egui::CornerRadius::same(12),
-            egui::Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
-        let dot_c = egui::pos2(rect.left() + 15.0, rect.center().y);
+        let dot_c = egui::pos2(rect.left() + pad_x + dot_d * 0.5, rect.center().y);
         if on {
             p.circle_filled(dot_c, 4.8, Color32::from_rgb(34, 197, 94));
             p.circle_filled(
                 dot_c,
                 2.0,
-                if dark {
+                if theme.kind.is_dark() {
                     Color32::from_rgb(221, 226, 223)
                 } else {
                     Color32::WHITE
                 },
             );
         } else {
-            p.circle_filled(dot_c, 4.4, Color32::from_rgb(128, 136, 132));
-            p.circle_filled(dot_c, 1.8, bg);
+            // 空心灰环直接透出状态栏底色，避免依赖某个固定背景色。
+            p.circle_stroke(
+                dot_c,
+                3.4,
+                egui::Stroke::new(2.0, Color32::from_rgb(128, 136, 132)),
+            );
         }
         p.text(
-            egui::pos2(rect.left() + 25.0, rect.center().y),
+            egui::pos2(rect.left() + pad_x + dot_d + gap, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             font,

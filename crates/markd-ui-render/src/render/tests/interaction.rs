@@ -314,7 +314,7 @@ fn clicking_row_blank_places_caret_at_line_end() {
     );
 }
 
-/// 表格正文与表头都用正文字号，同时线条和次要文字对比度比旧版更清晰。
+/// 表格正文与表头都使用表格字号（默认比正文小一档），同时线条和次要文字对比度更清晰。
 #[test]
 fn table_text_matches_body_size_and_contrast_is_crisper() {
     use crate::ast::Align;
@@ -369,11 +369,13 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
             _ => None,
         })
     };
-    assert_eq!(size_of("名称"), Some(theme.body), "表头字号应与正文一致");
+    let want = table_text_size(&theme, &table_display(&ctx));
+    assert_eq!(want, 14.0, "正文 16px 时表格默认字号应为 14px");
+    assert_eq!(size_of("名称"), Some(want), "表头字号应与表格字号一致");
     assert_eq!(
         size_of("内容"),
-        Some(theme.body),
-        "表格正文字号应与正文一致"
+        Some(want),
+        "表格正文字号应与表格字号一致"
     );
     let pal = table_palette(&theme);
     assert!(
@@ -389,12 +391,12 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
     assert!(pal.ink_soft.r() < 0x59, "次要文字应加深以提高对比度");
 }
 
-/// 表格字号默认跟随正文普通段落；单独设置后渲染态立即采用新字号。
+/// 表格字号默认跟随正文普通段落并自动小一档；单独设置后渲染态立即采用新字号。
 #[test]
 fn table_font_size_defaults_to_paragraph_and_honors_custom_override() {
     use crate::ast::Align;
     let mut theme = Theme::get(ThemeKind::Light);
-    theme.paragraph.size = 13.0;
+    theme.paragraph.size = 16.0;
     let mut images = ImageCache::new();
     let outline: Vec<OutlineItem> = Vec::new();
     let mk = |s: &str| vec![Inline::Text(s.to_string())];
@@ -405,7 +407,7 @@ fn table_font_size_defaults_to_paragraph_and_honors_custom_override() {
         align: vec![Align::Left, Align::Left],
         source: String::new().into(),
     };
-    for (configured, want) in [(0.0_f32, 13.0_f32), (11.0, 11.0)] {
+    for (configured, want) in [(0.0_f32, 14.0_f32), (11.0, 11.0)] {
         let ctx = egui::Context::default();
         set_table_display(
             &ctx,
@@ -931,7 +933,7 @@ fn wrapped_table_row_stretches_short_cells_and_grid_lines() {
         source: String::new().into(),
     };
     let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 500.0));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 500.0));
     let _ = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
     let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
 
@@ -957,7 +959,7 @@ fn wrapped_table_row_stretches_short_cells_and_grid_lines() {
     assert!(last_row.len() >= 3, "应画出末行三格底色，实际 {last_row:?}");
     let row_bottom = last_row.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
     assert!(
-        row_bottom - last_top > 40.0,
+        row_bottom - last_top > 30.0,
         "末行应被长单元格撑成多行高度，实际 {row_bottom} - {last_top}"
     );
     for r in &last_row {
@@ -1045,5 +1047,146 @@ fn single_line_table_rows_are_compact() {
     assert!(
         cells.iter().all(|h| (*h - 28.0).abs() < 1.0),
         "单行单元格高度应紧凑到 ~28px，实际 {cells:?}"
+    );
+}
+
+/// 列数超过 5 列且开启「多列横向滚动」时，表格底部会绘制可拖动的横向滚动条；
+/// 5 列及以下、或关闭该设置时不出现。
+#[test]
+fn table_over_five_columns_shows_horizontal_scrollbar() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let has_scrollbar = |cols: usize, enabled: bool| -> bool {
+        let head: Vec<_> = (0..cols).map(|i| mk(&format!("列{i}"))).collect();
+        let row: Vec<_> = (0..cols).map(|i| mk(&format!("值{i}"))).collect();
+        let block = Block::Table {
+            caption: String::new(),
+            head,
+            rows: vec![row],
+            align: vec![Align::Left; cols],
+            source: String::new().into(),
+        };
+        let ctx = egui::Context::default();
+        set_table_display(
+            &ctx,
+            TableDisplayConfig {
+                hscroll_over_five: enabled,
+                ..Default::default()
+            },
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        let _ = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+        let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+        // 滑块是表格底部一条薄短圆角矩形（占位 8px，滑块约 4px 高，带主题色）。
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => {
+                r.rect.height() > 1.0
+                    && r.rect.height() <= 6.0
+                    && r.rect.width() > 100.0
+                    && r.rect.top() > 70.0
+                    && r.fill.a() > 24
+            }
+            _ => false,
+        })
+    };
+    assert!(!has_scrollbar(5, true), "5 列不应出现横向滚动条");
+    assert!(!has_scrollbar(6, false), "关闭多列横向滚动后 6 列不应出现滚动条");
+    assert!(has_scrollbar(6, true), "开启后 6 列应显示横向滚动条");
+}
+
+/// 六列表格的横向滚动条可拖动：向右拖动滑块后列内容应向左滚动。
+#[test]
+fn dragging_table_horizontal_scrollbar_scrolls_columns() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let cols = 6usize;
+    let head: Vec<_> = (0..cols).map(|i| mk(&format!("列{i}"))).collect();
+    let row: Vec<_> = (0..cols).map(|i| mk(&format!("值{i}"))).collect();
+    let block = Block::Table {
+        caption: String::new(),
+        head,
+        rows: vec![row],
+        align: vec![Align::Left; cols],
+        source: String::new().into(),
+    };
+    let ctx = egui::Context::default();
+    set_table_display(
+        &ctx,
+        TableDisplayConfig {
+            hscroll_over_five: true,
+            ..Default::default()
+        },
+    );
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+    let _ = draw_table_collect(&ctx, &theme, &block, screen, vec![], None);
+    let shapes = draw_table_collect(&ctx, &theme, &block, screen, vec![], None).0;
+    let col_x = |shapes: &[egui::epaint::ClippedShape]| -> f32 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "列1" => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("应渲染出第二列表头")
+    };
+    let x_before = col_x(&shapes);
+    let handle = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.height() > 1.0
+                    && r.rect.height() <= 6.0
+                    && r.rect.width() > 100.0
+                    && r.rect.top() > 70.0
+                    && r.fill.a() > 24 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("六列表格应画出横向滚动条滑块");
+    let start = handle.center();
+    let end = start + egui::vec2(80.0, 0.0);
+    let btn = |p: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = draw_table_collect(
+        &ctx,
+        &theme,
+        &block,
+        screen,
+        vec![egui::Event::PointerMoved(start)],
+        None,
+    );
+    let _ = draw_table_collect(&ctx, &theme, &block, screen, vec![btn(start, true)], None);
+    for step in 1..=4 {
+        let p = start + (end - start) * (step as f32 / 4.0);
+        let _ = draw_table_collect(
+            &ctx,
+            &theme,
+            &block,
+            screen,
+            vec![egui::Event::PointerMoved(p)],
+            None,
+        );
+    }
+    let _ = draw_table_collect(
+        &ctx,
+        &theme,
+        &block,
+        screen,
+        vec![btn(end, false), egui::Event::PointerMoved(end)],
+        None,
+    );
+    let shapes = draw_table_collect(&ctx, &theme, &block, screen, vec![], None).0;
+    let x_after = col_x(&shapes);
+    assert!(
+        x_after < x_before - 30.0,
+        "向右拖动滚动条后表格内容应向左滚动：before={x_before} after={x_after}"
     );
 }

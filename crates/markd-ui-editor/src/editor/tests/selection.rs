@@ -1454,7 +1454,8 @@ fn quote_list_selection_band_starts_after_bullet() {
 
 /// 代码块 / 代码组被跨块选区整行选中时，选区底色左缘必须落在代码正文列，
 /// 不能向左铺到外壳左缘的左内边距 / 行号栏（活动编辑块与渲染态块同一口径）。
-fn assert_code_selection_band_starts_at_content(src: &str, active: usize) {
+/// 返回各代码块正文列的左缘，供跨行号开关对齐断言使用。
+fn code_selection_lefts(src: &str, active: usize, show_line_numbers: bool) -> Vec<f32> {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let mut images = ImageCache::new();
     let mut actions: Vec<crate::render::Action> = Vec::new();
@@ -1466,11 +1467,21 @@ fn assert_code_selection_band_starts_at_content(src: &str, active: usize) {
         .filter(|(_, b)| matches!(b, Block::Code { .. } | Block::CodeGroup { .. }))
         .map(|(i, _)| i)
         .collect();
-    assert!(code_idxs.len() >= 3, "夹具应包含至少 3 个代码类块：{code_idxs:?}");
+    assert!(
+        code_idxs.len() >= 3,
+        "夹具应包含至少 3 个代码类块：{code_idxs:?}"
+    );
     let last = *code_idxs.last().unwrap();
     let mut state = EditorState::default();
     state.active = active;
     let ctx = egui::Context::default();
+    crate::render::set_code_prefs(
+        &ctx,
+        crate::render::CodePrefs {
+            show_line_numbers,
+            ..Default::default()
+        },
+    );
     run_editor_frame(
         &ctx,
         &mut doc,
@@ -1513,7 +1524,10 @@ fn assert_code_selection_band_starts_at_content(src: &str, active: usize) {
             .collect();
         assert!(!row.is_empty(), "代码块 {idx} 没有选区矩形：{rects:?}");
         let min_x = row.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
-        let max_x = row.iter().map(|r| r.min.x).fold(f32::NEG_INFINITY, f32::max);
+        let max_x = row
+            .iter()
+            .map(|r| r.min.x)
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!(
             (min_x - max_x).abs() < 0.75,
             "代码块 {idx} 各行选区左缘应一致：min={min_x}, max={max_x}, 矩形={row:?}"
@@ -1531,6 +1545,11 @@ fn assert_code_selection_band_starts_at_content(src: &str, active: usize) {
             "活动与渲染态代码块的选区左缘应对齐正文列：{x_lefts:?}"
         );
     }
+    x_lefts
+}
+
+fn assert_code_selection_band_starts_at_content(src: &str, active: usize) {
+    code_selection_lefts(src, active, false);
 }
 
 #[test]
@@ -1543,9 +1562,7 @@ fn code_block_selection_band_keeps_left_padding_clear() {
 
 #[test]
 fn code_group_selection_band_keeps_left_padding_clear() {
-    let group = |lang: &str, body: &str| {
-        format!("````code-group\n```{lang}\n{body}\n```\n````")
-    };
+    let group = |lang: &str, body: &str| format!("````code-group\n```{lang}\n{body}\n```\n````");
     // 活动块放在前面的普通段落，让三个代码组都走渲染态逐行选区高亮；
     // 活动代码组自己的拖选走 TextEdit 原生选区，不经过这条行带绘制路径。
     let src = format!(
@@ -1555,6 +1572,42 @@ fn code_group_selection_band_keeps_left_padding_clear() {
         group("py", "print('c')"),
     );
     assert_code_selection_band_starts_at_content(&src, 0);
+}
+
+/// 行号栏显隐切换时，代码块 / 代码组正文左缘（活动编辑态与渲染态）必须完全一致，
+/// 不能因为关闭行号就把正文向左挪、打开行号又向右跳。
+#[test]
+fn code_gutter_width_constant_when_line_numbers_toggled() {
+    let group = |lang: &str, body: &str| format!("````code-group\n```{lang}\n{body}\n```\n````");
+    let cases = [
+        (
+            "代码块",
+            "```rust\nfn a() {}\n```\n\n```js\nlet b = 2;\n```\n\n```py\nprint('c')\n```"
+                .to_string(),
+            0,
+        ),
+        (
+            "代码组",
+            format!(
+                "说明\n\n{}\n\n{}\n\n{}",
+                group("rust", "fn a() {}"),
+                group("js", "let b = 2;"),
+                group("py", "print('c')"),
+            ),
+            0,
+        ),
+    ];
+    for (label, src, active) in cases {
+        let hidden = code_selection_lefts(&src, active, false);
+        let shown = code_selection_lefts(&src, active, true);
+        assert_eq!(hidden.len(), shown.len(), "{label} 夹具块数应一致");
+        for (i, (h, s)) in hidden.iter().zip(shown.iter()).enumerate() {
+            assert!(
+                (h - s).abs() < 0.75,
+                "{label} 第 {i} 块正文左缘随行号开关横移：隐藏={hidden:?} 显示={shown:?}"
+            );
+        }
+    }
 }
 
 fn collect_selection_rect(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {

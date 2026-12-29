@@ -68,7 +68,6 @@ fn build_code_te<'a, F>(
     page_w: f32,
     code_no_wrap: bool,
     code_content_w: f32,
-    show_ln: bool,
     theme: &Theme,
     code_layouter: &'a mut F,
 ) -> TextEdit<'a>
@@ -88,7 +87,7 @@ where
         });
     te = match edit_kind {
         EditKind::Code { .. } => {
-            let base_w = (page_w - 24.0 - if show_ln { render::CODE_GUTTER_W } else { 0.0 }).max(80.0);
+            let base_w = (page_w - 24.0 - render::CODE_GUTTER_W).max(80.0);
             let w = if code_no_wrap && code_content_w > base_w {
                 code_content_w + 8.0
             } else {
@@ -116,7 +115,7 @@ where
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO),
         EditKind::CodeGroup { .. } => {
-            let base_w = (page_w - 24.0 - if show_ln { render::CODE_GUTTER_W } else { 0.0 }).max(80.0);
+            let base_w = (page_w - 24.0 - render::CODE_GUTTER_W).max(80.0);
             let w = if code_no_wrap && code_content_w > base_w {
                 code_content_w + 8.0
             } else {
@@ -220,7 +219,6 @@ where
                                 page_w,
                                 code_no_wrap,
                                 code_content_w,
-                                show_ln,
                                 theme,
                                 code_layouter,
                             );
@@ -231,7 +229,7 @@ where
                                 ui.add_space(5.0);
                             }
                             let mut te_out: Option<egui::text_edit::TextEditOutput> = None;
-                            let left_pad = if show_ln { 8 } else { 18 };
+                            let left_pad = 8;
                             let card = render::code_inner_card(
                                 ui,
                                 theme,
@@ -244,9 +242,8 @@ where
                                 |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
-                                        if show_ln {
-                                            ui.add_space(render::CODE_GUTTER_W);
-                                        }
+                                        // 行号栏宽度恒定占位：关闭行号时也保留同样宽度，切换时正文不横移。
+                                        ui.add_space(render::CODE_GUTTER_W);
                                         ui.vertical(|ui| {
                                             let out = if state.code_wrap {
                                                 show_caretless_text_edit(ui, te)
@@ -432,7 +429,6 @@ where
             page_w,
             code_no_wrap,
             code_content_w,
-            show_ln,
             theme,
             code_layouter,
         );
@@ -621,7 +617,6 @@ where
                                 page_w,
                                 code_no_wrap,
                                 code_content_w,
-                                show_ln,
                                 theme,
                                 code_layouter,
                             );
@@ -631,7 +626,7 @@ where
                                 ui.add_space(5.0);
                             }
                             let mut te_out: Option<egui::text_edit::TextEditOutput> = None;
-                            let left_pad = if show_ln { 8 } else { 18 };
+                            let left_pad = 8;
                             let card = render::code_inner_card(
                                 ui,
                                 theme,
@@ -644,9 +639,8 @@ where
                                 |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
-                                        if show_ln {
-                                            ui.add_space(render::CODE_GUTTER_W);
-                                        }
+                                        // 行号栏宽度恒定占位：关闭行号时也保留同样宽度，切换时正文不横移。
+                                        ui.add_space(render::CODE_GUTTER_W);
                                         ui.vertical(|ui| {
                                             let out = if state.code_wrap {
                                                 show_caretless_text_edit(ui, te)

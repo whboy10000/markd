@@ -2353,11 +2353,11 @@ fn home_nav_row_keeps_gap_from_floating_scrollbar() {
     );
 }
 
-/// 悬浮跳转按钮（参考页 `back-to-top-preview.html`）：右下角「回到开头」/ 右上角「前往结尾」
-/// 尺寸对齐参考页（46×46），边距收紧到 4pt 尽量贴住右上 / 右下角，各自感应区出现、
-/// 悬停后点击发起平滑滚动、指针离开后收起，且点击不穿透成正文落点。
+/// 右下角单个悬浮跳转按钮：尺寸 38×38、贴近编辑区右下角，指针进入右下角感应区出现；
+/// 未到结尾时指向「前往结尾」，点击平滑滚到结尾后自动切换为「回到开头」，
+/// 再点击平滑回到开头并切回「前往结尾」；指针离开后收起，点击不穿透正文。
 #[test]
-fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
+fn editor_jump_button_switches_between_end_and_start_and_scrolls_smoothly() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.home = false;
@@ -2370,7 +2370,7 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
     let mut frame = eframe::Frame::_new_kittest();
     let away = egui::pos2(400.0, 400.0);
 
-    // 指针在正文中间时默认不显示任何按钮。
+    // 指针在正文中间时默认不显示按钮。
     for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
@@ -2380,27 +2380,26 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
         );
     }
     assert!(
-        !app.jump_buttons.start_visible() && !app.jump_buttons.end_visible(),
-        "指针不在角落感应区时不应显示跳转按钮"
+        !app.jump_buttons.visible(),
+        "指针不在右下角感应区时不应显示跳转按钮"
     );
-    let start = app.jump_buttons.last_start_rect;
-    let end = app.jump_buttons.last_end_rect;
+    let rect = app.jump_buttons.last_rect;
     let size = super::super::jump_buttons::JUMP_BUTTON_SIZE;
     assert!(
-        (start.width() - size).abs() < 0.5 && (start.height() - size).abs() < 0.5,
+        (rect.width() - size).abs() < 0.5 && (rect.height() - size).abs() < 0.5,
         "按钮应为 {size}×{size}，实际 {:?}",
-        start.size()
+        rect.size()
     );
     assert!(
-        (start.right() - end.right()).abs() < 0.5 && end.top() < start.top(),
-        "两个按钮应共用同一条右缘，前往结尾在右上角：start={start:?} end={end:?}"
+        rect.right() > 1230.0 && (800.0 - rect.bottom() - 24.0).abs() < 60.0,
+        "跳转按钮应固定在编辑区右下角，实际 {rect:?}"
     );
     assert!(
-        start.right() > 1230.0 && (800.0 - start.bottom() - 24.0).abs() < 60.0,
-        "右下按钮应紧贴编辑区右侧与底部（仅留 4pt 间隙），实际 {start:?}"
+        !app.jump_buttons.points_to_start(),
+        "文章在开头时按钮应指向「前往结尾」"
     );
 
-    // 先把文档滚到中后段（指针放在正文中间滚轮）。
+    // 先把文档滚到中段（指针放在正文中间滚轮）。
     for _ in 0..10 {
         run_real_frame_ext(
             &ctx,
@@ -2424,24 +2423,27 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
         app.editor.scroll_offset
     );
 
-    // 指针进入右下角感应区（不压在按钮上）→ 只显示「回到开头」。
-    let zone_start = egui::pos2(start.left() - 30.0, start.top() - 30.0);
+    // 指针进入右下角感应区（不压在按钮上）→ 显示单个按钮，且中段仍指去结尾。
+    let zone = egui::pos2(rect.left() - 30.0, rect.top() - 30.0);
     for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
             &mut app,
             &mut frame,
-            vec![egui::Event::PointerMoved(zone_start)],
+            vec![egui::Event::PointerMoved(zone)],
         );
     }
     assert!(
-        app.jump_buttons.start_visible(),
-        "指针进入右下角感应区应显示回到开头按钮"
+        app.jump_buttons.visible(),
+        "指针进入右下角感应区应显示跳转按钮"
     );
-    assert!(!app.jump_buttons.end_visible());
+    assert!(
+        !app.jump_buttons.points_to_start(),
+        "文章在中段时按钮应指向「前往结尾」"
+    );
 
-    // 悬停按钮本体 → 点击 → 发起平滑回到开头，且点击不穿透正文。
-    let center = start.center();
+    // 悬停按钮本体 → 点击 → 发起平滑前往结尾，且点击不穿透正文。
+    let center = rect.center();
     let active_before = app.editor.active;
     for _ in 0..3 {
         run_real_frame_ext(
@@ -2463,16 +2465,18 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
         &mut frame,
         vec![pointer_button(center, false)],
     );
-    assert!(app.editor.scroll_to_top_req, "点击按钮应发起回到开头请求");
+    assert!(
+        app.editor.scroll_to_bottom_req,
+        "点击按钮应发起前往结尾请求"
+    );
     assert_eq!(
         app.editor.active, active_before,
         "点击悬浮按钮不应穿透到正文里改变活动块"
     );
 
-    // 平滑滚动：中间帧必须出现中间偏移（不是瞬移），最终停在文档开头。
     let before = app.editor.scroll_offset;
     let mut mid_seen = false;
-    for _ in 0..45 {
+    for _ in 0..60 {
         run_real_frame_ext(
             &ctx,
             &mut app,
@@ -2480,83 +2484,16 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
             vec![egui::Event::PointerMoved(center)],
         );
         let off = app.editor.scroll_offset;
-        if off > 1.0 && off < before - 1.0 {
+        if off > before + 1.0
+            && off + app.editor.scroll_viewport_h < app.editor.scroll_content_h - 2.0
+        {
             mid_seen = true;
         }
     }
     assert!(
         mid_seen,
-        "回到开头应走平滑动画（46ms 级时长），而不是一帧瞬移：before={before}"
+        "前往结尾应走平滑动画，而不是一帧瞬移：before={before}"
     );
-    assert!(
-        app.editor.scroll_offset < 1.0,
-        "动画结束后应回到文档开头，实际 {}",
-        app.editor.scroll_offset
-    );
-
-    // 指针离开按钮与感应区 → 延迟后收起（参考页 220ms hover 离开 + 260ms 感应区延迟）。
-    for _ in 0..45 {
-        run_real_frame_ext(
-            &ctx,
-            &mut app,
-            &mut frame,
-            vec![egui::Event::PointerMoved(away)],
-        );
-    }
-    assert!(
-        !app.jump_buttons.start_visible(),
-        "指针离开右下角后应隐藏回到开头按钮"
-    );
-
-    // 指针进入右上角感应区 → 只显示「前往结尾」。
-    let zone_end = egui::pos2(end.left() - 30.0, end.bottom() + 30.0);
-    for _ in 0..3 {
-        run_real_frame_ext(
-            &ctx,
-            &mut app,
-            &mut frame,
-            vec![egui::Event::PointerMoved(zone_end)],
-        );
-    }
-    assert!(
-        app.jump_buttons.end_visible(),
-        "指针进入右上角感应区应显示前往结尾按钮"
-    );
-    assert!(!app.jump_buttons.start_visible());
-
-    let end_center = end.center();
-    for _ in 0..3 {
-        run_real_frame_ext(
-            &ctx,
-            &mut app,
-            &mut frame,
-            vec![egui::Event::PointerMoved(end_center)],
-        );
-    }
-    run_real_frame_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![pointer_button(end_center, true)],
-    );
-    run_real_frame_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![pointer_button(end_center, false)],
-    );
-    assert!(
-        app.editor.scroll_to_bottom_req,
-        "点击按钮应发起前往结尾请求"
-    );
-    for _ in 0..60 {
-        run_real_frame_ext(
-            &ctx,
-            &mut app,
-            &mut frame,
-            vec![egui::Event::PointerMoved(end_center)],
-        );
-    }
     let reached_end = app.editor.scroll_offset + app.editor.scroll_viewport_h
         >= app.editor.scroll_content_h - 2.0;
     assert!(
@@ -2566,8 +2503,65 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
         app.editor.scroll_viewport_h,
         app.editor.scroll_content_h
     );
+    assert!(
+        app.jump_buttons.points_to_start(),
+        "到达结尾后按钮应自动切换为「回到开头」"
+    );
+    assert!(
+        app.jump_buttons.visible(),
+        "指针停留在按钮上时切换后应保持可见"
+    );
+    assert!(
+        (app.jump_buttons.last_rect.center() - center).length() < 0.5,
+        "切换图标时按钮应留在右下角原位"
+    );
 
-    // 指针离开 → 前往结尾按钮收起。
+    // 再点同一个按钮 → 平滑回到开头，到达后切回「前往结尾」。
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(center, true)],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(center, false)],
+    );
+    assert!(
+        app.editor.scroll_to_top_req,
+        "到达结尾后点击按钮应发起回到开头请求"
+    );
+    let before_top = app.editor.scroll_offset;
+    let mut mid_top_seen = false;
+    for _ in 0..60 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        let off = app.editor.scroll_offset;
+        if off > 1.0 && off < before_top - 1.0 {
+            mid_top_seen = true;
+        }
+    }
+    assert!(
+        mid_top_seen,
+        "回到开头应走平滑动画，而不是一帧瞬移：before={before_top}"
+    );
+    assert!(
+        app.editor.scroll_offset < 1.0,
+        "动画结束后应回到文档开头，实际 {}",
+        app.editor.scroll_offset
+    );
+    assert!(
+        !app.jump_buttons.points_to_start(),
+        "回到开头后按钮应自动切换回「前往结尾」"
+    );
+
+    // 指针离开按钮与感应区 → 延迟后收起。
     for _ in 0..45 {
         run_real_frame_ext(
             &ctx,
@@ -2577,13 +2571,13 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
         );
     }
     assert!(
-        !app.jump_buttons.end_visible(),
-        "指针离开右上角后应隐藏前往结尾按钮"
+        !app.jump_buttons.visible(),
+        "指针离开右下角后应隐藏跳转按钮"
     );
 }
 
-/// 跳转按钮的右键菜单：可以右键直接隐藏、也能切换「默认显示」；设置里的两个开关
-/// 关掉后，即使指针进入角落感应区也不再出现。
+/// 跳转按钮的右键菜单：可以右键直接隐藏、也能切换「默认显示」；设置开关关掉后，
+/// 即使指针进入右下角感应区也不再出现，重新打开后恢复。
 #[test]
 fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility() {
     let ctx = egui::Context::default();
@@ -2598,7 +2592,7 @@ fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility
     let mut frame = eframe::Frame::_new_kittest();
     let away = egui::pos2(400.0, 400.0);
 
-    // 指针滚到中段，方便同时让「回到开头」显示。
+    // 指针滚到中段，方便让右下角按钮显示。
     for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
@@ -2624,22 +2618,21 @@ fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility
             ],
         );
     }
-    assert!(app.config.show_jump_to_start, "默认应显示回到开头按钮");
-    assert!(app.config.show_jump_to_end, "默认应显示前往结尾按钮");
-    let start = app.jump_buttons.last_start_rect;
-    let zone_start = egui::pos2(start.left() - 30.0, start.top() - 30.0);
+    assert!(app.config.show_jump_button, "默认应显示右下角跳转按钮");
+    let rect = app.jump_buttons.last_rect;
+    let zone = egui::pos2(rect.left() - 30.0, rect.top() - 30.0);
     for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
             &mut app,
             &mut frame,
-            vec![egui::Event::PointerMoved(zone_start)],
+            vec![egui::Event::PointerMoved(zone)],
         );
     }
-    assert!(app.jump_buttons.start_visible());
+    assert!(app.jump_buttons.visible());
 
     // 右键按钮 → 打开菜单（按下帧只登记，松开后打开）。
-    let center = start.center();
+    let center = rect.center();
     for _ in 0..2 {
         run_real_frame_ext(
             &ctx,
@@ -2690,9 +2683,9 @@ fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility
     }
     let mut hide_pos = None;
     for cs in &shapes {
-        find_text(&cs.shape, "隐藏「回到开头」按钮", &mut hide_pos);
+        find_text(&cs.shape, "隐藏跳转按钮", &mut hide_pos);
     }
-    let hide_pos = hide_pos.expect("右键菜单应显示「隐藏「回到开头」按钮」");
+    let hide_pos = hide_pos.expect("右键菜单应显示「隐藏跳转按钮」");
     for pressed in [true, false] {
         run_real_frame_ext(
             &ctx,
@@ -2709,51 +2702,48 @@ fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility
             &ctx,
             &mut app,
             &mut frame,
-            vec![egui::Event::PointerMoved(zone_start)],
+            vec![egui::Event::PointerMoved(zone)],
         );
     }
     assert!(
-        !app.config.show_jump_to_start,
-        "点击「隐藏」应把回到开头按钮的默认显示关掉"
+        !app.config.show_jump_button,
+        "点击「隐藏」应把跳转按钮的默认显示关掉"
     );
     assert!(
-        !app.jump_buttons.start_visible(),
+        !app.jump_buttons.visible(),
         "隐藏后指针停在右下角感应区也不应再出现"
     );
 
-    // 设置里关掉右上角按钮：进入右上角感应区也不显示；再打开后恢复。
-    let end = app.jump_buttons.last_end_rect;
-    let zone_end = egui::pos2(end.left() - 30.0, end.bottom() + 30.0);
-    app.config.show_jump_to_end = false;
+    // 设置里关掉：进入右下角感应区也不显示；再打开后恢复。
+    app.config.show_jump_button = false;
     for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
             &mut app,
             &mut frame,
-            vec![egui::Event::PointerMoved(zone_end)],
+            vec![egui::Event::PointerMoved(zone)],
         );
     }
     assert!(
-        !app.jump_buttons.end_visible(),
-        "设置关闭后右上角按钮不应出现"
+        !app.jump_buttons.visible(),
+        "设置关闭后右下角按钮不应出现"
     );
-    app.config.show_jump_to_end = true;
+    app.config.show_jump_button = true;
     for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
             &mut app,
             &mut frame,
-            vec![egui::Event::PointerMoved(zone_end)],
+            vec![egui::Event::PointerMoved(zone)],
         );
     }
     assert!(
-        app.jump_buttons.end_visible(),
-        "设置重新打开后右上角按钮应恢复出现"
+        app.jump_buttons.visible(),
+        "设置重新打开后右下角按钮应恢复出现"
     );
 
     // 恢复默认，避免影响本机配置。
-    app.config.show_jump_to_start = true;
-    app.config.show_jump_to_end = true;
+    app.config.show_jump_button = true;
     app.config.save();
 }
 

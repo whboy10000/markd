@@ -938,7 +938,7 @@ pub struct MarkdApp {
     config: Config,
     theme: Theme,
     editor: EditorState,
-    /// 编辑区右下角「回到开头」/ 右上角「前往结尾」悬浮按钮的动画与感应区状态。
+    /// 编辑区右下角悬浮跳转按钮（开头 ↔ 结尾自动切换）的动画与感应区状态。
     jump_buttons: jump_buttons::JumpButtons,
     /// 选中文字后的轻量快捷工具栏（与参考网页 `.selbar` 对齐）。
     selbar: markd_ui_selbar::State,
@@ -1017,12 +1017,17 @@ pub struct MarkdApp {
     pending_notice: Option<String>,
     about: bool,
     table_dialog: bool,
-    /// 插入表格弹窗的可选标题 / 行数 / 列数输入缓冲（默认空标题、4 行、3 列）。
+    /// 插入表格轻弹窗的可选标题输入缓冲。
     table_caption_text: String,
-    table_rows_text: String,
-    table_cols_text: String,
-    /// 打开弹窗后首帧把焦点移到「表格标题」输入框。
-    table_dialog_focus: bool,
+    /// 插入表格轻弹窗当前选中的行数（含表头，2–20）与列数（1–10）。
+    table_picker_rows: usize,
+    table_picker_cols: usize,
+    /// 轻弹窗锚定的光标/选区矩形。
+    table_picker_anchor: Option<egui::Rect>,
+    /// 上一帧轻弹窗实际矩形，用于判断点击弹窗外关闭。
+    table_picker_rect: Option<egui::Rect>,
+    /// 打开当帧的点击来自工具条，不能立刻按「点击弹窗外」关闭。
+    table_picker_just_opened: bool,
     /// 表格卡片「标题」按钮 / 点击标题打开的标题编辑弹窗。
     table_caption_dialog: Option<crate::app::dialogs::table_dialog::TableCaptionDialogState>,
     /// 插入链接弹窗。
@@ -1075,7 +1080,7 @@ pub struct MarkdApp {
     font_color_dialog: FontColorDialog,
     /// 高亮颜色弹窗（默认高亮 / 预设底色 / 清除高亮）。
     highlight_dialog: HighlightDialog,
-    emoji_picker: emoji_picker::EmojiPickerState,
+    emoji_picker: markd_ui_emoji::EmojiPickerState,
     /// 行内标签背景色弹窗状态。
     tag_pop: tag_pop::TagPopState,
     /// 「插入行内代码」样式轻弹窗状态。

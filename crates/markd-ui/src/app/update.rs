@@ -511,6 +511,7 @@ impl eframe::App for MarkdApp {
             || self.terminal.has_focus()
             || self.mindmap_dialog.open
             || self.git_graph_dialog.open
+            || self.table_dialog
             || self.formula_studio.is_open()
             || self.pdf.is_busy()
             || self.pdf_browser_prompt
@@ -585,16 +586,12 @@ impl eframe::App for MarkdApp {
                     .and_then(|p| p.parent())
                     .map(|p| p.to_path_buf());
                 let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
-                // 角落跳转按钮可见时，把它们的占位传给编辑器：空白点击 / 右键 / 折叠标题这些
-                // 几何判定必须避开，否则点「回到开头」会顺带把光标甩到文档末尾。
-                let (reserve_start, reserve_end) =
-                    super::jump_buttons::reserve_rects(ui.max_rect());
+                // 右下角跳转按钮可见时，把它的占位传给编辑器：空白点击 / 右键 / 折叠标题这些
+                // 几何判定必须避开，否则点按钮会顺带把光标甩到文档末尾。
+                let reserve = super::jump_buttons::reserve_rect(ui.max_rect());
                 let mut guard: Option<egui::Rect> = None;
-                if self.config.show_jump_to_start && self.jump_buttons.start_active() {
-                    guard = Some(reserve_start);
-                }
-                if self.config.show_jump_to_end && self.jump_buttons.end_active() {
-                    guard = Some(guard.map_or(reserve_end, |g| g.union(reserve_end)));
+                if self.config.show_jump_button && self.jump_buttons.active() {
+                    guard = Some(reserve);
                 }
                 for r in [
                     self.selbar.last_bar_rect,
@@ -618,6 +615,7 @@ impl eframe::App for MarkdApp {
                         border: self.config.table_border,
                         smart_width: self.config.table_smart_width,
                         freeze_header: self.config.table_freeze_header,
+                        hscroll_over_five: self.config.table_hscroll_over_five,
                         partial_display: self.config.table_partial_display,
                         partial_rows: self.config.table_partial_rows.max(1),
                         font_size: markd_core::workspace::table_font_size_px(&self.config),
@@ -643,7 +641,7 @@ impl eframe::App for MarkdApp {
                     tab_key,
                     &mut actions,
                 );
-                // 右下角「回到开头」/ 右上角「前往结尾」悬浮按钮：点击后交给编辑器的
+                // 右下角悬浮跳转按钮（开头 ↔ 结尾自动切换）：点击后交给编辑器的
                 // 平滑滚动动画，下面两帧起由 view.rs / source_mode.rs 逐帧推进。
                 let (jump, jump_prefs_changed) = super::jump_buttons::show_jump_buttons(
                     ui,
@@ -654,8 +652,7 @@ impl eframe::App for MarkdApp {
                         viewport_h: self.editor.scroll_viewport_h,
                     },
                     &self.theme,
-                    &mut self.config.show_jump_to_start,
-                    &mut self.config.show_jump_to_end,
+                    &mut self.config.show_jump_button,
                     &mut self.jump_buttons,
                 );
                 if jump_prefs_changed {
@@ -1025,6 +1022,24 @@ impl eframe::App for MarkdApp {
                     self.config.save();
                     ctx.request_repaint();
                 }
+                Action::SetTableHScroll(v) => {
+                    self.config.table_hscroll_over_five = v;
+                    self.config.save();
+                    crate::render::set_table_display(
+                        &ctx,
+                        markd_ui_table::TableDisplayConfig {
+                            zebra: self.config.table_zebra,
+                            border: self.config.table_border,
+                            smart_width: self.config.table_smart_width,
+                            freeze_header: self.config.table_freeze_header,
+                            hscroll_over_five: self.config.table_hscroll_over_five,
+                            partial_display: self.config.table_partial_display,
+                            partial_rows: self.config.table_partial_rows.max(1),
+                            font_size: markd_core::workspace::table_font_size_px(&self.config),
+                        },
+                    );
+                    ctx.request_repaint();
+                }
                 Action::ToggleCodeWrap => {
                     self.config.code_wrap = !self.config.code_wrap;
                     self.editor.code_wrap = self.config.code_wrap;
@@ -1125,6 +1140,7 @@ impl eframe::App for MarkdApp {
                             border: self.config.table_border,
                             smart_width: self.config.table_smart_width,
                             freeze_header: self.config.table_freeze_header,
+                            hscroll_over_five: self.config.table_hscroll_over_five,
                             partial_display: self.config.table_partial_display,
                             partial_rows: self.config.table_partial_rows.max(1),
                             font_size: markd_core::workspace::table_font_size_px(&self.config),
@@ -1142,6 +1158,7 @@ impl eframe::App for MarkdApp {
                             border: self.config.table_border,
                             smart_width: self.config.table_smart_width,
                             freeze_header: self.config.table_freeze_header,
+                            hscroll_over_five: self.config.table_hscroll_over_five,
                             partial_display: self.config.table_partial_display,
                             partial_rows: self.config.table_partial_rows.max(1),
                             font_size: markd_core::workspace::table_font_size_px(&self.config),

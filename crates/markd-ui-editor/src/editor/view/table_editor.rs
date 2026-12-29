@@ -203,6 +203,9 @@ pub(in crate::editor) fn show_active_table(
                 if out.toggle_fold {
                     actions.push(render::Action::FoldToggle(idx));
                 }
+                if let Some(v) = out.set_hscroll_over_five {
+                    actions.push(render::Action::SetTableHScroll(v));
+                }
                 if let Some(v) = out.set_fold_preview {
                     actions.push(render::Action::SetTableFoldPreview(v));
                 }
@@ -227,7 +230,9 @@ pub(in crate::editor) fn show_active_table(
                     c.min(cols - 1),
                 )
             });
-            let avail_w = ui.available_width().min(page_w).max(60.0);
+            let viewport_w = ui.available_width().min(page_w).max(60.0);
+            let content_w =
+                render::table_scroll_content_width(viewport_w, cols, display.hscroll_over_five);
             let mut plain_grid: Vec<Vec<String>> = grid
                 .iter()
                 .map(|row| {
@@ -244,7 +249,7 @@ pub(in crate::editor) fn show_active_table(
                 ui,
                 theme,
                 cols,
-                avail_w,
+                content_w,
                 display.smart_width,
                 &plain_grid,
                 source_weights.as_deref(),
@@ -252,8 +257,9 @@ pub(in crate::editor) fn show_active_table(
             plain_grid.clear();
             // 拖拽分隔线期间用实时列宽覆盖，松手后写回源码。
             let col_widths = render::table_col_drag_widths(ctx, idx, &col_widths);
-            ui.set_min_width(avail_w);
-            // 与渲染态一致：表格表头和正文都使用表格字号（默认跟随正文段落），
+            ui.set_min_width(viewport_w);
+            ui.set_max_width(viewport_w);
+            // 与渲染态一致：表格表头和正文都使用表格字号（默认比正文段落小一档），
             // 避免编辑态/渲染态切换时字号跳动。
             let table_font_size = render::table_text_size(theme, &display);
             let head_size = table_font_size;
@@ -266,10 +272,15 @@ pub(in crate::editor) fn show_active_table(
             // 同一行所有单元格统一到该行高度，避免换行行里短单元格的底色、
             // 活动格描边和列分隔线悬空或断开。
             let mut row_heights: Vec<f32> = Vec::with_capacity(visible_data_rows + 1);
+            // 每格文字（含空格的单行光标高度）的实测高度：用于把每格文字块在整行高度里
+            // 垂直居中，而不是让 TextEdit 按整行最小高度把文字顶在上/下边缘。
+            let mut cell_text_heights: Vec<Vec<f32>> =
+                Vec::with_capacity(visible_data_rows + 1);
             for (ri, row) in grid.iter().take(visible_data_rows + 1).enumerate() {
                 let is_head = ri == 0;
                 let text_size = if is_head { head_size } else { body_size };
                 let mut max_h = min_content_h;
+                let mut row_text_heights = vec![0.0_f32; cols];
                 for (ci, cell) in row.iter().enumerate() {
                     let cell_w = col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
                     // 单元格 TextEdit 的外框宽度就是列宽 `cell_w`，左右各 13px
@@ -304,17 +315,43 @@ pub(in crate::editor) fn show_active_table(
                         section.format.line_height = Some(line_h);
                     }
                     let h = ui.fonts_mut(|f| f.layout_job(job)).size().y;
+                    // 空单元格的 galley 高度为 0，但光标仍占一个 row_height；
+                    // 按 row_height 参与居中，空表插入后光标才会垂直居中。
+                    if ci < cols {
+                        row_text_heights[ci] = h.max(row_h);
+                    }
                     max_h = max_h.max(h);
                 }
+                cell_text_heights.push(row_text_heights);
                 row_heights.push(max_h + CELL_MARGIN_Y);
             }
+            // 行左侧的悬浮加号要画在表格外侧（左侧留白），不能放在横向 ScrollArea
+            // 里面：ScrollArea 的 clip_rect 从表格左缘开始，加号会被
+            // `table_edge_plus_menu` 夹回单元格左内边距，正好盖住首列文字——用户点
+            // 第二行首字母时会误触「插入行」，光标跳到新行、退格也删不掉换行。
+            // 因此把几何信息带出 ScrollArea，等它在外部 UI（完整编辑区裁剪）里绘制/命中。
+            let mut edge_row_rects: Vec<Vec<egui::Rect>> = Vec::new();
+            let mut edge_sticky: Option<egui::Rect> = None;
+            render::apply_table_scroll_style(ui, theme);
+            egui::ScrollArea::horizontal()
+                .id_salt(("table_edit_scroll", idx))
+                .max_width(viewport_w)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(if content_w > viewport_w + 0.5 {
+                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                } else {
+                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                })
+                .show(ui, |ui| {
+            ui.set_min_width(content_w);
+            ui.set_max_width(content_w);
             let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
             let mut cell_fills: Vec<Vec<egui::Color32>> = Vec::new();
             let mut sticky_for_plus: Option<egui::Rect> = None;
             egui::Grid::new(("table_edit", idx))
                 .spacing(egui::Vec2::new(0.0, 0.0))
                 .min_col_width(0.0)
-                .max_col_width(avail_w)
+                .max_col_width(content_w)
                 .show(ui, |ui| {
                     for (ri, row) in grid.iter_mut().enumerate().take(visible_data_rows + 1) {
                         let mut cell_rects: Vec<egui::Rect> = Vec::new();
@@ -353,22 +390,28 @@ pub(in crate::editor) fn show_active_table(
                                 egui::FontFamily::Proportional
                             };
                             let a = aligns.get(ci).copied().unwrap_or(crate::ast::Align::Left);
+                            // 文字块在格内垂直居中靠 TextEdit 上下内边距补齐，垂直对齐必须是
+                            // TOP：否则空单元格 galley 高度为 0，CENTER 会把光标起点放在格子
+                            // 中线，光标只往下延伸半截，看起来一直靠下。
                             let align2 = match a {
-                                crate::ast::Align::Left => egui::Align2::LEFT_CENTER,
-                                crate::ast::Align::Center => egui::Align2::CENTER_CENTER,
-                                crate::ast::Align::Right => egui::Align2::RIGHT_CENTER,
+                                crate::ast::Align::Left => egui::Align2::LEFT_TOP,
+                                crate::ast::Align::Center => egui::Align2::CENTER_TOP,
+                                crate::ast::Align::Right => egui::Align2::RIGHT_TOP,
                             };
                             let will_focus = state.table_focus == Some((ri, ci));
                             let before_cell_state = (state.table_cell, state.table_text_sel);
                             let font_id = egui::FontId::new(text_size, family);
-                            // TextEdit 的 `min_size` 会把矮内容在框内垂直居中，底色仍只铺
-                            // 内容高度；用 `desired_rows` 把内层高度本身撑到行高，
-                            // 背景、命中区与边框才会整格一致。
                             let line_h =
                                 ui.fonts_mut(|f| f.row_height(&font_id)) + extra_line_spacing;
-                            let inner_target = (cell_min_h - CELL_MARGIN_Y).max(0.0);
-                            let need_rows =
-                                ((inner_target / line_h.max(1.0)).ceil() as usize).max(1);
+                            let content_h = cell_text_heights
+                                .get(ri)
+                                .and_then(|r| r.get(ci))
+                                .copied()
+                                .unwrap_or(0.0)
+                                .max(line_h);
+                            let pad_total = (cell_min_h - content_h).max(0.0);
+                            let pad_top = (pad_total * 0.5).round() as i8;
+                            let pad_bottom = (pad_total - pad_top as f32).round() as i8;
                             // 单元格与主编辑区同一套行内富文本排版：缓冲区仍是原始
                             // Markdown，标记以 0.1px 透明字隐藏，光标仍按缓冲区字符
                             // 下标工作。只有当光标停在本格（且没有拖选）时才把光标
@@ -414,7 +457,11 @@ pub(in crate::editor) fn show_active_table(
                             // 否则 TextEdit 的文字 / 选区会反过来盖在芯片底色上。
                             let under_text = ui.painter().add(egui::Shape::Noop);
                             let out = egui::TextEdit::multiline(cell)
-                                .desired_rows(need_rows)
+                                // 单行自然高度 + min_size 撑到整格高度：TextEdit 本身仍占满
+                                // 整格（底色 / 命中 / 边框一致），但文字块通过上下内边距在格内
+                                // 垂直居中；多行内容超过行高时仍可自然撑高。
+                                .desired_rows(1)
+                                .min_size(egui::Vec2::new(0.0, cell_min_h))
                                 // 0.37 的 TextEdit 外框宽度等于 desired_width（内边距
                                 // 在框内扣，不额外加宽）：这里必须给整列宽，否则每列
                                 // 都会在右侧少 26px，表格末尾留白、行线接不上外框。
@@ -425,8 +472,8 @@ pub(in crate::editor) fn show_active_table(
                                 .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                                     left: 13,
                                     right: 13,
-                                    top: 4,
-                                    bottom: 4,
+                                    top: pad_top,
+                                    bottom: pad_bottom,
                                 }))
                                 .layouter(&mut layouter)
                                 .show(ui);
@@ -605,26 +652,6 @@ pub(in crate::editor) fn show_active_table(
                 }
             }
             render::normalize_table_row_rects(&mut row_rects);
-            // 表格折叠摘要栏：编辑态同样支持一键展开；隐藏行仍在草稿里，
-            // 写回时不会因此丢数据。
-            if table_folded {
-                let clicked = render::table_partial_footer(
-                    ui,
-                    theme,
-                    &pal,
-                    idx,
-                    avail_w,
-                    grid_total_rows.saturating_sub(1),
-                    visible_data_rows,
-                    display.partial_rows.max(1),
-                    false,
-                );
-                if clicked {
-                    actions.push(Action::FoldToggle(idx));
-                    ctx.request_repaint();
-                }
-            }
-            state.table_keyboard_focus = any_cell_focus;
 
             // 列分隔线拖拽：与渲染态共用同一套手柄；松手后把最终宽度交给 app 写回源码。
             let resize = render::table_column_resize_ui(ui, theme, idx, &col_widths, &row_rects);
@@ -735,9 +762,25 @@ pub(in crate::editor) fn show_active_table(
                     }
                 }
             }
-            // 表格边缘悬浮加号：行左侧插入行、表头上沿插入列。
+            // 单元格内右键：打开表格专用菜单。
+            if !resize_active
+                && ui.ctx().input(|i| i.pointer.secondary_clicked())
+                && let Some(p) = ui
+                    .ctx()
+                    .input(|i| i.pointer.interact_pos())
+                    .or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()))
+                && !sticky_for_plus.is_some_and(|sr| sr.contains(p))
+                && let Some((ri, ci)) = table_cell_at(&row_rects, p)
+            {
+                actions.push(Action::TableContextMenu(idx, ri, ci, p));
+            }
+            edge_row_rects = row_rects;
+            edge_sticky = sticky_for_plus;
+                });
+            // 表格边缘悬浮加号：放在 ScrollArea 外面的完整编辑区裁剪里绘制/命中，
+            // 这样行加号落在表格左侧留白，不会盖到首列文字上（见上方说明）。
             if let Some(edge_op) =
-                render::table_edge_plus_menu(ui, theme, &pal, idx, &row_rects, sticky_for_plus)
+                render::table_edge_plus_menu(ui, theme, &pal, idx, &edge_row_rects, edge_sticky)
             {
                 let (row, col) = match edge_op {
                     TableOp::InsertRow(row) => (row, active_draw.map(|(_, c)| c).unwrap_or(0)),
@@ -753,18 +796,25 @@ pub(in crate::editor) fn show_active_table(
                     op_done = Some(edge_op);
                 }
             }
-            // 单元格内右键：打开表格专用菜单。
-            if !resize_active
-                && ui.ctx().input(|i| i.pointer.secondary_clicked())
-                && let Some(p) = ui
-                    .ctx()
-                    .input(|i| i.pointer.interact_pos())
-                    .or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()))
-                && !sticky_for_plus.is_some_and(|sr| sr.contains(p))
-                && let Some((ri, ci)) = table_cell_at(&row_rects, p)
-            {
-                actions.push(Action::TableContextMenu(idx, ri, ci, p));
+            // 表格折叠摘要栏：固定在视口宽度内，不随横向滚动移动。
+            if table_folded {
+                let clicked = render::table_partial_footer(
+                    ui,
+                    theme,
+                    &pal,
+                    idx,
+                    viewport_w,
+                    grid_total_rows.saturating_sub(1),
+                    visible_data_rows,
+                    display.partial_rows.max(1),
+                    false,
+                );
+                if clicked {
+                    actions.push(Action::FoldToggle(idx));
+                    ctx.request_repaint();
+                }
             }
+            state.table_keyboard_focus = any_cell_focus;
         }
         // 删除表格：清空草稿并把写回源码置空（整块变空段落）
         if deleted {

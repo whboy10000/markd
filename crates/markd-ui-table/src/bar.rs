@@ -1,8 +1,8 @@
 //! 表格快捷工具条与齿轮设置浮层。
 //!
 //! 渲染态与编辑态共用这一套绘制逻辑，颜色、尺寸和交互按
-//! `table-block-preview.html` 对齐：顶部 44px 工具条（表格标签、+行/−行/+列/−列、
-//! 对齐分段、复制、删除表格、设置齿轮）以及齿轮打开的 `.tbl-pop` 浮层。
+//! `table-block-preview.html` 对齐：顶部 44px 工具条（表格标签、标题、折叠、复制、
+//! 删除表格、设置齿轮）以及齿轮打开的 `.tbl-pop` 浮层；行列增删与对齐收进单元格右键菜单。
 
 use crate::ast::Align;
 use crate::theme::{Theme, ThemeKind};
@@ -13,7 +13,7 @@ use egui::{
 };
 use markd_ui_shared::TableOp;
 
-use crate::config::{TablePalette, copied_key, mix, pop_key, rgba, table_display, table_palette};
+use crate::config::{TablePalette, copied_key, mix, pop_key, table_display, table_palette};
 
 fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("markd-bold".into()))
@@ -74,36 +74,6 @@ fn paint_table_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.line_segment([gp(o, s, 10.0, 10.0), gp(o, s, 10.0, 19.0)], sw);
 }
 
-/// 对齐图标：四条实心圆角横杠。坐标全部落在整数点上（16 网格里横杠厚 2、
-/// 间距 2、上下各留 1），在 1x / 2x 屏上都按物理像素对齐，不会像细线那样
-/// 被抗锯齿摊成半透明灰线而显得发虚。
-fn paint_align_icon(p: &egui::Painter, rect: Rect, color: Color32, a: Align) {
-    let ppp = p.pixels_per_point().max(1.0);
-    let snap = |v: f32| (v * ppp).round() / ppp;
-    let left = snap(rect.center().x) - 8.0;
-    let top = snap(rect.center().y) - 8.0;
-    let bar_h = 2.0;
-    let r = 1.0;
-    let (full0, full1) = (left + 2.0, left + 14.0);
-    let (short0, short1) = match a {
-        Align::Left => (left + 2.0, left + 9.0),
-        Align::Center => (left + 4.5, left + 11.5),
-        Align::Right => (left + 7.0, left + 14.0),
-    };
-    for row in 0..4 {
-        let y = top + 1.0 + row as f32 * 4.0;
-        let (x0, x1) = if row % 2 == 0 {
-            (full0, full1)
-        } else {
-            (short0, short1)
-        };
-        p.rect_filled(
-            Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + bar_h)),
-            r,
-            color,
-        );
-    }
-}
 
 /// 表格标题图标：上方一条实心圆角标题条 + 下方简洁的表格卡片轮廓与表头分隔线。
 /// 去掉细密的三列网格线，小尺寸（14px）下仍然干净利落，不再糊成一团。
@@ -364,6 +334,8 @@ pub struct TableBarOut {
     pub export_image: bool,
     /// 右上角折叠按钮被点击：请求切换当前表格折叠态。
     pub toggle_fold: bool,
+    /// 齿轮浮层里切换了「多列横向滚动」。
+    pub set_hscroll_over_five: Option<bool>,
     /// 齿轮浮层里切换了「折叠时保留预览」。
     pub set_fold_preview: Option<bool>,
     /// 齿轮浮层里修改了表格折叠预览行数。
@@ -674,7 +646,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
 
     let cy = bar_rect.center().y;
     let btn_font = bold(11.5);
-    let mut x = bar_rect.left() + 10.0;
+    let x = bar_rect.left() + 10.0;
 
     // 表格标签
     let lead_icon = Rect::from_center_size(Pos2::new(x + 9.5, cy), Vec2::splat(15.0));
@@ -685,261 +657,6 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         lead_g.clone(),
         pal.ink_soft,
     );
-    x += 22.0 + lead_g.size().x + 6.0;
-
-    // 分隔条
-    let sep = |x: &mut f32| {
-        p.line_segment(
-            [Pos2::new(*x + 5.5, cy - 7.5), Pos2::new(*x + 5.5, cy + 7.5)],
-            Stroke::new(1.0, pal.line_strong),
-        );
-        *x += 11.0;
-    };
-    sep(&mut x);
-    x += 4.0;
-
-    let active = params
-        .active
-        .filter(|(r, c)| *r < params.rows && *c < params.cols);
-    let active_col = active.map(|(_, c)| c);
-    let data_rows = params.rows.saturating_sub(1);
-
-    // 加行 / 减行、加列 / 减列各装进一个盒子：盒高 30、圆角 10 与右侧
-    // 对齐控件一致；盒内两个按钮用竖线分隔，两盒之间也沿用竖线分隔。
-    let row_add_tip = if active.is_some_and(|(r, _)| r >= 1) {
-        "在当前行下方插入一行（Ctrl/Cmd+Enter 在末尾新增一行）"
-    } else {
-        "在表格末尾插入一行（Ctrl/Cmd+Enter）"
-    };
-    let row_del_tip = if data_rows <= 1 {
-        "至少保留一行数据"
-    } else if active.is_some_and(|(r, _)| r >= 1) {
-        "删除当前行（未选中时删除最后一行）"
-    } else {
-        "删除最后一行数据"
-    };
-    let col_add_tip = if active.is_some() {
-        "在当前列右侧插入一列（Ctrl/Cmd+Shift+Enter 在末尾新增一列）"
-    } else {
-        "在表格右侧插入一列（Ctrl/Cmd+Shift+Enter）"
-    };
-    let col_del_tip = if params.cols <= 1 {
-        "至少保留一列数据"
-    } else if active.is_some() {
-        "删除当前列（未选中时删除最后一列）"
-    } else {
-        "删除最后一列"
-    };
-
-    const OP_BOX_W: f32 = 100.0;
-    const OP_BOX_H: f32 = 30.0;
-    let draw_op_pair = |ui: &mut Ui,
-                        x: f32,
-                        key: &str,
-                        signs: [&str; 2],
-                        labels: [&str; 2],
-                        enabled: [bool; 2],
-                        tips: [&str; 2]|
-     -> [bool; 2] {
-        let box_rect = Rect::from_min_size(
-            Pos2::new(x, cy - OP_BOX_H / 2.0),
-            Vec2::new(OP_BOX_W, OP_BOX_H),
-        );
-        p.rect_filled(box_rect, 10.0, pal.pill);
-        p.rect_stroke(
-            box_rect,
-            10.0,
-            Stroke::new(1.0, pal.pill_line),
-            StrokeKind::Inside,
-        );
-        let pad = 3.0;
-        let sep_x = box_rect.left() + pad + (OP_BOX_W - pad * 2.0 - 1.0) / 2.0 + 0.5;
-        p.line_segment(
-            [Pos2::new(sep_x, cy - 6.5), Pos2::new(sep_x, cy + 6.5)],
-            Stroke::new(1.0, pal.pill_line),
-        );
-        let btn_w = (OP_BOX_W - pad * 2.0 - 1.0) / 2.0;
-        let mut clicked = [false; 2];
-        for i in 0..2 {
-            let rect = Rect::from_min_size(
-                Pos2::new(box_rect.left() + pad + i as f32 * (btn_w + 1.0), cy - 12.0),
-                Vec2::new(btn_w, 24.0),
-            );
-            let id = Id::unique(("tbl_bar_op", params.idx, key, i));
-            let (hovered, click) = interact_btn(ui, rect, id, enabled[i], tips[i]);
-            paint_btn_bg(&p, rect, &pal, hovered, None);
-            let dim = if enabled[i] { 1.0 } else { 0.34 };
-            let mut job = LayoutJob::default();
-            job.append(
-                signs[i],
-                0.0,
-                TextFormat {
-                    font_id: bold(13.0),
-                    color: pal.alpha(pal.primary, dim),
-                    ..Default::default()
-                },
-            );
-            job.append(
-                &format!(" {}", labels[i]),
-                0.0,
-                TextFormat {
-                    font_id: btn_font.clone(),
-                    color: if enabled[i] {
-                        pal.ink_soft
-                    } else {
-                        pal.alpha(pal.ink_soft, 0.34)
-                    },
-                    ..Default::default()
-                },
-            );
-            let g = p.layout_job(job);
-            p.galley(
-                Pos2::new(rect.center().x - g.size().x / 2.0, cy - g.size().y / 2.0),
-                g,
-                pal.ink_soft,
-            );
-            clicked[i] = click;
-        }
-        clicked
-    };
-
-    let row_clicked = draw_op_pair(
-        ui,
-        x,
-        "row",
-        ["+", "−"],
-        ["行", "行"],
-        [true, data_rows > 1],
-        [row_add_tip, row_del_tip],
-    );
-    x += OP_BOX_W;
-    sep(&mut x);
-    x += 4.0;
-    let col_clicked = draw_op_pair(
-        ui,
-        x,
-        "col",
-        ["+", "−"],
-        ["列", "列"],
-        [true, params.cols > 1],
-        [col_add_tip, col_del_tip],
-    );
-    x += OP_BOX_W;
-    sep(&mut x);
-    x += 4.0;
-
-    if row_clicked[0] {
-        let target = active
-            .filter(|(r, _)| *r >= 1)
-            .map(|(r, _)| r)
-            .unwrap_or(data_rows);
-        out.op = Some(TableOp::InsertRow(target));
-        out.notify = Some("已插入一行".to_string());
-    }
-    if row_clicked[1] {
-        let target = active
-            .filter(|(r, _)| *r >= 1)
-            .map(|(r, _)| r)
-            .unwrap_or(data_rows);
-        out.op = Some(TableOp::DeleteRow(target));
-        out.notify = Some("已删除一行".to_string());
-    }
-    if col_clicked[0] {
-        let target = active_col
-            .unwrap_or(params.cols.saturating_sub(1))
-            .min(params.cols.saturating_sub(1));
-        out.op = Some(TableOp::InsertCol(target));
-        out.notify = Some("已在右侧插入一列".to_string());
-    }
-    if col_clicked[1] {
-        let target = active_col
-            .unwrap_or(params.cols.saturating_sub(1))
-            .min(params.cols.saturating_sub(1));
-        out.op = Some(TableOp::DeleteCol(target));
-        out.notify = Some("已删除一列".to_string());
-    }
-
-    // 对齐分段控件：整张表被拖选时，即使活动单元格还停在第一列，
-    // 对齐操作也必须落到整表（否则用户全选后点「居中」只有一列生效）。
-    let align_col = if params.whole_table_selected {
-        None
-    } else {
-        active_col
-    };
-    let current_align = align_col
-        .and_then(|c| params.aligns.get(c).copied())
-        .or_else(|| params.aligns.first().copied())
-        .unwrap_or(Align::Left);
-    let align_entries = [
-        (Align::Left, "左对齐"),
-        (Align::Center, "居中"),
-        (Align::Right, "右对齐"),
-    ];
-    // 只留图标：三个 30×24 的等宽按钮，图标 16pt 居中；悬停提示仍带文字说明。
-    let gap = 2.0;
-    let btn_w = 30.0;
-    let btn_h = 24.0;
-    let seg_w = 3.0 + 3.0 + btn_w * align_entries.len() as f32 + gap * 2.0;
-    let seg_rect = Rect::from_min_size(Pos2::new(x, cy - 15.0), Vec2::new(seg_w, 30.0));
-    p.rect_filled(seg_rect, 10.0, pal.pill);
-    p.rect_stroke(
-        seg_rect,
-        10.0,
-        Stroke::new(1.0, pal.pill_line),
-        StrokeKind::Inside,
-    );
-    let mut ax = x + 3.0;
-    for (i, (al, toast_label)) in align_entries.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(ax, cy - btn_h / 2.0), Vec2::new(btn_w, btn_h));
-        ax += btn_w + gap;
-        let selected = current_align == *al;
-        let id = Id::unique(("tbl_bar_align", params.idx, i));
-        let tip = if align_col.is_some() {
-            format!("{toast_label}（当前列）")
-        } else {
-            format!("{toast_label}（整表）")
-        };
-        let (hovered, clicked) = interact_btn(ui, r, id, true, &tip);
-        if selected {
-            let fill = if pal.dark {
-                Color32::from_rgb(0x22, 0x2b, 0x47)
-            } else {
-                Color32::WHITE
-            };
-            let stroke = if pal.dark {
-                rgba(255, 255, 255, 0.08)
-            } else {
-                pal.pill_line
-            };
-            p.rect_filled(r, 8.0, fill);
-            p.rect_stroke(r, 8.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
-        } else if hovered {
-            p.rect_filled(r, 8.0, pal.hover);
-        }
-        let color = if selected {
-            pal.primary
-        } else if hovered {
-            pal.ink
-        } else {
-            pal.ink_soft
-        };
-        paint_align_icon(
-            &p,
-            Rect::from_center_size(r.center(), Vec2::splat(16.0)),
-            color,
-            *al,
-        );
-        if clicked {
-            if let Some(col) = align_col {
-                out.op = Some(TableOp::SetAlignCol(col, *al));
-                out.notify = Some(format!("第 {} 列已设为{}", col + 1, toast_label));
-            } else {
-                out.op = Some(TableOp::SetAlign(*al));
-                out.notify = Some(format!("整表已设为{}", toast_label));
-            }
-        }
-    }
-    x = seg_rect.right() + 4.0;
 
     // 右侧按钮从右向左排：齿轮、删除、复制、标题。
     // 统一内边距、图标尺寸与按钮间距：四个按钮的视觉间距完全等距，
@@ -1057,10 +774,6 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     );
     if cap_click {
         out.edit_caption = true;
-    }
-
-    if x < copy_rect.left() {
-        // 左侧空间充足时保持自然间距；不足时直接紧挨，不做挤压变形。
     }
 
     // 复制
@@ -1331,7 +1044,7 @@ fn table_settings_pop(
                 ui.add_space(11.0);
                 // 说明
                 let desc_job = job_wrapped(
-                    "包含 +行 / −行 / +列 / −列、对齐、复制与删除表格等快捷操作。",
+                    "包含复制、折叠、删除表格等快捷操作；行列增删与对齐可在单元格右键菜单中完成。",
                     regular(11.5),
                     pal.ink_soft,
                     274.0,
@@ -1543,6 +1256,46 @@ fn table_settings_pop(
                         out.set_fold_rows = Some(*val);
                     }
                 }
+                ui.add_space(8.0);
+
+                // ---------- 多列横向滚动（列数超过 5 列时显示滚动条） ----------
+                let hscroll_on = display_cfg.hscroll_over_five;
+                let (hscroll_card, _) = ui.allocate_exact_size(Vec2::new(274.0, 58.0), Sense::hover());
+                let sp = ui.painter().clone();
+                sp.rect_filled(hscroll_card, 11.0, pal.pill);
+                sp.rect_stroke(
+                    hscroll_card,
+                    11.0,
+                    Stroke::new(1.0, pal.pill_line),
+                    StrokeKind::Inside,
+                );
+                paint_text(
+                    &sp,
+                    Pos2::new(hscroll_card.left() + 10.0, hscroll_card.top() + 10.0),
+                    "多列横向滚动",
+                    bold(11.5),
+                    pal.ink,
+                );
+                let hscroll_sw_rect = Rect::from_min_size(
+                    Pos2::new(hscroll_card.right() - 10.0 - 36.0, hscroll_card.top() + 7.0),
+                    Vec2::new(36.0, 21.0),
+                );
+                if paint_switch(
+                    ui,
+                    hscroll_sw_rect,
+                    Id::unique(("tbl_pop_hscroll_switch", idx)),
+                    hscroll_on,
+                    pal,
+                ) {
+                    out.set_hscroll_over_five = Some(!hscroll_on);
+                }
+                paint_text(
+                    &sp,
+                    Pos2::new(hscroll_card.left() + 10.0, hscroll_card.top() + 32.0),
+                    "超过 5 列时显示横向滚动条，可左右拖动查看全部列",
+                    regular(10.0),
+                    pal.muted,
+                );
                 ui.add_space(8.0);
 
                 // ---------- 折叠全部表格 / 展开全部表格 ----------
@@ -2009,9 +1762,10 @@ mod tests {
         );
     }
 
-    /// 表格工具条的对齐控件只画图标（四条实心横杠），不再画「左对齐 / 居中 / 右对齐」文字。
+    /// 工具条不再绘制加行/减行、加列/减列与对齐按钮（这些操作走单元格右键菜单），
+    /// 只保留表格标签与右侧的标题 / 折叠 / 复制 / 删除 / 设置入口。
     #[test]
-    fn align_buttons_are_icons_only_with_solid_bars() {
+    fn toolbar_hides_row_col_ops_and_alignment_buttons() {
         let theme = Theme::get(ThemeKind::Light);
         let pal = TablePalette::new(false);
         let aligns = [Align::Left, Align::Left, Align::Left];
@@ -2048,16 +1802,33 @@ mod tests {
         for cs in &out.shapes {
             flatten_shape(&cs.shape, &mut flat);
         }
+        let mut texts: Vec<String> = Vec::new();
         for s in &flat {
             if let egui::Shape::Text(t) = s {
-                let text = t.galley.text();
-                assert!(
-                    !matches!(text, "左对齐" | "居中" | "右对齐"),
-                    "对齐控件不应再绘制文字：{text}"
-                );
+                texts.push(t.galley.text().to_string());
             }
         }
-        let bars = flat
+        let has = |label: &str| texts.iter().any(|t| t == label);
+        for label in ["表格", "标题", "折叠", "复制", "删除"] {
+            assert!(has(label), "工具条应保留「{label}」按钮，当前文字：{texts:?}");
+        }
+        for removed in ["+ 行", "− 行", "+ 列", "− 列", "左对齐", "居中", "右对齐"] {
+            assert!(
+                !texts.iter().any(|t| t.contains(removed)),
+                "工具条不应再显示「{removed}」：{texts:?}"
+            );
+        }
+        let legacy_box = flat.iter().any(|s| {
+            matches!(
+                s,
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 100.0).abs() < 0.5
+                        && (r.rect.height() - 30.0).abs() < 0.5
+                        && r.corner_radius.nw == 10
+            )
+        });
+        assert!(!legacy_box, "不应再画行列操作盒或对齐分段盒");
+        let align_bars = flat
             .iter()
             .filter(|s| {
                 matches!(
@@ -2067,107 +1838,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(bars, 4, "选中的左对齐应画 4 条实心横杠，实际 {bars}");
-    }
-
-    /// 整张表被拖选后，即使活动单元格仍在第一列，点「居中」也必须给整表
-    /// 发 `SetAlign(Center)`；只有零散单元格选区才沿用「当前列」语义。
-    #[test]
-    fn whole_table_selection_sets_alignment_for_whole_table() {
-        let theme = Theme::get(ThemeKind::Light);
-        let aligns = [Align::Left, Align::Left, Align::Left];
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
-        let click_center = |whole: bool| -> Option<TableOp> {
-            let ctx = egui::Context::default();
-            let mut last_op = None;
-            let mut run = |events: Vec<egui::Event>| {
-                let mut out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        events,
-                        ..Default::default()
-                    },
-                    |root| {
-                        egui::CentralPanel::default().show(root, |ui| {
-                            let bar = table_bar(
-                                ui,
-                                &theme,
-                                TableBarParams {
-                                    idx: 0,
-                                    rows: 3,
-                                    cols: 3,
-                                    active: Some((0, 0)),
-                                    whole_table_selected: whole,
-                                    aligns: &aligns,
-                                    show_bar: true,
-                                    has_caption: false,
-                                    caption: "",
-                                    folded: false,
-                                },
-                            );
-                            if bar.op.is_some() {
-                                last_op = bar.op;
-                            }
-                        });
-                    },
-                );
-                out.textures_delta.clear();
-                out
-            };
-            // 先量出对齐分段控件（第三个 100×30、圆角 10 的盒子），点中间按钮。
-            let probe = run(Vec::new());
-            let mut flat: Vec<&egui::Shape> = Vec::new();
-            for cs in &probe.shapes {
-                flatten_shape(&cs.shape, &mut flat);
-            }
-            let mut boxes: Vec<Rect> = flat
-                .iter()
-                .filter_map(|s| match s {
-                    egui::Shape::Rect(r)
-                        if (r.rect.width() - 100.0).abs() < 0.5
-                            && (r.rect.height() - 30.0).abs() < 0.5
-                            && r.corner_radius.nw == 10 =>
-                    {
-                        Some(r.rect)
-                    }
-                    _ => None,
-                })
-                .collect();
-            boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-            let seg = *boxes.last().expect("应画出对齐分段控件");
-            let pos = Pos2::new(seg.center().x, seg.center().y);
-            run(vec![egui::Event::PointerMoved(pos)]);
-            run(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
-            run(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
-            last_op
-        };
-        assert!(
-            matches!(click_center(true), Some(TableOp::SetAlign(Align::Center))),
-            "整表选中时点居中应对整表生效"
-        );
-        assert!(
-            matches!(
-                click_center(false),
-                Some(TableOp::SetAlignCol(0, Align::Center))
-            ),
-            "未拖满整表时应保持当前列对齐语义"
-        );
+        assert_eq!(align_bars, 0, "对齐图标横杠也应全部移除");
     }
 
     /// 右侧四个按钮（标题 / 复制 / 删除 / 齿轮）的可见内容间距必须一致：
@@ -2380,62 +2051,6 @@ mod tests {
             }
             other => out.push(other),
         }
-    }
-
-    /// 加行/减行、加列/减列各占一个与右侧对齐控件同尺寸（100×30、圆角 10）的盒子。
-    #[test]
-    fn row_and_col_ops_use_two_boxes_matching_align_control() {
-        let theme = Theme::get(ThemeKind::Light);
-        let aligns = [Align::Left, Align::Left, Align::Left];
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let _ = table_bar(
-                        ui,
-                        &theme,
-                        TableBarParams {
-                            idx: 0,
-                            rows: 3,
-                            cols: 3,
-                            active: Some((1, 1)),
-                            whole_table_selected: false,
-                            aligns: &aligns,
-                            show_bar: true,
-                            has_caption: false,
-                            caption: "",
-                            folded: false,
-                        },
-                    );
-                });
-            },
-        );
-        out.textures_delta.clear();
-        let mut flat: Vec<&egui::Shape> = Vec::new();
-        for cs in &out.shapes {
-            flatten_shape(&cs.shape, &mut flat);
-        }
-        let boxes = flat
-            .iter()
-            .filter(|s| {
-                matches!(
-                    s,
-                    egui::Shape::Rect(r)
-                        if (r.rect.width() - 100.0).abs() < 0.5
-                            && (r.rect.height() - 30.0).abs() < 0.5
-                            && r.corner_radius.nw == 10
-                )
-            })
-            .count();
-        assert!(
-            boxes >= 3,
-            "应有两个操作盒子和一个对齐盒子（同尺寸），实际 {boxes}"
-        );
     }
 
     #[test]

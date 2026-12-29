@@ -30,6 +30,8 @@ pub struct TableDisplayConfig {
     pub border: TableBorderStyle,
     pub smart_width: bool,
     pub freeze_header: bool,
+    /// 列数超过 5 列时启用横向滚动条。
+    pub hscroll_over_five: bool,
     pub partial_display: bool,
     pub partial_rows: usize,
     /// 表格单元格字号（px）；`0.0` 表示跟随当前主题的正文普通段落字号。
@@ -43,11 +45,41 @@ impl Default for TableDisplayConfig {
             border: TableBorderStyle::All,
             smart_width: true,
             freeze_header: true,
+            hscroll_over_five: true,
             partial_display: true,
             partial_rows: 10,
             font_size: 0.0,
         }
     }
+}
+
+/// 表格「多列横向滚动」时的滚动条样式：在编辑区外层已隐藏系统滚动条的前提下，
+/// 为表格单独恢复一条清晰的横向悬浮滚动条，滑块跟随主题色。
+pub fn apply_table_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
+    let s = &mut ui.spacing_mut().scroll;
+    s.floating = true;
+    s.bar_width = 8.0;
+    s.floating_width = 4.0;
+    s.floating_allocated_width = 8.0;
+    s.bar_inner_margin = 0.0;
+    s.bar_outer_margin = 0.0;
+    s.handle_min_length = 28.0;
+    s.foreground_color = true;
+    s.dormant_background_opacity = 0.0;
+    s.active_background_opacity = 0.0;
+    s.interact_background_opacity = 0.0;
+    s.dormant_handle_opacity = 0.55;
+    s.active_handle_opacity = 0.72;
+    s.interact_handle_opacity = 0.95;
+    s.fade.strength = 0.0;
+    let v = &mut ui.visuals_mut().widgets;
+    v.inactive.fg_stroke.color = theme.dim;
+    v.hovered.fg_stroke.color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+    v.active.fg_stroke.color = theme.text;
+    let radius = egui::CornerRadius::same(4);
+    v.inactive.corner_radius = radius;
+    v.hovered.corner_radius = radius;
+    v.active.corner_radius = radius;
 }
 
 pub fn table_display_id() -> Id {
@@ -67,12 +99,12 @@ pub fn set_table_display(ctx: &egui::Context, cfg: TableDisplayConfig) {
 
 /// 表格折叠时是否保留前 N 行预览（与代码块折叠同口径：关闭预览或行数不超过
 /// 默认折叠行数时，整张表只留摘要栏）。
-/// 当前表格实际使用的字号：配置里给了正数就用它，否则跟随正文普通段落字号。
+/// 当前表格实际使用的字号：配置里给了正数就用它，否则跟随正文普通段落并自动小一档。
 pub fn table_text_size(theme: &Theme, display: &TableDisplayConfig) -> f32 {
     if display.font_size.is_finite() && display.font_size > 0.5 {
         display.font_size.clamp(10.0, 36.0)
     } else {
-        theme.paragraph.size.clamp(10.0, 36.0)
+        crate::workspace::table_font_size_for_body(theme.paragraph.size)
     }
 }
 

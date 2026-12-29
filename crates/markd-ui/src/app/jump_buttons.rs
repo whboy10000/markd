@@ -1,8 +1,9 @@
-//! 主编辑区右下角「回到开头」与右上角「前往结尾」的悬浮跳转按钮。
+//! 主编辑区右下角单个悬浮跳转按钮（自动在「前往结尾」与「回到开头」间切换）。
 //!
 //! 1:1 复刻参考页 `back-to-top-preview.html`（纯 egui 自绘，无 DOM/JS）：
 //! - 38×38、圆角 12、145° 三色渐变面 + 顶部径向高光 + 悬停扫光 + 点击涟漪 + 亮边阴影；
-//! - 右下 / 右上 150pt 感应区触发，`cubic-bezier(.34,1.56,.64,1)` 弹性出现 / 收起；
+//! - 右下 150pt 感应区触发，`cubic-bezier(.34,1.56,.64,1)` 弹性出现 / 收起；
+//! - 同一个按钮按滚动位置在「前往结尾 / 回到开头」图标与提示之间自动切换；
 //! - 悬停上浮放大、箭头位移、提示气泡从右侧滑入（点击时切「正在回到开头 / 正在前往结尾」）；
 //! - 点击后涟漪扩散 + 箭头跳动 0.58s，滚动交给编辑器的平滑滚动动画；
 //! - 感应区光晕 118×118 圆角 32，1.8s 呼吸脉冲。
@@ -26,8 +27,6 @@ const RADIUS: f32 = 12.0;
 const EDGE_RIGHT: f32 = 28.0;
 /// 右下按钮下缘距编辑区卡片下缘：尽量贴近右下角。
 const EDGE_BOTTOM: f32 = 4.0;
-/// 右上按钮上缘距编辑区卡片上缘：尽量贴近右上角。
-const EDGE_TOP: f32 = 4.0;
 /// 感应区：指针距右缘 / 下缘 / 上缘 150pt 以内（参考页 `HOT_ZONE=150`）。
 const HOT_ZONE: f32 = 150.0;
 /// 编辑区 CentralPanel Frame 的右 / 上 / 下内边距（见 `update.rs` 的 `inner_margin`），
@@ -90,79 +89,80 @@ pub(super) struct JumpRequest {
     pub to_end: bool,
 }
 
-/// 两个按钮的跨帧状态（挂在 `MarkdApp` 上）。
+/// 单个跳转按钮的跨帧状态（挂在 `MarkdApp` 上）。
 pub(super) struct JumpButtons {
-    start: ButtonState,
-    end: ButtonState,
+    button: ButtonState,
+    /// 当前按钮显示的动作：文章未到结尾时指向结尾，已到结尾时指回开头。
+    kind: Kind,
+    /// 当前点击窗口内正在执行的目标动作（用于到达判断与忙碌文案）。
+    click_kind: Option<Kind>,
     /// 上一帧指针是否在编辑区内（用于检测 pointerleave → 180ms 后收起）。
     was_in_reader: bool,
     /// 上一帧指针位置（对应参考页「指针在感应区内移动就 showButton、清掉 hideTimer」）。
     last_pointer: Option<egui::Pos2>,
     /// 最近一帧按钮本体（未变换）的屏幕矩形，测试用它定位与点击。
-    pub(super) last_start_rect: egui::Rect,
-    pub(super) last_end_rect: egui::Rect,
+    pub(super) last_rect: egui::Rect,
 }
 
 impl Default for JumpButtons {
     fn default() -> Self {
         Self {
-            start: ButtonState::default(),
-            end: ButtonState::default(),
+            button: ButtonState::default(),
+            kind: Kind::ToEnd,
+            click_kind: None,
             was_in_reader: false,
             last_pointer: None,
-            last_start_rect: egui::Rect::NOTHING,
-            last_end_rect: egui::Rect::NOTHING,
+            last_rect: egui::Rect::NOTHING,
         }
     }
 }
 
 impl JumpButtons {
     /// 按钮处于可见或点击窗口内（`pointer-events: auto`）时为 true。
-    pub(super) fn start_active(&self) -> bool {
-        self.start.visible || self.start.click_until.is_some()
-    }
-    pub(super) fn end_active(&self) -> bool {
-        self.end.visible || self.end.click_until.is_some()
+    pub(super) fn active(&self) -> bool {
+        self.button.visible || self.button.click_until.is_some()
     }
 }
 
-/// 两个按钮的预定矩形（相对 `editor_inner`，与 [`show_jump_buttons`] 的几何完全一致），
+#[cfg(test)]
+impl JumpButtons {
+    /// 测试用：按钮当前是否处于显示状态。
+    pub(super) fn visible(&self) -> bool {
+        self.button.visible
+    }
+    /// 测试用：当前图标 / 动作是否指向「回到开头」。
+    pub(super) fn points_to_start(&self) -> bool {
+        self.kind == Kind::ToStart
+    }
+}
+
+/// 单按钮的预定矩形（相对 `editor_inner`，与 [`show_jump_buttons`] 的几何完全一致），
 /// 外扩 5pt 覆盖悬停上浮 / 放大后的实际占位。app 在调 `show_editor` 之前用它当
 /// `EditorState::pointer_guard`，让编辑器基于几何的点击判定避开悬浮按钮。
-pub(super) fn reserve_rects(editor_inner: egui::Rect) -> (egui::Rect, egui::Rect) {
-    let reader = egui::Rect::from_min_max(
+pub(super) fn reserve_rect(editor_inner: egui::Rect) -> egui::Rect {
+    base_rect(reader_rect(editor_inner)).expand(5.0)
+}
+
+/// 编辑区卡片（参考页 `.reader`）：CentralPanel Frame 的右 / 上 / 下各 8pt 内边距之外。
+fn reader_rect(editor_inner: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
         egui::pos2(editor_inner.left(), editor_inner.top() - CARD_PAD),
         egui::pos2(
             editor_inner.right() + CARD_PAD,
             editor_inner.bottom() + CARD_PAD,
         ),
-    );
-    let start = egui::Rect::from_min_size(
+    )
+}
+
+/// 按钮本体矩形：固定贴在编辑区卡片右下角。
+fn base_rect(reader: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
         egui::pos2(
             reader.right() - EDGE_RIGHT - JUMP_BUTTON_SIZE,
             reader.bottom() - EDGE_BOTTOM - JUMP_BUTTON_SIZE,
         ),
         egui::vec2(JUMP_BUTTON_SIZE, JUMP_BUTTON_SIZE),
-    );
-    let end = egui::Rect::from_min_size(
-        egui::pos2(
-            reader.right() - EDGE_RIGHT - JUMP_BUTTON_SIZE,
-            reader.top() + EDGE_TOP,
-        ),
-        egui::vec2(JUMP_BUTTON_SIZE, JUMP_BUTTON_SIZE),
-    );
-    (start.expand(5.0), end.expand(5.0))
-}
-
-#[cfg(test)]
-impl JumpButtons {
-    /// 测试用：两个按钮当前是否处于「显示（≡ reader.near-start / near-end class 在）」。
-    pub(super) fn start_visible(&self) -> bool {
-        self.start.visible
-    }
-    pub(super) fn end_visible(&self) -> bool {
-        self.end.visible
-    }
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -172,10 +172,33 @@ enum Kind {
 }
 
 impl Kind {
-    fn id(self) -> u8 {
-        match self {
-            Kind::ToStart => 0,
-            Kind::ToEnd => 1,
+    /// 当前滚动位置下按钮应显示的动作：到结尾后指回开头，其余位置指去结尾。
+    fn for_scroll(scroll: ScrollInfo) -> Self {
+        if scroll.at_end() {
+            Kind::ToStart
+        } else {
+            Kind::ToEnd
+        }
+    }
+}
+
+impl ScrollInfo {
+    fn at_start(self) -> bool {
+        self.offset <= 2.0
+    }
+
+    /// 内容可滚动且已落到最底部；内容不足一屏时不算「在结尾」，
+    /// 保持「文章在开始 → 前往结尾」的统一口径。
+    fn at_end(self) -> bool {
+        self.content_h > self.viewport_h + 2.0
+            && self.offset + self.viewport_h >= self.content_h - 2.0
+    }
+
+    /// 点击跳转是否已到达目标位置（内容不足一屏时直接视为到达）。
+    fn reached(self, kind: Kind) -> bool {
+        match kind {
+            Kind::ToStart => self.at_start(),
+            Kind::ToEnd => self.content_h <= self.viewport_h + 2.0 || self.at_end(),
         }
     }
 }
@@ -404,7 +427,7 @@ impl ButtonState {
 // ------------------------------------------------------------------ 入口
 
 /// 在主编辑区（`ui` 为 CentralPanel 的编辑区 Ui，`editor_inner` = `ui.max_rect()`）
-/// 绘制两个悬浮跳转按钮并处理感应区 / 悬停 / 点击。
+/// 绘制右下角单个悬浮跳转按钮并处理感应区 / 悬停 / 点击。
 ///
 /// 返回本帧的点击请求（`to_start` → 平滑回到开头；`to_end` → 平滑前往结尾）。
 pub(super) fn show_jump_buttons(
@@ -412,46 +435,22 @@ pub(super) fn show_jump_buttons(
     editor_inner: egui::Rect,
     scroll: ScrollInfo,
     theme: &Theme,
-    show_start: &mut bool,
-    show_end: &mut bool,
+    show: &mut bool,
     state: &mut JumpButtons,
 ) -> (JumpRequest, bool) {
     let ctx = ui.ctx();
     let now = ctx.input(|i| i.time);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
 
-    // 编辑区卡片（参考页 `.reader`）：CentralPanel Frame 的右 / 上 / 下各 8pt 内边距之外。
-    let reader = egui::Rect::from_min_max(
-        egui::pos2(editor_inner.left(), editor_inner.top() - CARD_PAD),
-        egui::pos2(
-            editor_inner.right() + CARD_PAD,
-            editor_inner.bottom() + CARD_PAD,
-        ),
-    );
-    let base_start = egui::Rect::from_min_size(
-        egui::pos2(
-            reader.right() - EDGE_RIGHT - JUMP_BUTTON_SIZE,
-            reader.bottom() - EDGE_BOTTOM - JUMP_BUTTON_SIZE,
-        ),
-        egui::vec2(JUMP_BUTTON_SIZE, JUMP_BUTTON_SIZE),
-    );
-    let base_end = egui::Rect::from_min_size(
-        egui::pos2(
-            reader.right() - EDGE_RIGHT - JUMP_BUTTON_SIZE,
-            reader.top() + EDGE_TOP,
-        ),
-        egui::vec2(JUMP_BUTTON_SIZE, JUMP_BUTTON_SIZE),
-    );
-    state.last_start_rect = base_start;
-    state.last_end_rect = base_end;
+    let reader = reader_rect(editor_inner);
+    let base = base_rect(reader);
+    state.last_rect = base;
 
-    // 感应区：参考页在 reader 的 pointermove 里按指针到右缘 / 下缘 / 上缘的距离判断。
+    // 感应区：始终在编辑区右下角（只保留一个按钮）。
     let in_reader = pointer.is_some_and(|p| reader.contains(p));
     let near_right = pointer.is_some_and(|p| p.x >= reader.right() - HOT_ZONE);
-    let in_zone_start =
+    let in_zone =
         in_reader && near_right && pointer.is_some_and(|p| p.y >= reader.bottom() - HOT_ZONE);
-    let in_zone_end =
-        in_reader && near_right && pointer.is_some_and(|p| p.y <= reader.top() + HOT_ZONE);
     let just_left_reader = state.was_in_reader && !in_reader;
     state.was_in_reader = in_reader;
     // 参考页的 showButton / scheduleHide 挂在 `pointermove` 上：指针不动时不会刷新 hideTimer
@@ -463,189 +462,175 @@ pub(super) fn show_jump_buttons(
     let mut req = JumpRequest::default();
     let mut prefs_changed = false;
     let mut wake: Option<f64> = None;
+    let st = &mut state.button;
 
-    for kind in [Kind::ToStart, Kind::ToEnd] {
-        let (st, base, in_zone, at_target, allowed) = match kind {
-            Kind::ToStart => (
-                &mut state.start,
-                base_start,
-                in_zone_start,
-                scroll.offset <= 2.0,
-                &mut *show_start,
-            ),
-            Kind::ToEnd => {
-                let at_end = scroll.content_h <= scroll.viewport_h
-                    || scroll.offset + scroll.viewport_h >= scroll.content_h - 2.0;
-                (
-                    &mut state.end,
-                    base_end,
-                    in_zone_end,
-                    at_end,
-                    &mut *show_end,
-                )
-            }
-        };
-
-        // 设置或右键菜单里关掉之后：连悬停 / 点击窗口一起清掉，不再响应感应区。
-        if !*allowed {
-            if st.visible || st.click_until.is_some() || st.hovered || st.hide_at.is_some() {
-                st.force_hide(now);
-            }
-            continue;
+    // 设置或右键菜单里关掉之后：连悬停 / 点击窗口一起清掉，不再响应感应区。
+    if !*show {
+        if st.visible || st.click_until.is_some() || st.hovered || st.hide_at.is_some() {
+            st.force_hide(now);
         }
-        let item_label = match kind {
-            Kind::ToStart => "回到开头",
-            Kind::ToEnd => "前往结尾",
-        };
+        state.click_kind = None;
+        state.kind = Kind::for_scroll(scroll);
+        return (req, prefs_changed);
+    }
 
-        // ---- 感应区事件（reader pointermove / pointerleave）----
-        if in_reader && in_zone {
-            if pointer_moved || !st.was_in_zone {
-                st.show(now);
-            }
-        } else if in_reader {
-            if pointer_moved || st.was_in_zone {
-                st.schedule_hide(now, ZONE_DELAY);
-            }
-        } else if just_left_reader {
-            st.schedule_hide(now, READER_LEAVE_DELAY);
+    // 点击窗口到期：摘掉 is-clicking、忙碌文案回 idle；已到达目标则 420ms 后收起。
+    if let Some(t) = st.click_until
+        && now >= t
+    {
+        st.click_until = None;
+        st.jump_start = None;
+        if state.click_kind.take().is_some_and(|ck| scroll.reached(ck)) {
+            st.schedule_hide(now, POST_CLICK_DELAY);
         }
-        st.was_in_zone = in_zone;
+    }
 
-        // ---- 按钮交互（pointer-events: auto 只在 class 在或 is-clicking 时生效）----
-        let clicking = st.click_until.is_some_and(|t| now < t);
-        let interactive = st.visible || clicking;
-        let (hovered, pressed, clicked) = if interactive {
-            let resp = ui.interact(
-                base,
-                ui.scope_id().with(("markd_jump_btn", kind.id())),
-                egui::Sense::click(),
-            );
-            if resp.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            // 右键菜单：切换「默认显示」或直接隐藏此按钮（持久化到配置）。
-            resp.context_menu(|ui| {
-                ui.set_min_width(236.0);
-                let mut checked = *allowed;
-                if ui
-                    .checkbox(&mut checked, format!("默认显示「{item_label}」按钮"))
-                    .changed()
-                {
-                    *allowed = checked;
-                    prefs_changed = true;
-                    if !checked {
-                        st.force_hide(now);
-                    }
-                    ui.close();
-                }
-                if ui.button(format!("隐藏「{item_label}」按钮")).clicked() {
-                    *allowed = false;
-                    prefs_changed = true;
+    // 按滚动位置切换图标：未到结尾指去结尾，到结尾后指回开头；
+    // 点击滚动到达目标时立即翻转图标，下一次点击就能反向跳回。
+    let desired = Kind::for_scroll(scroll);
+    if state.kind != desired {
+        state.kind = desired;
+        // 图标切换时复用箭头跳动动画，方向切换更顺滑。
+        st.jump_start = Some(now);
+    }
+    let kind = state.kind;
+
+    // ---- 感应区事件（reader pointermove / pointerleave）----
+    if in_reader && in_zone {
+        if pointer_moved || !st.was_in_zone {
+            st.show(now);
+        }
+    } else if in_reader {
+        if pointer_moved || st.was_in_zone {
+            st.schedule_hide(now, ZONE_DELAY);
+        }
+    } else if just_left_reader {
+        st.schedule_hide(now, READER_LEAVE_DELAY);
+    }
+    st.was_in_zone = in_zone;
+
+    // ---- 按钮交互（pointer-events: auto 只在 class 在或 is-clicking 时生效）----
+    let clicking = st.click_until.is_some_and(|t| now < t);
+    let interactive = st.visible || clicking;
+    let (hovered, pressed, clicked) = if interactive {
+        let resp = ui.interact(
+            base,
+            ui.scope_id().with("markd_jump_btn"),
+            egui::Sense::click(),
+        );
+        if resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // 右键菜单：切换「默认显示」或直接隐藏此按钮（持久化到配置）。
+        resp.context_menu(|ui| {
+            ui.set_min_width(236.0);
+            let mut checked = *show;
+            if ui.checkbox(&mut checked, "默认显示跳转按钮").changed() {
+                *show = checked;
+                prefs_changed = true;
+                if !checked {
                     st.force_hide(now);
-                    ui.close();
                 }
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("可在「设置 → 个性化」中重新开启")
-                        .small()
-                        .color(theme.dim),
-                );
-            });
-            if !*allowed {
+                ui.close();
+            }
+            if ui.button("隐藏跳转按钮").clicked() {
+                *show = false;
+                prefs_changed = true;
                 st.force_hide(now);
-                continue;
+                ui.close();
             }
-            (
-                resp.hovered(),
-                resp.is_pointer_button_down_on(),
-                resp.clicked(),
-            )
-        } else {
-            (false, false, false)
-        };
-
-        // pointerenter → show + 触发扫光；pointerleave → 220ms 后收起
-        if hovered && !st.hovered {
-            st.show(now);
-            st.shine_start = Some(now);
-        } else if !hovered && st.hovered {
-            st.schedule_hide(now, BTN_LEAVE_DELAY);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("可在「设置 → 个性化」中重新开启")
+                    .small()
+                    .color(theme.dim),
+            );
+        });
+        if !*show {
+            st.force_hide(now);
+            state.click_kind = None;
+            return (req, prefs_changed);
         }
-        st.hovered = hovered;
+        (
+            resp.hovered(),
+            resp.is_pointer_button_down_on(),
+            resp.clicked(),
+        )
+    } else {
+        (false, false, false)
+    };
 
-        // click：涟漪 + 箭头跳动 + 忙碌文案 + 平滑滚动请求
-        if clicked {
-            let local = pointer
-                .map(|p| p - base.min)
-                .unwrap_or(egui::vec2(JUMP_BUTTON_SIZE * 0.5, JUMP_BUTTON_SIZE * 0.5));
-            st.ripple = Some((
-                egui::pos2(
-                    local.x.clamp(0.0, JUMP_BUTTON_SIZE),
-                    local.y.clamp(0.0, JUMP_BUTTON_SIZE),
-                ),
-                now,
-            ));
-            st.jump_start = Some(now);
-            st.click_until = Some(now + CLICK_WINDOW);
+    // pointerenter → show + 触发扫光；pointerleave → 220ms 后收起
+    if hovered && !st.hovered {
+        st.show(now);
+        st.shine_start = Some(now);
+    } else if !hovered && st.hovered {
+        st.schedule_hide(now, BTN_LEAVE_DELAY);
+    }
+    st.hovered = hovered;
+
+    // click：涟漪 + 箭头跳动 + 忙碌文案 + 平滑滚动请求
+    if clicked {
+        let local = pointer
+            .map(|p| p - base.min)
+            .unwrap_or(egui::vec2(JUMP_BUTTON_SIZE * 0.5, JUMP_BUTTON_SIZE * 0.5));
+        st.ripple = Some((
+            egui::pos2(
+                local.x.clamp(0.0, JUMP_BUTTON_SIZE),
+                local.y.clamp(0.0, JUMP_BUTTON_SIZE),
+            ),
+            now,
+        ));
+        st.jump_start = Some(now);
+        st.click_until = Some(now + CLICK_WINDOW);
+        state.click_kind = Some(kind);
+        st.hide_at = None;
+        st.show(now);
+        match kind {
+            Kind::ToStart => req.to_start = true,
+            Kind::ToEnd => req.to_end = true,
+        }
+    }
+
+    // hideTimer 到期：没悬停且不在点击窗口里 → 收起
+    if let Some(t) = st.hide_at {
+        if now >= t {
             st.hide_at = None;
-            st.show(now);
-            match kind {
-                Kind::ToStart => req.to_start = true,
-                Kind::ToEnd => req.to_end = true,
+            if !st.hovered && st.click_until.is_none() {
+                st.hide(now);
             }
         }
+    }
 
-        // clickTimer 到期：摘掉 is-clicking、忙碌文案回 idle；已到达目标则 420ms 后收起
-        if let Some(t) = st.click_until {
-            if now >= t {
-                st.click_until = None;
-                st.jump_start = None;
-                if at_target {
-                    st.schedule_hide(now, POST_CLICK_DELAY);
-                }
-            }
-        }
+    // 过渡目标
+    st.hover.retarget(if hovered { 1.0 } else { 0.0 }, now);
+    st.press
+        .retarget(if pressed { 1.0 } else { 0.0 }, now, PRESS_SECS);
+    let tip_target = if hovered || st.click_until.is_some() {
+        1.0
+    } else {
+        0.0
+    };
+    st.tip.retarget(tip_target, now);
 
-        // hideTimer 到期：没悬停且不在点击窗口里 → 收起
-        if let Some(t) = st.hide_at {
-            if now >= t {
-                st.hide_at = None;
-                if !st.hovered && st.click_until.is_none() {
-                    st.hide(now);
-                }
-            }
-        }
+    // ---- 绘制 ----
+    // 已到达点击目标后立即按新方向显示提示，不再挂着上一段「正在……」文案。
+    let busy = st.click_until.is_some() && state.click_kind.is_some_and(|ck| !scroll.reached(ck));
+    let tip_text = match (kind, busy) {
+        (Kind::ToStart, true) => "正在回到开头",
+        (Kind::ToStart, false) => "回到开头",
+        (Kind::ToEnd, true) => "正在前往结尾",
+        (Kind::ToEnd, false) => "前往结尾",
+    };
+    paint_button(ui, reader, base, kind, st, now, &pal, tip_text);
 
-        // 过渡目标
-        st.hover.retarget(if hovered { 1.0 } else { 0.0 }, now);
-        st.press
-            .retarget(if pressed { 1.0 } else { 0.0 }, now, PRESS_SECS);
-        let tip_target = if hovered || st.click_until.is_some() {
-            1.0
-        } else {
-            0.0
-        };
-        st.tip.retarget(tip_target, now);
-
-        // ---- 绘制 ----
-        let busy = st.click_until.is_some();
-        let tip_text = match (kind, busy) {
-            (Kind::ToStart, true) => "正在回到开头",
-            (Kind::ToStart, false) => "回到开头",
-            (Kind::ToEnd, true) => "正在前往结尾",
-            (Kind::ToEnd, false) => "前往结尾",
-        };
-        paint_button(ui, reader, base, kind, st, now, &pal, tip_text);
-
-        // ---- 下一帧重绘调度 ----
-        if let Some(t) = st.hide_at {
-            wake = Some(wake.map_or(t, |w| w.min(t)));
-        }
-        if st.visible || st.anims_running(now) {
-            let t = now + 1.0 / 60.0;
-            wake = Some(wake.map_or(t, |w| w.min(t)));
-        }
+    // ---- 下一帧重绘调度 ----
+    if let Some(t) = st.hide_at {
+        wake = Some(wake.map_or(t, |w| w.min(t)));
+    }
+    if st.visible || st.anims_running(now) {
+        let t = now + 1.0 / 60.0;
+        wake = Some(wake.map_or(t, |w| w.min(t)));
     }
 
     if let Some(t) = wake {
@@ -690,7 +675,7 @@ fn paint_button(
 
     // 1) 感应区光晕：`.reader.near-start::after` / `.reader.near-end::before`
     if st.visible {
-        paint_zone_glow(&painter, reader, kind, st, now, pal);
+        paint_zone_glow(&painter, reader, st, now, pal);
     }
 
     // 2) 出现 / 收起的整体透明度
@@ -818,11 +803,10 @@ fn paint_button(
 }
 
 /// 感应区光晕：118×118 圆角 32，`radial-gradient(circle at 78% 78%/22%, var(--glow), transparent 68%)`，
-/// 1.8s ease-in-out 无限脉冲（opacity .28↔.62，scale .96↔1.04）。
+/// 1.8s ease-in-out 无限脉冲（opacity .28↔.62，scale .96↔1.04）；单按钮常驻右下角。
 fn paint_zone_glow(
     painter: &egui::Painter,
     reader: egui::Rect,
-    kind: Kind,
     st: &ButtonState,
     now: f64,
     pal: &JumpPalette,
@@ -831,33 +815,18 @@ fn paint_zone_glow(
     let ease = 0.5 - 0.5 * (std::f32::consts::TAU * p).cos();
     let strength = 0.28 + 0.34 * ease;
     let s = 0.96 + 0.08 * ease;
-    let raw = match kind {
-        Kind::ToStart => egui::Rect::from_min_size(
-            egui::pos2(
-                reader.right() - (EDGE_RIGHT + 6.0) - GLOW_SIZE,
-                reader.bottom() - 8.0 - GLOW_SIZE,
-            ),
-            egui::vec2(GLOW_SIZE, GLOW_SIZE),
+    let raw = egui::Rect::from_min_size(
+        egui::pos2(
+            reader.right() - (EDGE_RIGHT + 6.0) - GLOW_SIZE,
+            reader.bottom() - 8.0 - GLOW_SIZE,
         ),
-        Kind::ToEnd => egui::Rect::from_min_size(
-            egui::pos2(
-                reader.right() - (EDGE_RIGHT + 6.0) - GLOW_SIZE,
-                reader.top() + 8.0,
-            ),
-            egui::vec2(GLOW_SIZE, GLOW_SIZE),
-        ),
-    };
+        egui::vec2(GLOW_SIZE, GLOW_SIZE),
+    );
     let rect = egui::Rect::from_center_size(raw.center(), raw.size() * s);
-    let center = match kind {
-        Kind::ToStart => egui::pos2(
-            rect.left() + 0.78 * rect.width(),
-            rect.top() + 0.78 * rect.height(),
-        ),
-        Kind::ToEnd => egui::pos2(
-            rect.left() + 0.78 * rect.width(),
-            rect.top() + 0.22 * rect.height(),
-        ),
-    };
+    let center = egui::pos2(
+        rect.left() + 0.78 * rect.width(),
+        rect.top() + 0.78 * rect.height(),
+    );
     // circle → 默认 farthest-corner：到最远角（左 / 下）的距离 = 0.78√2 · 边长
     let far = rect.width() * 0.78 * std::f32::consts::SQRT_2;
     paint_radial_grid(

@@ -224,9 +224,9 @@ fn palette(theme: &Theme) -> Palette {
             Color32::from_rgb(246, 248, 254)
         },
         gutter_line: if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+            Color32::from_rgba_unmultiplied(154, 162, 255, 92)
         } else {
-            Color32::from_rgba_unmultiplied(27, 34, 51, 16)
+            Color32::from_rgba_unmultiplied(99, 102, 241, 88)
         },
         line_no: if dark {
             Color32::from_rgb(112, 123, 153)

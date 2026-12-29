@@ -729,6 +729,12 @@ impl MarkdApp {
             formula_studio_clipboard_shortcuts(ctx);
             return;
         }
+        // 插入表格光标轻弹窗打开时：键盘交给弹窗（标题输入 / Enter / Esc），
+        // 其余快捷键全部让位，避免在背后改文档。
+        if self.table_dialog {
+            formula_studio_clipboard_shortcuts(ctx);
+            return;
+        }
         // 行内代码样式轻弹窗打开时：拦下按键交给弹窗（Esc / Enter / 方向键），
         // 其余快捷键与文本事件全部屏蔽，避免在弹窗背后改动文档。
         if self.inline_code_popup.is_active() {

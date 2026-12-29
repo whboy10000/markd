@@ -256,12 +256,10 @@ pub struct Config {
     /// 编辑区右侧文档缩略图（滚动条缩略图）：开启后在右缘显示整篇概览，点击/拖动可快速跳转。
     #[serde(default)]
     pub show_minimap: bool,
-    /// 右下角「回到开头」悬浮按钮：默认显示，指针进入角落感应区时出现。
+    /// 右下角悬浮跳转按钮（按滚动位置自动在「前往结尾 / 回到开头」间切换）：
+    /// 默认显示，指针进入右下角感应区时出现。
     #[serde(default = "default_true")]
-    pub show_jump_to_start: bool,
-    /// 右上角「前往结尾」悬浮按钮：默认显示，指针进入角落感应区时出现。
-    #[serde(default = "default_true")]
-    pub show_jump_to_end: bool,
+    pub show_jump_button: bool,
     /// 编辑区空行左侧的紫色标记点（标记最新空行位置）。
     #[serde(default = "default_true")]
     pub show_blank_line_marker: bool,
@@ -385,13 +383,16 @@ pub struct Config {
     /// 长表格滚动时把表头冻结在可视区顶部。
     #[serde(default = "default_true")]
     pub table_freeze_header: bool,
+    /// 列数超过 5 列时启用横向滚动条，可左右拖动查看全部列。
+    #[serde(default = "default_true")]
+    pub table_hscroll_over_five: bool,
     /// 长表格先只显示前若干数据行，其余折叠，可一键展开/收起。
     #[serde(default = "default_true")]
     pub table_partial_display: bool,
     /// 折叠状态下最多显示的数据行数（不含表头）。
     #[serde(default = "default_table_partial_rows")]
     pub table_partial_rows: usize,
-    /// 表格单元格字体大小（px）。`None` 表示跟随正文普通段落字号（默认），
+    /// 表格单元格字体大小（px）。`None` 表示跟随正文普通段落并自动小一档（默认），
     /// 用户单独调整后写入 `Some(px)`；范围 10–36，步进 0.5。
     #[serde(default)]
     pub table_font_size: Option<f32>,
@@ -629,11 +630,20 @@ pub fn clamp_table_font_size(v: f32) -> f32 {
     ((v * 2.0).round() / 2.0).clamp(10.0, 36.0)
 }
 
-/// 当前配置下表格实际使用的字号：用户单独设置优先，否则跟随正文普通段落字号。
+/// 表格默认字号相对正文普通段落的比例：正文 16px 时表格为 14px，
+/// 让表格比正文略小一档，信息密度更高、不会显得字太大。
+pub const TABLE_FONT_SIZE_RATIO: f32 = 0.875;
+
+/// 未单独设置表格字号时，按正文普通段落字号计算默认表格字号（0.5px 步进）。
+pub fn table_font_size_for_body(paragraph_size: f32) -> f32 {
+    clamp_table_font_size(ParagraphStyle::clamp_size(paragraph_size) * TABLE_FONT_SIZE_RATIO)
+}
+
+/// 当前配置下表格实际使用的字号：用户单独设置优先，否则跟随正文普通段落并小一档。
 pub fn table_font_size_px(cfg: &Config) -> f32 {
     match cfg.table_font_size {
         Some(v) => clamp_table_font_size(v),
-        None => ParagraphStyle::clamp_size(cfg.paragraph.size),
+        None => table_font_size_for_body(cfg.paragraph.size),
     }
 }
 fn default_underline_color() -> String {
@@ -747,8 +757,7 @@ impl Default for Config {
             editor_margin_left: None,
             editor_margin_right: None,
             show_minimap: false,
-            show_jump_to_start: true,
-            show_jump_to_end: true,
+            show_jump_button: true,
             show_blank_line_marker: true,
             auto_pair: true,
             tab_size: 2,
@@ -793,6 +802,7 @@ impl Default for Config {
             table_border: TableBorderStyle::All,
             table_smart_width: true,
             table_freeze_header: true,
+            table_hscroll_over_five: true,
             table_partial_display: true,
             table_partial_rows: 10,
             table_font_size: None,
@@ -1562,13 +1572,13 @@ mod tests {
         let mut cfg = Config::default();
         assert_eq!(cfg.table_font_size, None);
         assert!(
-            (table_font_size_px(&cfg) - cfg.paragraph.size).abs() < 0.001,
-            "默认表格字号应与正文普通段落一致"
+            (table_font_size_px(&cfg) - 14.0).abs() < 0.001,
+            "默认正文 16px 时表格字号应小一档为 14px"
         );
         cfg.paragraph.size = 13.5;
         assert!(
-            (table_font_size_px(&cfg) - 13.5).abs() < 0.001,
-            "未单独设置时应跟随段落字号变化"
+            (table_font_size_px(&cfg) - 12.0).abs() < 0.001,
+            "未单独设置时应跟随段落字号并按比例缩小"
         );
         cfg.table_font_size = Some(11.26);
         assert!((table_font_size_px(&cfg) - 11.5).abs() < 0.001);

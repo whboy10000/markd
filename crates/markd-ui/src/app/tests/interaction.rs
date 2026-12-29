@@ -2209,6 +2209,10 @@ fn table_settings_popup_shows_csv_entries() {
     assert!(has("导出 CSV"), "浮层里应有导出 CSV 按钮");
     assert!(has("导入 CSV"), "浮层里应有导入 CSV 按钮");
     assert!(has("折叠时保留预览"), "浮层里应有表格折叠预览设置");
+    assert!(
+        has("多列横向滚动"),
+        "浮层里应有超过 5 列时的横向滚动设置"
+    );
     assert!(has("折叠全部表格"), "浮层里应有折叠全部表格按钮");
     assert!(has("展开全部表格"), "浮层里应有展开全部表格按钮");
     assert!(has("表格转图片"), "浮层里应有表格转图片卡片");
@@ -3292,4 +3296,295 @@ fn code_group_formula_blocks_can_be_deleted_from_context_menu() {
             app.doc.source()
         );
     }
+}
+
+/// 插入表格后，空单元格里的光标必须在整行里垂直居中、贴着左内边距，
+/// 而不是因为空 galley 高度为 0 被顶到格子下半截。
+#[test]
+fn inserted_table_empty_cell_caret_is_vertically_centered_and_left_aligned() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("前文", None);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.open_table_dialog();
+    let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![enter]);
+    for _ in 0..4 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let title = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "标题" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("插入后表头应有「标题」");
+    // 找出标题下方紧邻的两条行分隔线，确定第一个数据行的上下边界。
+    let mut hlines: Vec<(f32, f32, f32)> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, .. } => {
+                if (points[0].y - points[1].y).abs() < 0.5 {
+                    let x0 = points[0].x.min(points[1].x);
+                    let x1 = points[0].x.max(points[1].x);
+                    (x1 - x0 > 300.0 && points[0].y > title.y + 8.0 && points[0].y < title.y + 120.0)
+                        .then_some((points[0].y, x0, x1))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    hlines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    hlines.dedup_by(|a, b| (a.0 - b.0).abs() < 0.6);
+    let (top_y, row_left, _) = *hlines.first().expect("应找到数据行上边线");
+    let (bottom_y, _, _) = *hlines.get(1).expect("应找到数据行下边线");
+    assert!(bottom_y - top_y > 18.0, "数据行高度异常：{top_y}..{bottom_y}");
+
+    // 点进第一行第一列的空单元格。
+    let click = egui::pos2(title.x, (top_y + bottom_y) * 0.5);
+    for ev in [
+        vec![egui::Event::PointerMoved(click)],
+        vec![pointer_button(click, true)],
+        vec![pointer_button(click, false)],
+        vec![],
+    ] {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.editor.table_cell.map(|(_, r, c, _)| (r, c)),
+        Some((1, 0)),
+        "焦点应落在第一行第一列数据格"
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let caret = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if (points[0].x - points[1].x).abs() < 0.5
+                    && stroke.width >= 1.8
+                    && points[0].y.min(points[1].y) >= top_y - 2.0
+                    && points[0].y.max(points[1].y) <= bottom_y + 2.0 =>
+            {
+                Some((points[0].x, points[0].y.min(points[1].y), points[0].y.max(points[1].y)))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("空单元格里应画出光标");
+    let (caret_x, caret_top, caret_bottom) = caret;
+    let caret_cy = (caret_top + caret_bottom) * 0.5;
+    let row_cy = (top_y + bottom_y) * 0.5;
+    assert!(
+        (caret_cy - row_cy).abs() <= 1.5,
+        "光标应垂直居中：caret={caret_top:.1}..{caret_bottom:.1}（中 {caret_cy:.1}），行={top_y:.1}..{bottom_y:.1}（中 {row_cy:.1}）"
+    );
+    assert!(
+        (caret_x - (row_left + 13.0)).abs() <= 2.0,
+        "光标应靠左内边距：caret_x={caret_x:.1}，cell_left={row_left:.1}"
+    );
+}
+
+
+
+
+
+/// 真实鼠标流程：在表格单元格里用「换行」拆出第二行后，点击第二行首字母时
+/// 不能被行左侧悬浮加号拦住（加号被横向 ScrollArea 夹进首列文字区时会误插一行、
+/// 光标跳到新行），随后按退格应能把两行合回一行。
+#[test]
+fn table_cell_backspace_after_line_break_merges_lines() {
+    fn text_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    text_shapes(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+            vec![],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    }
+    fn key(k: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("前文", None);
+    app.toolbar_tab = ToolbarTab::Insert;
+    for _ in 0..3 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.open_table_dialog();
+    let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![enter]);
+    for _ in 0..4 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let title = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "标题" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("插入后表头应有「标题」");
+    let mut hlines: Vec<f32> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, .. } => {
+                if (points[0].y - points[1].y).abs() < 0.5 {
+                    let x0 = points[0].x.min(points[1].x);
+                    let x1 = points[0].x.max(points[1].x);
+                    (x1 - x0 > 300.0
+                        && points[0].y > title.y + 8.0
+                        && points[0].y < title.y + 120.0)
+                        .then_some(points[0].y)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    hlines.sort_by(|a, b| a.total_cmp(b));
+    hlines.dedup_by(|a, b| (*a - *b).abs() < 0.6);
+    let top_y = hlines[0];
+    let bottom_y = *hlines.get(1).expect("应找到数据行下边线");
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        egui::pos2(title.x, (top_y + bottom_y) * 0.5),
+    );
+
+    // 第一格输入 8 个字，光标移到第 4 个字后面再点「换行」拆成两行。
+    let _ = run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("ahhahaha".into())],
+    );
+    for _ in 0..2 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![key(egui::Key::Home)]);
+    for _ in 0..4 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![key(egui::Key::ArrowRight)]);
+    }
+    for _ in 0..2 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let line_break = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "换行" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+        .expect("插入页应有「换行」盒子");
+    click(&ctx, &mut app, &mut frame, line_break);
+    let draft = app.editor.table_draft.as_ref().expect("表格草稿还在").1.clone();
+    assert_eq!(draft[1][0], "ahha\nhaha", "换行应把单元格拆成两行");
+
+    // 点击第二行首字母：必须仍落在同一单元格（row=1, col=0, caret=5），
+    // 不能被行左侧加号误触成插入新行。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut ts = Vec::new();
+    for cs in &shapes {
+        text_shapes(&cs.shape, &mut ts);
+    }
+    let hit = ts.iter().find_map(|t| {
+        if t.galley.text().contains("ahha") && t.galley.rows.len() >= 2 {
+            Some(t.pos + t.galley.rows[1].rect().left_center().to_vec2())
+        } else {
+            None
+        }
+    }).expect("应画出折成两行的单元格文字");
+    click(&ctx, &mut app, &mut frame, hit);
+    let cell = app.editor.table_cell.expect("点击后应有单元格光标");
+    assert_eq!(
+        (cell.1, cell.2, cell.3),
+        (1, 0, 5),
+        "点第二行首字母后光标应落在第一数据格第二行行首，实际 {cell:?}"
+    );
+    let draft = app.editor.table_draft.as_ref().expect("表格草稿还在").1.clone();
+    assert_eq!(draft.len(), 4, "点击第二行首字母不应误插入新行：{draft:?}");
+
+    let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![key(egui::Key::Backspace)]);
+    for _ in 0..2 {
+        let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let draft = app.editor.table_draft.as_ref().expect("表格草稿还在").1.clone();
+    assert_eq!(
+        draft[1][0], "ahhahaha",
+        "第二行行首退格应删掉换行、把两行合并"
+    );
+    assert_eq!(draft.len(), 4, "退格不应改动表格行数");
+    assert!(
+        app.doc.source().contains("| ahhahaha |") && !app.doc.source().contains("<br>"),
+        "源码应写回合并后的单行文本，实际：{:?}",
+        app.doc.source()
+    );
+    let cell = app.editor.table_cell.expect("退格后仍有单元格光标");
+    assert_eq!(
+        (cell.1, cell.2, cell.3),
+        (1, 0, 4),
+        "退格后光标应回到合并处（第一行末尾），实际 {cell:?}"
+    );
 }
