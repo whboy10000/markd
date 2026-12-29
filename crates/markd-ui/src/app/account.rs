@@ -499,7 +499,6 @@ struct AccountPalette {
     hover: Color32,
     mask: Color32,
     danger: Color32,
-    success: Color32,
     dark: bool,
 }
 
@@ -520,7 +519,6 @@ impl AccountPalette {
                 hover: rgba(255, 255, 255, 16),
                 mask: Color32::from_black_alpha(150),
                 danger: Color32::from_rgb(248, 113, 113),
-                success: Color32::from_rgb(74, 222, 128),
                 dark: true,
             }
         } else {
@@ -537,7 +535,6 @@ impl AccountPalette {
                 hover: rgba(15, 23, 42, 10),
                 mask: rgba(15, 23, 42, 78),
                 danger: Color32::from_rgb(220, 38, 38),
-                success: Color32::from_rgb(22, 163, 74),
                 dark: false,
             }
         }
@@ -549,10 +546,6 @@ impl AccountPalette {
 
     fn soft_danger(&self) -> Color32 {
         self.rgba(self.danger, if self.dark { 30 } else { 18 })
-    }
-
-    fn soft_success(&self) -> Color32 {
-        self.rgba(self.success, if self.dark { 32 } else { 22 })
     }
 
     fn hairline(&self) -> Color32 {

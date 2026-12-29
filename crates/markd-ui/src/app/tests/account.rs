@@ -391,7 +391,7 @@ fn register_form_local_validation_blocks_submit() {
     assert_eq!(app.account.mode, AuthMode::Register);
 
     // 错误提示条出现后主按钮会整体下移，所以每次点击前都按最新帧重新定位。
-    let mut click_submit = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame| {
+    let click_submit = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame| {
         let shapes = frame_shapes(ctx, app, frame);
         let submit = text_pos_max_y(&shapes, "注册并登录").expect("应有「注册并登录」主按钮");
         pointer_click(ctx, app, frame, submit);

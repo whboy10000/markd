@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::dto::{TokenDto, UserDto};
 
 /// 钥匙串里的通用密码服务名（同一服务的条目按 account 区分）。
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "com.markd.editor.credentials";
 /// 登录态（用户资料 + 令牌对）在钥匙串 / 文件里的条目名。
 const KEYCHAIN_ACCOUNT_SESSION: &str = "account-session";
@@ -55,6 +56,8 @@ enum Backend {
     /// 0600 权限的原子写入 JSON 文件（非 macOS 平台或显式指定路径的测试）。
     File(PathBuf),
     /// macOS 系统钥匙串：`account` 是条目名，`legacy_file` 是旧版明文文件路径（用于一次性迁移）。
+    /// 非 macOS 平台 `secure()` 不会构造它（退化为 0600 文件），仅为让 `remember_store` 的匹配保持一致。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Keychain {
         account: String,
         legacy_file: Option<PathBuf>,
