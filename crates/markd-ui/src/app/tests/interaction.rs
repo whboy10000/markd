@@ -1166,9 +1166,37 @@ fn deleting_table_row_moves_caret_to_next_row() {
         "光标应先落在待删除的那一格"
     );
 
-    // 点「− 行」：操作基准就是光标所在行。
+    // 行列操作入口已收进单元格右键菜单：右键光标所在格，点「删除当前行」。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let minus = find(&shapes, "− 行").expect("编辑态表格应有「− 行」按钮");
+    let cell = find(&shapes, "R2C2").expect("编辑态应渲染该单元格");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(cell)],
+    );
+    for pressed in [true, false] {
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: cell,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    // 菜单 Area 首帧 sizing，下一帧才绘制菜单项。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let minus = find(&shapes, "删除当前行").expect("右键菜单应有「删除当前行」");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(minus)],
+    );
     click(&ctx, &mut app, &mut frame, minus);
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
@@ -1237,19 +1265,45 @@ fn table_add_delete_ops_keep_caret_in_target_cell() {
             }
         };
     let caret_cell = |app: &MarkdApp| app.editor.table_cell.map(|(b, r, c, _)| (b, r, c));
+    // 行列增删入口已收进单元格右键菜单，菜单项最终按 (row, col) 调用
+    // apply_table_operation。这里以同一 origin 直接触发，既覆盖新增空行/空列
+    // （没有可点击文本）时的光标落点，也避免重复验证菜单绘制（由
+    // table_context_menu_* 测试覆盖）。
+    let op_at = |ctx: &egui::Context,
+                 app: &mut MarkdApp,
+                 frame: &mut eframe::Frame,
+                 op: editor::TableOp,
+                 origin: (usize, usize)| {
+        app.apply_table_operation(ctx, 0, op, Some(origin));
+        for _ in 0..3 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    };
 
     // 起点：第三行第三列
     click_named(&ctx, &mut app, &mut frame, "R2C2");
     assert_eq!(caret_cell(&app), Some((0, 2, 2)));
 
     // 加行：落到新插入的空行、同一列，光标在空开头。
-    click_named(&ctx, &mut app, &mut frame, "+ 行");
+    op_at(
+        &ctx,
+        &mut app,
+        &mut frame,
+        editor::TableOp::InsertRow(2),
+        (2, 2),
+    );
     assert_eq!(caret_cell(&app), Some((0, 3, 2)), "加行后光标应落在新行");
     assert_eq!(app.editor.table_cell.map(|(_, _, _, p)| p), Some(0));
     assert!(ctx.memory(|m| m.focused().is_some()), "加行后光标应还在闪");
 
     // 减行：把刚加的空行删掉，下一行顶上来，列不变。
-    click_named(&ctx, &mut app, &mut frame, "− 行");
+    op_at(
+        &ctx,
+        &mut app,
+        &mut frame,
+        editor::TableOp::DeleteRow(3),
+        (3, 2),
+    );
     assert_eq!(
         caret_cell(&app),
         Some((0, 3, 2)),
@@ -1262,14 +1316,26 @@ fn table_add_delete_ops_keep_caret_in_target_cell() {
     assert_eq!(app.doc.source().lines().count(), 6, "加的行应已被删掉");
 
     // 加列：落到新插入的空列、同一行。
-    click_named(&ctx, &mut app, &mut frame, "+ 列");
+    op_at(
+        &ctx,
+        &mut app,
+        &mut frame,
+        editor::TableOp::InsertCol(2),
+        (3, 2),
+    );
     assert_eq!(caret_cell(&app), Some((0, 3, 3)), "加列后光标应落在新列");
     assert_eq!(app.editor.table_cell.map(|(_, _, _, p)| p), Some(0));
 
     // 换个格子再减列：光标不在被删列时也不能丢。
     click_named(&ctx, &mut app, &mut frame, "R3C2");
     assert_eq!(caret_cell(&app), Some((0, 3, 2)));
-    click_named(&ctx, &mut app, &mut frame, "− 列");
+    op_at(
+        &ctx,
+        &mut app,
+        &mut frame,
+        editor::TableOp::DeleteCol(2),
+        (3, 2),
+    );
     assert_eq!(
         caret_cell(&app),
         Some((0, 3, 2)),
@@ -2097,7 +2163,12 @@ fn table_cell_bold_renders_rich_and_reveals_markers_only_before_first_char() {
         "光标在加粗正文内部时 `**` 应隐藏：{:?}",
         galley.job.sections
     );
-    assert!(size_at(galley, 2) >= 15.0, "加粗正文本身应按正常字号显示");
+    // 表格默认字号 = 正文 16px × 0.875 = 14px；只需确认是正常字号而非 0.1px 隐藏占位。
+    assert!(
+        size_at(galley, 2) >= 12.0,
+        "加粗正文本身应按正常字号显示：{:?}",
+        galley.job.sections
+    );
 
     // 光标挪到加粗首字之前的插入点：开闭标记都露出，供用户直接改源码。
     app.editor.table_focus = Some((0, 1));
@@ -2108,7 +2179,7 @@ fn table_cell_bold_renders_rich_and_reveals_markers_only_before_first_char() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let galley = find_galley(&shapes, "**粗体**");
     assert!(
-        size_at(galley, 0) >= 15.0 && size_at(galley, 8) >= 15.0,
+        size_at(galley, 0) >= 12.0 && size_at(galley, 8) >= 12.0,
         "光标在加粗首字前时 `**` 应露出：{:?}",
         galley.job.sections
     );

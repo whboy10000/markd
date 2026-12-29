@@ -892,13 +892,19 @@ fn table_edit_cells_span_full_table_card_width() {
                 && r.corner_radius.nw == 0
                 && r.rect.width() > 30.0
                 && r.rect.height() > 10.0
-                && r.rect.top() >= card.rect.top() + 30.0
+                // 悬浮操作盒已收进表头行，单元格从卡片顶部附近开始，不再有 44px 工具条占位。
+                && r.rect.top() >= card.rect.top() + 1.0
+                && r.rect.height() < 40.0
                 && r.rect.right() <= card.rect.right() + 0.5
                 && r.rect.left() >= card.rect.left() - 0.5
         })
         .map(|r| r.rect)
         .collect();
-    assert!(!cells.is_empty(), "应能找到编辑态单元格背景");
+    assert!(
+        !cells.is_empty(),
+        "应能找到编辑态单元格背景；card={:?}",
+        card.rect
+    );
     let first_top = cells.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
     cells.retain(|r| (r.top() - first_top).abs() < 0.6);
     cells.sort_by(|a, b| a.left().total_cmp(&b.left()));
@@ -979,7 +985,8 @@ fn wrapped_table_row_fills_full_height_in_edit_mode() {
             egui::Shape::Rect(r)
                 if r.rect.width() > 30.0
                     && r.rect.height() > 10.0
-                    && r.rect.top() > 45.0
+                    // 悬浮操作盒取代了顶部 44px 工具条，单元格顶部整体上移。
+                    && r.rect.top() > 2.0
                     && r.fill.a() > 0 =>
             {
                 out.push(r.rect);
@@ -1108,7 +1115,8 @@ fn six_col_table_in_edit_mode_gets_horizontal_scrollbar() {
         r.rect.height() > 1.0
             && r.rect.height() <= 6.0
             && r.rect.width() > 100.0
-            && r.rect.top() > 70.0
+            // 悬浮操作盒取代了顶部 44px 工具条，滚动条随表格整体上移。
+            && r.rect.top() > 40.0
             && r.fill.a() > 24
     });
     assert!(
@@ -1137,7 +1145,9 @@ fn six_col_table_in_edit_mode_gets_horizontal_scrollbar() {
                 && r.corner_radius.nw == 0
                 && r.rect.width() > 30.0
                 && r.rect.height() > 10.0
-                && r.rect.top() >= card.rect.top() + 30.0
+                // 悬浮操作盒不再占顶部工具条高度，单元格从卡片顶部附近开始。
+                && r.rect.top() >= card.rect.top() + 1.0
+                && r.rect.height() < 40.0
         })
         .map(|r| r.rect.right())
         .fold(f32::MIN, f32::max);
