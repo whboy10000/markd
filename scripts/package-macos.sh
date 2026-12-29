@@ -37,6 +37,25 @@ lipo -create \
   -output target/release/markd-universal
 lipo -info target/release/markd-universal
 
+# CI 的 macOS runner 可用磁盘有限：两个 target 的 release/deps 与 build 中间产物
+# 动辄数 GB，而三份 .app + UDZO 压缩还需要数 GB 临时空间。二进制与 universal
+# 产物都已生成，此时回收中间产物，避免 hdiutil 报 "No space left on device"。
+# 本地构建不清理，保留增量编译缓存。
+if [[ -n "${CI:-}" ]]; then
+  rm -rf \
+    target/aarch64-apple-darwin/release/deps \
+    target/aarch64-apple-darwin/release/build \
+    target/aarch64-apple-darwin/release/incremental \
+    target/x86_64-apple-darwin/release/deps \
+    target/x86_64-apple-darwin/release/build \
+    target/x86_64-apple-darwin/release/incremental \
+    target/release/deps \
+    target/release/build \
+    target/release/incremental
+  echo "[disk] 清理编译中间产物后："
+  df -h .
+fi
+
 # 把单个架构的二进制打包成 .app + DMG。
 pack() {
   local bin="$1" name="$2" pandoc="$3"
@@ -52,12 +71,15 @@ pack() {
   chmod +x "$APP/Contents/MacOS/markd" "$APP/Contents/Resources/vendor/pandoc"
   codesign --force --deep --sign - "$APP" 2>/dev/null || true
   mkdir -p dist/dmg
-  cp -R "$APP" dist/dmg/
+  # -Rl 以硬链接复用 .app 内的文件（尤其几百 MB 的 pandoc），避免每做一张 DMG
+  # 就再占一份完整副本；hdiutil 看到的仍是普通文件，DMG 内容不变。
+  cp -Rl "$APP" dist/dmg/
   ln -sfn /Applications dist/dmg/Applications
   rm -f "Markd-$VERSION-macos-$name.dmg"
   hdiutil create -volname "Markd" -srcfolder dist/dmg -ov -format UDZO \
     "Markd-$VERSION-macos-$name.dmg" >/dev/null
   echo "安装包：Markd-$VERSION-macos-$name.dmg"
+  [[ -n "${CI:-}" ]] && df -h .
 }
 
 pack target/x86_64-apple-darwin/release/markd intel vendor/macos-x86_64/pandoc
