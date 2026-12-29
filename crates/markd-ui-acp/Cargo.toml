@@ -1,0 +1,13 @@
+[package]
+name = "markd-ui-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd ACP Agent 面板：连接外部编码 Agent、流式会话、权限确认与配置管理"
+
+[dependencies]
+egui.workspace = true
+chrono.workspace = true
+markd-core-theme.workspace = true
+serde_json.workspace = true
+markd-acp = { path = "../markd-acp" }

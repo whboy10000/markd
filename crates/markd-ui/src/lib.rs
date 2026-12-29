@@ -12,6 +12,7 @@ pub use markd_core::{
 pub use markd_platform::{file_assoc, macos_open, native_menu};
 
 pub mod app;
+pub use markd_ui_acp as acp;
 pub use markd_ui_clipboard::clipboard;
 pub use markd_ui_editor::{editor, find, sidebar};
 pub use markd_ui_features::features;

@@ -1,0 +1,622 @@
+//! Markd 编辑器 MCP 桥：
+//! - 主进程里启动一个只监听 127.0.0.1 的 [`EditorBridgeServer`]，把工具调用排进 UI 队列；
+//! - Agent 启动的子进程通过 `markd mcp-bridge`（[`run_stdio_bridge`]）以 MCP stdio 协议
+//!   暴露 `markd_*` 工具，再经本机回环连接主进程，由主线程安全地修改编辑器文档。
+//!
+//! 这样不依赖具体 ACP Agent 的私有扩展：任何支持 MCP 的 Agent 都能通过同一个
+//! stdio 桥接命令获得「自动写入 Markdown 编辑器」的能力。
+
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// 指定桥接注册文件路径的环境变量（测试/多实例时使用）。
+pub const REGISTRY_ENV: &str = "MARKD_MCP_BRIDGE_REGISTRY";
+/// 暴露给 Agent 的 MCP 服务名。
+pub const SERVER_NAME: &str = "markd-editor";
+/// Agent 写入编辑器时优先使用的 MCP 工具前缀。
+pub const TOOL_PREFIX: &str = "markd_";
+
+pub fn default_registry_path() -> PathBuf {
+    home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".markd")
+        .join("acp")
+        .join("mcp_bridge.json")
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+/// 主进程回给桥接子进程的应答通道。
+pub struct BridgeReply {
+    tx: Sender<Result<String, String>>,
+}
+
+impl BridgeReply {
+    pub fn send(self, result: Result<String, String>) {
+        let _ = self.tx.send(result);
+    }
+}
+
+/// 一个等待 UI 线程处理的编辑器工具调用。
+pub struct BridgeRequest {
+    pub name: String,
+    pub arguments: Value,
+    pub reply: BridgeReply,
+}
+
+struct Shared {
+    incoming: Mutex<VecDeque<BridgeRequest>>,
+    stop: AtomicBool,
+}
+
+/// Markd 主进程内的编辑器桥服务端；生命周期跟随 [`crate::AcpPanel`]。
+pub struct EditorBridgeServer {
+    #[allow(dead_code)]
+    port: u16,
+    http_port: u16,
+    http_token: String,
+    registry_path: PathBuf,
+    shared: Arc<Shared>,
+}
+
+impl EditorBridgeServer {
+    pub fn start(registry_path: PathBuf) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let token = format!(
+            "{:x}-{:x}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        write_registry(&registry_path, port, &token)?;
+        // 少数 ACP Agent（如 Copilot CLI）拒绝客户端传入的 stdio MCP，只接受本机 HTTP；
+        // 同一个桥接队列再开一个 Streamable HTTP MCP 端点，URL 里带随机 token 做鉴权。
+        let http_listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let http_port = http_listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        http_listener.set_nonblocking(true)?;
+        let shared = Arc::new(Shared {
+            incoming: Mutex::new(VecDeque::new()),
+            stop: AtomicBool::new(false),
+        });
+        let thread_shared = shared.clone();
+        let thread_token = token.clone();
+        std::thread::Builder::new()
+            .name("markd-mcp-bridge".to_string())
+            .spawn(move || {
+                while !thread_shared.stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let conn_shared = thread_shared.clone();
+                            let conn_token = thread_token.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("markd-mcp-conn".to_string())
+                                .spawn(move || handle_connection(stream, conn_shared, conn_token));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+            })?;
+        let http_shared = shared.clone();
+        let http_thread_token = token.clone();
+        std::thread::Builder::new()
+            .name("markd-mcp-http".to_string())
+            .spawn(move || {
+                while !http_shared.stop.load(Ordering::Relaxed) {
+                    match http_listener.accept() {
+                        Ok((stream, _)) => {
+                            let conn_shared = http_shared.clone();
+                            let conn_token = http_thread_token.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("markd-mcp-http-conn".to_string())
+                                .spawn(move || {
+                                    handle_http_connection(stream, conn_shared, conn_token)
+                                });
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+            })?;
+        Ok(Self {
+            port,
+            http_port,
+            http_token: token,
+            registry_path,
+            shared,
+        })
+    }
+
+    pub fn registry_path(&self) -> &Path {
+        &self.registry_path
+    }
+
+    /// 本机 Streamable HTTP MCP 端点（只监听 127.0.0.1，路径内嵌随机 token）。
+    pub fn http_mcp_url(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/mcp/{}",
+            self.http_port, self.http_token
+        )
+    }
+
+    /// 取出自上次调用以来积压的工具调用（不会阻塞）。
+    pub fn drain(&self) -> Vec<BridgeRequest> {
+        let mut queue = self.shared.incoming.lock().unwrap_or_else(|e| e.into_inner());
+        queue.drain(..).collect()
+    }
+}
+
+impl Drop for EditorBridgeServer {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn write_registry(path: &Path, port: u16, token: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_string(&json!({
+        "port": port,
+        "token": token,
+        "pid": std::process::id(),
+    }))
+    .unwrap_or_default();
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path)
+}
+
+fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, token: String) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let Ok(read_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let reply = match serde_json::from_str::<Value>(&line) {
+        Ok(value) => {
+            if value.get("token").and_then(Value::as_str) != Some(token.as_str()) {
+                Err("桥接鉴权失败".to_string())
+            } else {
+                let name = value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = value.get("arguments").cloned().unwrap_or(Value::Null);
+                enqueue_and_wait(&shared, name, arguments)
+            }
+        }
+        Err(err) => Err(format!("桥接请求格式错误：{err}")),
+    };
+    let payload = match reply {
+        Ok(text) => json!({ "ok": true, "text": text }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    };
+    let mut out = serde_json::to_string(&payload).unwrap_or_default();
+    out.push('\n');
+    let _ = stream.write_all(out.as_bytes());
+    let _ = stream.flush();
+}
+
+/// 把编辑器工具调用排进 UI 线程队列并等待结果（覆盖整篇时要等用户确认，给足等待时间）。
+fn enqueue_and_wait(shared: &Arc<Shared>, name: String, arguments: Value) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel();
+    shared
+        .incoming
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(BridgeRequest {
+            name,
+            arguments,
+            reply: BridgeReply { tx },
+        });
+    match rx.recv_timeout(Duration::from_secs(1800)) {
+        Ok(result) => result,
+        Err(_) => Err(
+            "Markd 编辑器没有响应写入请求（面板可能已关闭，或用户长时间未确认）".to_string(),
+        ),
+    }
+}
+
+fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>, token: String) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > 256 * 1024 {
+            return;
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let expected_path = format!("/mcp/{token}");
+    if path != expected_path {
+        let _ = http_respond(&mut stream, "404 Not Found", "text/plain", b"not found");
+        return;
+    }
+    if method == "GET" {
+        let _ = http_respond(&mut stream, "405 Method Not Allowed", "text/plain", b"");
+        return;
+    }
+    if method != "POST" {
+        let _ = http_respond(&mut stream, "405 Method Not Allowed", "text/plain", b"");
+        return;
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => body.extend_from_slice(&tmp[..n]),
+        }
+    }
+    body.truncate(content_length);
+    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+        let _ = http_respond(
+            &mut stream,
+            "400 Bad Request",
+            "application/json",
+            br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+        );
+        return;
+    };
+    let call = |name: &str, arguments: &Value| {
+        enqueue_and_wait(&shared, name.to_string(), arguments.clone())
+    };
+    let response = if let Some(batch) = message.as_array() {
+        let replies: Vec<Value> = batch
+            .iter()
+            .filter_map(|m| handle_mcp_message_with(m, &call))
+            .collect();
+        if replies.is_empty() {
+            None
+        } else {
+            Some(Value::Array(replies))
+        }
+    } else {
+        handle_mcp_message_with(&message, &call)
+    };
+    match response {
+        Some(value) => {
+            let payload = serde_json::to_vec(&value).unwrap_or_default();
+            let _ = http_respond(&mut stream, "200 OK", "application/json", &payload);
+        }
+        None => {
+            let _ = http_respond(&mut stream, "202 Accepted", "text/plain", b"");
+        }
+    }
+}
+
+fn http_respond(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+/// `markd mcp-bridge` 子命令入口：在 stdin/stdout 上提供 MCP stdio 服务。
+pub fn run_stdio_bridge() {
+    let registry = std::env::var_os(REGISTRY_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(default_registry_path);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(response) = handle_mcp_message(&message, &registry) {
+            if writeln!(out, "{response}").is_err() {
+                break;
+            }
+            let _ = out.flush();
+        }
+    }
+}
+
+fn rpc_result(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn rpc_error(id: Value, code: i64, message: String) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    })
+}
+
+fn handle_mcp_message(message: &Value, registry: &Path) -> Option<Value> {
+    let call = |name: &str, arguments: &Value| call_via_registry(registry, name, arguments);
+    handle_mcp_message_with(message, &call)
+}
+
+fn handle_mcp_message_with(
+    message: &Value,
+    call: &dyn Fn(&str, &Value) -> Result<String, String>,
+) -> Option<Value> {
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = message.get("id").cloned();
+    match method {
+        "notifications/initialized" | "notifications/cancelled" => None,
+        "initialize" => {
+            let id = id?;
+            let requested = message
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2024-11-05");
+            Some(rpc_result(
+                id,
+                json!({
+                    "protocolVersion": requested,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": env!("CARGO_PKG_VERSION"),
+                    }
+                }),
+            ))
+        }
+        "ping" => Some(rpc_result(id?, json!({}))),
+        "tools/list" => Some(rpc_result(id?, json!({ "tools": tools_schema() }))),
+        "tools/call" => {
+            let id = id?;
+            let name = message
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let arguments = message
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let payload = match call(name, &arguments) {
+                Ok(text) => json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": false
+                }),
+                Err(error) => json!({
+                    "content": [{ "type": "text", "text": error }],
+                    "isError": true
+                }),
+            };
+            Some(rpc_result(id, payload))
+        }
+        "prompts/list" => Some(rpc_result(id?, json!({ "prompts": [] }))),
+        "resources/list" => Some(rpc_result(id?, json!({ "resources": [] }))),
+        "resources/templates/list" => {
+            Some(rpc_result(id?, json!({ "resourceTemplates": [] })))
+        }
+        "logging/setLevel" => id.map(|id| rpc_result(id, json!({}))),
+        other => id.map(|id| rpc_error(id, -32601, format!("Method not found: {other}"))),
+    }
+}
+
+pub(crate) fn call_via_registry(registry: &Path, name: &str, arguments: &Value) -> Result<String, String> {
+    let text = std::fs::read_to_string(registry)
+        .map_err(|_| "无法找到 Markd 编辑器桥（请确认 Markd 正在运行并已打开 AI 面板）".to_string())?;
+    let info: Value = serde_json::from_str(&text)
+        .map_err(|_| "Markd 编辑器桥注册文件已损坏".to_string())?;
+    let port = info
+        .get("port")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "Markd 编辑器桥缺少端口信息".to_string())?;
+    let token = info
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Markd 编辑器桥缺少鉴权信息".to_string())?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .map_err(|_| "无法连接 Markd 编辑器（请确认 Markd 正在运行）".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1800)));
+    let request = serde_json::to_string(&json!({
+        "token": token,
+        "name": name,
+        "arguments": arguments,
+    }))
+    .unwrap_or_default();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .map_err(|e| format!("发送写入请求失败：{e}"))?;
+    let _ = stream.flush();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("读取写入结果失败：{e}"))?;
+    let response: Value = serde_json::from_str(&line)
+        .map_err(|e| format!("写入结果格式错误：{e}"))?;
+    if response.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(response
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("已完成")
+            .to_string())
+    } else {
+        Err(response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("写入失败")
+            .to_string())
+    }
+}
+
+fn content_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "content": {
+                "type": "string",
+                "description": "要写入 Markdown 编辑器的 Markdown 内容"
+            }
+        },
+        "required": ["content"],
+        "additionalProperties": false
+    })
+}
+
+fn tools_schema() -> Value {
+    json!([
+        {
+            "name": "markd_append_markdown",
+            "description": "把 Markdown 追加到 Markd 当前打开文档的末尾。这是默认的写入方式，不会覆盖原文；文档尚未保存时返回错误，此时应提示用户先保存。",
+            "inputSchema": content_schema()
+        },
+        {
+            "name": "markd_insert_markdown",
+            "description": "把 Markdown 作为新块插入到 Markd 当前文档光标所在块之后，不会覆盖原文。",
+            "inputSchema": content_schema()
+        },
+        {
+            "name": "markd_replace_selection",
+            "description": "用 Markdown 替换 Markd 当前文档中选中的文字；没有选区时返回错误。",
+            "inputSchema": content_schema()
+        },
+        {
+            "name": "markd_replace_document",
+            "description": "用 Markdown 覆盖 Markd 当前文档的整篇内容。会自动弹窗请用户确认，仅在用户明确要求覆盖或重写全文时使用。",
+            "inputSchema": content_schema()
+        },
+        {
+            "name": "markd_get_document",
+            "description": "读取 Markd 当前打开文档的 Markdown 源码、保存路径以及是否已保存。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_list_exposes_editor_tools() {
+        let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let resp = handle_mcp_message(&msg, std::env::temp_dir().as_path()).unwrap();
+        let names: Vec<&str> = resp
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(names.contains(&"markd_append_markdown"));
+        assert!(names.contains(&"markd_insert_markdown"));
+        assert!(names.contains(&"markd_replace_selection"));
+        assert!(names.contains(&"markd_replace_document"));
+        assert!(names.contains(&"markd_get_document"));
+    }
+
+    #[test]
+    fn initialize_echoes_protocol_version() {
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        });
+        let resp = handle_mcp_message(&msg, std::env::temp_dir().as_path()).unwrap();
+        assert_eq!(
+            resp.pointer("/result/protocolVersion").and_then(Value::as_str),
+            Some("2025-06-18")
+        );
+        assert!(resp.pointer("/result/capabilities/tools").is_some());
+    }
+
+    #[test]
+    fn bridge_roundtrips_tool_call_through_ui_queue() {
+        let dir = std::env::temp_dir().join(format!("markd-mcp-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let registry = dir.join("bridge.json");
+        let server = EditorBridgeServer::start(registry.clone()).unwrap();
+
+        let registry_clone = registry.clone();
+        let caller = std::thread::spawn(move || {
+            call_via_registry(
+                &registry_clone,
+                "markd_append_markdown",
+                &json!({ "content": "hello" }),
+            )
+        });
+        let mut handled = false;
+        for _ in 0..200 {
+            for req in server.drain() {
+                assert_eq!(req.name, "markd_append_markdown");
+                assert_eq!(
+                    req.arguments.get("content").and_then(Value::as_str),
+                    Some("hello")
+                );
+                req.reply.send(Ok("已追加到文末".to_string()));
+                handled = true;
+            }
+            if handled {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(handled, "服务端应收到桥接请求");
+        assert_eq!(caller.join().unwrap().unwrap(), "已追加到文末");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

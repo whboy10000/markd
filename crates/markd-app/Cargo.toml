@@ -15,6 +15,7 @@ image.workspace = true
 egui.workspace = true
 markd-core-font.workspace = true
 markd-ui.workspace = true
+markd-ui-acp.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

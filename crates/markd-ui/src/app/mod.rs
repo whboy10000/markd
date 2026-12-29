@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod account;
+mod acp;
 mod actions;
 mod block_plus;
 mod bookmark;
@@ -1235,6 +1236,8 @@ pub struct MarkdApp {
     formula_ocr: markd_formula_ocr::FormulaOcrState,
     /// 公式弹出框卡片预览的原生形状缓存（复用 RaTeX 排版结果，避免每帧重排）。
     formula_cache: crate::render::FormulaCache,
+    /// 右侧 ACP Agent 面板（连接外部编码 Agent、流式会话、权限确认）。
+    acp: markd_ui_acp::AcpPanel,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
     ai_panel_open: bool,
     /// AI 面板里的输入草稿。

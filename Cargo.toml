@@ -106,6 +106,7 @@ markd-core-font = { path = "crates/markd-core-font" }
 markd-core-math = { path = "crates/markd-core-math" }
 markd-platform = { path = "crates/markd-platform" }
 markd-ui = { path = "crates/markd-ui" }
+markd-ui-acp = { path = "crates/markd-ui-acp" }
 markd-ui-architecture = { path = "crates/markd-ui-architecture" }
 markd-ui-chart = { path = "crates/markd-ui-chart" }
 markd-ui-code = { path = "crates/markd-ui-code" }

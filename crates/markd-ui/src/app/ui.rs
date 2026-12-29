@@ -706,81 +706,55 @@ impl MarkdApp {
         }
     }
 
-    /// 右侧 AI 助手面板：输入框 + 发送按钮，暂不接任何后端逻辑。
+    /// 右侧 ACP Agent 面板：连接外部编码 Agent、流式会话、权限确认与输入框。
     pub(super) fn ai_panel(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("AI 助手").strong().size(15.0));
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Enter 发送，Shift+Enter 换行。功能开发中，暂不调用 AI。")
-                .size(12.0)
-                .color(self.theme.dim),
-        );
-        ui.add_space(8.0);
-
-        // 在 TextEdit 之前拦下回车：否则多行输入框会先插一个换行，再由我们发送。
-        // 只认输入框自己持焦时的裸 Enter；Shift+Enter 留给换行。
-        let input_id = egui::Id::unique("ai_input");
-        // 看按键事件自带的 modifiers，不看 InputState::modifiers：后者来自 RawInput，
-        // 在某些平台/测试里会比按键事件晚一帧，Shift+Enter 会被误判成裸 Enter。
-        let enter_send = ui.memory(|m| m.has_focus(input_id))
-            && ui.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key {
-                            key: egui::Key::Enter,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } if !modifiers.shift && !modifiers.ctrl && !modifiers.command
-                    )
-                })
-            });
-        if enter_send {
-            ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            });
-        }
-
-        let width = ui.available_width().max(120.0);
-        let resp = ui.add(
-            egui::TextEdit::multiline(&mut self.ai_input)
-                .id(input_id)
-                .desired_rows(8)
-                .desired_width(width)
-                .hint_text("在这里输入…"),
-        );
-        if self.ai_focus {
-            resp.request_focus();
-            self.ai_focus = false;
-        }
-        ui.add_space(8.0);
-        let mut send_click = false;
-        ui.horizontal(|ui| {
-            send_click |= ui.button("发送").clicked();
-            if ui.button("清空").clicked() {
-                self.ai_input.clear();
+        let ctx = ui.ctx().clone();
+        let fallback_dir = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.config
+                    .workspace
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let outcome = {
+            let mut host = acp::MarkdHost {
+                doc: &mut self.doc,
+                editor: &mut self.editor,
+                outline: &mut self.outline,
+                stats: &mut self.stats_cache,
+                fallback_dir,
+                wrote_current: false,
+            };
+            let outcome = self.acp.show(
+                ui,
+                &ctx,
+                &mut host,
+                &mut self.ai_input,
+                &mut self.ai_focus,
+                &self.theme,
+            );
+            if host.wrote_current {
+                self.status = "AI 已更新当前文档".to_string();
             }
-            if ui.button("关闭").clicked() {
-                self.ai_panel_open = false;
-                self.editor.focus_req = Some(self.editor.active);
-            }
-        });
-        if enter_send || send_click {
-            self.ai_send();
+            outcome
+        };
+        if let Some(sent) = outcome.sent {
+            self.ai_last_sent = sent;
         }
-    }
-
-    /// 「发送」的预留实现：暂存内容、清空输入框并给状态栏提示。
-    /// 后面接 AI 时只要在这里发请求，输入/按钮两条入口都不用再改。
-    fn ai_send(&mut self) {
-        let text = self.ai_input.trim().to_string();
-        if text.is_empty() {
-            return;
+        if outcome.close_requested {
+            self.ai_panel_open = false;
+            self.editor.focus_req = Some(self.editor.active);
         }
-        self.ai_last_sent = text;
-        self.ai_input.clear();
-        self.status = "AI 尚未接入：内容已暂存，后续可从这里接后端".to_string();
     }
 
     /// 菜单栏下方的格式工具条。

@@ -23,6 +23,7 @@ markd-core-font.workspace = true
 markd-auth = { path = "../markd-auth" }
 markd-formula-ocr.workspace = true
 markd-platform.workspace = true
+markd-ui-acp.workspace = true
 markd-ui-architecture.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-code.workspace = true

@@ -49,6 +49,12 @@ fn main() -> eframe::Result<()> {
             let _ = writeln!(f, "{}", std::backtrace::Backtrace::force_capture());
         }
     }));
+    // `markd mcp-bridge`：作为 ACP Agent 启动的本地 MCP 工具子进程运行（不弹窗口）。
+    // Agent 调用 markd_* 工具时，经本机回环连接主进程的编辑器桥，由主线程写入当前文档。
+    if std::env::args().nth(1).as_deref() == Some("mcp-bridge") {
+        markd_ui_acp::bridge::run_stdio_bridge();
+        return Ok(());
+    }
     // Finder 右键「打开方式 Markd」/ 双击关联文件不会走命令行参数，而是发送
     // kAEOpenDocuments Apple Event；必须在创建 NSApplication / 进入事件循环前接管。
     markd_ui::macos_open::install();

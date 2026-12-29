@@ -429,12 +429,12 @@ fn ai_panel_sends_on_enter_and_button() {
     let send = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "发送" => {
+            egui::Shape::Text(t) if t.galley.text() == "↑" => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
         })
-        .expect("AI 面板应有「发送」按钮");
+        .expect("AI 面板应有「↑」发送按钮");
     run_real_frame(
         &ctx,
         &mut app,

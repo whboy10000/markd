@@ -1,0 +1,13 @@
+[package]
+name = "markd-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 的 ACP（Agent Client Protocol）客户端核心：连接外部编码 Agent、会话、权限与文件桥接"
+
+[dependencies]
+agent-client-protocol = { version = "=3.1.0", features = ["process", "stdio"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
