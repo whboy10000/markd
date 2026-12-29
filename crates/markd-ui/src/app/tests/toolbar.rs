@@ -3114,12 +3114,22 @@ fn toolbar_font_color_marks_text_with_span() {
 
     // 点盒子应展开统一拾色器小窗口：顶部快捷动作 + HSV/RGB/Hex + 样本色板。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in ["自动", "取色器", "拾色器", "样本", "基本"] {
+    for label in ["默认", "取色器", "拾色器", "样本", "基本"] {
         assert!(
             label_pos_after(&shapes, label, 150.0).is_some(),
             "拾色器小窗应有「{label}」"
         );
     }
+    let default_hex = format!(
+        "#{:02X}{:02X}{:02X}",
+        app.theme.text.r(),
+        app.theme.text.g(),
+        app.theme.text.b()
+    );
+    assert!(
+        label_pos_after(&shapes, &default_hex, 150.0).is_some(),
+        "默认按钮应标出当前主题默认字色 {default_hex}"
+    );
 
     // 点「基本」样本里的蓝色块 #379FF3：应直接套色并关闭小窗。
     let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -3181,7 +3191,7 @@ fn toolbar_font_color_marks_text_with_span() {
     );
 }
 
-/// 字体颜色拾色器：自动恢复默认、Hex 输入自定义颜色、取色器进入覆盖层后 Esc 取消。
+/// 字体颜色拾色器：默认按钮恢复默认、Hex 输入自定义颜色、取色器进入覆盖层后 Esc 取消。
 #[test]
 fn font_color_palette_custom_auto_and_eyedropper() {
     fn label_pos_after(
@@ -3226,17 +3236,27 @@ fn font_color_palette_custom_auto_and_eyedropper() {
     click(&ctx, &mut app, &mut frame, box_pos);
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in ["自动", "取色器", "拾色器", "样本", "基本"] {
+    for label in ["默认", "取色器", "拾色器", "样本", "基本"] {
         assert!(
             label_pos_after(&shapes, label, 150.0).is_some(),
             "拾色器小窗应有「{label}」"
         );
     }
+    let default_hex = format!(
+        "#{:02X}{:02X}{:02X}",
+        app.theme.text.r(),
+        app.theme.text.g(),
+        app.theme.text.b()
+    );
+    assert!(
+        label_pos_after(&shapes, &default_hex, 150.0).is_some(),
+        "默认按钮应标出当前主题默认字色 {default_hex}"
+    );
 
-    // 「自动」恢复默认颜色：剥掉颜色 span 并关闭小窗。
-    let auto = label_pos_after(&shapes, "自动", 150.0).expect("弹窗应有「自动」");
+    // 「默认」恢复默认颜色：剥掉颜色 span 并关闭小窗。
+    let auto = label_pos_after(&shapes, "默认", 150.0).expect("弹窗应有「默认」");
     click(&ctx, &mut app, &mut frame, auto);
-    assert_eq!(app.doc.source(), "第一行文字", "自动应去掉颜色 span");
+    assert_eq!(app.doc.source(), "第一行文字", "默认应去掉颜色 span");
     assert!(!app.font_color_dialog.open);
 
     // Hex 输入框输入自定义颜色 #123456，实时写回 dialog.rgb。

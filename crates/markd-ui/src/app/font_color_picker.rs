@@ -1,9 +1,9 @@
 //! 工具条「字体颜色」按钮的统一拾色器小窗口。
 //!
 //! 外观与交互与项目统一拾色器（`markd-ui-color-picker`）一致：顶部保留
-//! 「自动」与「取色器」两个快捷动作，下面是 HSV 选色区、色相条、Hex/RGB
-//! 输入与分组样本色板。拖动取色时延迟到松开鼠标再应用，避免连续写文档
-//! 破坏撤销栈。
+//! 「默认（带默认字色与色值）」与「取色器」两个快捷动作，下面是 HSV 选色区、
+//! 色相条、Hex/RGB 输入与分组样本色板。拖动取色时延迟到松开鼠标再应用，
+//! 避免连续写文档破坏撤销栈。
 
 use super::*;
 
@@ -66,12 +66,72 @@ fn quick_button(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// 展开状态的双按钮行（自动 / 取色器）。
+/// 默认字体颜色快捷按钮：同时展示默认色块与 Hex 色值，点击即恢复默认字色。
+fn default_color_button(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    default_rgb: [u8; 3],
+) -> egui::Response {
+    let w = (ui.available_width() - 6.0) * 0.5;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
+    let c = markd_ui_color_picker::PickerColors::from_theme(theme);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    ui.painter()
+        .rect_filled(rect, 6.0, mix(c.control, c.control_hover, hover));
+
+    // 左侧色块直接展示当前主题的默认文字颜色。
+    let swatch = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 9.0, rect.center().y - 6.0),
+        egui::vec2(12.0, 12.0),
+    );
+    ui.painter().rect_filled(
+        swatch,
+        3.0,
+        egui::Color32::from_rgb(default_rgb[0], default_rgb[1], default_rgb[2]),
+    );
+    ui.painter().rect_stroke(
+        swatch,
+        3.0,
+        egui::Stroke::new(1.0, alpha(c.border, 0.9)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 27.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "默认",
+        egui::FontId::proportional(11.5),
+        c.text,
+    );
+    let hex = format!(
+        "#{:02X}{:02X}{:02X}",
+        default_rgb[0], default_rgb[1], default_rgb[2]
+    );
+    ui.painter().text(
+        egui::pos2(rect.right() - 8.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        &hex,
+        egui::FontId::proportional(10.0),
+        c.muted,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("恢复默认字体颜色 {hex}"))
+}
+
+/// 当前主题的默认文字颜色（RGB）。
+fn theme_text_rgb(theme: &Theme) -> [u8; 3] {
+    let [r, g, b, _] = theme.text.to_srgba_unmultiplied();
+    [r, g, b]
+}
+
+/// 展开状态的双按钮行（默认 / 取色器）。
 fn action_row(ui: &mut egui::Ui, theme: &Theme) -> Option<FontColorAction> {
     let mut picked = None;
+    let default_rgb = theme_text_rgb(theme);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if quick_button(ui, theme, "自动", false).clicked() {
+        if default_color_button(ui, theme, default_rgb).clicked() {
             picked = Some(FontColorAction::Auto);
         }
         if quick_button(ui, theme, "取色器", false).clicked() {
