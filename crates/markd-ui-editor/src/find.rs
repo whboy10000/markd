@@ -428,6 +428,7 @@ impl FindPanel {
                         top: 6,
                         bottom: 5,
                     })
+                    .align(Align2::LEFT_CENTER)
                     .font(FontId::proportional(13.5))
                     .text_color(pal.ink)
                     .hint_text(egui::RichText::new("查找").color(pal.muted));
@@ -688,6 +689,7 @@ impl FindPanel {
                             top: 7,
                             bottom: 6,
                         })
+                        .align(Align2::LEFT_CENTER)
                         .font(FontId::proportional(13.5))
                         .text_color(pal.ink)
                         .hint_text(egui::RichText::new("替换").color(pal.muted));

@@ -64,6 +64,8 @@ pub(crate) struct FormulaStudio {
     tag_text: String,
     // 通用
     editor_focus: bool,
+    /// 公式编辑区是否自动折行；关闭后长行进入横向滚动，可拖动底部滚动条查看。
+    editor_wrap: bool,
     list_anim_at: f64,
     copied: Option<(&'static str, f64)>,
 }
@@ -87,6 +89,7 @@ impl Default for FormulaStudio {
             edit_target: None,
             tag_text: "1".to_string(),
             editor_focus: false,
+            editor_wrap: true,
             list_anim_at: 0.0,
             copied: None,
         }
@@ -119,6 +122,12 @@ impl FormulaStudio {
     #[cfg(test)]
     pub(crate) fn block_tex_for_test(&self) -> &str {
         &self.block_tex
+    }
+
+    /// 测试用：读取公式编辑区「自动换行」开关状态。
+    #[cfg(test)]
+    pub(crate) fn editor_wrap_for_test(&self) -> bool {
+        self.editor_wrap
     }
 
     /// 从渲染态公式块的「编辑」按钮进入：按块内 LaTeX 回填工作室，保存时原地更新该块。
@@ -1372,10 +1381,21 @@ fn show_block_like(
             pal.muted,
         );
         let tiers_x = card.left() + 58.0;
-        let tiers_w = ed_w - 36.0;
         let gap = 5.0;
-        let tw = (tiers_w - gap * 5.0) / 6.0;
-        let tier_rect = Rect::from_min_size(Pos2::new(tiers_x, y), Vec2::new(tiers_w, 34.0));
+        // 每个学段盒按「徽标 + 名称 + 数量胶囊」的实际宽度收紧，
+        // 不再把整行剩余宽度平均摊给 6 个学段，避免盒子被拉得过宽、内容之间空出一大截。
+        let tw = FormulaStage::ALL
+            .iter()
+            .map(|stage| {
+                let label_w = text_w(&p, stage.label(), bold(11.0));
+                let cnt = common_formulas(*stage).len().to_string();
+                let cnt_w = text_w(&p, &cnt, bold(9.0)) + 10.0;
+                // 左内边距 7.5 + 徽标 21 + 间距 5 + 名称 + 间距 10 + 数量胶囊 + 右内边距 6
+                7.5 + 21.0 + 5.0 + label_w + 10.0 + cnt_w + 6.0
+            })
+            .fold(96.0_f32, f32::max);
+        let tiers_w = tw * 6.0 + gap * 5.0;
+        let tier_rect = Rect::from_min_size(Pos2::new(tiers_x, y), Vec2::new(tiers_w, 30.0));
         paint_vertical_gradient_rounded(
             &p,
             tier_rect,
@@ -1392,7 +1412,7 @@ fn show_block_like(
         for (i, stage) in FormulaStage::ALL.iter().enumerate() {
             let r = Rect::from_min_size(
                 Pos2::new(tiers_x + i as f32 * (tw + gap), y),
-                Vec2::new(tw, 34.0),
+                Vec2::new(tw, 30.0),
             );
             let active = state.stage == *stage;
             let resp = ui.interact(r, ui.scope_id().with(("fx_tier", i)), Sense::click());
@@ -1462,7 +1482,7 @@ fn show_block_like(
                 new_stage = Some(*stage);
             }
         }
-        y += 38.0;
+        y += 34.0;
     }
     if let Some(st) = new_stage {
         state.stage = st;
@@ -1476,7 +1496,7 @@ fn show_block_like(
 
     // 分类条：参考页 `.fx-cats` 是 pill 85% 底 + pill-line 描边的圆角分组容器
     // （padding 3px、圆角 12px），里面再放 27px 高的 `.fx-cat` 胶囊。
-    let ribbon_h = 34.0;
+    let ribbon_h = 30.0;
     let short_w = 190.0;
     p.text(
         Pos2::new(card.left() + 22.0, y + ribbon_h * 0.5),
@@ -1519,13 +1539,13 @@ fn show_block_like(
         StrokeKind::Inside,
     );
     let rib_rect = Rect::from_min_size(
-        Pos2::new(rib_x + 4.0, y + 3.5),
-        Vec2::new((group_w - 8.0).min(rib_w - 4.0).max(20.0), 27.0),
+        Pos2::new(rib_x + 4.0, y + 2.5),
+        Vec2::new((group_w - 8.0).min(rib_w - 4.0).max(20.0), 25.0),
     );
     scroll_strip(
         ui,
         rib_rect,
-        27.0,
+        25.0,
         egui::Id::unique(if chem { "fx_chem_ribbon" } else { "fx_ribbon" }),
         |ui| {
             ui.horizontal(|ui| {
@@ -1676,10 +1696,10 @@ fn show_block_like(
         ctx.request_repaint();
     }
     let anim = ease_out(anim_t);
-    let tpl_row_h = 32.0;
-    // 模板胶囊本身 28px 高、点击热区上下各扩 2px；行间距收紧到 2px，
+    let tpl_row_h = 29.0;
+    // 模板胶囊本身 25px 高、点击热区上下各扩 2px；行间距收紧到 1px，
     // 让多行模板看起来更紧凑，避免行与行之间出现明显空档。
-    let tpl_gap_y = 2.0;
+    let tpl_gap_y = 1.0;
     let tpl_cols = 6usize;
     let math_list = if chem {
         Vec::new()
@@ -1693,25 +1713,6 @@ fn show_block_like(
     };
     let tpl_rows = tpl_count.div_ceil(tpl_cols).max(1);
     let tpl_total_h = tpl_rows as f32 * tpl_row_h + tpl_rows.saturating_sub(1) as f32 * tpl_gap_y;
-    // 模板区始终按所有学段 / 分类里的最大行数预留高度：
-    // 切到「博士」这类模板行数更少的分类时，下方编辑区与预览区不再上下跳动，
-    // 预览卡片也不会因为舞台突然变高而四周多出一大块空白。
-    let max_tpl_rows = if chem {
-        ChemCategory::ALL
-            .iter()
-            .map(|cat| chem_templates(*cat).len().div_ceil(tpl_cols))
-            .max()
-            .unwrap_or(1)
-    } else {
-        FormulaStage::ALL
-            .iter()
-            .map(|stage| common_formulas(*stage).len().div_ceil(tpl_cols))
-            .max()
-            .unwrap_or(1)
-    }
-    .max(1);
-    let tpl_reserved_h =
-        max_tpl_rows as f32 * tpl_row_h + max_tpl_rows.saturating_sub(1) as f32 * tpl_gap_y;
     // 去掉「模板」左侧图标，标题与上方「学段 / 分类」左对齐，
     // 模板网格的起点也与上方分类条容器左缘对齐（card.left() + 58）。
     p.text(
@@ -1728,7 +1729,14 @@ fn show_block_like(
     let saved_opacity = ui.opacity();
     ui.set_opacity(saved_opacity * (0.35 + 0.65 * anim));
     let gap_x = 6.0;
-    let cell_w = ((tpl_rect.width() - gap_x * (tpl_cols as f32 - 1.0)) / tpl_cols as f32).max(24.0);
+    // 化学模板胶囊在六列网格基础上再收窄 6px，避免占满整行显得过宽；
+    // 首列仍与「模板」标题及上方分类条左缘对齐。
+    let grid_w = if chem {
+        (tpl_rect.width() - 36.0).max(24.0)
+    } else {
+        tpl_rect.width()
+    };
+    let cell_w = ((grid_w - gap_x * (tpl_cols as f32 - 1.0)) / tpl_cols as f32).max(24.0);
     if chem {
         let list = chem_templates(state.chem_cat);
         ui.scope_builder(
@@ -1804,7 +1812,10 @@ fn show_block_like(
         );
     }
     ui.set_opacity(saved_opacity);
-    y += tpl_reserved_h.max(tpl_total_h) + 10.0;
+    // 模板区高度只按当前分类的实际行数推进，不为其它学段预留看不见的空行。
+    // 此前按全局最多 5 行（大学 30 条）固定高度，切到 4 行的研究生 / 博士时，
+    // 模板下方会凭空多出一整行空白，主体面板也被压矮。
+    y += tpl_total_h + 10.0;
 
     // ---------------- 主体两列 ----------------
     let foot_h = 58.0;
@@ -1889,37 +1900,59 @@ fn show_block_like(
         bold(12.0),
         pal.ink,
     );
-    let tag_txt = if chem { "CHEM" } else { "LATEX" };
+    // 自动换行开关：默认开启，长公式在编辑区内折行；关闭后长行横向滚动，
+    // 底部会出现可拖动的横向滚动条。
+    let wrap_pill = "自动换行";
+    let ww3 = text_w(&p, wrap_pill, bold(10.0)) + 16.0;
+    let wr3 = Rect::from_min_size(
+        Pos2::new(lh_rect.right() - 13.0 - ww3, lh_rect.center().y - 10.0),
+        Vec2::new(ww3, 20.0),
+    );
+    let wrap_resp = ui
+        .interact(
+            wr3,
+            ui.scope_id().with("fx_editor_wrap_toggle"),
+            Sense::click(),
+        )
+        .on_hover_text(if state.editor_wrap {
+            "自动换行已开启，点击改为横向滚动"
+        } else {
+            "横向滚动已开启，点击改为自动换行"
+        })
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if state.editor_wrap {
+        p.rect_filled(wr3, CornerRadius::same(10), Pal::alpha(accent, 0.12));
+        p.rect_stroke(
+            wr3,
+            CornerRadius::same(10),
+            Stroke::new(1.0, Pal::alpha(accent, 0.45)),
+            StrokeKind::Inside,
+        );
+    } else if wrap_resp.hovered() {
+        p.rect_filled(wr3, CornerRadius::same(10), pal.hover_bg);
+    } else {
+        p.rect_filled(wr3, CornerRadius::same(10), Pal::alpha(pal.ink, 0.05));
+        p.rect_stroke(
+            wr3,
+            CornerRadius::same(10),
+            Stroke::new(1.0, pal.line),
+            StrokeKind::Inside,
+        );
+    }
     p.text(
-        Pos2::new(
-            title_x + text_w(&p, left_title, bold(12.0)) + 7.0,
-            lh_rect.center().y + 1.0,
-        ),
-        Align2::LEFT_CENTER,
-        tag_txt,
-        bold(9.0),
-        pal.muted,
-    );
-    let center_pill = "块级 · 居中";
-    let cw3 = text_w(&p, center_pill, bold(10.0)) + 16.0;
-    let cr3 = Rect::from_min_size(
-        Pos2::new(lh_rect.right() - 13.0 - cw3, lh_rect.center().y - 10.0),
-        Vec2::new(cw3, 20.0),
-    );
-    p.rect_filled(cr3, CornerRadius::same(10), Pal::alpha(pal.ink, 0.05));
-    p.rect_stroke(
-        cr3,
-        CornerRadius::same(10),
-        Stroke::new(1.0, pal.line),
-        StrokeKind::Inside,
-    );
-    p.text(
-        cr3.center(),
+        wr3.center(),
         Align2::CENTER_CENTER,
-        center_pill,
+        wrap_pill,
         bold(10.0),
-        pal.ink_soft,
+        if state.editor_wrap {
+            accent
+        } else {
+            pal.ink_soft
+        },
     );
+    if wrap_resp.clicked() {
+        state.editor_wrap = !state.editor_wrap;
+    }
 
     // 快捷符号条：跟随主题的柔和高亮面板 + 更大的圆角符号芯片。
     // 化学用青绿强调色、数学用靛紫强调色，按钮 30px 高、12.5px 字号，
@@ -2128,6 +2161,9 @@ fn show_block_like(
     // 编辑框至少铺满可见编辑面板：默认 4 行高度只覆盖正文上方一小块，
     // 点击面板下方空白或行号 gutter 会让 TextEdit 失焦，回车便穿透回主编辑区。
     let visible_rows = (((text_area.height() - 30.0) / 25.0).ceil() as usize).max(4);
+    let wrap_enabled = state.editor_wrap;
+    // 编辑区文本实际可用宽度（扣除左右各 16px 内边距，再预留滚动条宽度）。
+    let editor_text_w = (text_area.width() - 32.0 - 8.0).max(40.0);
     let saved_visuals = ui.visuals().clone();
     ui.scope_builder(UiBuilder::new().max_rect(text_area), |ui| {
         ui.set_clip_rect(text_area);
@@ -2136,19 +2172,25 @@ fn show_block_like(
         ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
         ui.visuals_mut().selection.bg_fill = Pal::alpha(accent, 0.25);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt((editor_id, "scroll"))
+            .max_width(text_area.width())
+            .max_height(text_area.height())
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let font = mono(14.0);
                 let mut layouter =
                     |ui: &egui::Ui, string: &dyn egui::TextBuffer, wrap_width: f32| {
                         let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = if wrap_width.is_finite() {
-                            f32::INFINITY
+                        // 自动换行开启时始终按编辑区可见宽度折行（含超长 LaTeX 命令），
+                        // 不再因为 TextEdit 传入无限 wrap_width 而撑爆外层弹窗；
+                        // 关闭换行时保持无限宽，配合 ScrollArea::both 出现横向滚动条。
+                        job.wrap.max_width = if wrap_enabled {
+                            editor_text_w.min(wrap_width).max(40.0)
                         } else {
-                            wrap_width
+                            f32::INFINITY
                         };
+                        job.wrap.break_anywhere = wrap_enabled;
                         job.append(
                             string.as_str(),
                             0.0,
@@ -2164,7 +2206,11 @@ fn show_block_like(
                 let out = egui::TextEdit::multiline(tex_ref)
                     .id(editor_id)
                     .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY)
+                    .desired_width(if wrap_enabled {
+                        editor_text_w
+                    } else {
+                        f32::INFINITY
+                    })
                     .desired_rows(visible_rows)
                     .margin(Margin {
                         left: 16,
@@ -2331,16 +2377,6 @@ fn show_block_like(
         rtitle,
         bold(12.0),
         pal.ink,
-    );
-    p.text(
-        Pos2::new(
-            rtitle_x + text_w(&p, rtitle, bold(12.0)) + 7.0,
-            rh_rect.center().y + 1.0,
-        ),
-        Align2::LEFT_CENTER,
-        "PREVIEW",
-        bold(9.0),
-        pal.muted,
     );
     let live_w = 9.5 + text_w(&p, "LIVE", bold(9.5)) + 10.0 + 8.0;
     let lr = Rect::from_min_size(
@@ -3043,7 +3079,7 @@ fn ribbon_pill(
     let main_w = text_w(p, main, font.clone());
     let cnt_w = count.map(|c| text_w(p, c, bold(9.5)) + 10.0).unwrap_or(0.0);
     let bw = main_w + if count.is_some() { 5.0 + cnt_w } else { 0.0 } + 20.0;
-    let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 27.0));
+    let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 25.0));
     let resp = ui.allocate_rect(r, Sense::click());
     let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.16);
     if active {
@@ -3145,7 +3181,7 @@ fn tpl_pill(
     } else {
         name.to_string()
     };
-    let r = Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::new(bw, 28.0));
+    let r = Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::new(bw, 25.0));
     let resp = ui.allocate_rect(r.expand2(Vec2::new(0.0, 2.0)), Sense::click());
     let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
     let bg = if active {

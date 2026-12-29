@@ -1622,6 +1622,52 @@ fn find_panel_compact_options_toggle_and_close() {
     assert!(!app.find.open, "Esc 应关闭查找条");
 }
 
+/// 回归：查找 / 替换输入框里的占位文字必须垂直居中在 32px 输入框内，
+/// 不能贴在框的上半部。
+#[test]
+fn find_and_replace_input_text_is_vertically_centered() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("alpha beta", None);
+    app.find.open_for(true);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["查找", "替换"] {
+        let text_rect = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应显示输入框占位文字「{label}」"));
+        let field_rect = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.height().clamp(30.0, 34.0) == r.rect.height()
+                        && r.rect.contains(text_rect.center())
+                        && r.rect.width() > 120.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.width().total_cmp(&b.width()))
+            .unwrap_or_else(|| panic!("应找到「{label}」所在输入框"));
+        let delta = text_rect.center().y - field_rect.center().y;
+        assert!(
+            delta.abs() <= 2.0,
+            "「{label}」输入框文字应垂直居中：文字中心 y={:.1} 输入框中心 y={:.1} 偏差 {delta:.1}",
+            text_rect.center().y,
+            field_rect.center().y
+        );
+    }
+}
+
 /// 回归：在查找框里输入内容时只更新命中数量，绝不自动跳转/选中/滚动主编辑区；
 /// 主编辑区只在用户点击上一处 / 下一处或替换时才动。
 #[test]

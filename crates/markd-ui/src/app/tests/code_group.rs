@@ -3196,12 +3196,12 @@ fn block_formula_template_label_and_grid_align_with_category_row() {
             .min_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
             .expect("应找到包含文字的圆角矩形")
     };
-    // 分类条外框：与「分类」标题同一水平带、高度 34 的横向圆角容器。
+    // 分类条外框：与「分类」标题同一水平带、高度 30 的横向圆角容器。
     let cat_group = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
             egui::Shape::Rect(r)
-                if (r.rect.height() - 34.0).abs() <= 0.5
+                if (r.rect.height() - 30.0).abs() <= 0.5
                     && r.rect.width() > 100.0
                     && (r.rect.center().y - cat_label.center().y).abs() <= 12.0 =>
             {
@@ -3210,7 +3210,7 @@ fn block_formula_template_label_and_grid_align_with_category_row() {
             _ => None,
         })
         .expect("应找到分类条容器");
-    let first_tpl_rect = rect_containing(text_rect("正弦定理").center(), 26.0, 30.0);
+    let first_tpl_rect = rect_containing(text_rect("正弦定理").center(), 24.0, 26.0);
     assert!(
         (cat_group.left() - first_tpl_rect.left()).abs() <= 0.8,
         "模板网格应与分类条左对齐：cat.left={:.1} tpl.left={:.1}",
@@ -3219,10 +3219,11 @@ fn block_formula_template_label_and_grid_align_with_category_row() {
     );
 }
 
-/// 切换模板行数不同的学段（大学 30 条 / 5 行 → 博士 19 条 / 4 行）时，
-/// 下方编辑区与预览区位置必须保持不变，预览卡片不能跟着上下跳动留出大块空白。
+/// 回归：切到「博士」学段时第一条模板是长公式，编辑区此前不折行导致
+/// ScrollArea 宽度撑爆外层 Area，整个弹窗向左跳 35px、右侧凭空多出空白。
+/// 切换「研究生 → 博士」后左侧编辑面板应保持完全不动，长公式在编辑区内折行。
 #[test]
-fn switching_formula_stage_keeps_preview_pane_position_stable() {
+fn switching_to_doctoral_long_formula_keeps_modal_pane_position_stable() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -3251,29 +3252,198 @@ fn switching_formula_stage_keeps_preview_pane_position_stable() {
             vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
         );
         run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
-        // 等弹窗开启动画（约 0.4s）走完再量坐标，否则每帧的弹窗纵向位移会混进差值里。
         for _ in 0..30 {
             run_real_frame_stable_ext(ctx, app, frame, vec![]);
         }
     };
-    let preview_title_y = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
+    let editor_title_x =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
+            let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "TeX 编辑区" => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("应显示 TeX 编辑区标题")
+        };
+    click_stage(&mut app, &ctx, &mut frame, "研究生");
+    let before_x = editor_title_x(&mut app, &ctx, &mut frame);
+    click_stage(&mut app, &ctx, &mut frame, "博士");
+    let after_x = editor_title_x(&mut app, &ctx, &mut frame);
+    assert!(
+        (before_x - after_x).abs() <= 0.6,
+        "切到博士长公式后弹窗不应横向跳动：研究生 x={before_x:.1} 博士 x={after_x:.1}"
+    );
+}
+
+/// 回归：数学公式编辑区长公式默认自动换行；点「自动换行」可关闭换行并切到
+/// 横向滚动。两种模式下弹窗宽度都必须保持不变，不能被长行撑宽或横向跳动。
+#[test]
+fn formula_editor_long_line_wraps_and_can_switch_to_horizontal_scroll() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 切到博士学段：默认第一条模板是较长的 aligned 公式。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let stage_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "博士" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应显示博士学段");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(stage_pos),
+            pointer_button(stage_pos, true),
+        ],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(stage_pos, false)]);
+    for _ in 0..30 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let editor_galley = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| {
         let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
         shapes
             .iter()
             .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == "实时预览" => Some(t.pos.y),
+                egui::Shape::Text(t) if t.galley.text().contains("\\begin{aligned}") => {
+                    Some(std::sync::Arc::clone(&t.galley))
+                }
                 _ => None,
             })
-            .expect("应显示实时预览标题")
+            .expect("应显示公式编辑区文本")
     };
-    click_stage(&mut app, &ctx, &mut frame, "大学");
-    let before_y = preview_title_y(&mut app, &ctx, &mut frame);
-    click_stage(&mut app, &ctx, &mut frame, "博士");
-    let after_y = preview_title_y(&mut app, &ctx, &mut frame);
+    let editor_title_x = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
+        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "TeX 编辑区" => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("应显示 TeX 编辑区标题")
+    };
+    assert!(app.formula_studio.editor_wrap_for_test(), "默认应开启自动换行");
+    let wrap_galley = editor_galley(&mut app, &ctx, &mut frame);
     assert!(
-        (before_y - after_y).abs() <= 0.6,
-        "切换学段后预览区不应跳动：大学 y={before_y:.1} 博士 y={after_y:.1}"
+        wrap_galley.rows.len() >= 2,
+        "长公式在自动换行模式下应排成多行，实际 {} 行",
+        wrap_galley.rows.len()
     );
+    let x_before = editor_title_x(&mut app, &ctx, &mut frame);
+
+    // 点击「自动换行」开关：切到横向滚动模式，弹窗仍不能横向移动。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let toggle_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "自动换行" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("编辑区标题栏应显示「自动换行」开关");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(toggle_pos),
+            pointer_button(toggle_pos, true),
+        ],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(toggle_pos, false)]);
+    for _ in 0..6 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        !app.formula_studio.editor_wrap_for_test(),
+        "点击「自动换行」后应关闭自动换行，改用横向滚动"
+    );
+    let unwrap_galley = editor_galley(&mut app, &ctx, &mut frame);
+    assert!(
+        unwrap_galley.size().x > 650.0,
+        "关闭换行后长公式应保持单行超宽内容用于横向滚动，实际宽度 {:.1}",
+        unwrap_galley.size().x
+    );
+    let x_after = editor_title_x(&mut app, &ctx, &mut frame);
+    assert!(
+        (x_before - x_after).abs() <= 0.6,
+        "切换自动换行 / 横向滚动后弹窗不应横向跳动：before x={x_before:.1} after x={x_after:.1}"
+    );
+}
+
+/// 4 行模板的学段（研究生 20 条 / 博士 19 条）下方不能预留第 5 行空白：
+/// 模板区高度必须按当前分类的实际行数收紧，主体编辑 / 预览面板紧跟在其后。
+#[test]
+fn formula_stage_with_four_rows_has_no_reserved_blank_row() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio
+        .open(crate::app::formula_studio::StudioKind::Block);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let click_stage = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| {
+        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+        let pos = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应显示学段「{label}」"));
+        run_real_frame(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
+        );
+        run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
+        for _ in 0..30 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+    let text_y = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| -> f32 {
+        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应显示「{label}」"))
+    };
+    for stage in ["研究生", "博士"] {
+        click_stage(&mut app, &ctx, &mut frame, stage);
+        let tpl_y = text_y(&mut app, &ctx, &mut frame, "模板");
+        let editor_y = text_y(&mut app, &ctx, &mut frame, "TeX 编辑区");
+        // 模板标题中心 → 4 行模板（134）+ 10 间距 → 左侧面板标题中心（+23）≈ 151px。
+        // 若仍按 5 行预留（168），该差值会多出 34px、模板下方出现整行空白。
+        assert!(
+            editor_y - tpl_y <= 165.0,
+            "{stage} 只有 4 行模板，模板与编辑区之间不应出现预留空行：模板 y={tpl_y:.1} 编辑区 y={editor_y:.1}"
+        );
+    }
 }
 
 /// 化学公式实时预览必须与插入后的文档公式块使用同一主题强调色：
