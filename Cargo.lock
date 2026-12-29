@@ -2817,7 +2817,9 @@ dependencies = [
 name = "markd-auth"
 version = "2026.12.29"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "ring",
  "serde",
  "serde_json",
  "ureq",

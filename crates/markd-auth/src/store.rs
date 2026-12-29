@@ -1,25 +1,22 @@
 //! 登录态与「记住账号和密码」的持久化。
 //!
-//! - 正式运行（`AccountStore::secure` / `RememberStore::secure`）：macOS 走**系统钥匙串**
-//!   （`/usr/bin/security` 的通用密码项，服务名 `com.markd.editor.credentials`，
-//!   条目对当前用户加密保存）；旧版明文 `~/.markd/account.json` / `remember.json`
-//!   首次读到时会自动迁移进钥匙串并删掉明文文件。
+//! - 正式运行（`AccountStore::secure` / `RememberStore::secure`）：macOS 走**本机加密文件**
+//!   （ChaCha20-Poly1305，密钥由本机硬件 UUID 派生，文件为 `~/.markd/account.enc` /
+//!   `~/.markd/remember.enc`，0600 权限）——不访问系统钥匙串，所以每次启动都不会弹
+//!   「输入钥匙串密码」的授权框；换机器无法解密，应用重编译也不失效。
+//!   旧版明文 `account.json` / `remember.json` 首次读到时会自动加密迁移并删掉明文文件。
 //! - 其它平台（以及显式 `new(path)` 的测试）：退化为 0600 权限的原子写入 JSON 文件。
-//! - `in_memory()` 是纯内存存储（单元测试 / 测试 harness 用，不碰用户主目录与钥匙串）。
+//! - `in_memory()` 是纯内存存储（单元测试 / 测试 harness 用，不碰用户主目录）。
+//!
+//! 注：早期版本曾把凭据写进 macOS 钥匙串（`com.markd.editor.credentials`）；但通过
+//! `/usr/bin/security` 写入的条目分区列表只有 `apple-tool:`，未签名的开发构建每次访问都会
+//! 弹钥匙串密码框，因此改为本机加密文件方案。
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{TokenDto, UserDto};
-
-/// 钥匙串里的通用密码服务名（同一服务的条目按 account 区分）。
-#[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "com.markd.editor.credentials";
-/// 登录态（用户资料 + 令牌对）在钥匙串 / 文件里的条目名。
-const KEYCHAIN_ACCOUNT_SESSION: &str = "account-session";
-/// 「记住账号和密码」在钥匙串里的条目名。
-const KEYCHAIN_ACCOUNT_REMEMBER: &str = "remembered-login";
 
 /// 本地保存的登录态：用户资料 + 令牌对 + 登录时用的后端地址。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -46,7 +43,7 @@ pub struct RememberedLogin {
 }
 
 // ===========================================================================
-// 存储后端：内存 / 0600 文件 / macOS 钥匙串
+// 存储后端：内存 / 0600 文件 / 本机加密文件
 // ===========================================================================
 
 #[derive(Debug, Clone)]
@@ -55,11 +52,10 @@ enum Backend {
     Memory,
     /// 0600 权限的原子写入 JSON 文件（非 macOS 平台或显式指定路径的测试）。
     File(PathBuf),
-    /// macOS 系统钥匙串：`account` 是条目名，`legacy_file` 是旧版明文文件路径（用于一次性迁移）。
-    /// 非 macOS 平台 `secure()` 不会构造它（退化为 0600 文件），仅为让 `remember_store` 的匹配保持一致。
+    /// 本机密钥加密的文件（macOS 正式启动用）；`legacy_file` 是旧版明文文件路径（一次性迁移）。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Keychain {
-        account: String,
+    Encrypted {
+        path: PathBuf,
         legacy_file: Option<PathBuf>,
     },
 }
@@ -69,15 +65,19 @@ impl Backend {
         match self {
             Backend::Memory => None,
             Backend::File(path) => std::fs::read_to_string(path).ok(),
-            Backend::Keychain { account, legacy_file } => {
-                if let Some(text) = keychain::get(account) {
-                    return Some(text);
+            Backend::Encrypted { path, legacy_file } => {
+                if let Ok(bytes) = std::fs::read(path) {
+                    // 解密失败（文件损坏 / 换了机器）按「没有保存的凭据」处理，不删文件。
+                    return crypto::decrypt(&bytes);
                 }
-                // 旧版明文文件迁移：读到后写进钥匙串并删掉明文文件（写入失败则保留原文件）。
-                let path = legacy_file.as_ref()?;
-                let text = std::fs::read_to_string(path).ok()?;
-                if keychain::set(account, &text).is_ok() {
-                    let _ = std::fs::remove_file(path);
+                // 旧版明文文件迁移：读到后加密写入并从磁盘删掉明文。
+                let legacy = legacy_file.as_ref()?;
+                let text = std::fs::read_to_string(legacy).ok()?;
+                if crypto::encrypt(text.as_bytes())
+                    .and_then(|enc| write_secure(path, &enc))
+                    .is_ok()
+                {
+                    let _ = std::fs::remove_file(legacy);
                 }
                 Some(text)
             }
@@ -88,7 +88,10 @@ impl Backend {
         match self {
             Backend::Memory => Ok(()),
             Backend::File(path) => write_secure(path, text.as_bytes()),
-            Backend::Keychain { account, .. } => keychain::set(account, text),
+            Backend::Encrypted { path, .. } => {
+                let enc = crypto::encrypt(text.as_bytes())?;
+                write_secure(path, &enc)
+            }
         }
     }
 
@@ -98,17 +101,22 @@ impl Backend {
             Backend::File(path) => {
                 let _ = std::fs::remove_file(path);
             }
-            Backend::Keychain { account, .. } => keychain::delete(account),
+            Backend::Encrypted { path, legacy_file } => {
+                let _ = std::fs::remove_file(path);
+                if let Some(legacy) = legacy_file {
+                    let _ = std::fs::remove_file(legacy);
+                }
+            }
         }
     }
 }
 
-/// 原子写入 JSON 文件：临时文件 + 0600 权限 + rename（写到一半崩溃不会写坏原文件）。
+/// 原子写入文件：临时文件 + 0600 权限 + rename（写到一半崩溃不会写坏原文件）。
 fn write_secure(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建账号目录失败：{e}"))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("写入账号文件失败：{e}"))?;
     #[cfg(unix)]
     {
@@ -120,103 +128,129 @@ fn write_secure(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// 系统钥匙串读写（macOS 用 `/usr/bin/security`；其它平台是空实现，不会走到这里）。
-mod keychain {
+/// 本机加密：ChaCha20-Poly1305，密钥 = SHA-256(固定盐 || 本机硬件 UUID)。
+/// 只用于 macOS 正式启动；其它平台是空实现（不会构造 `Encrypted` 后端）。
+mod crypto {
     #[cfg(target_os = "macos")]
-    pub fn set(account: &str, secret: &str) -> Result<(), String> {
-        use std::process::Command;
-        // -U：条目已存在则更新；-A：允许本机应用免弹窗读取（未签名的开发构建重建后
-        // 应用标识会变，不加 -A 每次重启都会弹钥匙串授权框）。
-        let out = Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-A",
-                "-a",
-                account,
-                "-s",
-                super::KEYCHAIN_SERVICE,
-                "-w",
-                secret,
-            ])
-            .output()
-            .map_err(|e| format!("调用系统钥匙串失败：{e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            Err(format!("写入系统钥匙串失败：{}", err.trim()))
-        }
+    use base64::engine::general_purpose::STANDARD as B64;
+    #[cfg(target_os = "macos")]
+    use base64::Engine as _;
+    #[cfg(target_os = "macos")]
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+    #[cfg(target_os = "macos")]
+    use ring::rand::{SecureRandom, SystemRandom};
+    #[cfg(target_os = "macos")]
+    use serde::{Deserialize, Serialize};
+    #[cfg(target_os = "macos")]
+    use std::sync::OnceLock;
+
+    /// 加密文件格式版本与认证附加数据。
+    #[cfg(target_os = "macos")]
+    const FORMAT_VERSION: u8 = 1;
+    #[cfg(target_os = "macos")]
+    const AAD: &[u8] = b"markd.credentials.v1";
+    #[cfg(target_os = "macos")]
+    const KEY_SALT: &[u8] = b"markd.local.credential.key.v1:";
+
+    #[cfg(target_os = "macos")]
+    #[derive(Serialize, Deserialize)]
+    struct Envelope {
+        v: u8,
+        alg: String,
+        nonce: String,
+        data: String,
+    }
+
+    /// 读取本机硬件 UUID（`ioreg` 的 `IOPlatformUUID`），结果在进程内缓存。
+    #[cfg(target_os = "macos")]
+    fn machine_id() -> Result<String, String> {
+        static MACHINE_ID: OnceLock<Result<String, String>> = OnceLock::new();
+        MACHINE_ID
+            .get_or_init(|| {
+                let out = std::process::Command::new("/usr/sbin/ioreg")
+                    .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+                    .output()
+                    .map_err(|e| format!("读取本机硬件标识失败：{e}"))?;
+                let text = String::from_utf8_lossy(&out.stdout);
+                let uuid = text
+                    .lines()
+                    .find_map(|line| {
+                        let (_, rest) = line.split_once("\"IOPlatformUUID\"")?;
+                        let (_, value) = rest.split_once('=')?;
+                        Some(value.trim().trim_matches('"').to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "未找到本机硬件标识 IOPlatformUUID".to_string())?;
+                Ok(uuid)
+            })
+            .clone()
     }
 
     #[cfg(target_os = "macos")]
-    pub fn get(account: &str) -> Option<String> {
-        use std::process::Command;
-        let out = Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-a",
-                account,
-                "-s",
-                super::KEYCHAIN_SERVICE,
-                "-w",
-            ])
-            .output()
-            .ok()?;
-        if !out.status.success() {
+    fn derive_key() -> Result<[u8; 32], String> {
+        let uuid = machine_id()?;
+        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        ctx.update(KEY_SALT);
+        ctx.update(uuid.as_bytes());
+        let digest = ctx.finish();
+        let mut key = [0u8; 32];
+        key.copy_from_slice(digest.as_ref());
+        Ok(key)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sealing_key() -> Result<LessSafeKey, String> {
+        let key = derive_key()?;
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key)
+            .map_err(|_| "初始化本地加密密钥失败".to_string())?;
+        Ok(LessSafeKey::new(unbound))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn encrypt(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        let key = sealing_key()?;
+        let mut nonce_bytes = [0u8; 12];
+        SystemRandom::new()
+            .fill(&mut nonce_bytes)
+            .map_err(|_| "生成随机数失败".to_string())?;
+        let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+        let mut in_out = plaintext.to_vec();
+        key.seal_in_place_append_tag(nonce, Aad::from(AAD), &mut in_out)
+            .map_err(|_| "本地加密失败".to_string())?;
+        let env = Envelope {
+            v: FORMAT_VERSION,
+            alg: "chacha20-poly1305".to_string(),
+            nonce: B64.encode(nonce_bytes),
+            data: B64.encode(&in_out),
+        };
+        serde_json::to_vec(&env).map_err(|e| format!("序列化加密凭据失败：{e}"))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn decrypt(bytes: &[u8]) -> Option<String> {
+        let env: Envelope = serde_json::from_slice(bytes).ok()?;
+        if env.v != FORMAT_VERSION || env.alg != "chacha20-poly1305" {
             return None;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let text = text.trim_end_matches(['\r', '\n']);
-        // `security -w` 对含换行/非打印字符的密码输出十六进制串（pretty JSON 就是这种），
-        // 纯 ASCII 的才原样输出——这里按需解码回原文。
-        Some(decode_security_output(text))
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn delete(account: &str) {
-        use std::process::Command;
-        let _ = Command::new("/usr/bin/security")
-            .args([
-                "delete-generic-password",
-                "-a",
-                account,
-                "-s",
-                super::KEYCHAIN_SERVICE,
-            ])
-            .output();
+        let nonce_vec = B64.decode(env.nonce).ok()?;
+        let nonce_bytes: [u8; 12] = nonce_vec.try_into().ok()?;
+        let mut in_out = B64.decode(env.data).ok()?;
+        let key = sealing_key().ok()?;
+        let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+        let plain = key
+            .open_in_place(nonce, Aad::from(AAD), &mut in_out)
+            .ok()?;
+        String::from_utf8(plain.to_vec()).ok()
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn set(_account: &str, _secret: &str) -> Result<(), String> {
-        Ok(())
+    pub fn encrypt(_plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        Err("当前平台未启用本机加密凭据存储".to_string())
     }
+
     #[cfg(not(target_os = "macos"))]
-    pub fn get(_account: &str) -> Option<String> {
+    pub fn decrypt(_bytes: &[u8]) -> Option<String> {
         None
-    }
-    #[cfg(not(target_os = "macos"))]
-    pub fn delete(_account: &str) {}
-
-    /// `security find-generic-password -w` 的输出解码：若整体是合法的偶数长度十六进制串
-    /// （例如内含换行的 pretty JSON），还原为 UTF-8 原文；否则原样返回。
-    #[cfg(target_os = "macos")]
-    fn decode_security_output(text: &str) -> String {
-        if text.len() >= 2
-            && text.len() % 2 == 0
-            && text.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            let bytes: Vec<u8> = (0..text.len())
-                .step_by(2)
-                .filter_map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-                .collect();
-            if bytes.len() == text.len() / 2 {
-                if let Ok(decoded) = String::from_utf8(bytes) {
-                    return decoded;
-                }
-            }
-        }
-        text.to_string()
     }
 }
 
@@ -224,7 +258,7 @@ mod keychain {
 // 登录态存取器
 // ===========================================================================
 
-/// 登录态文件 / 钥匙串存取器。
+/// 登录态文件 / 加密文件存取器。
 #[derive(Debug, Clone)]
 pub struct AccountStore {
     backend: Backend,
@@ -244,15 +278,15 @@ impl AccountStore {
         }
     }
 
-    /// 正式启动用：macOS 存进系统钥匙串（`path` 作为旧版明文文件的迁移来源），
-    /// 其它平台退化为 0600 权限文件。
+    /// 正式启动用：macOS 存进本机密钥加密文件（`path` 是旧版明文文件的迁移来源），
+    /// 不访问系统钥匙串、不弹密码框；其它平台退化为 0600 权限文件。
     pub fn secure(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         #[cfg(target_os = "macos")]
         {
             Self {
-                backend: Backend::Keychain {
-                    account: KEYCHAIN_ACCOUNT_SESSION.to_string(),
+                backend: Backend::Encrypted {
+                    path: path.with_extension("enc"),
                     legacy_file: Some(path),
                 },
             }
@@ -278,7 +312,7 @@ impl AccountStore {
     }
 
     /// 与这个登录态存取器配套的「记住账号和密码」存取器：跟登录态同介质
-    /// （钥匙串条目 `remembered-login` / 同目录 `remember.json` / 内存）。
+    /// （同目录 `remember.enc` / `remember.json` / 内存）。
     pub fn remember_store(&self) -> RememberStore {
         match &self.backend {
             Backend::Memory => RememberStore {
@@ -287,9 +321,9 @@ impl AccountStore {
             Backend::File(p) => RememberStore {
                 backend: Backend::File(p.with_file_name("remember.json")),
             },
-            Backend::Keychain { legacy_file, .. } => RememberStore {
-                backend: Backend::Keychain {
-                    account: KEYCHAIN_ACCOUNT_REMEMBER.to_string(),
+            Backend::Encrypted { path, legacy_file } => RememberStore {
+                backend: Backend::Encrypted {
+                    path: path.with_file_name("remember.enc"),
                     legacy_file: legacy_file.as_ref().map(|p| p.with_file_name("remember.json")),
                 },
             },
@@ -303,12 +337,8 @@ impl AccountStore {
             Ok(account) if !account.tokens.access_token.is_empty() => Some(account),
             _ => {
                 // 损坏数据清掉，避免每次启动都读到坏内容。
-                match &self.backend {
-                    Backend::Memory => {}
-                    Backend::File(path) => {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    Backend::Keychain { .. } => self.backend.delete(),
+                if !matches!(self.backend, Backend::Memory) {
+                    self.backend.delete();
                 }
                 None
             }
@@ -331,7 +361,7 @@ impl AccountStore {
 // 「记住账号和密码」存取器
 // ===========================================================================
 
-/// 「记住账号和密码」文件 / 钥匙串存取器。
+/// 「记住账号和密码」文件 / 加密文件存取器。
 #[derive(Debug, Clone)]
 pub struct RememberStore {
     backend: Backend,
@@ -351,14 +381,14 @@ impl RememberStore {
         }
     }
 
-    /// 正式启动用：macOS 存进系统钥匙串（`path` 是旧版明文 `remember.json` 的迁移来源）。
+    /// 正式启动用：macOS 存进本机密钥加密文件（`path` 是旧版明文 `remember.json` 的迁移来源）。
     pub fn secure(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         #[cfg(target_os = "macos")]
         {
             Self {
-                backend: Backend::Keychain {
-                    account: KEYCHAIN_ACCOUNT_REMEMBER.to_string(),
+                backend: Backend::Encrypted {
+                    path: path.with_extension("enc"),
                     legacy_file: Some(path),
                 },
             }
@@ -540,46 +570,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// macOS：钥匙串后端真实读写（使用独立临时条目名，测完删除，不影响正式条目）。
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_keychain_backend_roundtrip() {
-        let acct = format!(
-            "markd-auth-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let store = AccountStore {
-            backend: Backend::Keychain {
-                account: acct.clone(),
-                legacy_file: None,
-            },
-        };
-        assert!(store.load().is_none(), "初始不应有旧条目");
-        store.save(&sample()).unwrap();
-        assert_eq!(store.load().unwrap(), sample(), "应从钥匙串读回同样的登录态");
-        store.clear();
-        assert!(store.load().is_none(), "清除后钥匙串条目应被删除");
-
-        // 旧明文文件迁移：读到文件后写进钥匙串并删掉明文。
-        let legacy = temp_path("migrate");
-        std::fs::write(&legacy, serde_json::to_string_pretty(&sample()).unwrap()).unwrap();
-        let migrated = AccountStore {
-            backend: Backend::Keychain {
-                account: acct.clone(),
-                legacy_file: Some(legacy.clone()),
-            },
-        };
-        assert_eq!(migrated.load().unwrap(), sample());
-        assert!(!legacy.exists(), "迁移后应删掉明文文件");
-        migrated.clear();
-        assert!(migrated.load().is_none());
-        let _ = std::fs::remove_dir_all(legacy.parent().unwrap());
-    }
-
     #[test]
     fn empty_access_token_is_rejected() {
         let path = temp_path("empty-token");
@@ -589,5 +579,107 @@ mod tests {
         store.save(&acc).unwrap();
         assert!(store.load().is_none());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// macOS：正式启动用的本机加密文件——不写明文、不访问钥匙串，旧明文文件自动迁移。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_encrypted_store_roundtrips_without_plaintext() {
+        let plain_path = temp_path("encrypted");
+        let enc_path = plain_path.with_extension("enc");
+        let store = AccountStore::secure(&plain_path);
+        assert!(store.load().is_none());
+        store.save(&sample()).unwrap();
+        assert!(enc_path.is_file(), "应写入加密文件 account.enc");
+        assert!(!plain_path.exists(), "不应再写明文 account.json");
+        // 磁盘内容里不能出现明文 token / 用户名。
+        let raw = std::fs::read_to_string(&enc_path).unwrap();
+        assert!(
+            !raw.contains("alice@example.com") && !raw.contains("127.0.0.1:8080"),
+            "加密文件不应包含明文: {raw}"
+        );
+        assert!(raw.contains("chacha20-poly1305"));
+        // 权限 0600。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&enc_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "加密凭据文件应只允许当前用户读写");
+        }
+        // 重新构造 store（模拟下次启动）仍能解密出原内容。
+        let store2 = AccountStore::secure(&plain_path);
+        assert_eq!(store2.load().unwrap(), sample());
+        // 配套的 remember 存取器落在同目录 remember.enc，同样加密。
+        let remember = store2.remember_store();
+        let login = RememberedLogin {
+            identifier: "alice".into(),
+            password: "Test@1234".into(),
+        };
+        remember.save(&login).unwrap();
+        let remember_enc = plain_path.with_file_name("remember.enc");
+        assert!(remember_enc.is_file());
+        let raw = std::fs::read_to_string(&remember_enc).unwrap();
+        assert!(!raw.contains("Test@1234"), "remember.enc 不应包含明文密码");
+        assert_eq!(remember.load().unwrap(), login);
+        // 清除后文件删除。
+        remember.clear();
+        assert!(!remember_enc.exists());
+        assert!(remember.load().is_none());
+        store2.clear();
+        assert!(!enc_path.exists());
+        assert!(store2.load().is_none());
+        let _ = std::fs::remove_dir_all(plain_path.parent().unwrap());
+    }
+
+    /// macOS：旧明文 account.json / remember.json 首次读取时加密迁移并删掉明文。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_legacy_plaintext_files_are_migrated_and_removed() {
+        let plain_path = temp_path("migrate");
+        std::fs::write(&plain_path, serde_json::to_string_pretty(&sample()).unwrap()).unwrap();
+        let store = AccountStore::secure(&plain_path);
+        assert_eq!(store.load().unwrap(), sample(), "应从旧明文文件读回登录态");
+        let enc_path = plain_path.with_extension("enc");
+        assert!(enc_path.is_file(), "迁移后应生成加密文件");
+        assert!(!plain_path.exists(), "迁移后应删掉旧明文文件");
+        // 再次读取走加密文件。
+        assert_eq!(AccountStore::secure(&plain_path).load().unwrap(), sample());
+
+        // remember.json 同样迁移。
+        let remember_plain = plain_path.with_file_name("remember.json");
+        let login = RememberedLogin {
+            identifier: "bob".into(),
+            password: "Passw0rd!".into(),
+        };
+        std::fs::write(&remember_plain, serde_json::to_string_pretty(&login).unwrap()).unwrap();
+        let remember = RememberStore::secure(&remember_plain);
+        assert_eq!(remember.load().unwrap(), login);
+        let remember_enc = remember_plain.with_extension("enc");
+        assert!(remember_enc.is_file() && !remember_plain.exists());
+        assert!(!std::fs::read_to_string(&remember_enc).unwrap().contains("Passw0rd!"));
+        let _ = std::fs::remove_dir_all(plain_path.parent().unwrap());
+    }
+
+    /// macOS：加密文件被篡改 / 截断时按损坏处理（返回 None，不 panic）。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tampered_encrypted_file_is_rejected() {
+        use base64::Engine as _;
+        let plain_path = temp_path("tampered");
+        let store = AccountStore::secure(&plain_path);
+        store.save(&sample()).unwrap();
+        let enc_path = plain_path.with_extension("enc");
+        let raw = std::fs::read_to_string(&enc_path).unwrap();
+        // 改掉 ciphertext 的一个字符。
+        let mut env: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let data = env["data"].as_str().unwrap().to_string();
+        let mut bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        env["data"] =
+            serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(bytes));
+        std::fs::write(&enc_path, serde_json::to_vec(&env).unwrap()).unwrap();
+        assert!(store.load().is_none(), "被篡改的密文不应被接受");
+        let _ = std::fs::remove_dir_all(plain_path.parent().unwrap());
     }
 }
