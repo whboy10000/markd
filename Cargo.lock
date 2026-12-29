@@ -2814,6 +2814,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "markd-auth"
+version = "2026.12.29"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "markd-core"
 version = "2026.12.29"
 dependencies = [
@@ -3020,6 +3030,7 @@ dependencies = [
  "egui",
  "epaint",
  "image",
+ "markd-auth",
  "markd-core",
  "markd-core-font",
  "markd-core-pdf",

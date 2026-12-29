@@ -20,6 +20,7 @@ image.workspace = true
 resvg = { version = "0.47.0", default-features = false, features = ["text", "system-fonts"] }
 markd-core.workspace = true
 markd-core-font.workspace = true
+markd-auth = { path = "../markd-auth" }
 markd-formula-ocr.workspace = true
 markd-platform.workspace = true
 markd-ui-architecture.workspace = true

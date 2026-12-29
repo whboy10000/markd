@@ -1503,6 +1503,8 @@ impl MarkdApp {
         let mut nav = self.home_nav;
         let mut search = std::mem::take(&mut self.home_search);
         let mut drawer_open = self.message_drawer_open;
+        // 顶栏账号入口的本帧矩形与点击结果（闭包里只记局部变量，函数末尾再落到 self.account）。
+        let mut account_btn: Option<(egui::Rect, bool)> = None;
         let recent = self.config.recent.clone();
         let starred = self.config.starred.clone();
         let file_tags = self.config.file_tags.clone();
@@ -1684,14 +1686,13 @@ impl MarkdApp {
         );
         tools_ui.horizontal_centered(|ui| {
             ui.add_space(2.0);
-            top_icon_button(
+            // 最右侧是账号入口：未登录为渐变「登录」胶囊，已登录为头像 + 昵称胶囊。
+            let (account_rect, account_clicked) = super::account::home_account_button(
                 ui,
-                &pal,
-                icons,
-                "badge",
-                egui::Color32::from_rgb(244, 150, 30),
-                "会员权益",
+                theme,
+                self.account.account.as_ref(),
             );
+            account_btn = Some((account_rect, account_clicked));
             ui.add_space(2.0);
             let (sep_rect, _) =
                 ui.allocate_exact_size(egui::vec2(11.0, 24.0), egui::Sense::hover());
@@ -2219,6 +2220,16 @@ impl MarkdApp {
         self.home_cloud_sub = cloud_sub;
         self.home_tag_filter = tag_filter;
         self.home_nav = nav;
+        if let Some((_rect, clicked)) = account_btn {
+            if clicked {
+                if self.account.account.is_some() {
+                    // 已登录：像 WPS 一样新开「个人中心」标签页。
+                    self.open_profile_tab();
+                } else {
+                    self.account.open_login();
+                }
+            }
+        }
         act
     }
 }

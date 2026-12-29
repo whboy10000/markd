@@ -356,7 +356,21 @@ impl MarkdApp {
                             egui::pos2(rect.left() + pad_left + icon_size * 0.5, rect.center().y),
                             egui::vec2(icon_size, icon_size),
                         );
-                        self.icons.paint_color_icon(ui, icon_rect, "arch:markdown");
+                        if self.tabs[i].kind == TabKind::Profile {
+                            // 个人中心标签：蓝色圆形底 + 白色人像（对齐 WPS 个人中心页签）。
+                            ui.painter().circle_filled(
+                                icon_rect.center(),
+                                icon_size * 0.5,
+                                egui::Color32::from_rgb(42, 121, 255),
+                            );
+                            super::account::paint_person_icon(
+                                ui.painter(),
+                                icon_rect.shrink(icon_size * 0.22),
+                                egui::Color32::WHITE,
+                            );
+                        } else {
+                            self.icons.paint_color_icon(ui, icon_rect, "arch:markdown");
+                        }
                         let show_text = w >= 52.0;
                         let text_x =
                             rect.left() + pad_left + icon_size + if compact { 4.0 } else { 6.0 };
@@ -518,12 +532,20 @@ impl MarkdApp {
                     &self.theme,
                     avatar_resp.hovered(),
                 );
+                let avatar_tip = match &self.account.account {
+                    Some(a) => format!("已登录：{}（点击打开个人中心）", a.user.username),
+                    None => "登录 / 注册 Markd 账号".to_string(),
+                };
                 if avatar_resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("用户中心（登录功能即将上线）")
+                    .on_hover_text(avatar_tip)
                     .clicked()
                 {
-                    self.status = "用户登录功能即将上线".into();
+                    if self.account.account.is_some() {
+                        self.open_profile_tab();
+                    } else {
+                        self.account.open_login();
+                    }
                     clicked = true;
                 }
                 ui.add_space(TITLEBAR_VIP_AVATAR_GAP);
@@ -623,7 +645,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 32] {
+    fn focus_surfaces(&self) -> [bool; 33] {
         [
             self.find.open,
             self.palette.open,
@@ -657,6 +679,7 @@ impl MarkdApp {
             self.mindmap_dialog.open,
             self.git_graph_dialog.open,
             self.self_pdf.dialog_open(),
+            self.account.dialog_open,
         ]
     }
 
@@ -670,7 +693,7 @@ impl MarkdApp {
         &mut self,
         ctx: &egui::Context,
         clicked: bool,
-        surfaces_before: [bool; 32],
+        surfaces_before: [bool; 33],
     ) {
         // 代码块语言/设置浮层打开时，它内部的输入框与控制按钮需要保留焦点，
         // 不能把焦点抢回正文编辑区，否则在浮层输入行数时回车会落进文档正文。

@@ -60,5 +60,7 @@ impl MarkdApp {
         self.live_table_picker_dialog(ctx);
         self.list_picker_dialog(ctx);
         self.bookmark_dialog_window(ctx);
+        // 7. 账号中心：账号菜单 + 登录 / 注册弹窗（模态，盖在最上层）。
+        self.account_windows(ctx);
     }
 }

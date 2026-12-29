@@ -209,6 +209,7 @@ impl MarkdApp {
         let uid = self.next_tab_uid();
         self.tabs.push(Tab {
             uid,
+            kind: TabKind::Document,
             path: Some(path.clone()),
             seq: 0,
             state: Some(TabState {

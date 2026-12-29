@@ -1,0 +1,12 @@
+[package]
+name = "markd-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 账号服务客户端：注册 / 登录 / 令牌刷新与设备会话（对接 markd-backend）"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+chrono.workspace = true

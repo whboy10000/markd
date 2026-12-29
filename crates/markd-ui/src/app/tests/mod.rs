@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// 测试 harness 用的账号状态：纯内存存储（不读写 `~/.markd/account.json`）。
+pub(super) fn test_account_ui() -> crate::app::account::AccountUi {
+    crate::app::account::AccountUi::default()
+}
+
+mod account;
 mod backup;
 mod block_plus;
 mod blocks;

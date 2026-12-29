@@ -348,12 +348,14 @@ fn open_link_opens_other_file_and_jumps() {
     app.tabs = vec![
         Tab {
             uid: 1,
+            kind: TabKind::Document,
             path: Some(a.clone()),
             seq: 0,
             state: None,
         },
         Tab {
             uid: 2,
+            kind: TabKind::Document,
             path: Some(b.clone()),
             seq: 0,
             state: Some(TabState {

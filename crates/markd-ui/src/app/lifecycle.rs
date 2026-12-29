@@ -279,6 +279,8 @@ impl MarkdApp {
             home_nav: 0,
             home_rail_width: 0.0,
             message_drawer_open: false,
+            account: account::AccountUi::new(Config::dir().join("account.json")),
+            profile: profile::ProfileUi::default(),
             palette: Palette::default(),
             search: SearchPanel::default(),
             find: FindPanel::default(),
@@ -399,6 +401,7 @@ impl MarkdApp {
             tabs: start_file
                 .map(|p| Tab {
                     uid: 1,
+                    kind: TabKind::Document,
                     path: Some(p),
                     seq: 0,
                     state: None,
@@ -430,6 +433,8 @@ impl MarkdApp {
         }
         // 启动后台预热一次公式识别引擎（只读本地缓存，不联网；模型缺失时等打开弹窗再下载）。
         app.formula_ocr.prewarm(&cc.egui_ctx);
+        // 上次登录过账号的话，后台校验 / 刷新 token（不阻塞首帧）。
+        app.account.restore(&cc.egui_ctx);
         // 按用户设置的「保存周期」清理过期本地备份版本。
         app.backup
             .prune_old_versions(app.config.backup_retention_days.clamp(7, 120) as u32);
@@ -824,6 +829,7 @@ impl MarkdApp {
             let seq = self.untitled_seq;
             self.tabs.push(Tab {
                 uid,
+                kind: TabKind::Document,
                 path: None,
                 seq,
                 state: Some(TabState {

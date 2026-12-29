@@ -86,6 +86,10 @@ impl eframe::App for MarkdApp {
         self.poll_image_health(&ctx);
         self.tick_image_health(&ctx);
         self.publish_image_health(&ctx);
+        // 账号后台任务（登录 / 注册 / 刷新 / 退出）完成回填。
+        self.account_poll(&ctx);
+        // 个人中心：「账号与设备」页登录设备列表的后台拉取 / 下线结果回收。
+        self.profile_poll(&ctx);
         // 远程附件下载完成：摘掉卡片的「下载中…」并打开文件。
         self.poll_file_downloads(&ctx);
         // 云文件（FTP）后台线程事件。双击打开的远程 .md 下载完成后自动开成标签页。
@@ -209,8 +213,14 @@ impl eframe::App for MarkdApp {
                 mask_auto: self.config.code_mask_auto,
             },
         );
-        // 工具条不可见 / 折叠 / 全屏 / 首页时，边距悬浮面板不应继续悬在界面上。
-        if self.home || self.fullscreen || !self.config.show_toolbar || self.toolbar_collapsed {
+        let profile_page = self.profile_page_active();
+        // 工具条不可见 / 折叠 / 全屏 / 首页 / 个人中心时，边距悬浮面板不应继续悬在界面上。
+        if self.home
+            || profile_page
+            || self.fullscreen
+            || !self.config.show_toolbar
+            || self.toolbar_collapsed
+        {
             self.margin_popup = None;
             self.scroll_sync_popup = None;
             self.inline_code_popup.close_now();
@@ -221,6 +231,7 @@ impl eframe::App for MarkdApp {
         if self.config.code_guess_enabled
             && self.code_guess.is_none()
             && !self.home
+            && !profile_page
             && !self.config.source_mode
             && !self.formula_ocr.is_open()
             && !self.formula_studio.is_open()
@@ -274,7 +285,7 @@ impl eframe::App for MarkdApp {
             frame.set_traffic_lights_position(&ctx, egui::Rangef::new(r.min.y, r.max.y), 12.0);
         }
         // 主界面只保留新建/打开、搜索和最近文档：工具条只在编辑态出现。
-        if self.config.show_toolbar && !self.home && !self.fullscreen {
+        if self.config.show_toolbar && !self.home && !profile_page && !self.fullscreen {
             // 展开时 TOOLBAR_HEIGHT（122pt）：上半 42pt 选项卡，下半放功能胶囊，中间横线在 toolbar() 里画；
             // 折叠时只剩 TOOLBAR_RESERVED_HEIGHT 选项卡行（选项卡行最右侧的 chevron 切换）。
             let toolbar_h = if self.toolbar_collapsed {
@@ -326,7 +337,7 @@ impl eframe::App for MarkdApp {
         // bottom 必须先于 left 声明：bottom 只收窄父 Ui 的 y 轴，此时 x 仍是整窗宽度，
         // 状态栏才能横跨整个窗口；若放在 left 之后，x 起点会被推到侧栏右缘而只剩中央区域。
         // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现；可在「视图 → 状态栏」关闭。
-        if !self.home && !fullscreen && self.config.show_statusbar {
+        if !self.home && !profile_page && !fullscreen && self.config.show_statusbar {
             egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
         } else {
             // 状态栏隐藏时一并收起统计小窗，避免切回时残留旧浮层。
@@ -356,7 +367,7 @@ impl eframe::App for MarkdApp {
             }
         }
         // 主界面自带左侧功能栏，文档大纲/文件树不应再占一列；切回文档时按原设置恢复。
-        if self.config.show_sidebar && !self.home && !fullscreen {
+        if self.config.show_sidebar && !self.home && !profile_page && !fullscreen {
             // 文件树与大纲分开记宽度：长标题需要更宽的一档，不该把文件栏一起撑大。
             // 0.37 的 `PanelState` 不会持久化尺寸，每帧传 `default_size` 会把拖动结果
             // 弹回去，所以这里关掉内置 resizable，改用 `exact_size` + 自绘分隔条。
@@ -519,6 +530,7 @@ impl eframe::App for MarkdApp {
             || self.self_pdf.dialog_open()
             || self.pdf_export_dialog.open;
         let show_home = self.home;
+        let show_profile = profile_page;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
         // 编辑态再做成与左侧大纲一致的圆角卡片（8pt 圆角 + 1pt 细描边，不加阴影：
@@ -528,6 +540,9 @@ impl eframe::App for MarkdApp {
         // 这样正文到主编辑区左边框的距离正好是 1.4cm；首页仍保留四边 8pt 留白。
         let inner_margin = if show_home {
             egui::Margin::same(8)
+        } else if show_profile {
+            // 个人中心：顶栏通栏贴边（白色 + 底边细线），内容区自带 20pt 左右留白。
+            egui::Margin::same(0)
         } else {
             egui::Margin {
                 left: 0,
@@ -541,10 +556,12 @@ impl eframe::App for MarkdApp {
             // 首页整块用页面底色（比卡片深一档），三块卡片才有层次；编辑态仍是正文底色。
             .fill(if show_home {
                 super::home::home_page_color(&self.theme)
+            } else if show_profile {
+                super::profile::profile_page_color(&self.theme)
             } else {
                 self.theme.bg
             });
-        if !show_home && !fullscreen {
+        if !show_home && !show_profile && !fullscreen {
             central_frame = central_frame
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
                 .corner_radius(egui::CornerRadius::same(8))
@@ -576,6 +593,11 @@ impl eframe::App for MarkdApp {
                 if show_home {
                     let actions: Vec<Action> = Vec::new();
                     let act = self.home_view(ui, &ctx);
+                    return (EditorEvent::None, actions, act);
+                }
+                if show_profile {
+                    let actions: Vec<Action> = Vec::new();
+                    let act = self.profile_view(ui, &ctx);
                     return (EditorEvent::None, actions, act);
                 }
                 let mut actions = Vec::new();

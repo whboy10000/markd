@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod account;
 mod actions;
 mod block_plus;
 mod bookmark;
@@ -53,6 +54,7 @@ mod paint;
 mod pandoc_export;
 mod pdf_engine_install;
 mod pdf_export;
+mod profile;
 mod scroll_sync_popup;
 mod selection_bar;
 mod self_pdf;
@@ -936,10 +938,21 @@ struct TabState {
     stats: crate::document::Stats,
 }
 
+/// 标签页类型：普通 Markdown 文档，或内置页面（个人中心）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum TabKind {
+    #[default]
+    Document,
+    /// 账号「个人中心」页（不是文档，没有路径，也不需要保存；同一时刻最多一个）。
+    Profile,
+}
+
 /// 一个标签页：只有元信息常驻，重状态在 state 里（活动标签的 state 为 None）。
 struct Tab {
     /// 标签唯一编号，用于区分 egui 状态下不同标签的编辑控件。
     uid: u64,
+    /// 文档标签或内置页面。
+    kind: TabKind,
     /// 已落盘的文档路径；未命名的新文档为 None。
     path: Option<PathBuf>,
     /// 未命名文档的编号，用来区分多个空白标签并生成默认文件名。
@@ -1012,6 +1025,10 @@ pub struct MarkdApp {
     home_rail_width: f32,
     /// 主界面右侧消息抽屉是否展开（点击顶栏通知按钮切换）。
     message_drawer_open: bool,
+    /// 账号中心：登录 / 注册弹窗、登录态与后台请求调度。
+    account: account::AccountUi,
+    /// 「个人中心」页：当前页签、登录设备列表与后台请求调度。
+    profile: profile::ProfileUi,
     palette: Palette,
     search: SearchPanel,
     /// 文档内查找/替换弹窗（Cmd/Ctrl+F、Ctrl+H）。

@@ -139,6 +139,10 @@ impl MarkdApp {
         if self.active >= self.tabs.len() {
             return;
         }
+        // 个人中心这类内置页面没有文档状态，占位 doc 不需要（也不能）暂存回标签。
+        if self.tabs[self.active].kind != TabKind::Document {
+            return;
+        }
         let tab = &mut self.tabs[self.active];
         tab.path = self.doc.path.clone();
         tab.state = Some(TabState {
@@ -175,11 +179,14 @@ impl MarkdApp {
         self.reset_embed_index_for_active_doc();
     }
 
-    /// 标签标题：已保存的用文件名，未保存的用「未命名-N」。
+    /// 标签标题：已保存的用文件名，未保存的用「未命名-N」，个人中心固定「个人中心」。
     pub(super) fn tab_label(&self, i: usize) -> String {
         let Some(t) = self.tabs.get(i) else {
             return String::new();
         };
+        if t.kind == TabKind::Profile {
+            return "个人中心".to_string();
+        }
         let path = t
             .path
             .clone()
@@ -200,6 +207,9 @@ impl MarkdApp {
         let Some(t) = self.tabs.get(i) else {
             return String::new();
         };
+        if t.kind == TabKind::Profile {
+            return "个人中心".to_string();
+        }
         let named = t.path.is_some() || t.state.as_ref().is_some_and(|s| s.doc.path.is_some());
         if named {
             self.tab_label(i)
@@ -210,6 +220,9 @@ impl MarkdApp {
 
     /// 标签是否有未保存的修改（活动标签的状态在 self.doc 里）。
     pub(super) fn tab_dirty(&self, i: usize) -> bool {
+        if self.tabs.get(i).is_some_and(|t| t.kind != TabKind::Document) {
+            return false;
+        }
         if i == self.active && i < self.tabs.len() {
             return self.doc.dirty;
         }
@@ -234,7 +247,72 @@ impl MarkdApp {
         }
         self.toc_ctx_menu = None;
         self.stash_active();
+        if self.tabs[i].kind == TabKind::Profile {
+            // 内置页面没有暂存的文档状态：先把上一个文档换出去，再挂上占位空文档。
+            self.active = i;
+            self.doc = Document::new("", None);
+            self.editor = EditorState::default();
+            self.outline.clear();
+            self.stats_cache = Default::default();
+            self.stats = WritingStats::new(0);
+            self.reset_embed_index_for_active_doc();
+            self.profile.on_enter();
+            return;
+        }
         self.load_tab(i);
+    }
+
+    /// 第 i 个标签是不是「个人中心」页。
+    pub(super) fn is_profile_tab(&self, i: usize) -> bool {
+        self.tabs.get(i).is_some_and(|t| t.kind == TabKind::Profile)
+    }
+
+    /// 当前前台是不是「个人中心」页（个人中心标签处于活动状态且不在主界面）。
+    pub(super) fn profile_page_active(&self) -> bool {
+        !self.home && self.is_profile_tab(self.active)
+    }
+
+    /// 打开（或切到）「个人中心」标签页：已存在就切过去，不存在就新建一个；
+    /// 类似 WPS，点已登录的账号入口会在这里新开一个内置页面标签。
+    pub(super) fn open_profile_tab(&mut self) {
+        if let Some(i) = self.tabs.iter().position(|t| t.kind == TabKind::Profile) {
+            self.switch_tab(i);
+            self.home = false;
+            return;
+        }
+        // 离开主界面 / 把当前文档的状态存回它的标签（个人中心活动时 stash 是空操作）。
+        self.home = false;
+        if self.active < self.tabs.len() {
+            self.stash_active();
+        }
+        let uid = self.next_tab_uid();
+        self.tabs.push(Tab {
+            uid,
+            kind: TabKind::Profile,
+            path: None,
+            seq: 0,
+            state: None,
+        });
+        self.active = self.tabs.len() - 1;
+        self.doc = Document::new("", None);
+        self.editor = EditorState::default();
+        self.outline.clear();
+        self.stats_cache = Default::default();
+        self.stats = WritingStats::new(0);
+        self.toc_ctx_menu = None;
+        self.close_tab_confirm = None;
+        self.reset_selection_bar();
+        self.reset_embed_index_for_active_doc();
+        self.profile.on_enter();
+        self.status = "已打开个人中心".to_string();
+    }
+
+    /// 关闭「个人中心」标签（退出账号后调用）；没有打开时是空操作。
+    pub(super) fn close_profile_tab_if_open(&mut self) {
+        if let Some(i) = self.tabs.iter().position(|t| t.kind == TabKind::Profile) {
+            self.close_tab_now(i);
+            self.home = i == 0 && self.tabs.is_empty();
+        }
     }
 
     /// 关闭第 i 个标签：有未保存修改时先弹「是否保存」确认窗，不直接丢弃。
@@ -259,19 +337,22 @@ impl MarkdApp {
         let label = self.tab_label(i);
         let dirty = self.tab_dirty(i);
         // 关闭标签即丢弃其恢复点（无论保存或放弃），避免下次启动弹出幽灵草稿。
-        let tab_key = super::lifecycle::doc_recovery_key(
-            self.doc.path.as_deref().filter(|_| was_active).or_else(|| {
-                self.tabs[i].path.as_deref().or_else(|| {
-                    self.tabs[i]
-                        .state
-                        .as_ref()
-                        .and_then(|s| s.doc.path.as_deref())
-                })
-            }),
-            Some(self.tabs[i].uid),
-        );
-        let _ = self.recovery.remove(&tab_key);
-        self.recovery_at.remove(&tab_key);
+        // 个人中心不是文档，没有恢复点。
+        if self.tabs[i].kind == TabKind::Document {
+            let tab_key = super::lifecycle::doc_recovery_key(
+                self.doc.path.as_deref().filter(|_| was_active).or_else(|| {
+                    self.tabs[i].path.as_deref().or_else(|| {
+                        self.tabs[i]
+                            .state
+                            .as_ref()
+                            .and_then(|s| s.doc.path.as_deref())
+                    })
+                }),
+                Some(self.tabs[i].uid),
+            );
+            let _ = self.recovery.remove(&tab_key);
+            self.recovery_at.remove(&tab_key);
+        }
         if was_active && self.tabs.len() == 1 {
             self.tabs.clear();
             self.doc = Document::new("", None);
@@ -362,6 +443,7 @@ impl MarkdApp {
         let uid = self.next_tab_uid();
         self.tabs.push(Tab {
             uid,
+            kind: TabKind::Document,
             path: None,
             seq: self.untitled_seq,
             state: Some(TabState {
@@ -385,7 +467,7 @@ impl MarkdApp {
     /// 保存：已有路径的文档直接原地写回（像 VS Code 一样，不再弹框）；
     /// 新建的未命名文档才需要先选保存路径。
     pub(super) fn save(&mut self) {
-        if self.tabs.is_empty() {
+        if self.tabs.is_empty() || self.profile_page_active() {
             self.status = "没有可保存的文档".to_string();
             return;
         }
@@ -398,7 +480,7 @@ impl MarkdApp {
 
     /// 另存为：总是弹保存位置选择框（原生对话框），选好路径再写盘。
     pub(super) fn save_as(&mut self) {
-        if self.tabs.is_empty() {
+        if self.tabs.is_empty() || self.profile_page_active() {
             self.status = "没有可保存的文档".to_string();
             return;
         }

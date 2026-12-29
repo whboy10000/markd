@@ -31,6 +31,7 @@ pub(super) fn dirty_tab(src: &str, edited: &str, path: Option<PathBuf>) -> Tab {
     assert!(doc.dirty);
     Tab {
         uid: 0,
+        kind: TabKind::Document,
         path,
         seq: 1,
         state: Some(TabState {
@@ -46,6 +47,7 @@ pub(super) fn dirty_tab(src: &str, edited: &str, path: Option<PathBuf>) -> Tab {
 pub(super) fn clean_tab(src: &str, path: PathBuf) -> Tab {
     Tab {
         uid: 0,
+        kind: TabKind::Document,
         path: Some(path.clone()),
         seq: 1,
         state: Some(TabState {
@@ -114,6 +116,9 @@ pub(super) fn test_app() -> MarkdApp {
         workspace_ctx_menu: None,
         workspace_upload_dialog: home_upload::WorkspaceUploadDialog::default(),
         message_drawer_open: false,
+
+        account: crate::app::tests::test_account_ui(),
+        profile: Default::default(),
         palette: Palette::default(),
         search: SearchPanel::default(),
         find: FindPanel::default(),
