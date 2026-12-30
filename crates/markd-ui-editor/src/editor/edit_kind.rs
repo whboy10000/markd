@@ -395,3 +395,28 @@ pub fn block_buffer(b: &Block) -> String {
 pub fn rebuild_source(b: &Block, text: &str) -> String {
     EditKind::of(b).rebuild(text)
 }
+
+/// 活动块当前真正编辑的缓冲区文本。代码组取当前标签的代码；
+/// 其余块与 `block_buffer` 一致（但引用/内容提示等仍按源码裁剪）。
+pub fn active_block_buffer(b: &Block, state: &EditorState, idx: usize) -> String {
+    match b {
+        Block::CodeGroup { items, .. } => {
+            let tab = state.group_tab(idx).min(items.len().saturating_sub(1));
+            items.get(tab).map(|i| i.code.clone()).unwrap_or_default()
+        }
+        _ => block_editable_text(b),
+    }
+}
+
+/// 按活动块当前编辑形态（含代码组当前标签）把编辑文本写回块源码。
+pub fn active_block_rebuild(b: &Block, state: &EditorState, idx: usize, text: &str) -> String {
+    match b {
+        Block::CodeGroup { items, quote, .. } => EditKind::CodeGroup {
+            items: items.clone(),
+            tab: state.group_tab(idx).min(items.len().saturating_sub(1)),
+            quote: *quote,
+        }
+        .rebuild(text),
+        _ => EditKind::of(b).rebuild(text),
+    }
+}

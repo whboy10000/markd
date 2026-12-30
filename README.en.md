@@ -47,6 +47,7 @@ A few design choices worth calling out:
 - **The source file is the single source of truth**: documents stay plain `.md`; folding, styles and mind-map configuration live in standard Markdown / HTML, with no proprietary binary format.
 - **Works offline**: math, Mermaid, mind maps and native PDF output are all drawn locally; fonts and the Typst engine are downloaded on demand rather than bundled.
 - **All data and backups stay local**: configuration lives in `~/.markd/`, and version history uses SQLite plus zstd delta snapshots — zero cloud dependency.
+- **Native IPv4 / IPv6 dual stack (innovation)**: dual-stack networking is built into the foundation rather than bolted on for IPv6-only environments — unified outbound HTTP, fast fallback with short connect timeouts, a configurable IPv6 reachability self-check and settings status, working out of the box on IPv4-only and IPv6-only networks alike.
 
 ## Core concept: Hybrid View
 
@@ -64,6 +65,7 @@ During cross-block drag selection the active block stays in edit mode so the lay
 | Code & workspace | From a single note to a folder of documents | 460+ language aliases, backlink graph, full-text search, version backups |
 | Navigation & writing | Fast movement, focus on long-form writing | Outline / palette / anchors, F8 focus / F9 typewriter, PTY terminal |
 | Appearance & settings | One theme drives every color | 14 overridable colors, 7 preference categories, 220+ built-in SVG icons |
+| Network & IPv6 | Native dual stack with automatic fallback | Dual-stack HTTP on every outbound path, IPv6 status self-check, dual-stack listener foundation |
 
 ### Editing & Markdown syntax
 
@@ -118,6 +120,15 @@ The export tab writes PNG / JPG / SVG / PDF, and can also export the same map as
 ### Appearance & settings
 
 Light / dark themes drive body text, syntax and math colors, with 14 colors individually overridable; code blocks, code groups and native PDF export share the same code-box background. The settings window has seven icon-labelled categories (**General / Appearance / Editor / Files / Images / Markdown / Export**) with search, toggles and "Restore defaults". A macOS native menu bar plus custom title bar; 220+ SVG icons embedded at compile time and rasterized once at runtime.
+
+### Network & IPv6 dual stack
+
+**Treating IPv4 / IPv6 dual-stack networking as a native capability rather than a compatibility patch** is one of Markd's differentiating innovations among local-first editors:
+
+- **Unified dual-stack foundation**: a dedicated `markd-core-net` crate owns the network policy — every outbound HTTP client explicitly enables `IpFamily::Any` (resolving both A and AAAA records) with a 3-second per-address connect timeout, so unreachable or blackholed IPv6 falls back to IPv4 quickly. Cloud completion, ACP, account services, image hosts, cloud drives, font / typesetting-engine downloads and formula OCR all share the same policy.
+- **Works on IPv6-only networks**: connectivity probes cover both IPv4 and IPv6 public targets, so IPv6-only machines are no longer misclassified as offline. FTP retains IPv6 resolution and EPSV passive mode, with control connections capped at 3 seconds.
+- **Dual-stack listening**: `bind_dual_stack` binds `[::]:port` with `IPV6_V6ONLY` explicitly disabled so IPv6 and IPv4-mapped connections share one port (falling back to IPv4 when the system lacks IPv6), ready for local preview / LAN collaboration services. Loopback-only internal IPC (such as the ACP bridge) stays on `127.0.0.1` to avoid widening its exposure.
+- **Transparent and configurable**: Settings → General → Network Protocol shows three states (IPv6 enabled / IPv6 not ready (using IPv4) / using IPv4), probed on a background thread so the UI never blocks. The probe target defaults to `[2400:3200::1]:443` and can be changed to any `[IPv6]:port`, bare IPv6 address or hostname with AAAA records, persisted across launches. A failed probe never affects core features, and the version line explicitly says "Supports IPv6".
 
 ## Exporting & publishing
 
@@ -192,7 +203,7 @@ See [User manual §14](docs/MANUAL.md#14-快捷键总表) for the complete list;
 
 ## Architecture
 
-A Cargo workspace of 35 crates with strictly one-way dependencies. Grouped below **by responsibility**, not as a strict parent/child dependency tree:
+A Cargo workspace of 41 crates with strictly one-way dependencies. Grouped below **by responsibility**, not as a strict parent/child dependency tree:
 
 ```text
 markd (bin, markd-app)             entry point, icon resources and system events
@@ -208,6 +219,7 @@ markd (bin, markd-app)             entry point, icon resources and system events
    └─ Business facade       markd-core
       ├─ Parsing & theme    markd-core-ast → markd-core-math → markd-core-theme
       ├─ Document & command markd-core-document, markd-core-command
+      ├─ Network foundation markd-core-net (IPv4/IPv6 dual-stack HTTP, IPv6 probe, dual-stack listener)
       └─ Media & export     markd-core-media, markd-core-export, markd-core-pandoc,
                             markd-core-backup, markd-core-remote
 
@@ -222,7 +234,7 @@ markd-core-pdf                     native PDF layout engine, called directly by 
 | `markd-ui-*` | Editor viewport, Hybrid View, rendering, syntax highlighting, table toolbar and image export, mind maps, diagrams, settings, terminal, image hosts and feature panels |
 | `markd-core-pdf` | Pure-Rust native PDF layout and drawing (text, tables, code blocks, math, images, watermarks); a peer consumer of `markd-core` alongside `markd-ui` |
 | `markd-core` | Business facade aggregating AST, document model, commands, export, media, Pandoc, backups and themes |
-| `markd-core-*` foundations | `ast` (parsing and lossless round-trip), `math` / `theme` (formulas and colors), `font` (fonts), `platform` (native menu bar and physical screen metrics) |
+| `markd-core-*` foundations | `ast` (parsing and lossless round-trip), `math` (formula engine and library), `theme` (colors), `font` (fonts), `net` (IPv4/IPv6 dual-stack HTTP, IPv6 reachability probe and dual-stack listener), `backup` (local version backups), `remote` (remote connections) |
 
 ## Performance: measured on a 10-million-character file
 

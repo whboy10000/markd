@@ -991,7 +991,76 @@ pub fn paste_text(doc: &mut Document, state: &mut EditorState, text: &str) -> bo
 /// 仅当补全仍绑定在当前活动块 / 光标位置时生效；文档块数因多行补全而变化时，
 /// 把活动块与光标移动到最后一个补全行，保证接下来继续输入落在正确位置。
 pub fn accept_ghost_completion(doc: &mut Document, state: &mut EditorState) -> bool {
-    let Some(ghost) = state.ghost_completion.take() else {
+    let table_ghost = state.table_ghost_completion.take();
+    let block_ghost = state.ghost_completion.take();
+    if let Some(ghost) = table_ghost {
+        if ghost.text.is_empty()
+            || ghost.doc_rev != doc.rev
+            || ghost.block != state.active
+            || !matches!(doc.blocks.get(ghost.block), Some(Block::Table { .. }))
+            || state.table_text_sel.is_some_and(|(b, r, c, a, z)| {
+                (b, r, c) == (ghost.block, ghost.row, ghost.col) && a != z
+            })
+        {
+            return false;
+        }
+        let Some((draft_idx, grid, aligns)) = state.table_draft.as_mut() else {
+            return false;
+        };
+        if *draft_idx != ghost.block {
+            return false;
+        }
+        let Some(cell) = grid
+            .get_mut(ghost.row)
+            .and_then(|row| row.get_mut(ghost.col))
+        else {
+            return false;
+        };
+        let chars: Vec<char> = cell.chars().collect();
+        let p = ghost.cursor.min(chars.len());
+        if p != chars.len() || state.table_cell != Some((ghost.block, ghost.row, ghost.col, p)) {
+            return false;
+        }
+        let added: String = ghost
+            .text
+            .chars()
+            .map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch })
+            .collect();
+        let mut out: String = chars[..p].iter().collect();
+        out.push_str(&added);
+        out.extend(&chars[p..]);
+        *cell = out;
+        let next_cursor = p + added.chars().count();
+        state.table_draft_dirty = true;
+        state.table_cell = Some((ghost.block, ghost.row, ghost.col, next_cursor));
+        state.table_text_sel = Some((ghost.block, ghost.row, ghost.col, next_cursor, next_cursor));
+        state.table_focus = Some((ghost.row, ghost.col));
+        state.table_focus_range = Some((next_cursor, next_cursor));
+        state.table_focus_select_all = false;
+        state.table_focus_caret = Some(next_cursor);
+        state.table_caret_end = true;
+        // 立即把草稿写回文档源码：与主编辑区接受补全一样同步提交，下一次 tick
+        // 看到的基线就是新文档，不会因为下一帧才写回而误判成「文档又变化」。
+        let new_src: Option<String> = doc.blocks.get(ghost.block).and_then(|b| match b {
+            Block::Table { caption, .. } => {
+                let weights = crate::ast::table_width_weights(b.source());
+                Some(table_source_with_widths(
+                    grid,
+                    aligns,
+                    caption,
+                    weights.as_deref(),
+                ))
+            }
+            _ => None,
+        });
+        if let Some(src) = new_src {
+            doc.record();
+            doc.edit_block(ghost.block, &src);
+            state.table_draft_dirty = false;
+        }
+        return true;
+    }
+    let Some(ghost) = block_ghost else {
         return false;
     };
     if ghost.text.is_empty()
@@ -1005,13 +1074,13 @@ pub fn accept_ghost_completion(doc: &mut Document, state: &mut EditorState) -> b
     let Some(b) = doc.blocks.get(idx) else {
         return false;
     };
-    let chars: Vec<char> = block_buffer(b).chars().collect();
+    let chars: Vec<char> = active_block_buffer(b, state, idx).chars().collect();
     let len = chars.len();
     let p = state.last_cursor.min(len);
     let mut out: String = chars[..p].iter().collect();
     out.push_str(&ghost.text);
     out.extend(&chars[p..]);
-    let src = rebuild_source(b, &out);
+    let src = active_block_rebuild(b, state, idx, &out);
     let old_blocks = doc.blocks.len();
     doc.record();
     doc.edit_block(idx, &src);
@@ -1031,7 +1100,7 @@ pub fn accept_ghost_completion(doc: &mut Document, state: &mut EditorState) -> b
         state.last_cursor = doc
             .blocks
             .get(state.active)
-            .map(|b| block_buffer(b).chars().count())
+            .map(|b| active_block_buffer(b, state, state.active).chars().count())
             .unwrap_or(0);
         state.focus_req = Some(state.active);
         state.caret_req = Some((state.active, state.last_cursor));

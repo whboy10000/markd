@@ -267,7 +267,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 512 << 20;
 /// 不会留下一个「看着已下载、实际打不开」的截断文件——渲染层就是按这个路径判断
 /// 附件是否已下好的，宁可重下一遍，也不能给错的预览。超过上限同样按失败处理。
 pub fn download(url: &str, dest: &Path) -> std::io::Result<u64> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .timeout_global(Some(std::time::Duration::from_secs(120)))
         .build()
         .into();

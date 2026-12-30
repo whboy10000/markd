@@ -2076,17 +2076,24 @@ fn callout_picker_insert_keeps_caret_inside_callout_for_typing() {
         .doc
         .blocks
         .iter()
-        .position(|b| matches!(
-            b,
-            crate::ast::Block::Div { tag, .. }
-                if crate::ast::callout_kind(tag) == Some(crate::ast::CalloutKind::Warning)
-        ))
+        .position(|b| {
+            matches!(
+                b,
+                crate::ast::Block::Div { tag, .. }
+                    if crate::ast::callout_kind(tag) == Some(crate::ast::CalloutKind::Warning)
+            )
+        })
         .expect("应插入警告提示框");
     assert_eq!(
         app.editor.active, callout_idx,
         "插入后活动块应是提示框，而不是尾部空段落"
     );
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("继续".into())]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("继续".into())],
+    );
     for _ in 0..2 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
@@ -2839,7 +2846,10 @@ fn chem_formula_editor_enter_inserts_newline_without_editing_document() {
         blocks_before,
         "化学弹窗里按 Enter 不应拆分后台文档的块"
     );
-    assert!(app.formula_studio.is_open(), "按 Enter 后化学弹窗应保持打开");
+    assert!(
+        app.formula_studio.is_open(),
+        "按 Enter 后化学弹窗应保持打开"
+    );
 }
 
 /// 数学公式编辑区按 Enter 必须真正换行，不能穿透改动后台主编辑区。
@@ -2904,13 +2914,19 @@ fn toolbar_math_formula_studio_enter_inserts_newline_without_editing_document() 
             _ => None,
         })
         .expect("高级页应有「数学公式」按钮");
-    let click = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
-        run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p), pointer_button(p, true)]);
-        run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
-        for _ in 0..3 {
-            run_real_frame(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..3 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
     click(&mut app, &ctx, &mut frame, btn);
     assert!(app.formula_studio.is_open());
     let doc_before = app.doc.source();
@@ -2925,8 +2941,16 @@ fn toolbar_math_formula_studio_enter_inserts_newline_without_editing_document() 
     };
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
     let tex = app.formula_studio.block_tex_for_test();
-    assert_eq!(tex.matches('\n').count(), 1, "数学编辑区按 Enter 应插入一个换行：{tex:?} (before={before:?})");
-    assert_eq!(app.doc.source(), doc_before, "数学弹窗里按 Enter 不应改动后台文档");
+    assert_eq!(
+        tex.matches('\n').count(),
+        1,
+        "数学编辑区按 Enter 应插入一个换行：{tex:?} (before={before:?})"
+    );
+    assert_eq!(
+        app.doc.source(),
+        doc_before,
+        "数学弹窗里按 Enter 不应改动后台文档"
+    );
     assert_eq!(app.doc.blocks.len(), blocks_before);
     assert!(app.formula_studio.is_open());
 }
@@ -2955,18 +2979,19 @@ fn math_editor_click_blank_panel_then_enter_inserts_newline() {
             _ => None,
         })
         .expect("数学公式按钮");
-    let click = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
-        run_real_frame(
-            ctx,
-            app,
-            frame,
-            vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
-        );
-        run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
-        for _ in 0..2 {
-            run_real_frame(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..2 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
     click(&mut app, &ctx, &mut frame, btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let pane_pos = shapes
@@ -3278,28 +3303,29 @@ fn switching_to_doctoral_long_formula_keeps_modal_pane_position_stable() {
     for _ in 0..4 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    let click_stage = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| {
-        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
-        let pos = shapes
-            .iter()
-            .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("应显示学段「{label}」"));
-        run_real_frame(
-            ctx,
-            app,
-            frame,
-            vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
-        );
-        run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
-        for _ in 0..30 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
+    let click_stage =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| {
+            let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("应显示学段「{label}」"));
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
+            for _ in 0..30 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
     let editor_title_x =
         |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
             let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
@@ -3355,7 +3381,12 @@ fn formula_editor_long_line_wraps_and_can_switch_to_horizontal_scroll() {
             pointer_button(stage_pos, true),
         ],
     );
-    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(stage_pos, false)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(stage_pos, false)],
+    );
     for _ in 0..30 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
@@ -3371,17 +3402,21 @@ fn formula_editor_long_line_wraps_and_can_switch_to_horizontal_scroll() {
             })
             .expect("应显示公式编辑区文本")
     };
-    let editor_title_x = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
-        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        shapes
-            .iter()
-            .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == "TeX 编辑区" => Some(t.pos.x),
-                _ => None,
-            })
-            .expect("应显示 TeX 编辑区标题")
-    };
-    assert!(app.formula_studio.editor_wrap_for_test(), "默认应开启自动换行");
+    let editor_title_x =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame| -> f32 {
+            let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "TeX 编辑区" => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("应显示 TeX 编辑区标题")
+        };
+    assert!(
+        app.formula_studio.editor_wrap_for_test(),
+        "默认应开启自动换行"
+    );
     let wrap_galley = editor_galley(&mut app, &ctx, &mut frame);
     assert!(
         wrap_galley.rows.len() >= 2,
@@ -3410,7 +3445,12 @@ fn formula_editor_long_line_wraps_and_can_switch_to_horizontal_scroll() {
             pointer_button(toggle_pos, true),
         ],
     );
-    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(toggle_pos, false)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(toggle_pos, false)],
+    );
     for _ in 0..6 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
@@ -3445,38 +3485,40 @@ fn formula_stage_with_four_rows_has_no_reserved_blank_row() {
     for _ in 0..4 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    let click_stage = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| {
-        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
-        let pos = shapes
-            .iter()
-            .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("应显示学段「{label}」"));
-        run_real_frame(
-            ctx,
-            app,
-            frame,
-            vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
-        );
-        run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
-        for _ in 0..30 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
-    let text_y = |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| -> f32 {
-        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        shapes
-            .iter()
-            .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("应显示「{label}」"))
-    };
+    let click_stage =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| {
+            let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("应显示学段「{label}」"));
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(pos, false)]);
+            for _ in 0..30 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+    let text_y =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, label: &str| -> f32 {
+            let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("应显示「{label}」"))
+        };
     for stage in ["研究生", "博士"] {
         click_stage(&mut app, &ctx, &mut frame, stage);
         let tpl_y = text_y(&mut app, &ctx, &mut frame, "模板");
@@ -3513,8 +3555,7 @@ fn chem_studio_preview_arrows_follow_theme_accent() {
             .filter_map(|cs| match &cs.shape {
                 // 左侧编辑区源码里也有同名字符，取最右侧（实时预览）的那个校验。
                 egui::Shape::Text(t)
-                    if t.galley.text() == needle
-                        && t.pos.x > ctx.content_rect().center().x =>
+                    if t.galley.text() == needle && t.pos.x > ctx.content_rect().center().x =>
                 {
                     t.galley
                         .job
@@ -3558,9 +3599,7 @@ fn chem_studio_preview_supports_multiline_formulas() {
     let mut ys: Vec<f32> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Ca" && t.pos.x > center_x => {
-                Some(t.pos.y)
-            }
+            egui::Shape::Text(t) if t.galley.text() == "Ca" && t.pos.x > center_x => Some(t.pos.y),
             _ => None,
         })
         .collect();
@@ -3817,4 +3856,87 @@ fn reopening_chem_formula_studio_keeps_mask_under_card() {
         mask_idx < title_idx,
         "化学弹窗遮罩应在卡片下方绘制：mask_idx={mask_idx} title_idx={title_idx}"
     );
+}
+
+#[test]
+fn formula_studio_ghost_completion_paints_accepts_with_tab_and_esc_cancels_only_ghost() {
+    use crate::app::completion::{FormulaCompletionKind, FormulaGhost, token_hash};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.formula_studio.open_edit(0, "x^2");
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let snap = app
+        .formula_studio
+        .completion_snapshot()
+        .expect("公式编辑框应产出续写快照");
+    assert!(snap.focused, "公式编辑框应持有焦点");
+    assert_eq!(
+        snap.cursor,
+        snap.text.chars().count(),
+        "测试前提：光标应在公式文本末尾：{snap:?}"
+    );
+    app.completion.formula_ghost = Some(FormulaGhost {
+        kind: FormulaCompletionKind::Math,
+        edit_target: snap.edit_target,
+        cursor: snap.cursor,
+        text_hash: token_hash(&snap.text),
+        text: " + y".into(),
+    });
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == " + y")),
+        "公式编辑框应在光标处绘制幽灵续写文字"
+    );
+
+    let tab = egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![tab]);
+    assert_eq!(
+        app.formula_studio.block_tex_for_test(),
+        "x^2 + y",
+        "Tab 应把幽灵续写插入公式文本"
+    );
+    assert!(app.formula_studio.is_open(), "接受续写后弹窗应保持打开");
+    assert!(app.completion.formula_ghost.is_none(), "接受后幽灵应清空");
+
+    let snap = app.formula_studio.completion_snapshot().unwrap();
+    app.completion.formula_ghost = Some(FormulaGhost {
+        kind: FormulaCompletionKind::Math,
+        edit_target: snap.edit_target,
+        cursor: snap.cursor,
+        text_hash: token_hash(&snap.text),
+        text: " + z".into(),
+    });
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        app.completion.formula_ghost.is_some(),
+        "测试前提：公式幽灵在无操作帧内保持有效"
+    );
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame(&ctx, &mut app, &mut frame, vec![esc]);
+    assert!(app.completion.formula_ghost.is_none(), "Esc 应取消公式幽灵");
+    assert!(
+        app.formula_studio.is_open(),
+        "Esc 只取消幽灵续写，不应关闭公式弹窗"
+    );
+    assert_eq!(app.formula_studio.block_tex_for_test(), "x^2 + y");
 }

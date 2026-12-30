@@ -42,10 +42,7 @@ pub const CLOUD_PROVIDERS: &[CloudProviderPreset] = &[
         name: "火山引擎方舟（豆包）",
         base_url: "https://ark.cn-beijing.volces.com/api/v3",
         default_model: "doubao-seed-2-2-turbo-261215",
-        models: &[
-            "doubao-seed-2-2-turbo-261215",
-            "doubao-seed-2-1-pro-260628",
-        ],
+        models: &["doubao-seed-2-2-turbo-261215", "doubao-seed-2-1-pro-260628"],
     },
     CloudProviderPreset {
         id: "zhipu",
@@ -66,7 +63,11 @@ pub const CLOUD_PROVIDERS: &[CloudProviderPreset] = &[
         name: "月之暗面 Kimi",
         base_url: "https://api.moonshot.cn/v1",
         default_model: "kimi-k3.2-flash",
-        models: &["kimi-k3.2-flash", "kimi-k3.1-pro-highspeed", "kimi-k3.1-pro"],
+        models: &[
+            "kimi-k3.2-flash",
+            "kimi-k3.1-pro-highspeed",
+            "kimi-k3.1-pro",
+        ],
     },
     CloudProviderPreset {
         id: "qianfan",
@@ -115,7 +116,9 @@ fn normalize_endpoint(base_url: &str) -> Result<String, String> {
         return Err("未配置云端补全 API 地址".to_string());
     }
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err(format!("云端补全 API 地址需要以 http:// 或 https:// 开头：{trimmed}"));
+        return Err(format!(
+            "云端补全 API 地址需要以 http:// 或 https:// 开头：{trimmed}"
+        ));
     }
     if trimmed.ends_with("/chat/completions") {
         Ok(trimmed.to_string())
@@ -131,7 +134,11 @@ fn describe_error(status: u16, body: &str) -> String {
             v.pointer("/error/message")
                 .and_then(|m| m.as_str())
                 .map(str::to_string)
-                .or_else(|| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
+                .or_else(|| {
+                    v.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                })
         })
         .unwrap_or_else(|| body.trim().chars().take(200).collect::<String>());
     if detail.is_empty() {
@@ -161,7 +168,11 @@ fn extract_delta(line: &str) -> Result<Option<String>, String> {
     let text = value
         .pointer("/choices/0/delta/content")
         .and_then(|c| c.as_str())
-        .or_else(|| value.pointer("/choices/0/message/content").and_then(|c| c.as_str()))
+        .or_else(|| {
+            value
+                .pointer("/choices/0/message/content")
+                .and_then(|c| c.as_str())
+        })
         .or_else(|| value.pointer("/choices/0/text").and_then(|c| c.as_str()))
         .unwrap_or("");
     if text.is_empty() {
@@ -192,9 +203,8 @@ pub fn spawn_chat_completion(
             let _ = tx.send(CloudStreamEvent::Error("未配置云端补全模型名".to_string()));
             return;
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
             .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(4)))
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
@@ -247,9 +257,8 @@ pub fn spawn_chat_completion(
                 Ok(_) => {}
                 Err(e) => {
                     if !cancel.load(Ordering::Relaxed) {
-                        let _ = tx.send(CloudStreamEvent::Error(format!(
-                            "读取云端补全流失败：{e}"
-                        )));
+                        let _ =
+                            tx.send(CloudStreamEvent::Error(format!("读取云端补全流失败：{e}")));
                     }
                     return;
                 }
@@ -439,7 +448,11 @@ mod tests {
             );
         }
         for p in CLOUD_PROVIDERS {
-            assert!(p.base_url.starts_with("https://"), "{} 地址应为 https", p.name);
+            assert!(
+                p.base_url.starts_with("https://"),
+                "{} 地址应为 https",
+                p.name
+            );
             assert!(!p.default_model.is_empty(), "{} 应提供推荐模型", p.name);
             assert!(
                 p.models.contains(&p.default_model),
@@ -476,5 +489,4 @@ mod tests {
         assert!(report.total_ms >= report.first_chunk_ms);
         handle.join().unwrap();
     }
-
 }

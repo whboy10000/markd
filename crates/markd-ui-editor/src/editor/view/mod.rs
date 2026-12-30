@@ -30,6 +30,8 @@ mod selection_frame;
 mod table_editor;
 
 use edit_text::*;
+pub use edit_text::{paint_ghost_text, paint_ghost_text_clipped};
+
 pub(super) use gutter::*;
 pub(super) use scrollbar::*;
 

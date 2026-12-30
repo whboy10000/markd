@@ -11,7 +11,8 @@ use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+/// 单个地址的建连上限：与 HTTP 双栈策略一致，IPv6 不通时能较快回退 IPv4。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const COPY_BUF: usize = 64 * 1024;
 

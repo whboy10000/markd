@@ -97,6 +97,7 @@ markd-core-command = { path = "crates/markd-core-command" }
 markd-core-document = { path = "crates/markd-core-document" }
 markd-core-export = { path = "crates/markd-core-export" }
 markd-core-media = { path = "crates/markd-core-media" }
+markd-core-net = { path = "crates/markd-core-net" }
 markd-core-backup = { path = "crates/markd-core-backup" }
 markd-core-pandoc = { path = "crates/markd-core-pandoc" }
 markd-core-remote = { path = "crates/markd-core-remote" }

@@ -189,6 +189,16 @@ const SEARCH: &[(&str, &str, Page)] = &[
         Page::General,
     ),
     (
+        "IPv6 网络支持",
+        "ipv6 双栈 网络 协议 状态 检测 支持 IPv6 ipv4",
+        Page::General,
+    ),
+    (
+        "IPv6 检测地址",
+        "ipv6 探测 地址 自检 节点 dns",
+        Page::General,
+    ),
+    (
         "主题",
         "浅色 深色 跟随系统 夜间 dark light",
         Page::Appearance,
@@ -4988,9 +4998,7 @@ fn settings_viewport_clipboard_shortcuts(ui: &egui::Ui) {
         (
             i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
             i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
-            i.events
-                .iter()
-                .any(|e| matches!(e, egui::Event::Paste(_))),
+            i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
         )
     });
     let (mut want_copy, mut want_cut, mut want_paste) = (false, false, false);
@@ -5213,11 +5221,25 @@ pub struct Settings {
     acp_local_probe_rx: Option<std::sync::mpsc::Receiver<Result<Vec<LocalModelInfo>, String>>>,
     acp_local_probe_error: Option<String>,
     /// 续写页「测试 API」后台通道与结果。
-    cloud_api_test_rx: Option<
-        std::sync::mpsc::Receiver<Result<cloud_completion::CloudApiTestReport, String>>,
-    >,
+    cloud_api_test_rx:
+        Option<std::sync::mpsc::Receiver<Result<cloud_completion::CloudApiTestReport, String>>>,
     cloud_api_test_pending: bool,
     cloud_api_test_message: Option<(bool, String)>,
+    /// 续写页「测试 ACP」后台通道与结果。
+    acp_test_rx: Option<std::sync::mpsc::Receiver<Result<markd_acp::AgentTestReport, String>>>,
+    acp_test_pending: bool,
+    acp_test_message: Option<(bool, String)>,
+    /// 续写页「测试本地模型」后台通道与结果。
+    local_test_rx:
+        Option<std::sync::mpsc::Receiver<Result<local_completion::LocalTestReport, String>>>,
+    local_test_pending: bool,
+    local_test_message: Option<(bool, String)>,
+    /// 常规页 IPv6 自检状态：后台探测不阻塞设置界面。
+    ipv6_status: Option<markd_core::net::Ipv6Status>,
+    ipv6_probe_rx: Option<std::sync::mpsc::Receiver<markd_core::net::Ipv6Status>>,
+    ipv6_probe_pending: bool,
+    /// 本次打开设置是否已自动探测过一次。
+    ipv6_auto_checked: bool,
 }
 
 impl Settings {
@@ -5256,6 +5278,16 @@ impl Settings {
         self.cloud_api_test_rx = None;
         self.cloud_api_test_pending = false;
         self.cloud_api_test_message = None;
+        self.acp_test_rx = None;
+        self.acp_test_pending = false;
+        self.acp_test_message = None;
+        self.local_test_rx = None;
+        self.local_test_pending = false;
+        self.local_test_message = None;
+        self.ipv6_status = None;
+        self.ipv6_probe_rx = None;
+        self.ipv6_probe_pending = false;
+        self.ipv6_auto_checked = false;
         if self.open {
             // 已经开着（比如又按了一次 Cmd+,）：把它带到前面就够了。
             ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
@@ -5285,6 +5317,42 @@ impl Settings {
             let _ = tx.send(local_completion::probe_ollama(&base_url));
         });
         self.acp_local_probe_rx = Some(rx);
+    }
+
+    /// 在后台线程探测本机 IPv6 可用性，避免连接超时卡住设置界面。
+    fn start_ipv6_probe(&mut self, endpoint: String) {
+        if self.ipv6_probe_rx.is_some() {
+            return;
+        }
+        self.ipv6_auto_checked = true;
+        self.ipv6_probe_pending = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(markd_core::net::probe_ipv6(&endpoint));
+        });
+        self.ipv6_probe_rx = Some(rx);
+    }
+
+    /// 收取 IPv6 自检结果；仍在探测时每 120ms 请求一次重绘。
+    fn poll_ipv6_probe(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.ipv6_probe_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(status) => {
+                self.ipv6_probe_rx = None;
+                self.ipv6_probe_pending = false;
+                self.ipv6_status = Some(status);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.ipv6_probe_rx = None;
+                self.ipv6_probe_pending = false;
+                self.ipv6_status = Some(markd_core::net::Ipv6Status::Unavailable);
+            }
+        }
     }
 
     /// 在后台线程拉取 ACP 官方注册表；已有请求在跑时不重复发。
@@ -7416,6 +7484,69 @@ impl Settings {
                 }
             }
         }
+        if let Some(rx) = self.acp_test_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(report)) => {
+                    self.acp_test_rx = None;
+                    self.acp_test_pending = false;
+                    self.acp_test_message = Some((
+                        true,
+                        format!(
+                            "ACP 可用（{}）：首字 {}ms，完成 {}ms，返回「{}」",
+                            report.agent_name,
+                            report.first_message_ms,
+                            report.total_ms,
+                            report.preview
+                        ),
+                    ));
+                }
+                Ok(Err(err)) => {
+                    self.acp_test_rx = None;
+                    self.acp_test_pending = false;
+                    self.acp_test_message = Some((false, format!("ACP 测试失败：{err}")));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.acp_test_rx = None;
+                    self.acp_test_pending = false;
+                    self.acp_test_message =
+                        Some((false, "ACP 测试失败：测试线程意外退出".to_string()));
+                }
+            }
+        }
+        if let Some(rx) = self.local_test_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(report)) => {
+                    self.local_test_rx = None;
+                    self.local_test_pending = false;
+                    self.local_test_message = Some((
+                        true,
+                        format!(
+                            "本地模型可用：首字 {}ms，完成 {}ms，返回「{}」",
+                            report.first_chunk_ms, report.total_ms, report.preview
+                        ),
+                    ));
+                }
+                Ok(Err(err)) => {
+                    self.local_test_rx = None;
+                    self.local_test_pending = false;
+                    self.local_test_message = Some((false, format!("本地模型测试失败：{err}")));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.local_test_rx = None;
+                    self.local_test_pending = false;
+                    self.local_test_message =
+                        Some((false, "本地模型测试失败：测试线程意外退出".to_string()));
+                }
+            }
+        }
         if config.auto_complete
             && config.local_completion
             && self.acp_local_models.is_none()
@@ -7425,7 +7556,11 @@ impl Settings {
             let base = if config.local_base_url.trim().is_empty() {
                 local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
             } else {
-                config.local_base_url.trim().trim_end_matches('/').to_string()
+                config
+                    .local_base_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
             };
             self.start_acp_local_probe(base);
         }
@@ -7438,6 +7573,12 @@ impl Settings {
         let mut cloud_test_request = false;
         let cloud_test_pending = self.cloud_api_test_pending;
         let cloud_test_message = self.cloud_api_test_message.clone();
+        let mut acp_test_request = false;
+        let acp_test_pending = self.acp_test_pending;
+        let acp_test_message = self.acp_test_message.clone();
+        let mut local_test_request = false;
+        let local_test_pending = self.local_test_pending;
+        let local_test_message = self.local_test_message.clone();
 
         let shared_changed = setting_group(ui, theme, |ui| {
             let mut group_changed = false;
@@ -7496,20 +7637,16 @@ impl Settings {
                     "选择国内主流大模型平台，自动填入 OpenAI 兼容 API 地址与推荐极速模型；下方地址和模型仍可手动修改。",
                     None,
                     |ui| {
-                        let current = cloud_completion::provider_for_base_url(
-                            &config.cloud_api_base_url,
-                        );
-                        let selected_text = current
-                            .map(|p| p.name)
-                            .unwrap_or("自定义（手动填写）");
+                        let current =
+                            cloud_completion::provider_for_base_url(&config.cloud_api_base_url);
+                        let selected_text = current.map(|p| p.name).unwrap_or("自定义（手动填写）");
                         let mut picked: Option<CloudProviderPreset> = None;
                         egui::ComboBox::from_id_salt("settings_cloud_api_provider")
                             .selected_text(selected_text)
                             .width(230.0)
                             .show_ui(ui, |ui| {
                                 for preset in cloud_completion::CLOUD_PROVIDERS {
-                                    let selected =
-                                        current.is_some_and(|p| p.id == preset.id);
+                                    let selected = current.is_some_and(|p| p.id == preset.id);
                                     if ui.selectable_label(selected, preset.name).clicked() {
                                         picked = Some(*preset);
                                     }
@@ -7551,52 +7688,44 @@ impl Settings {
                         "在「{}」控制台申请 API Key；保存在本机 ~/.markd/acp/config.json，只填 Key 即可，不要带 Bearer 前缀。",
                         p.name
                     ),
-                    None => "保存在本机 ~/.markd/acp/config.json；只填 Key 即可，不要带 Bearer 前缀。".to_string(),
+                    None => {
+                        "保存在本机 ~/.markd/acp/config.json；只填 Key 即可，不要带 Bearer 前缀。"
+                            .to_string()
+                    }
                 };
-                group_changed |= row(
-                    ui,
-                    theme,
-                    "API Key",
-                    &key_desc,
-                    None,
-                    |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut config.cloud_api_key)
-                                .id(ui.make_persistent_id("settings_cloud_api_key"))
-                                .desired_width(260.0)
-                                .password(true)
-                                .hint_text("sk-…"),
-                        )
-                        .changed()
-                    },
-                );
+                group_changed |= row(ui, theme, "API Key", &key_desc, None, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut config.cloud_api_key)
+                            .id(ui.make_persistent_id("settings_cloud_api_key"))
+                            .desired_width(260.0)
+                            .password(true)
+                            .hint_text("sk-…"),
+                    )
+                    .changed()
+                });
                 let model_desc = match selected_provider {
                     Some(p) => format!(
                         "{} 推荐：{}；可直接修改为该平台的其他模型。",
                         p.name,
                         p.models.join(" / ")
                     ),
-                    None => "填写平台支持的模型名，例如 qwen-flash、deepseek-flash、glm-5.3-flash。".to_string(),
+                    None => {
+                        "填写平台支持的模型名，例如 qwen-flash、deepseek-flash、glm-5.3-flash。"
+                            .to_string()
+                    }
                 };
                 let model_hint = selected_provider
                     .map(|p| p.default_model)
                     .unwrap_or("模型名");
-                group_changed |= row(
-                    ui,
-                    theme,
-                    "API 模型",
-                    &model_desc,
-                    None,
-                    |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut config.cloud_api_model)
-                                .id(ui.make_persistent_id("settings_cloud_api_model"))
-                                .desired_width(220.0)
-                                .hint_text(model_hint),
-                        )
-                        .changed()
-                    },
-                );
+                group_changed |= row(ui, theme, "API 模型", &model_desc, None, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut config.cloud_api_model)
+                            .id(ui.make_persistent_id("settings_cloud_api_model"))
+                            .desired_width(220.0)
+                            .hint_text(model_hint),
+                    )
+                    .changed()
+                });
                 group_changed |= row(
                     ui,
                     theme,
@@ -7608,7 +7737,11 @@ impl Settings {
                         if ui
                             .add_enabled(
                                 !pending,
-                                egui::Button::new(if pending { "测试中…" } else { "测试 API" }),
+                                egui::Button::new(if pending {
+                                    "测试中…"
+                                } else {
+                                    "测试 API"
+                                }),
                             )
                             .clicked()
                         {
@@ -7702,8 +7835,41 @@ impl Settings {
                     picked
                 },
             );
+            group_changed |= row(
+                ui,
+                theme,
+                "测试 ACP",
+                "启动当前续写底层智能体并发送一条极短提示，验证能否正常建立会话并返回内容。",
+                None,
+                |ui| {
+                    let pending = acp_test_pending;
+                    if ui
+                        .add_enabled(
+                            !pending,
+                            egui::Button::new(if pending {
+                                "测试中…"
+                            } else {
+                                "测试 ACP"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        acp_test_request = true;
+                    }
+                    false
+                },
+            );
             group_changed
         });
+        if let Some((ok, message)) = acp_test_message {
+            ui.add_space(6.0);
+            let color = if ok {
+                pal.primary
+            } else {
+                Color32::from_rgb(220, 38, 38)
+            };
+            ui.label(RichText::new(message).size(11.5).color(color));
+        }
 
         completion_section_title(
             ui,
@@ -7756,10 +7922,7 @@ impl Settings {
                                         }
                                         seen.push(m.name.clone());
                                         let label = format!("{}（已安装）", m.name);
-                                        if ui
-                                            .selectable_label(current == m.name, label)
-                                            .clicked()
-                                        {
+                                        if ui.selectable_label(current == m.name, label).clicked() {
                                             chosen = Some(m.name.clone());
                                         }
                                     }
@@ -7771,12 +7934,12 @@ impl Settings {
                                         .color(pal.muted),
                                 );
                                 for rec in local_completion::RECOMMENDED_LOCAL_MODELS {
-                                    let has = installed
-                                        .iter()
-                                        .any(|m| local_completion::model_installed(
+                                    let has = installed.iter().any(|m| {
+                                        local_completion::model_installed(
                                             std::slice::from_ref(m),
                                             rec.id,
-                                        ));
+                                        )
+                                    });
                                     let label = format!(
                                         "{} · {} · {}（{}）",
                                         rec.id,
@@ -7784,10 +7947,7 @@ impl Settings {
                                         rec.size,
                                         if has { "已安装" } else { "未安装" }
                                     );
-                                    if ui
-                                        .selectable_label(current == rec.id, label)
-                                        .clicked()
-                                    {
+                                    if ui.selectable_label(current == rec.id, label).clicked() {
                                         chosen = Some(rec.id.to_string());
                                     }
                                 }
@@ -7799,7 +7959,11 @@ impl Settings {
                         if ui
                             .add_enabled(
                                 !probing,
-                                egui::Button::new(if probing { "检测中…" } else { "刷新检测" }),
+                                egui::Button::new(if probing {
+                                    "检测中…"
+                                } else {
+                                    "刷新检测"
+                                }),
                             )
                             .clicked()
                         {
@@ -7809,8 +7973,41 @@ impl Settings {
                     },
                 );
             }
+            group_changed |= row(
+                ui,
+                theme,
+                "测试本地模型",
+                "调用当前 Ollama 本地模型生成一小段文字，验证模型已安装、服务可用，并显示首字延迟。",
+                None,
+                |ui| {
+                    let pending = local_test_pending;
+                    if ui
+                        .add_enabled(
+                            !pending,
+                            egui::Button::new(if pending {
+                                "测试中…"
+                            } else {
+                                "测试模型"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        local_test_request = true;
+                    }
+                    false
+                },
+            );
             group_changed
         });
+        if let Some((ok, message)) = local_test_message {
+            ui.add_space(6.0);
+            let color = if ok {
+                pal.primary
+            } else {
+                Color32::from_rgb(220, 38, 38)
+            };
+            ui.label(RichText::new(message).size(11.5).color(color));
+        }
         changed |=
             shared_changed || cloud_changed_group || acp_changed_group || local_changed_group;
 
@@ -7834,13 +8031,65 @@ impl Settings {
                 self.cloud_api_test_message = None;
             }
         }
+        if acp_test_request {
+            let agent = config
+                .completion_agent_id()
+                .as_deref()
+                .and_then(|id| config.agent(id))
+                .cloned();
+            match agent {
+                Some(agent) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(markd_acp::agent_test::test_agent(agent));
+                    });
+                    self.acp_test_rx = Some(rx);
+                    self.acp_test_pending = true;
+                    self.acp_test_message = None;
+                }
+                None => {
+                    self.acp_test_pending = false;
+                    self.acp_test_message =
+                        Some((false, "ACP 测试失败：未找到可用的续写智能体".to_string()));
+                }
+            }
+        }
+        if local_test_request {
+            let base = if config.local_base_url.trim().is_empty() {
+                local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
+            } else {
+                config
+                    .local_base_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
+            };
+            let model = config.local_model.trim().to_string();
+            if model.is_empty() {
+                self.local_test_pending = false;
+                self.local_test_message =
+                    Some((false, "本地模型测试失败：请先选择本地模型".to_string()));
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(local_completion::test_model(&base, &model));
+                });
+                self.local_test_rx = Some(rx);
+                self.local_test_pending = true;
+                self.local_test_message = None;
+            }
+        }
         if local_refresh_now {
             self.acp_local_models = None;
             self.acp_local_probe_error = None;
             let base = if config.local_base_url.trim().is_empty() {
                 local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
             } else {
-                config.local_base_url.trim().trim_end_matches('/').to_string()
+                config
+                    .local_base_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
             };
             self.start_acp_local_probe(base);
         }
@@ -7875,10 +8124,8 @@ impl Settings {
                     .iter()
                     .map(|m| m.name.as_str())
                     .collect::<Vec<_>>();
-                let current_ready = local_completion::model_installed(
-                    &local_models_now,
-                    &config.local_model,
-                );
+                let current_ready =
+                    local_completion::model_installed(&local_models_now, &config.local_model);
                 if current_ready {
                     ui.label(
                         RichText::new(format!(
@@ -7916,7 +8163,6 @@ impl Settings {
                     .color(pal.muted),
             );
         }
-
 
         if let Some(notice) = self.acp_notice.clone() {
             ui.add_space(8.0);
@@ -8987,11 +9233,110 @@ impl Settings {
                 }
                 ui.add_space(12.0);
                 self.default_app_group(ui, theme, focus);
+
+                // 网络协议：IPv4 / IPv6 双栈状态与自检（探测在后台线程，不阻塞界面）。
+                ui.add_space(12.0);
+                completion_section_title(ui, theme, "网络协议", "IPv4 / IPv6 双栈 · 支持 IPv6");
+                self.poll_ipv6_probe(ui.ctx());
+                if !cfg!(test)
+                    && !self.ipv6_auto_checked
+                    && self.ipv6_status.is_none()
+                    && self.ipv6_probe_rx.is_none()
+                {
+                    self.start_ipv6_probe(cfg.ipv6_probe_endpoint.clone());
+                }
+                let ipv6_status = self.ipv6_status;
+                let ipv6_pending = self.ipv6_probe_pending;
+                let mut ipv6_retest = false;
+                let mut ipv6_endpoint_changed = false;
+                let ipv6_group_changed = setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "IPv6 网络支持",
+                        "自动检测当前网络是否具备可用的 IPv6 连接；所有网络功能采用 IPv4 / IPv6 双栈，IPv6 不通时自动回退 IPv4。",
+                        focus,
+                        |ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if ui
+                                        .add_enabled(
+                                            !ipv6_pending,
+                                            egui::Button::new(if ipv6_pending {
+                                                "检测中…"
+                                            } else {
+                                                "检测 IPv6"
+                                            }),
+                                        )
+                                        .clicked()
+                                    {
+                                        ipv6_retest = true;
+                                    }
+                                    let (text, color) = if ipv6_pending {
+                                        ("检测中…".to_string(), pal.muted)
+                                    } else if let Some(status) = ipv6_status {
+                                        let color = if status.is_ready() {
+                                            pal.primary
+                                        } else {
+                                            pal.muted
+                                        };
+                                        (status.label().to_string(), color)
+                                    } else {
+                                        ("尚未检测".to_string(), pal.muted)
+                                    };
+                                    ui.label(RichText::new(text).size(11.5).color(color));
+                                },
+                            );
+                            false
+                        },
+                    );
+                    let endpoint_changed = row(
+                        ui,
+                        theme,
+                        "IPv6 检测地址",
+                        "仅用于连通性自检；可填 [IPv6]:端口、裸 IPv6 地址或能解析出 AAAA 记录的主机名。留空或保持默认时使用内置备用节点，失败不影响主功能。",
+                        focus,
+                        |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut cfg.ipv6_probe_endpoint)
+                                    .id(ui.make_persistent_id("settings_ipv6_probe_endpoint"))
+                                    .desired_width(240.0)
+                                    .hint_text(markd_core::net::DEFAULT_PROBE_ENDPOINT),
+                            )
+                            .changed()
+                        },
+                    );
+                    if endpoint_changed {
+                        ipv6_endpoint_changed = true;
+                    }
+                    group_changed | endpoint_changed
+                });
+                if ipv6_endpoint_changed {
+                    self.ipv6_status = None;
+                }
+                if ipv6_retest {
+                    self.start_ipv6_probe(cfg.ipv6_probe_endpoint.clone());
+                }
+                if let Some(status) = self.ipv6_status {
+                    if !ipv6_endpoint_changed {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(status.detail())
+                                .size(11.5)
+                                .color(pal.muted),
+                        );
+                    }
+                }
+                changed |= ipv6_group_changed;
+
                 // 参考页 `.ver{margin-top:16px;font-size:11.5px}`（与描述同档）。
                 ui.add_space(16.0);
                 ui.label(
                     RichText::new(format!(
-                        "Markd {} · 纯 Rust + egui 实现的 Markdown 编辑器",
+                        "Markd {} · 支持 IPv6 · 纯 Rust + egui 实现的 Markdown 编辑器",
                         env!("CARGO_PKG_VERSION")
                     ))
                     .size(14.0)

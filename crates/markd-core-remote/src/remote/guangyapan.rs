@@ -121,7 +121,7 @@ pub struct GuangyaClient {
 
 impl GuangyaClient {
     pub fn new(client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(60)))
             .build()
@@ -423,7 +423,7 @@ impl GuangyaClient {
             &canonical,
         );
 
-        let upload_agent: ureq::Agent = ureq::Agent::config_builder()
+        let upload_agent: ureq::Agent = markd_core_net::dual_stack_builder!()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(1800)))
             .build()

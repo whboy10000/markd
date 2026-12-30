@@ -1,0 +1,11 @@
+[package]
+name = "markd-core-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 双栈网络基础设施：IPv4/IPv6 HTTP 客户端、双栈监听与 IPv6 连通性自检"
+
+[dependencies]
+ureq.workspace = true
+if-addrs = "0.16.0"
+socket2 = "0.6.7"

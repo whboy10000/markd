@@ -19,6 +19,7 @@ rfd.workspace = true
 arboard.workspace = true
 
 # 常规平台：ort 构建期自动提供 ONNX Runtime（arm64 macOS / Windows / Linux）。
+markd-core-net.workspace = true
 [target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-31"] }
 

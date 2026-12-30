@@ -45,6 +45,7 @@ pub(super) fn paint_ghost_completion(
     state: &EditorState,
     out: &egui::widgets::text_edit::TextEditOutput,
     font_size: f32,
+    font_family: egui::FontFamily,
     idx: usize,
     cursor_idx: usize,
     has_selection: bool,
@@ -65,20 +66,195 @@ pub(super) fn paint_ghost_completion(
     if !out.response.response.has_focus() {
         return;
     }
+    paint_ghost_text(
+        ui,
+        theme,
+        out,
+        &ghost.text,
+        cursor_idx,
+        font_size,
+        font_family,
+    );
+}
+
+/// 在任意 TextEdit 输出的光标位置绘制幽灵续写文本，并按编辑框版心宽度折行。
+/// 调用方负责确认目标块 / 单元格 / 光标仍然有效且当前没有选区。
+pub fn paint_ghost_text(
+    ui: &egui::Ui,
+    theme: &Theme,
+    out: &egui::widgets::text_edit::TextEditOutput,
+    ghost_text: &str,
+    cursor_idx: usize,
+    font_size: f32,
+    font_family: egui::FontFamily,
+) {
+    paint_ghost_text_impl(
+        ui,
+        theme,
+        out,
+        ghost_text,
+        cursor_idx,
+        font_size,
+        font_family,
+        None,
+    );
+}
+
+/// 与 `paint_ghost_text` 相同，但额外把绘制裁剪在 `clip_rect` 内（表格单元格等
+/// 不能让幽灵文字溢到相邻格子里的场景）。
+pub fn paint_ghost_text_clipped(
+    ui: &egui::Ui,
+    theme: &Theme,
+    out: &egui::widgets::text_edit::TextEditOutput,
+    ghost_text: &str,
+    cursor_idx: usize,
+    font_size: f32,
+    font_family: egui::FontFamily,
+    clip_rect: egui::Rect,
+) {
+    paint_ghost_text_impl(
+        ui,
+        theme,
+        out,
+        ghost_text,
+        cursor_idx,
+        font_size,
+        font_family,
+        Some(clip_rect),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_ghost_text_impl(
+    ui: &egui::Ui,
+    theme: &Theme,
+    out: &egui::widgets::text_edit::TextEditOutput,
+    ghost_text: &str,
+    cursor_idx: usize,
+    font_size: f32,
+    font_family: egui::FontFamily,
+    clip_to: Option<egui::Rect>,
+) {
     let len = out.galley.text().chars().count();
-    let c = egui::text::CCursor::new(cursor_idx.min(len));
+    let cursor_c = cursor_idx.min(len);
+    let c = egui::text::CCursor::new(cursor_c);
     let local = out.galley.pos_from_cursor(c);
     let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
     let x = origin.x + local.center().x;
     let y = out.galley_pos.y + local.top();
-    let max_w = (out.response.rect.right() - x).max(48.0);
-    let font = egui::FontId::new(font_size, egui::FontFamily::Proportional);
+    let font = egui::FontId::new(font_size, font_family);
     let color = theme.dim.gamma_multiply(0.85);
-    let galley = ui.painter().layout(ghost.text.clone(), font, color, max_w);
-    let clip = ui.clip_rect();
-    ui.painter()
-        .with_clip_rect(clip)
-        .galley(egui::pos2(x, y), galley, color);
+
+    // 找到光标所在视觉行：行高用于幽灵文字折行后的行距，行首字符用于取
+    // 续行起始的正文左缘（列表 / 引用 / 段落的缩进列各不相同，不能写死 x）。
+    let mut row_h = font_size * 1.4;
+    let mut row_start = 0usize;
+    let mut last_row_start = 0usize;
+    let mut acc = 0usize;
+    let mut found = false;
+    for row in &out.galley.rows {
+        row_h = row.row.size.y.max(8.0);
+        let n = row.char_count_including_newline().0;
+        if cursor_c < acc + n {
+            row_start = acc;
+            found = true;
+            break;
+        }
+        last_row_start = acc;
+        acc += n;
+    }
+    if !found {
+        row_start = last_row_start;
+    }
+    let row_left_local = out
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(row_start));
+    let row_left = origin.x + row_left_local.center().x;
+    let align = out.galley.job.halign;
+    // 左对齐（段落 / 列表 / 引用）的正文从当前行正文列开始；居中 / 右对齐的
+    // 标题续行按整个版心对齐。完整宽度用编辑框右缘反推，保证不超过版心。
+    let (line_left, full_w) = if align == egui::Align::LEFT {
+        let left = row_left.min(out.response.rect.right());
+        (left, (out.response.rect.right() - left).max(font_size))
+    } else {
+        (
+            out.response.rect.left(),
+            out.response.rect.width().max(font_size),
+        )
+    };
+    let content_right = line_left + full_w;
+    let avail_w = (content_right - x).max(0.0);
+    let ghost_layout = |text: &str, max_w: f32, halign: egui::Align| {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = max_w.max(1.0);
+        job.halign = halign;
+        job.append(
+            text,
+            0.0,
+            egui::text::TextFormat {
+                font_id: font.clone(),
+                color,
+                line_height: Some(row_h),
+                ..Default::default()
+            },
+        );
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    // 续行按原段落对齐方式落在版心内：Left 原点是左缘，Center 原点是版心
+    // 中点，Right 原点是右缘（与 epaint 行内对齐的坐标口径一致）。
+    let tail_x = match align {
+        egui::Align::Center => line_left + full_w * 0.5,
+        egui::Align::Max => content_right,
+        _ => line_left,
+    };
+    let first_char = ghost_text.chars().next();
+    let first_char_w = first_char
+        .filter(|ch| *ch != '\n')
+        .map(|ch| {
+            ghost_layout(&ch.to_string(), f32::INFINITY, egui::Align::LEFT)
+                .size()
+                .x
+        })
+        .unwrap_or(0.0);
+    // 当前行剩余空间连第一个字都放不下时，整段幽灵文字直接换到下一行；
+    // 否则第一行只铺当前行剩余 width，余下内容按版心完整宽度折行。
+    let start_on_next_line = avail_w <= 0.0 || (first_char_w > 0.0 && avail_w < first_char_w);
+    let mut clip = ui.clip_rect();
+    clip.max.x = clip.max.x.min(content_right + 1.0);
+    if let Some(limit) = clip_to {
+        clip = clip.intersect(limit);
+    }
+    let painter = ui.painter().with_clip_rect(clip);
+    if start_on_next_line {
+        let galley = ghost_layout(&ghost_text, full_w, align);
+        painter.galley(egui::pos2(tail_x, y + row_h), galley, color);
+    } else {
+        // 先用剩余宽度试排一次，取第一行实际能放下的字符，再把尾巴按完整
+        // 版心宽度重排；否则尾巴也会被挤在窄列里，越排越窄、跑到编辑区外。
+        let probe = ghost_layout(&ghost_text, avail_w, egui::Align::LEFT);
+        let first_n = probe
+            .rows
+            .first()
+            .map(|row| row.char_count_including_newline().0)
+            .unwrap_or(0);
+        if first_n == 0 || first_n >= ghost_text.chars().count() {
+            let galley = ghost_layout(&ghost_text, avail_w, egui::Align::LEFT);
+            painter.galley(egui::pos2(x, y), galley, color);
+        } else {
+            let split_at = ghost_text
+                .char_indices()
+                .nth(first_n)
+                .map(|(byte, _)| byte)
+                .unwrap_or(ghost_text.len());
+            let (head, tail) = ghost_text.split_at(split_at);
+            let head_galley = ghost_layout(head, avail_w, egui::Align::LEFT);
+            painter.galley(egui::pos2(x, y), head_galley, color);
+            if !tail.is_empty() {
+                let tail_galley = ghost_layout(tail, full_w, align);
+                painter.galley(egui::pos2(tail_x, y + row_h), tail_galley, color);
+            }
+        }
+    }
 }
 
 /// 在编辑框之后画自定义光标：高度与当前行高亮带一致（整行行框去掉上下行距

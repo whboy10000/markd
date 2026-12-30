@@ -1205,12 +1205,19 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         blank_active,
         heading_prefix_left,
     );
+    let ghost_family = match &edit_kind {
+        EditKind::Code { .. } => egui::FontFamily::Name("markd-code-block".into()),
+        EditKind::CodeGroup { .. } => egui::FontFamily::Name("markd-code-group".into()),
+        EditKind::Diagram(_) | EditKind::FrontMatter => egui::FontFamily::Monospace,
+        _ => egui::FontFamily::Proportional,
+    };
     paint_ghost_completion(
         ui,
         theme,
         state,
         &out,
         caret_font_size,
+        ghost_family,
         idx,
         finished.cursor_idx,
         finished.selection.is_some(),

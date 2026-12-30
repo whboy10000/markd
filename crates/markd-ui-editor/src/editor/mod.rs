@@ -112,6 +112,17 @@ pub struct GhostCompletion {
     pub text: String,
 }
 
+/// 表格单元格里的幽灵补全：绑定到具体表格块、行列、格内光标与文档版本。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableGhostCompletion {
+    pub block: usize,
+    pub row: usize,
+    pub col: usize,
+    pub cursor: usize,
+    pub doc_rev: u64,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct EditorState {
     pub active: usize,
@@ -187,6 +198,8 @@ pub struct EditorState {
     pub doc_rev: u64,
     /// 智能体上下文自动补全的半透明幽灵文字（不进入文档源码，Tab 接受 / Esc 取消）。
     pub ghost_completion: Option<GhostCompletion>,
+    /// 表格单元格编辑态的半透明幽灵文字（Tab 接受写回当前单元格草稿）。
+    pub table_ghost_completion: Option<TableGhostCompletion>,
     /// AI 流式写入完成后给新写入区域叠加的主题色高亮（自动淡出）。
     pub ai_write_highlight: Option<AiWriteHighlight>,
     /// 本帧是否点击了某个块（app 用它把焦点从终端交还给编辑区）。

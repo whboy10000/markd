@@ -47,6 +47,7 @@
 - **源码是唯一真相**：文档始终是普通 `.md`，折叠、样式、思维导图配置都写在标准 Markdown / HTML 里，不塞私有二进制。
 - **不依赖网络即可工作**：公式、Mermaid、思维导图与自研 PDF 全部本地绘制；字体与 Typst 引擎按需下载而非随包捆绑。
 - **数据与备份全在本地**：配置在 `~/.markd/`，版本备份走 SQLite + zstd 差量快照，零云依赖。
+- **原生 IPv4 / IPv6 双栈（创新点）**：不是等 IPv6-only 环境倒逼，而是从网络基础层原生双栈——统一出站 HTTP、短建连超时快速回退、可配置 IPv6 连通性自检与设置页状态提示，纯 IPv4 与纯 IPv6 环境都能直接使用。
 
 ## 核心概念：Hybrid View
 
@@ -64,6 +65,7 @@
 | 代码与工作区 | 从单文件到文件夹项目 | 460+ 语言别名、双链关系图、全文搜索、版本备份 |
 | 导航与写作 | 快进快出，专注长文 | 大纲 / 命令面板 / 锚点、F8 专注 / F9 打字机、PTY 终端 |
 | 外观与设置 | 明暗主题驱动全局配色 | 14 项颜色覆盖、7 类偏好设置、220+ 内置 SVG 图标 |
+| 网络与 IPv6 | 原生双栈，IPv6 不通自动回退 | 全链路双栈 HTTP、IPv6 状态自检、双栈监听基础层 |
 
 ### 编辑与 Markdown 语法
 
@@ -118,6 +120,15 @@ mindmap
 ### 外观与设置
 
 浅色 / 深色两套主题同时驱动正文、语法与公式配色，14 项颜色可逐项覆盖；代码块、代码组与自研 PDF 导出共用同一套代码盒底色。偏好设置分 **通用 / 外观 / 编辑器 / 文件 / 图像 / Markdown / 导出** 七类，支持搜索、开关与「恢复默认」。macOS 原生菜单栏 + 自定义标题栏，220+ SVG 图标编译期嵌入、运行时一次栅格化。
+
+### 网络与 IPv6 双栈
+
+**把 IPv4 / IPv6 双栈做成桌面编辑器的原生能力，而不是补丁式兼容**，是 Markd 在本地优先编辑器里的一个差异化创新点：
+
+- **统一双栈基础设施**：独立 `markd-core-net` crate 集中管理网络策略——所有出站 HTTP 显式启用 `IpFamily::Any`（同时解析 A / AAAA），并把单地址建连超时收紧到 3 秒；IPv6 路由不通或黑洞时快速回退 IPv4，不会被单一协议族拖慢。云端补全、ACP、账号服务、图床、云盘、字体与排版引擎下载、公式 OCR 等全部出站链路共用这一策略。
+- **纯 IPv6 环境可用**：联网状态探测同时覆盖 IPv4 / IPv6 公共目标，纯 IPv6 机器不再被误判离线；FTP 保留 IPv6 解析与 EPSV 被动模式，并将控制连接建连上限收紧到 3 秒。
+- **双栈监听能力**：提供 `bind_dual_stack`（绑定 `[::]:port` 并显式关闭 `IPV6_V6ONLY`，让 IPv6 与 IPv4 映射连接共用同一端口；系统不支持 IPv6 时回退 IPv4），可供本地预览 / 局域网协作等本地服务复用；仅限本机回环的内部 IPC（如 ACP 桥接）仍保持 `127.0.0.1`，不扩大暴露面。
+- **状态透明、可配置**：设置 → 常规 → 网络协议展示三种状态（IPv6 已启用 / IPv6 未就绪（当前 IPv4）/ 当前使用 IPv4），探测在后台线程执行，不阻塞界面。检测地址默认 `[2400:3200::1]:443`，可改为任意 `[IPv6]:端口`、裸 IPv6 或能解析出 AAAA 记录的主机名并持久化；探测失败不影响主功能，版本行明确标注「支持 IPv6」。
 
 ## 导出与发布
 
@@ -192,7 +203,7 @@ sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
 
 ## 架构
 
-Cargo workspace（37 个 crate），依赖整体向下、无循环，但有 3 处跨层例外（`markd-core-pdf` 复用 UI 绘图、`markd-ui-editor` 依赖 `markd-platform`、`markd-core-ast → markd-core-math → markd-core-theme`；详见 [AGENTS.md](AGENTS.md)）。下面按**职责分层**列出，表示各层角色而非严格的父子依赖树：
+Cargo workspace（41 个 crate），依赖整体向下、无循环，但有 3 处跨层例外（`markd-core-pdf` 复用 UI 绘图、`markd-ui-editor` 依赖 `markd-platform`、`markd-core-ast → markd-core-math → markd-core-theme`；详见 [AGENTS.md](AGENTS.md)）。下面按**职责分层**列出，表示各层角色而非严格的父子依赖树：
 
 ```text
 markd (bin, markd-app)             入口、图标资源与系统事件
@@ -209,6 +220,7 @@ markd (bin, markd-app)             入口、图标资源与系统事件
    └─ 业务门面     markd-core
       ├─ 解析与主题 markd-core-ast → markd-core-math → markd-core-theme
       ├─ 文档与命令 markd-core-document、markd-core-command
+      ├─ 网络基础   markd-core-net（IPv4/IPv6 双栈 HTTP、IPv6 自检、双栈监听）
       └─ 资源与导出 markd-core-media、markd-core-export、markd-core-pandoc、
                     markd-core-backup、markd-core-remote
 
@@ -226,7 +238,7 @@ markd-core-pdf                     自研 PDF 排版引擎：由 markd-ui 直接
 | `markd-core-pdf` | 纯 Rust 自研 PDF 排版与绘制（文本、表格、代码块、公式、图片、水印），与 `markd-ui` 一样是 `markd-core` 的上层消费者 |
 | `markd-formula-ocr` | Pix2Text-MFR 1.5 / ONNX Runtime 公式识别与识别弹窗 |
 | `markd-core` | 业务门面，聚合解析、文档模型、命令、导出、媒体、Pandoc、备份与主题子 crate |
-| `markd-core-*` 基础层 | `ast`（解析与无损往返）、`math`（公式引擎与公式库）、`theme`（配色）、`font`（字体）、`backup`（本地版本备份）、`remote`（远程连接） |
+| `markd-core-*` 基础层 | `ast`（解析与无损往返）、`math`（公式引擎与公式库）、`theme`（配色）、`font`（字体）、`net`（IPv4/IPv6 双栈 HTTP、IPv6 连通性自检与双栈监听）、`backup`（本地版本备份）、`remote`（远程连接） |
 | `markd-platform` | 原生菜单栏、文件关联、macOS 打开事件与显示器物理尺寸换算 |
 
 ## 性能：1000 万字单文件实测

@@ -15,3 +15,4 @@ markd-core-media.workspace = true
 markd-core-pandoc.workspace = true
 markd-core-remote.workspace = true
 markd-core-theme.workspace = true
+markd-core-net.workspace = true

@@ -375,7 +375,7 @@ fn stream_to_part<F: FnMut(u64)>(
     cancel: &AtomicBool,
     on_progress: &mut F,
 ) -> Result<(), OcrError> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .timeout_global(Some(Duration::from_secs(600)))
         .http_status_as_error(false)
         .build()

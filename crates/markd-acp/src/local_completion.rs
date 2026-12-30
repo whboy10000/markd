@@ -4,10 +4,10 @@
 //! 因而不需要启动 CLI 进程或经过智能体协议栈；用于给编辑器提供毫秒级首字续写。
 
 use std::io::{BufRead, BufReader};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -106,7 +106,7 @@ fn normalize_base(base_url: &str) -> String {
 
 fn local_agent(timeout: Duration) -> ureq::Agent {
     // 本地服务必须绕过系统代理，否则开了 HTTP_PROXY 时 127.0.0.1 会被转给代理。
-    ureq::Agent::config_builder()
+    markd_core_net::dual_stack_builder!()
         .proxy(None)
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
@@ -173,7 +173,72 @@ pub fn model_installed(models: &[LocalModelInfo], wanted: &str) -> bool {
     }
     let wanted_key = normalize_model_key(wanted);
     models.iter().any(|m| {
-        m.name == wanted || m.name.eq_ignore_ascii_case(wanted) || normalize_model_key(&m.name) == wanted_key
+        m.name == wanted
+            || m.name.eq_ignore_ascii_case(wanted)
+            || normalize_model_key(&m.name) == wanted_key
+    })
+}
+
+/// 本地模型连通性测试结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalTestReport {
+    pub first_chunk_ms: u128,
+    pub total_ms: u128,
+    pub preview: String,
+}
+
+/// 用一次极短的生成请求测试 Ollama 与所选本地模型是否可用。
+/// 首次加载模型可能较慢，超时放宽到 30 秒。
+pub fn test_model(base_url: &str, model: &str) -> Result<LocalTestReport, String> {
+    if model.trim().is_empty() {
+        return Err("请先选择本地模型".to_string());
+    }
+    let start = Instant::now();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let rx = spawn_generate(
+        base_url.to_string(),
+        model.to_string(),
+        "请只回复：OK".to_string(),
+        cancel.clone(),
+    );
+    let mut first_chunk_ms = None;
+    let mut reply = String::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(LocalStreamEvent::Chunk(chunk)) => {
+                if first_chunk_ms.is_none() {
+                    first_chunk_ms = Some(start.elapsed().as_millis());
+                }
+                reply.push_str(&chunk);
+                if reply.chars().count() >= 24 {
+                    cancel.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Ok(LocalStreamEvent::Done) => break,
+            Ok(LocalStreamEvent::Error(err)) => return Err(err),
+            Err(RecvTimeoutError::Timeout) => {
+                cancel.store(true, Ordering::Relaxed);
+                return Err("本地模型测试超时（30 秒），模型可能仍在加载或机器资源不足".to_string());
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let total_ms = start.elapsed().as_millis();
+    let preview: String = reply
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    if preview.is_empty() {
+        return Err("本地模型返回成功但内容为空".to_string());
+    }
+    Ok(LocalTestReport {
+        first_chunk_ms: first_chunk_ms.unwrap_or(total_ms),
+        total_ms,
+        preview,
     })
 }
 
@@ -315,6 +380,28 @@ mod tests {
     }
 
     #[test]
+    fn test_model_reports_preview_and_latency() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req_body = read_request(&mut stream);
+            assert!(req_body.contains("qwen2.5:1.5b"));
+            let body = "{\"response\":\"OK\",\"done\":true}\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let report = test_model(&base, "qwen2.5:1.5b").expect("本地模型测试应成功");
+        assert_eq!(report.preview, "OK");
+        assert!(report.total_ms >= report.first_chunk_ms);
+        handle.join().unwrap();
+    }
+
+    #[test]
     fn probe_parses_installed_models_and_generate_streams_chunks() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -323,7 +410,8 @@ mod tests {
             // /api/tags
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_request(&mut stream);
-            let body = r#"{"models":[{"name":"qwen2.5:3b","size":1900000000},{"name":"qwen2.5:1.5b"}]}"#;
+            let body =
+                r#"{"models":[{"name":"qwen2.5:3b","size":1900000000},{"name":"qwen2.5:1.5b"}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -334,7 +422,10 @@ mod tests {
             // /api/generate
             let (mut stream, _) = listener.accept().unwrap();
             let req_body = read_request(&mut stream);
-            assert!(req_body.contains("qwen2.5:3b"), "请求应携带模型名：{req_body}");
+            assert!(
+                req_body.contains("qwen2.5:3b"),
+                "请求应携带模型名：{req_body}"
+            );
             assert!(
                 req_body.contains("\"think\":false") || req_body.contains("\"think\": false"),
                 "续写请求应关闭思考过程：{req_body}"

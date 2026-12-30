@@ -233,7 +233,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -244,7 +244,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1225,7 +1225,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2658,6 +2658,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3254,6 +3264,7 @@ version = "2026.12.30"
 dependencies = [
  "agent-client-protocol",
  "chrono",
+ "markd-core-net",
  "serde",
  "serde_json",
  "tokio",
@@ -3266,6 +3277,7 @@ version = "2026.12.30"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "markd-core-net",
  "ring",
  "serde",
  "serde_json",
@@ -3282,6 +3294,7 @@ dependencies = [
  "markd-core-document",
  "markd-core-export",
  "markd-core-media",
+ "markd-core-net",
  "markd-core-pandoc",
  "markd-core-remote",
  "markd-core-theme",
@@ -3322,6 +3335,7 @@ name = "markd-core-document"
 version = "2026.12.30"
 dependencies = [
  "markd-core-ast",
+ "markd-core-net",
  "serde_json",
  "ureq",
 ]
@@ -3343,6 +3357,7 @@ name = "markd-core-font"
 version = "2026.12.30"
 dependencies = [
  "egui",
+ "markd-core-net",
  "memmap2",
  "sha2 0.10.9",
  "ureq",
@@ -3375,6 +3390,7 @@ dependencies = [
  "hmac",
  "image",
  "markd-core-ast",
+ "markd-core-net",
  "markd-core-theme",
  "serde",
  "serde_json",
@@ -3384,10 +3400,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "markd-core-net"
+version = "2026.12.30"
+dependencies = [
+ "if-addrs",
+ "socket2",
+ "ureq",
+]
+
+[[package]]
 name = "markd-core-pandoc"
 version = "2026.12.30"
 dependencies = [
  "lzma-rs",
+ "markd-core-net",
  "serde",
  "sha2 0.10.9",
  "tar",
@@ -3423,6 +3449,7 @@ version = "2026.12.30"
 dependencies = [
  "chrono",
  "hmac",
+ "markd-core-net",
  "md-5 0.10.6",
  "serde",
  "serde_json",
@@ -3447,6 +3474,7 @@ dependencies = [
  "egui",
  "image",
  "markd-core-math",
+ "markd-core-net",
  "markd-core-theme",
  "ort",
  "regex",
@@ -5952,6 +5980,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

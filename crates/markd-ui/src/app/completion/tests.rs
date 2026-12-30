@@ -1,4 +1,12 @@
 use super::*;
+
+fn test_block_anchor(doc: &Document, block: usize, cursor: usize) -> CompletionAnchor {
+    CompletionAnchor {
+        target: CompletionTarget::Block { block, cursor },
+        doc_rev: doc.rev,
+    }
+}
+
 use crate::document::Document;
 use crate::editor::{self, EditorState, GhostCompletion};
 
@@ -100,11 +108,17 @@ fn prompt_contains_heading_path_and_active_text() {
 }
 
 #[test]
-fn prompt_skips_code_blocks_and_non_end_cursor() {
+fn prompt_supports_code_blocks_at_end_and_requires_end_cursor() {
     let code = Document::new("```rust\nfn main() {}\n```", None);
     let mut st = EditorState::default();
-    st.last_cursor = 1;
-    assert!(build_completion_prompt(&code, &st).is_none());
+    let buf = editor::active_block_buffer(&code.blocks[0], &st, 0);
+    st.last_cursor = buf.chars().count();
+    let (_, kind, _) = build_completion_prompt(&code, &st).expect("代码块末尾应支持续写");
+    assert_eq!(kind, CompletionBlockKind::Code);
+
+    let mut mid = EditorState::default();
+    mid.last_cursor = 1;
+    assert!(build_completion_prompt(&code, &mid).is_none());
 
     let doc = Document::new("正文内容", None);
     let mut st = EditorState::default();
@@ -122,9 +136,13 @@ fn streaming_chunk_sets_ghost_and_cancel_dismisses_it() {
     svc.session_id = Some("s1".into());
     svc.busy_session = true;
     svc.request = Some(PendingRequest {
-        block: 0,
-        cursor: 5,
-        doc_rev: 0,
+        anchor: CompletionAnchor {
+            target: CompletionTarget::Block {
+                block: 0,
+                cursor: 5,
+            },
+            doc_rev: 0,
+        },
         started: 1.0,
         raw: String::new(),
         kind: CompletionBlockKind::Paragraph,
@@ -529,9 +547,7 @@ fn local_stream_sets_ghost_and_caches_on_done() {
     st.editor_focused = true;
     let (tx, rx) = std::sync::mpsc::channel();
     svc.local_request = Some(LocalPending {
-        block: 0,
-        cursor: 5,
-        doc_rev: doc.rev,
+        anchor: test_block_anchor(&doc, 0, 5),
         started: 1.0,
         raw: String::new(),
         kind: CompletionBlockKind::Paragraph,
@@ -575,9 +591,7 @@ fn local_chunks_never_overwrite_cloud_ghost() {
     svc.ghost_source = Some(GhostSource::Cloud);
     let (tx, rx) = std::sync::mpsc::channel();
     svc.local_request = Some(LocalPending {
-        block: 0,
-        cursor: 5,
-        doc_rev: doc.rev,
+        anchor: test_block_anchor(&doc, 0, 5),
         started: 1.0,
         raw: String::new(),
         kind: CompletionBlockKind::Paragraph,
@@ -652,7 +666,10 @@ fn text_event_clears_stale_ime_composing() {
     let mut out = ctx.run_ui(raw, |_| {});
     out.textures_delta.clear();
     svc.update_ime_state(&ctx);
-    assert!(!svc.ime_composing, "只发 Text 不提交 Ime::Commit 的输入法也要恢复续写");
+    assert!(
+        !svc.ime_composing,
+        "只发 Text 不提交 Ime::Commit 的输入法也要恢复续写"
+    );
 }
 
 #[test]
@@ -725,11 +742,16 @@ fn quiet_thought_choice_disables_thought_level_for_completion_session() {
 #[test]
 #[ignore]
 fn live_completion_latency_bench() {
-    let local_model = std::env::var("MARKD_LIVE_LOCAL_MODEL").ok().filter(|s| !s.is_empty());
-    let api_key = std::env::var("MARKD_LIVE_API_KEY").ok().filter(|s| !s.is_empty());
+    let local_model = std::env::var("MARKD_LIVE_LOCAL_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let api_key = std::env::var("MARKD_LIVE_API_KEY")
+        .ok()
+        .filter(|s| !s.is_empty());
     let use_api = api_key.is_some();
     let agent_id = std::env::var("MARKD_LIVE_AGENT").unwrap_or_else(|_| "codebuddy".into());
-    let use_cloud = !use_api && (local_model.is_none() || std::env::var("MARKD_LIVE_CLOUD").is_ok());
+    let use_cloud =
+        !use_api && (local_model.is_none() || std::env::var("MARKD_LIVE_CLOUD").is_ok());
     let (cmd, args): (&str, Vec<&str>) = match agent_id.as_str() {
         "codebuddy" => ("codebuddy", vec!["--acp"]),
         "opencode" => ("opencode", vec!["acp"]),
@@ -767,7 +789,10 @@ fn live_completion_latency_bench() {
     let started = std::time::Instant::now();
     let frame = |ctx: &egui::Context| {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
             time: Some(started.elapsed().as_secs_f64()),
             ..Default::default()
         };
@@ -879,9 +904,7 @@ fn api_stream_overrides_local_preview_and_sets_ghost() {
     svc.ghost_source = Some(GhostSource::Local);
     let (tx, rx) = std::sync::mpsc::channel();
     svc.api_request = Some(ApiPending {
-        block: 0,
-        cursor: 5,
-        doc_rev: doc.rev,
+        anchor: test_block_anchor(&doc, 0, 5),
         started: 1.0,
         raw: String::new(),
         kind: CompletionBlockKind::Paragraph,
@@ -925,9 +948,7 @@ fn api_chunks_never_overwrite_acp_ghost() {
     svc.ghost_source = Some(GhostSource::Cloud);
     let (tx, rx) = std::sync::mpsc::channel();
     svc.api_request = Some(ApiPending {
-        block: 0,
-        cursor: 5,
-        doc_rev: doc.rev,
+        anchor: test_block_anchor(&doc, 0, 5),
         started: 1.0,
         raw: String::new(),
         kind: CompletionBlockKind::Paragraph,
@@ -955,4 +976,351 @@ fn status_text_reports_cloud_api_configuration() {
     assert!(svc.status_text().contains("云端API未配置"));
     svc.prefs.cloud_api_key = "sk-test".into();
     assert!(svc.status_text().contains("云端API已就绪"));
+}
+
+#[test]
+fn completable_kinds_cover_all_text_blocks_and_build_prompts() {
+    let cases: &[(&str, CompletionBlockKind)] = &[
+        ("普通段落续写", CompletionBlockKind::Paragraph),
+        ("# 标题续写", CompletionBlockKind::Heading),
+        ("- 列表续写", CompletionBlockKind::List),
+        ("> 引用续写", CompletionBlockKind::Quote),
+        ("[^1]: 脚注正文", CompletionBlockKind::Footnote),
+        ("> [!NOTE]\n> 内容提示正文", CompletionBlockKind::Callout),
+        ("<div>html 容器正文</div>", CompletionBlockKind::Div),
+        ("```rust\nfn main() {", CompletionBlockKind::Code),
+        (
+            "````code-group\n```rust\nlet a = 1;\n```\n```python\nprint(1)\n```\n````",
+            CompletionBlockKind::CodeGroup,
+        ),
+        ("```mermaid\ngraph TD\nA-->B", CompletionBlockKind::Diagram),
+        ("---\ntitle: 你好\n---", CompletionBlockKind::FrontMatter),
+    ];
+    for (src, want) in cases {
+        let doc = Document::new(src, None);
+        let block = doc
+            .blocks
+            .first()
+            .unwrap_or_else(|| panic!("应解析出块：{src}"));
+        assert_eq!(
+            completable_kind(block),
+            Some(*want),
+            "块类型识别失败：{src}\n实际块：{block:?}"
+        );
+        let mut st = EditorState::default();
+        st.active = 0;
+        let buf = editor::active_block_buffer(block, &st, 0);
+        assert!(!buf.trim().is_empty(), "可编辑缓冲不应为空：{src}");
+        st.last_cursor = buf.chars().count();
+        let (prompt, kind, prefix) =
+            build_completion_prompt(&doc, &st).unwrap_or_else(|| panic!("应能构造续写请求：{src}"));
+        assert_eq!(kind, *want);
+        assert_eq!(prefix, buf);
+        assert!(prompt.contains(&format!("当前块类型：{}", want.label())));
+        assert!(prompt.contains("只输出续写文本"));
+    }
+}
+
+#[test]
+fn code_group_prompt_and_accept_follow_current_tab() {
+    let src = "````code-group\n```rust\nlet a = 1;\n```\n```python\nprint(1)\n```\n````";
+    let mut doc = Document::new(src, None);
+    let mut st = EditorState::default();
+    st.active = 0;
+    st.code_group_tab.insert(0, 1);
+    let block = doc.blocks[0].clone();
+    let buf = editor::active_block_buffer(&block, &st, 0);
+    assert_eq!(buf, "print(1)", "代码组缓冲应取当前标签代码");
+    st.last_cursor = buf.chars().count();
+    let (prompt, kind, prefix) = build_completion_prompt(&doc, &st).unwrap();
+    assert_eq!(kind, CompletionBlockKind::CodeGroup);
+    assert_eq!(prefix, "print(1)");
+    assert!(prompt.contains("print(1)"));
+
+    st.ghost_completion = Some(GhostCompletion {
+        block: 0,
+        cursor: buf.chars().count(),
+        doc_rev: doc.rev,
+        text: " # 注释".into(),
+    });
+    assert!(editor::accept_ghost_completion(&mut doc, &mut st));
+    let out = doc.source();
+    assert!(out.contains("print(1) # 注释"), "{out}");
+    assert!(out.contains("let a = 1;"), "其他标签代码应保留：{out}");
+}
+
+#[test]
+fn code_and_formula_sanitize_keep_indent_and_strip_wrappers() {
+    assert_eq!(
+        sanitize_completion(
+            "    if x {\n        y();\n    }",
+            "fn f() {",
+            CompletionBlockKind::Code
+        ),
+        "    if x {\n        y();\n    }"
+    );
+    assert_eq!(
+        sanitize_completion(
+            "```rust\n    let x = 1;\n```",
+            "fn f() {",
+            CompletionBlockKind::Code
+        ),
+        "    let x = 1;"
+    );
+    assert_eq!(
+        sanitize_completion("$$y + z$$", "x = ", CompletionBlockKind::MathFormula),
+        "y + z"
+    );
+    assert_eq!(
+        sanitize_completion(
+            "\\(\\frac{a}{b}\\)",
+            "x = ",
+            CompletionBlockKind::MathFormula
+        ),
+        "\\frac{a}{b}"
+    );
+    assert_eq!(
+        sanitize_completion("\\ce{2H2 + O2}", "2H2", CompletionBlockKind::ChemFormula),
+        "2H2 + O2"
+    );
+}
+
+#[test]
+fn table_cell_request_builds_prompt_and_rejects_incomplete_context() {
+    let src = "| 名称 | 说明 |\n| --- | --- |\n| 你好 | 世界 |";
+    let doc = Document::new(src, None);
+    assert!(
+        matches!(doc.blocks.first(), Some(Block::Table { .. })),
+        "测试前提：首块应为表格：{:?}",
+        doc.blocks
+    );
+    let mut st = EditorState::default();
+    st.active = 0;
+    st.table_draft = Some((
+        0,
+        vec![
+            vec!["名称".into(), "说明".into()],
+            vec!["你好".into(), "世界".into()],
+        ],
+        vec![crate::ast::Align::Left, crate::ast::Align::Left],
+    ));
+    st.table_keyboard_focus = true;
+    st.table_cell = Some((0, 1, 0, 2));
+    st.table_text_sel = Some((0, 1, 0, 2, 2));
+
+    let (prompt, kind, prefix, anchor) =
+        build_table_completion_request(&doc, &st).expect("表格格尾应能构造续写请求");
+    assert_eq!(kind, CompletionBlockKind::TableCell);
+    assert_eq!(prefix, "你好");
+    assert!(prompt.contains("当前块类型：表格单元格"), "{prompt}");
+    assert!(prompt.contains("表格表头：名称 | 说明"), "{prompt}");
+    assert!(prompt.contains("当前单元格文本（光标在末尾）"));
+    assert!(anchor_valid(&anchor, &doc, &st, None));
+
+    // 有选区 / 光标不在格尾 / 失去键盘焦点时都不触发。
+    st.table_text_sel = Some((0, 1, 0, 0, 1));
+    assert!(build_table_completion_request(&doc, &st).is_none());
+    st.table_text_sel = Some((0, 1, 0, 2, 2));
+    st.table_cell = Some((0, 1, 0, 1));
+    assert!(build_table_completion_request(&doc, &st).is_none());
+    st.table_cell = Some((0, 1, 0, 2));
+    st.table_keyboard_focus = false;
+    assert!(build_table_completion_request(&doc, &st).is_none());
+    st.table_keyboard_focus = true;
+
+    // 文档版本变化后旧请求锚点失效。
+    let mut edited = doc;
+    edited.edit_block(0, "| 名称 | 说明 |\n| --- | --- |\n| 你好呀 | 世界 |");
+    assert!(!anchor_valid(&anchor, &edited, &st, None));
+}
+
+#[test]
+fn table_cell_ghost_accepts_with_tab_writeback_to_document() {
+    let src = "| 名称 | 说明 |\n| --- | --- |\n| 你好 | 世界 |";
+    let mut doc = Document::new(src, None);
+    let mut st = EditorState::default();
+    st.active = 0;
+    st.table_draft = Some((
+        0,
+        vec![
+            vec!["名称".into(), "说明".into()],
+            vec!["你好".into(), "世界".into()],
+        ],
+        vec![crate::ast::Align::Left, crate::ast::Align::Left],
+    ));
+    st.table_keyboard_focus = true;
+    st.table_cell = Some((0, 1, 0, 2));
+    st.table_text_sel = Some((0, 1, 0, 2, 2));
+
+    let (_, _, _, anchor) = build_table_completion_request(&doc, &st).unwrap();
+    let mut svc = CompletionService::with_config_path(temp_config_path("table-ghost"));
+    svc.set_ghost(&anchor, "，欢迎使用".into(), GhostSource::CloudApi, &mut st);
+    assert!(st.ghost_completion.is_none());
+    assert_eq!(
+        st.table_ghost_completion.as_ref().map(|g| g.text.as_str()),
+        Some("，欢迎使用")
+    );
+
+    assert!(editor::accept_ghost_completion(&mut doc, &mut st));
+    assert!(st.table_ghost_completion.is_none());
+    assert_eq!(st.table_draft.as_ref().unwrap().1[1][0], "你好，欢迎使用");
+    assert_eq!(
+        st.table_cell,
+        Some((0, 1, 0, 2 + "，欢迎使用".chars().count()))
+    );
+    assert!(
+        doc.source().contains("| 你好，欢迎使用 | 世界 |"),
+        "接受表格续写后应立即写回文档源码：{}",
+        doc.source()
+    );
+    assert!(!st.table_draft_dirty);
+}
+
+#[test]
+fn formula_request_requires_focus_caret_at_end_and_validates_anchor() {
+    let doc = Document::new("$$a^2$$\n\n正文", None);
+    let mut st = EditorState::default();
+    st.active = 0;
+    let mut snap = FormulaCompletionSnapshot {
+        kind: FormulaCompletionKind::Math,
+        edit_target: Some(0),
+        text: "a^2 + ".into(),
+        cursor: 6,
+        focused: true,
+        has_selection: false,
+    };
+    let (prompt, kind, prefix, anchor) =
+        build_formula_completion_request(&snap, &doc, st.active).expect("公式编辑框应支持续写");
+    assert_eq!(kind, CompletionBlockKind::MathFormula);
+    assert_eq!(prefix, "a^2 + ");
+    assert!(prompt.contains("当前编辑类型：块级数学公式"), "{prompt}");
+    assert!(anchor_valid(&anchor, &doc, &st, Some(&snap)));
+
+    // 化学公式走单独类型，且接受前置条件一致。
+    let chem = FormulaCompletionSnapshot {
+        kind: FormulaCompletionKind::Chem,
+        edit_target: None,
+        text: "2H2 + ".into(),
+        cursor: 6,
+        focused: true,
+        has_selection: false,
+    };
+    let (chem_prompt, chem_kind, _, chem_anchor) =
+        build_formula_completion_request(&chem, &doc, st.active).unwrap();
+    assert_eq!(chem_kind, CompletionBlockKind::ChemFormula);
+    assert!(chem_prompt.contains("当前编辑类型：化学公式"));
+    assert!(anchor_valid(&chem_anchor, &doc, &st, Some(&chem)));
+
+    // 未聚焦 / 有选区 / 光标不在末尾 / 空文本都不触发。
+    snap.focused = false;
+    assert!(build_formula_completion_request(&snap, &doc, st.active).is_none());
+    snap.focused = true;
+    snap.has_selection = true;
+    assert!(build_formula_completion_request(&snap, &doc, st.active).is_none());
+    snap.has_selection = false;
+    snap.cursor = 3;
+    assert!(build_formula_completion_request(&snap, &doc, st.active).is_none());
+    snap.cursor = 6;
+    snap.text.clear();
+    assert!(build_formula_completion_request(&snap, &doc, st.active).is_none());
+
+    // 快照文本 / 光标 / 焦点变化后旧锚点失效；弹窗关闭（None）也失效。
+    snap.text = "a^2 + ".into();
+    assert!(anchor_valid(&anchor, &doc, &st, Some(&snap)));
+    snap.text = "a^2 + b".into();
+    snap.cursor = 7;
+    assert!(!anchor_valid(&anchor, &doc, &st, Some(&snap)));
+    assert!(!anchor_valid(&anchor, &doc, &st, None));
+}
+
+#[test]
+fn formula_ghost_is_stored_separately_and_cleared_with_other_ghosts() {
+    let doc = Document::new("$$a^2$$\n\n正文", None);
+    let mut st = EditorState::default();
+    let snap = FormulaCompletionSnapshot {
+        kind: FormulaCompletionKind::Math,
+        edit_target: Some(0),
+        text: "a^2 + ".into(),
+        cursor: 6,
+        focused: true,
+        has_selection: false,
+    };
+    let (_, _, _, anchor) = build_formula_completion_request(&snap, &doc, st.active).unwrap();
+    let mut svc = CompletionService::with_config_path(temp_config_path("formula-ghost"));
+    st.ghost_completion = Some(GhostCompletion {
+        block: 0,
+        cursor: 1,
+        doc_rev: doc.rev,
+        text: "旧块幽灵".into(),
+    });
+    svc.set_ghost(&anchor, "b^2".into(), GhostSource::CloudApi, &mut st);
+    assert!(st.ghost_completion.is_none(), "设置公式幽灵时应清掉块幽灵");
+    assert!(st.table_ghost_completion.is_none());
+    assert_eq!(
+        svc.formula_ghost.as_ref().map(|g| g.text.as_str()),
+        Some("b^2")
+    );
+    svc.clear_all_ghosts(&mut st);
+    assert!(svc.formula_ghost.is_none());
+    assert!(svc.formula_ghost_slot().is_none());
+}
+
+#[test]
+fn accept_ghost_roundtrips_all_new_block_kinds() {
+    let cases: &[(&str, CompletionBlockKind, &str)] = &[
+        (
+            "> [!NOTE]\n> 提示正文",
+            CompletionBlockKind::Callout,
+            "继续提示",
+        ),
+        ("<div>容器正文</div>", CompletionBlockKind::Div, " 补充"),
+        (
+            "```rust\nfn main() {",
+            CompletionBlockKind::Code,
+            "\n    println!(\"hi\");\n}",
+        ),
+        (
+            "````code-group\n```rust\nlet a = 1;\n```\n```python\nprint(1)\n```\n````",
+            CompletionBlockKind::CodeGroup,
+            " # 注释",
+        ),
+        (
+            "```mermaid\ngraph TD\nA-->B",
+            CompletionBlockKind::Diagram,
+            "\nB-->C",
+        ),
+        (
+            "---\ntitle: 你好\n---",
+            CompletionBlockKind::FrontMatter,
+            "\ntags: [续写]",
+        ),
+        ("[^1]: 脚注正文", CompletionBlockKind::Footnote, " 补充"),
+    ];
+    for (src, want, add) in cases {
+        let mut doc = Document::new(src, None);
+        let mut st = EditorState::default();
+        st.active = 0;
+        let buf = editor::active_block_buffer(&doc.blocks[0], &st, 0);
+        st.last_cursor = buf.chars().count();
+        let (_, kind, _) =
+            build_completion_prompt(&doc, &st).unwrap_or_else(|| panic!("应能构造续写请求：{src}"));
+        assert_eq!(kind, *want);
+        st.ghost_completion = Some(GhostCompletion {
+            block: 0,
+            cursor: st.last_cursor,
+            doc_rev: doc.rev,
+            text: (*add).into(),
+        });
+        assert!(
+            editor::accept_ghost_completion(&mut doc, &mut st),
+            "应接受续写：{src}"
+        );
+        let out = doc.source();
+        assert!(out.contains(add), "接受后续写应写回：{src} -> {out}");
+        assert_eq!(
+            doc.blocks.first().and_then(completable_kind),
+            Some(*want),
+            "接受后不应破坏块类型：{src} -> {out}"
+        );
+    }
 }

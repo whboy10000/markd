@@ -1510,6 +1510,7 @@ impl eframe::App for MarkdApp {
             &mut self.formula_studio,
             &self.theme,
             &mut self.formula_cache,
+            self.completion.formula_ghost_slot(),
         ) {
             super::formula_studio::StudioOutcome::Close => self.formula_studio.close(),
             super::formula_studio::StudioOutcome::Inline(tex) => {
@@ -1614,8 +1615,18 @@ impl eframe::App for MarkdApp {
         // 仅在真实的文档编辑界面（非首页 / 个人中心 / 阅读视图）激活。
         let completion_active =
             !self.home && !profile_page && !self.config.reading_view && !self.fullscreen;
-        self.completion
-            .tick(&ctx, &self.doc, &mut self.editor, completion_active);
+        if self.formula_studio.take_ghost_accepted() {
+            let now = ctx.input(|i| i.time);
+            self.completion.on_formula_accepted(now);
+        }
+        let formula_snapshot = self.formula_studio.completion_snapshot();
+        self.completion.tick_with_formula(
+            &ctx,
+            &self.doc,
+            &mut self.editor,
+            completion_active,
+            formula_snapshot,
+        );
         self.auto_save();
         self.auto_backup(&ctx);
         self.auto_recovery();

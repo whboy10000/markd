@@ -585,6 +585,14 @@ pub struct Config {
     /// 标签弹窗上次选中的背景色（`violet` / `none` / `custom:#rrggbb`）。
     #[serde(default = "default_tag_color")]
     pub tag_color: String,
+    /// IPv6 连通性自检使用的探测地址（`[IPv6]:端口`、裸 IPv6 或可解析 AAAA 的主机名）。
+    /// 留空或等于默认值时使用内置备用列表；只影响设置页状态提示，不影响主功能。
+    #[serde(default = "default_ipv6_probe_endpoint")]
+    pub ipv6_probe_endpoint: String,
+}
+
+fn default_ipv6_probe_endpoint() -> String {
+    markd_core_net::DEFAULT_PROBE_ENDPOINT.to_string()
 }
 
 fn default_true() -> bool {
@@ -869,6 +877,7 @@ impl Default for Config {
             emoji_tone: 0,
             emoji_recent: Vec::new(),
             tag_color: default_tag_color(),
+            ipv6_probe_endpoint: default_ipv6_probe_endpoint(),
         }
     }
 }
@@ -2554,4 +2563,28 @@ XDG_DOCUMENTS_DIR="${HOME}/文档"
         assert!(cfg.last_open_dir_path().is_none());
     }
 
+    #[test]
+    fn ipv6_probe_endpoint_defaults_for_old_config_and_round_trips() {
+        let mut cfg = Config::default();
+        assert_eq!(
+            cfg.ipv6_probe_endpoint,
+            markd_core_net::DEFAULT_PROBE_ENDPOINT
+        );
+
+        // 旧版 config.json 没有该字段时自动补默认值，不破坏加载。
+        let mut json = serde_json::to_value(&cfg).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("ipv6_probe_endpoint");
+        let old: Config = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            old.ipv6_probe_endpoint,
+            markd_core_net::DEFAULT_PROBE_ENDPOINT
+        );
+
+        // 用户自定义探测地址可正常持久化。
+        cfg.ipv6_probe_endpoint = "https://[2400:3200::2]:8443/health".to_string();
+        let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.ipv6_probe_endpoint, cfg.ipv6_probe_endpoint);
+    }
 }

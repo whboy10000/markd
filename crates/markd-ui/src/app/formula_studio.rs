@@ -9,6 +9,10 @@
 //! 三个弹窗共用遮罩、卡片、头部、底部状态与主按钮骨架；化学弹窗复用代码块
 //! 弹窗骨架并换成青色系主题。
 
+use super::completion::{
+    FormulaCompletionKind, FormulaCompletionSnapshot, FormulaGhost,
+    token_hash as formula_token_hash,
+};
 use super::dialogs::image_insert::paint_soft_shadow;
 use super::paint::{
     lerp_color, paint_gradient_rounded, paint_gradient3_rounded, paint_vertical_gradient_rounded,
@@ -40,6 +44,14 @@ impl StudioKind {
     }
 }
 
+fn formula_completion_kind(kind: StudioKind) -> Option<FormulaCompletionKind> {
+    match kind {
+        StudioKind::Inline => None,
+        StudioKind::Block => Some(FormulaCompletionKind::Math),
+        StudioKind::Chem => Some(FormulaCompletionKind::Chem),
+    }
+}
+
 pub(crate) struct FormulaStudio {
     kind: Option<StudioKind>,
     opened_at: f64,
@@ -66,6 +78,12 @@ pub(crate) struct FormulaStudio {
     editor_focus: bool,
     /// 公式编辑区是否自动折行；关闭后长行进入横向滚动，可拖动底部滚动条查看。
     editor_wrap: bool,
+    /// 公式编辑框当前光标字符下标 / 是否持有焦点 / 是否有选区（供续写服务校验）。
+    editor_cursor: Option<usize>,
+    editor_active: bool,
+    editor_has_selection: bool,
+    /// 本帧是否在公式编辑框里用 Tab 接受了幽灵续写（由更新循环取走并通知补全服务）。
+    ghost_accepted: bool,
     list_anim_at: f64,
     copied: Option<(&'static str, f64)>,
 }
@@ -90,6 +108,10 @@ impl Default for FormulaStudio {
             tag_text: "1".to_string(),
             editor_focus: false,
             editor_wrap: true,
+            editor_cursor: None,
+            editor_active: false,
+            editor_has_selection: false,
+            ghost_accepted: false,
             list_anim_at: 0.0,
             copied: None,
         }
@@ -110,6 +132,33 @@ impl FormulaStudio {
         self.copied = None;
         self.edit_target = None;
         self.tag_text = "1".to_string();
+        self.editor_cursor = None;
+        self.editor_active = false;
+        self.editor_has_selection = false;
+        self.ghost_accepted = false;
+    }
+
+    /// 取走本帧公式编辑框接受续写的标记。
+    pub(crate) fn take_ghost_accepted(&mut self) -> bool {
+        std::mem::take(&mut self.ghost_accepted)
+    }
+
+    /// 采集编辑框快照交给续写服务；行内公式不参与续写。
+    pub(crate) fn completion_snapshot(&self) -> Option<FormulaCompletionSnapshot> {
+        let kind = self.kind?;
+        let (fkind, text) = match kind {
+            StudioKind::Inline => return None,
+            StudioKind::Block => (FormulaCompletionKind::Math, &self.block_tex),
+            StudioKind::Chem => (FormulaCompletionKind::Chem, &self.chem_tex),
+        };
+        Some(FormulaCompletionSnapshot {
+            kind: fkind,
+            edit_target: self.edit_target,
+            text: text.clone(),
+            cursor: self.editor_cursor?,
+            focused: self.editor_active,
+            has_selection: self.editor_has_selection,
+        })
     }
 
     /// 测试用：读取化学编辑区当前文本，验证复制 / 剪切 / 粘贴后的缓冲区变化。
@@ -149,6 +198,9 @@ impl FormulaStudio {
             .unwrap_or("1")
             .to_string();
         self.editor_focus = true;
+        self.editor_cursor = None;
+        self.editor_active = false;
+        self.editor_has_selection = false;
         self.list_anim_at = 0.0;
         if chem {
             self.chem_cat = ChemCategory::Junior;
@@ -169,6 +221,9 @@ impl FormulaStudio {
         self.copied = None;
         self.edit_target = None;
         self.tag_text = "1".to_string();
+        self.editor_cursor = None;
+        self.editor_active = false;
+        self.editor_has_selection = false;
         match kind {
             StudioKind::Inline => {
                 self.inline_tex = INLINE_TEMPLATES[0].tex.to_string();
@@ -576,10 +631,33 @@ pub(crate) fn show(
     state: &mut FormulaStudio,
     theme: &Theme,
     cache: &mut FormulaCache,
+    ghost: &mut Option<FormulaGhost>,
 ) -> StudioOutcome {
     let Some(kind) = state.kind else {
         return StudioOutcome::None;
     };
+    // 公式编辑框里有幽灵续写时，Esc 先取消幽灵，不关闭整个弹窗。
+    if ghost.as_ref().is_some_and(|g| {
+        !g.text.is_empty()
+            && Some(g.kind) == formula_completion_kind(kind)
+            && g.edit_target == state.edit_target
+    }) && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+        });
+        *ghost = None;
+        ctx.request_repaint();
+    }
     let now = ctx.input(|i| i.time);
     if state.opened_at <= 0.0 {
         state.opened_at = now;
@@ -734,7 +812,7 @@ pub(crate) fn show(
                     }
                     StudioKind::Block | StudioKind::Chem => {
                         outcome = show_block_like(
-                            ui, ctx, state, kind, card, &pal, cache, dark, theme, elapsed,
+                            ui, ctx, state, kind, card, &pal, cache, dark, theme, elapsed, ghost,
                         );
                     }
                 }
@@ -1121,6 +1199,7 @@ fn show_block_like(
     dark: bool,
     theme: &Theme,
     elapsed: f32,
+    ghost: &mut Option<FormulaGhost>,
 ) -> StudioOutcome {
     let mut outcome = StudioOutcome::None;
     let w = card.width();
@@ -2158,6 +2237,42 @@ fn show_block_like(
     let mut editor_resp = None;
     let mut cursor_char = None;
     let mut editor_has_focus = false;
+    let mut accept_ghost = false;
+    let ghost_kind = formula_completion_kind(kind);
+    let ghost_can_accept = ghost.as_ref().is_some_and(|g| {
+        !g.text.is_empty()
+            && Some(g.kind) == ghost_kind
+            && g.edit_target == state.edit_target
+            && !state.editor_has_selection
+            && state.editor_cursor == Some(tex_ref.chars().count())
+            && g.cursor == tex_ref.chars().count()
+            && g.text_hash == formula_token_hash(tex_ref)
+    });
+    if ghost_can_accept
+        && ctx.input(|i| {
+            i.key_pressed(egui::Key::Tab)
+                && !i.modifiers.shift
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && !i.modifiers.command
+        })
+    {
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+        });
+        accept_ghost = true;
+    }
+    let mut after_cursor_char: Option<usize> = None;
+    let mut after_has_selection = false;
     // 编辑框至少铺满可见编辑面板：默认 4 行高度只覆盖正文上方一小块，
     // 点击面板下方空白或行号 gutter 会让 TextEdit 失焦，回车便穿透回主编辑区。
     let visible_rows = (((text_area.height() - 30.0) / 25.0).ceil() as usize).max(4);
@@ -2233,8 +2348,33 @@ fn show_block_like(
                 }
                 editor_resp = Some(out.response.clone());
                 cursor_char = out.cursor_range.map(|r| r.primary.index.0);
+                let has_sel = out
+                    .cursor_range
+                    .is_some_and(|r| r.primary.index != r.secondary.index);
+                after_cursor_char = cursor_char;
+                after_has_selection = has_sel;
                 let has_focus = out.response.has_focus();
                 editor_has_focus = has_focus;
+                if has_focus
+                    && !has_sel
+                    && let Some(g) = ghost.as_ref()
+                    && !g.text.is_empty()
+                    && Some(g.kind) == ghost_kind
+                    && g.edit_target == state.edit_target
+                    && out.galley.text().chars().count() == g.cursor
+                    && cursor_char == Some(g.cursor)
+                    && g.text_hash == formula_token_hash(out.galley.text())
+                {
+                    crate::editor::paint_ghost_text(
+                        ui,
+                        theme,
+                        &out,
+                        &g.text,
+                        g.cursor,
+                        14.0,
+                        FontFamily::Monospace,
+                    );
+                }
                 if has_focus {
                     ui.input(|i| {
                         for ev in &i.events {
@@ -2258,6 +2398,14 @@ fn show_block_like(
             });
     });
     ui.visuals_mut().clone_from(&saved_visuals);
+    // 只在 TextEdit 真正给出光标时覆盖：接受幽灵续写后的那一帧可能正处于
+    // request_focus 生效前，cursor_range 暂时为 None；若把 last cursor 清掉，
+    // 下一帧续写快照会变成 None，正在等待/显示的幽灵会被误判过期清掉。
+    if let Some(cursor) = after_cursor_char {
+        state.editor_cursor = Some(cursor);
+        state.editor_has_selection = after_has_selection;
+    }
+    state.editor_active = editor_has_focus;
 
     // 点击编辑面板任意空白 / 行号区都收回焦点，避免失焦后回车落到后台编辑器。
     let clicked_editor_panel = ctx.input(|i| i.pointer.primary_clicked())
@@ -2297,6 +2445,30 @@ fn show_block_like(
             resp.request_focus();
         }
     }
+    if accept_ghost && let Some(g) = ghost.take() {
+        let chars: Vec<char> = tex_ref.chars().collect();
+        let at = cursor_char.unwrap_or(chars.len()).min(chars.len());
+        let ins_chars: Vec<char> = g.text.chars().collect();
+        let mut next: String = chars[..at].iter().collect();
+        next.extend(ins_chars.iter());
+        next.extend(chars[at..].iter());
+        *tex_ref = next;
+        let caret = at + ins_chars.len();
+        if let Some(mut ts) = egui::TextEdit::load_state(ctx, editor_id) {
+            ts.cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(caret))));
+            ts.store(ctx, editor_id);
+        }
+        if let Some(resp) = editor_resp.as_ref() {
+            resp.request_focus();
+        }
+        state.editor_focus = true;
+        state.editor_cursor = Some(caret);
+        state.editor_active = true;
+        state.editor_has_selection = false;
+        tab_key = false;
+        ctx.request_repaint();
+    }
     if tab_key {
         let chars: Vec<char> = tex_ref.chars().collect();
         let at = cursor_char.unwrap_or(chars.len()).min(chars.len());
@@ -2334,7 +2506,16 @@ fn show_block_like(
         FontId::proportional(10.0),
         pal.muted,
     );
-    let right_hint = if cfg!(target_os = "macos") {
+    let ghost_hint = ghost.as_ref().is_some_and(|g| {
+        !g.text.is_empty() && Some(g.kind) == ghost_kind && g.edit_target == state.edit_target
+    });
+    let right_hint = if ghost_hint {
+        if cfg!(target_os = "macos") {
+            "Tab 接受续写 · ⌘ + Enter 插入"
+        } else {
+            "Tab 接受续写 · Ctrl + Enter 插入"
+        }
+    } else if cfg!(target_os = "macos") {
         "Tab 缩进 · ⌘ + Enter 插入"
     } else {
         "Tab 缩进 · Ctrl + Enter 插入"

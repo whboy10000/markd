@@ -3322,9 +3322,16 @@ fn completion_page_has_three_groups_and_api_test_button() {
     let mut frame = h.idle(&mut s, &mut cfg, 3);
     let mut seen: std::collections::HashSet<String> = texts(&frame).into_iter().collect();
     for _ in 0..80 {
-        if ["云端极速", "ACP 兜底", "本地补全", "测试 API"]
-            .iter()
-            .all(|t| seen.iter().any(|s| s == t))
+        if [
+            "云端极速",
+            "ACP 兜底",
+            "本地补全",
+            "测试 API",
+            "测试 ACP",
+            "测试模型",
+        ]
+        .iter()
+        .all(|t| seen.iter().any(|s| s == t))
         {
             break;
         }
@@ -3335,11 +3342,15 @@ fn completion_page_has_three_groups_and_api_test_button() {
         );
         seen.extend(texts(&frame));
     }
-    for title in ["云端极速", "ACP 兜底", "本地补全", "测试 API"] {
-        assert!(
-            seen.iter().any(|s| s == title),
-            "续写页应包含「{title}」"
-        );
+    for title in [
+        "云端极速",
+        "ACP 兜底",
+        "本地补全",
+        "测试 API",
+        "测试 ACP",
+        "测试模型",
+    ] {
+        assert!(seen.iter().any(|s| s == title), "续写页应包含「{title}」");
     }
 }
 
@@ -3383,7 +3394,12 @@ fn toggle_switch_click_marks_changed() {
                 UiBuilder::new(),
             );
             center = egui::Rect::from_min_size(ui.cursor().min, SWITCH_SIZE).center();
-            changed = toggle_switch(&mut ui, &theme, Id::unique("toggle_test_switch"), &mut value);
+            changed = toggle_switch(
+                &mut ui,
+                &theme,
+                Id::unique("toggle_test_switch"),
+                &mut value,
+            );
         });
         out.textures_delta.clear();
     }
@@ -3503,10 +3519,7 @@ fn installable_agents_section_can_collapse() {
         ts.iter().any(|t| t.contains("智能体")),
         "折叠后仍保留数量提示"
     );
-    assert!(
-        !ts.iter().any(|t| t == "Amp"),
-        "折叠后不应渲染可安装列表"
-    );
+    assert!(!ts.iter().any(|t| t == "Amp"), "折叠后不应渲染可安装列表");
     assert!(
         !ts.iter().any(|t| t.contains("ACP 官方注册表")),
         "折叠后应隐藏说明与注册表状态"
@@ -3519,4 +3532,57 @@ fn installable_agents_section_can_collapse() {
         texts(&restored).iter().any(|t| t == "Amp"),
         "展开后列表应恢复"
     );
+}
+
+/// 常规页展示 IPv6 协议状态、可配置检测地址与「支持 IPv6」合规标注。
+#[test]
+fn general_page_shows_ipv6_status_and_configurable_endpoint() {
+    use markd_core::net::Ipv6Status;
+
+    let mut cfg = Config::default();
+    assert_eq!(
+        cfg.ipv6_probe_endpoint,
+        markd_core::net::DEFAULT_PROBE_ENDPOINT,
+        "IPv6 检测地址应有默认值"
+    );
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::General);
+    s.ipv6_auto_checked = true;
+    s.ipv6_status = Some(Ipv6Status::LinkLocalOnly);
+    let ts = texts(&render_whole_page_with(&mut s, Page::General, &mut cfg));
+    for expected in ["IPv6 网络支持", "IPv6 检测地址", "IPv6 未就绪（当前 IPv4）"] {
+        assert!(
+            ts.iter().any(|t| t == expected),
+            "常规页应显示「{expected}」：{ts:?}"
+        );
+    }
+    assert!(
+        ts.iter().any(|t| t.contains("fe80::")),
+        "仅链路本地地址应解释原因：{ts:?}"
+    );
+    assert!(
+        ts.iter().any(|t| t.contains("支持 IPv6")),
+        "版本行应标注支持 IPv6：{ts:?}"
+    );
+    assert!(
+        ts.iter().all(|t| t != "IPv6 已启用"),
+        "只有 fe80:: 时不能显示已启用：{ts:?}"
+    );
+}
+
+/// 后台探测结果通过通道写回设置状态，不阻塞 UI。
+#[test]
+fn ipv6_probe_result_is_applied_from_background_channel() {
+    use markd_core::net::Ipv6Status;
+
+    let mut s = Settings::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.ipv6_probe_rx = Some(rx);
+    s.ipv6_probe_pending = true;
+    tx.send(Ipv6Status::Enabled).unwrap();
+    s.poll_ipv6_probe(&egui::Context::default());
+    assert_eq!(s.ipv6_status, Some(Ipv6Status::Enabled));
+    assert!(!s.ipv6_probe_pending);
+    assert!(s.ipv6_probe_rx.is_none());
 }

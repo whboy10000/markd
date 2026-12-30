@@ -525,7 +525,7 @@ fn download_once(
 /// 代理」。国内直连 jsDelivr 经常被重置连接（`Connection reset by peer`），
 /// 所以这里在环境变量没设代理时显式读一次系统代理。
 fn build_agent() -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT));
+    let mut builder = markd_core_net::dual_stack_builder!().timeout_global(Some(TIMEOUT));
     if ureq::Proxy::try_from_env().is_none()
         && let Some(uri) = system_proxy_uri()
         && let Ok(proxy) = ureq::Proxy::new(&uri)

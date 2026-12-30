@@ -12,3 +12,4 @@ ureq.workspace = true
 ring = "0.17"
 base64.workspace = true
 chrono.workspace = true
+markd-core-net.workspace = true

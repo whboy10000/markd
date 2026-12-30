@@ -801,15 +801,30 @@ impl MarkdApp {
         // 智能体自动补全的幽灵文字：Tab 接受（一步撤销写入）、Esc 取消。
         // 必须在编辑器处理输入前消费这两个按键，避免 Tab 被当缩进 / 焦点切换、
         // Esc 被其它浮层关掉。
-        let ghost_visible = !self.home
-            && !self.terminal.has_focus()
-            && self.editor.editor_focused
+        let block_ghost_visible = self.editor.editor_focused
             && self.editor.ghost_completion.as_ref().is_some_and(|g| {
                 !g.text.is_empty()
                     && g.doc_rev == self.doc.rev
                     && g.block == self.editor.active
                     && g.cursor == self.editor.last_cursor
             });
+        let table_ghost_visible = self.editor.table_keyboard_focus
+            && self
+                .editor
+                .table_ghost_completion
+                .as_ref()
+                .is_some_and(|g| {
+                    !g.text.is_empty()
+                        && g.doc_rev == self.doc.rev
+                        && g.block == self.editor.active
+                        && self.editor.table_cell == Some((g.block, g.row, g.col, g.cursor))
+                        && !self.editor.table_text_sel.is_some_and(|(b, r, c, a, z)| {
+                            (b, r, c) == (g.block, g.row, g.col) && a != z
+                        })
+                });
+        let ghost_visible = !self.home
+            && !self.terminal.has_focus()
+            && (block_ghost_visible || table_ghost_visible);
         if ghost_visible {
             if key(egui::Key::Escape) {
                 ctx.input_mut(|i| {

@@ -10,7 +10,7 @@
 
 use crate::ast::Block;
 use crate::document::Document;
-use crate::editor::{self, EditorState, GhostCompletion};
+use crate::editor::{self, EditorState, GhostCompletion, TableGhostCompletion};
 use markd_acp::cloud_completion::{self, CloudStreamEvent};
 use markd_acp::local_completion::{self, LocalModelInfo, LocalStreamEvent};
 use markd_acp::{
@@ -48,6 +48,16 @@ pub(crate) enum CompletionBlockKind {
     Heading,
     List,
     Quote,
+    Footnote,
+    Div,
+    Callout,
+    Code,
+    CodeGroup,
+    Diagram,
+    FrontMatter,
+    TableCell,
+    MathFormula,
+    ChemFormula,
 }
 
 impl CompletionBlockKind {
@@ -57,6 +67,16 @@ impl CompletionBlockKind {
             CompletionBlockKind::Heading => "标题",
             CompletionBlockKind::List => "列表",
             CompletionBlockKind::Quote => "引用",
+            CompletionBlockKind::Footnote => "脚注",
+            CompletionBlockKind::Div => "HTML / Div 容器",
+            CompletionBlockKind::Callout => "内容提示",
+            CompletionBlockKind::Code => "代码块",
+            CompletionBlockKind::CodeGroup => "代码组",
+            CompletionBlockKind::Diagram => "图表块",
+            CompletionBlockKind::FrontMatter => "Front Matter",
+            CompletionBlockKind::TableCell => "表格单元格",
+            CompletionBlockKind::MathFormula => "块级数学公式",
+            CompletionBlockKind::ChemFormula => "化学公式",
         }
     }
 
@@ -72,21 +92,72 @@ impl CompletionBlockKind {
             CompletionBlockKind::Quote => {
                 "当前是引用编辑态，编辑缓冲不含 “> ” 前缀；续写不要输出 “> ” 前缀，多行之间用换行分隔。"
             }
+            CompletionBlockKind::Footnote => {
+                "当前是脚注正文编辑态，续写只写正文，不要重复 “[^id]:” 前缀。"
+            }
+            CompletionBlockKind::Div => {
+                "当前是 HTML / Div 容器源码编辑态，续写必须保持 HTML 语法完整，只输出紧接光标后的源码片段，不要重复外层标签，也不要输出解释或围栏。"
+            }
+            CompletionBlockKind::Callout => {
+                "当前是内容提示（Callout）编辑态，编辑缓冲不含 “> [!KIND]” 标记行与 “> ” 前缀；只续写提示框正文，不要输出 “> ” 前缀或新的提示标记。"
+            }
+            CompletionBlockKind::Code => {
+                "当前是代码块编辑态，缓冲只有代码正文、不含 ``` 围栏与语言名；只续写紧接光标后的代码，保持缩进与语言语法，不要输出 ``` 围栏、语言标签、解释或 Markdown 标记。"
+            }
+            CompletionBlockKind::CodeGroup => {
+                "当前是代码组中某个语言标签的代码正文编辑态，缓冲不含围栏与语言名；只续写紧接光标后的代码，保持缩进与当前语言语法，不要输出围栏、语言标签或解释。"
+            }
+            CompletionBlockKind::Diagram => {
+                "当前是 Mermaid / 架构图等图表源码编辑态，缓冲不含 ``` 围栏；只续写紧接光标后的图表语法，保持原有图表类型与缩进，不要输出围栏、解释或 Markdown 正文。"
+            }
+            CompletionBlockKind::FrontMatter => {
+                "当前是 YAML Front Matter 编辑态，缓冲只有 --- 之间的 YAML 正文；只续写紧接光标后的 YAML 字段或值，保持缩进，不要输出 --- 围栏或解释。"
+            }
+            CompletionBlockKind::TableCell => {
+                "当前正在编辑 Markdown 表格的某个单元格。只输出紧接光标后的单元格正文，不要输出 |、表格分隔行、表头或换行；保持语言和行内格式连贯，不要重复已有文字。"
+            }
+            CompletionBlockKind::MathFormula => {
+                "当前是 Markdown 块级数学公式的 LaTeX 编辑框，缓冲不含 $$ 定界符和编号；只输出紧接光标后的 LaTeX 片段，补全命令、变量或表达式，不要输出 $$、\\tag、Markdown 围栏、解释或重复已有公式。"
+            }
+            CompletionBlockKind::ChemFormula => {
+                "当前是 Markdown 化学 / 化学反应式的编辑框，缓冲是化学式源码、不含 \\ce{} 包裹与编号；只输出紧接光标后的化学式、反应箭头、条件或系数片段，不要输出 \\ce{}、$$、Markdown 围栏、解释或重复已有内容。"
+            }
         }
     }
 
     fn max_lines(self) -> usize {
         match self {
-            CompletionBlockKind::Heading => 1,
+            CompletionBlockKind::Heading
+            | CompletionBlockKind::TableCell
+            | CompletionBlockKind::Footnote => 1,
+            CompletionBlockKind::Code | CompletionBlockKind::CodeGroup => 12,
+            CompletionBlockKind::Diagram | CompletionBlockKind::FrontMatter => 8,
+            CompletionBlockKind::MathFormula | CompletionBlockKind::ChemFormula => 4,
             _ => 3,
         }
     }
 
     fn max_chars(self) -> usize {
         match self {
-            CompletionBlockKind::Heading => 80,
+            CompletionBlockKind::Heading | CompletionBlockKind::TableCell => 80,
+            CompletionBlockKind::Code
+            | CompletionBlockKind::CodeGroup
+            | CompletionBlockKind::Diagram => 400,
+            CompletionBlockKind::FrontMatter
+            | CompletionBlockKind::MathFormula
+            | CompletionBlockKind::ChemFormula => 240,
             _ => 180,
         }
+    }
+
+    fn preserve_leading_whitespace(self) -> bool {
+        matches!(
+            self,
+            CompletionBlockKind::Code
+                | CompletionBlockKind::CodeGroup
+                | CompletionBlockKind::Diagram
+                | CompletionBlockKind::FrontMatter
+        )
     }
 }
 
@@ -119,11 +190,123 @@ enum GhostSource {
     Cloud,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FormulaCompletionKind {
+    Math,
+    Chem,
+}
+
+/// 公式弹窗当前编辑态快照：由更新循环在弹窗绘制后采集，交给续写服务做防抖与校验。
+#[derive(Clone, Debug)]
+pub(crate) struct FormulaCompletionSnapshot {
+    pub kind: FormulaCompletionKind,
+    pub edit_target: Option<usize>,
+    pub text: String,
+    pub cursor: usize,
+    pub focused: bool,
+    pub has_selection: bool,
+}
+
+/// 公式弹窗里显示的幽灵续写文字；由公式弹窗自己绘制并在 Tab/Esc 时消费。
+#[derive(Clone, Debug)]
+pub(crate) struct FormulaGhost {
+    pub kind: FormulaCompletionKind,
+    pub edit_target: Option<usize>,
+    pub cursor: usize,
+    pub text_hash: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+enum CompletionTarget {
+    Block {
+        block: usize,
+        cursor: usize,
+    },
+    TableCell {
+        block: usize,
+        row: usize,
+        col: usize,
+        cursor: usize,
+        cell_hash: u64,
+    },
+    Formula {
+        kind: FormulaCompletionKind,
+        edit_target: Option<usize>,
+        cursor: usize,
+        text_hash: u64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct CompletionAnchor {
+    target: CompletionTarget,
+    doc_rev: u64,
+}
+
+pub(crate) fn token_hash(text: &str) -> u64 {
+    stable_hash(text)
+}
+
+/// 确认补全请求绑定的目标块 / 单元格 / 公式在结果到达时仍然有效。
+fn anchor_valid(
+    anchor: &CompletionAnchor,
+    doc: &Document,
+    editor: &EditorState,
+    formula: Option<&FormulaCompletionSnapshot>,
+) -> bool {
+    match &anchor.target {
+        CompletionTarget::Block { block, cursor } => {
+            formula.is_none()
+                && anchor.doc_rev == doc.rev
+                && *block == editor.active
+                && *cursor == editor.last_cursor
+                && editor.sel.is_none()
+                && editor.cross_sel.is_none()
+        }
+        CompletionTarget::TableCell {
+            block,
+            row,
+            col,
+            cursor,
+            cell_hash,
+        } => {
+            formula.is_none()
+                && anchor.doc_rev == doc.rev
+                && *block == editor.active
+                && matches!(doc.blocks.get(*block), Some(Block::Table { .. }))
+                && editor.table_cell == Some((*block, *row, *col, *cursor))
+                && !editor
+                    .table_text_sel
+                    .is_some_and(|(b, r, c, a, z)| (b, r, c) == (*block, *row, *col) && a != z)
+                && editor.sel.is_none()
+                && editor.cross_sel.is_none()
+                && editor.table_sel.is_none()
+                && editor
+                    .table_draft
+                    .as_ref()
+                    .filter(|(idx, _, _)| *idx == *block)
+                    .and_then(|(_, grid, _)| grid.get(*row).and_then(|r| r.get(*col)))
+                    .is_some_and(|cell| token_hash(cell) == *cell_hash)
+        }
+        CompletionTarget::Formula {
+            kind,
+            edit_target,
+            cursor,
+            text_hash,
+        } => formula.is_some_and(|snap| {
+            snap.kind == *kind
+                && snap.edit_target == *edit_target
+                && snap.focused
+                && !snap.has_selection
+                && snap.cursor == *cursor
+                && token_hash(&snap.text) == *text_hash
+        }),
+    }
+}
 
 struct PendingRequest {
-    block: usize,
-    cursor: usize,
-    doc_rev: u64,
+    anchor: CompletionAnchor,
     started: f64,
     raw: String,
     kind: CompletionBlockKind,
@@ -139,9 +322,7 @@ impl PendingRequest {
 
 /// 本地 Ollama 补全请求：线程流式把分片送回 UI 线程。
 struct LocalPending {
-    block: usize,
-    cursor: usize,
-    doc_rev: u64,
+    anchor: CompletionAnchor,
     started: f64,
     raw: String,
     kind: CompletionBlockKind,
@@ -160,9 +341,7 @@ impl LocalPending {
 
 /// 直连云端 API 补全请求（SSE 流式）。
 struct ApiPending {
-    block: usize,
-    cursor: usize,
-    doc_rev: u64,
+    anchor: CompletionAnchor,
     started: f64,
     raw: String,
     kind: CompletionBlockKind,
@@ -213,6 +392,10 @@ pub(crate) struct CompletionService {
     local_failure_count: u32,
     local_backoff_until: f64,
     ghost_source: Option<GhostSource>,
+    pub(crate) formula_ghost: Option<FormulaGhost>,
+    formula_snapshot: Option<FormulaCompletionSnapshot>,
+    formula_last_sig: Option<u64>,
+    formula_force_dirty: bool,
     last_request_at: f64,
     last_sig: Option<u64>,
     dirty_since: Option<f64>,
@@ -280,6 +463,10 @@ impl CompletionService {
             local_failure_count: 0,
             local_backoff_until: 0.0,
             ghost_source: None,
+            formula_ghost: None,
+            formula_snapshot: None,
+            formula_last_sig: None,
+            formula_force_dirty: false,
             last_request_at: f64::NEG_INFINITY,
             last_sig: None,
             dirty_since: None,
@@ -314,6 +501,9 @@ impl CompletionService {
         self.cache.clear();
         self.cache_order.clear();
         self.ghost_source = None;
+        self.formula_ghost = None;
+        self.formula_last_sig = None;
+        self.formula_force_dirty = false;
         self.last_sig = None;
         self.dirty_since = None;
         self.suppressed_sig = None;
@@ -344,7 +534,83 @@ impl CompletionService {
     }
 
     fn ghost_is_fast(&self) -> bool {
-        matches!(self.ghost_source, Some(GhostSource::Local | GhostSource::CloudApi))
+        matches!(
+            self.ghost_source,
+            Some(GhostSource::Local | GhostSource::CloudApi)
+        )
+    }
+
+    pub(crate) fn formula_ghost_slot(&mut self) -> &mut Option<FormulaGhost> {
+        &mut self.formula_ghost
+    }
+
+    fn set_ghost(
+        &mut self,
+        anchor: &CompletionAnchor,
+        text: String,
+        source: GhostSource,
+        editor: &mut EditorState,
+    ) {
+        match &anchor.target {
+            CompletionTarget::Block { block, cursor } => {
+                editor.table_ghost_completion = None;
+                self.formula_ghost = None;
+                editor.ghost_completion = Some(GhostCompletion {
+                    block: *block,
+                    cursor: *cursor,
+                    doc_rev: anchor.doc_rev,
+                    text,
+                });
+            }
+            CompletionTarget::TableCell {
+                block,
+                row,
+                col,
+                cursor,
+                ..
+            } => {
+                editor.ghost_completion = None;
+                self.formula_ghost = None;
+                editor.table_ghost_completion = Some(TableGhostCompletion {
+                    block: *block,
+                    row: *row,
+                    col: *col,
+                    cursor: *cursor,
+                    doc_rev: anchor.doc_rev,
+                    text,
+                });
+            }
+            CompletionTarget::Formula {
+                kind,
+                edit_target,
+                cursor,
+                text_hash,
+            } => {
+                editor.ghost_completion = None;
+                editor.table_ghost_completion = None;
+                self.formula_ghost = Some(FormulaGhost {
+                    kind: *kind,
+                    edit_target: *edit_target,
+                    cursor: *cursor,
+                    text_hash: *text_hash,
+                    text,
+                });
+            }
+        }
+        self.ghost_source = Some(source);
+    }
+
+    fn clear_all_ghosts(&mut self, editor: &mut EditorState) {
+        editor.ghost_completion = None;
+        editor.table_ghost_completion = None;
+        self.formula_ghost = None;
+        self.ghost_source = None;
+    }
+
+    fn has_any_ghost(&self, editor: &EditorState) -> bool {
+        editor.ghost_completion.is_some()
+            || editor.table_ghost_completion.is_some()
+            || self.formula_ghost.is_some()
     }
 
     /// 设置页顶部的后台补全状态说明（本地 / 云端双通道分别展示）。
@@ -379,7 +645,10 @@ impl CompletionService {
         }
         if api_on {
             if self.api_ready() {
-                parts.push(format!("云端API已就绪（{}）", self.prefs.cloud_api_model.trim()));
+                parts.push(format!(
+                    "云端API已就绪（{}）",
+                    self.prefs.cloud_api_model.trim()
+                ));
             } else if let Some(err) = self.api_last_error.as_deref() {
                 parts.push(format!("云端API未就绪：{err}"));
             } else {
@@ -549,8 +818,7 @@ impl CompletionService {
                         self.cancel_deadline = None;
                         self.next_retry_at = now + 2.0;
                         if !self.ghost_is_fast() {
-                            editor.ghost_completion = None;
-                            self.ghost_source = None;
+                            self.clear_all_ghosts(editor);
                         }
                     }
                 }
@@ -579,8 +847,7 @@ impl CompletionService {
                     self.next_retry_at = now + 30.0;
                     self.last_error = Some("智能体需要登录认证，请在右侧 ACP 面板完成登录".into());
                     if !self.ghost_is_fast() {
-                        editor.ghost_completion = None;
-                        self.ghost_source = None;
+                        self.clear_all_ghosts(editor);
                     }
                 }
                 AcpEvent::SessionCreated {
@@ -629,8 +896,7 @@ impl CompletionService {
                     if is_mutating || self.request.is_some() {
                         self.abort_request(now, "智能体请求了额外操作，已取消本次补全");
                         if !self.ghost_is_fast() {
-                            editor.ghost_completion = None;
-                            self.ghost_source = None;
+                            self.clear_all_ghosts(editor);
                         }
                     }
                 }
@@ -651,22 +917,11 @@ impl CompletionService {
                         self.stats.failures += 1;
                         continue;
                     }
-                    if req.doc_rev == doc.rev
-                        && req.block == editor.active
-                        && req.cursor == editor.last_cursor
-                        && editor.sel.is_none()
-                        && editor.cross_sel.is_none()
-                    {
+                    if anchor_valid(&req.anchor, doc, editor, self.formula_snapshot.as_ref()) {
                         // 云端结果比本地 / 直连 API 更完整：停止快速通道并用云端文字替换幽灵。
                         self.cancel_local_inflight();
                         self.cancel_api_inflight();
-                        editor.ghost_completion = Some(GhostCompletion {
-                            block: req.block,
-                            cursor: req.cursor,
-                            doc_rev: req.doc_rev,
-                            text: clean.clone(),
-                        });
-                        self.ghost_source = Some(GhostSource::Cloud);
+                        self.set_ghost(&req.anchor, clean.clone(), GhostSource::Cloud, editor);
                         self.stats.completions_shown += 1;
                     }
                     self.failure_count = 0;
@@ -679,8 +934,7 @@ impl CompletionService {
                     self.busy_session = false;
                     self.cancel_deadline = None;
                     if !self.ghost_is_fast() {
-                        editor.ghost_completion = None;
-                        self.ghost_source = None;
+                        self.clear_all_ghosts(editor);
                     }
                     if fatal {
                         self.reset_connection(Some(
@@ -709,27 +963,17 @@ impl CompletionService {
             let (prefix, kind) = req.context();
             let clean = sanitize_completion(&req.raw, prefix, kind);
             if clean.is_empty()
-                || req.doc_rev != doc.rev
-                || req.block != editor.active
-                || req.cursor != editor.last_cursor
-                || editor.sel.is_some()
-                || editor.cross_sel.is_some()
+                || !anchor_valid(&req.anchor, doc, editor, self.formula_snapshot.as_ref())
             {
                 None
             } else {
-                Some((req.block, req.cursor, req.doc_rev, clean))
+                Some((req.anchor.clone(), clean))
             }
         };
-        if let Some((block, cursor, doc_rev, text)) = update {
+        if let Some((anchor, text)) = update {
             self.cancel_local_inflight();
             self.cancel_api_inflight();
-            editor.ghost_completion = Some(GhostCompletion {
-                block,
-                cursor,
-                doc_rev,
-                text,
-            });
-            self.ghost_source = Some(GhostSource::Cloud);
+            self.set_ghost(&anchor, text, GhostSource::Cloud, editor);
         }
     }
 
@@ -743,8 +987,7 @@ impl CompletionService {
             self.cancel_local_inflight();
             self.record_local_failure(now, "本地补全响应超时，已丢弃");
             if self.ghost_source == Some(GhostSource::Local) {
-                editor.ghost_completion = None;
-                self.ghost_source = None;
+                self.clear_all_ghosts(editor);
             }
             return;
         }
@@ -776,30 +1019,25 @@ impl CompletionService {
                         let (prefix, kind) = req.context();
                         let clean = sanitize_completion(&req.raw, prefix, kind);
                         if !clean.is_empty()
-                            && req.doc_rev == doc.rev
-                            && req.block == editor.active
-                            && req.cursor == editor.last_cursor
-                            && editor.sel.is_none()
-                            && editor.cross_sel.is_none()
+                            && anchor_valid(
+                                &req.anchor,
+                                doc,
+                                editor,
+                                self.formula_snapshot.as_ref(),
+                            )
                         {
                             if !req.shown {
                                 req.shown = true;
                                 shown_now = true;
                             }
-                            update = Some((req.block, req.cursor, req.doc_rev, clean));
+                            update = Some((req.anchor.clone(), clean));
                         }
                     }
                     if shown_now {
                         self.stats.completions_shown += 1;
                     }
-                    if let Some((block, cursor, doc_rev, text)) = update {
-                        editor.ghost_completion = Some(GhostCompletion {
-                            block,
-                            cursor,
-                            doc_rev,
-                            text,
-                        });
-                        self.ghost_source = Some(GhostSource::Local);
+                    if let Some((anchor, text)) = update {
+                        self.set_ghost(&anchor, text, GhostSource::Local, editor);
                         self.local_last_error = None;
                         self.local_failure_count = 0;
                         self.local_backoff_until = 0.0;
@@ -827,8 +1065,7 @@ impl CompletionService {
                     let _ = req;
                     self.record_local_failure(now, &err);
                     if self.ghost_source == Some(GhostSource::Local) {
-                        editor.ghost_completion = None;
-                        self.ghost_source = None;
+                        self.clear_all_ghosts(editor);
                     }
                 }
             }
@@ -845,8 +1082,7 @@ impl CompletionService {
             self.cancel_api_inflight();
             self.record_api_failure(now, "云端API响应超时，已丢弃");
             if self.ghost_source == Some(GhostSource::CloudApi) {
-                editor.ghost_completion = None;
-                self.ghost_source = None;
+                self.clear_all_ghosts(editor);
             }
             return;
         }
@@ -879,31 +1115,26 @@ impl CompletionService {
                         let (prefix, kind) = req.context();
                         let clean = sanitize_completion(&req.raw, prefix, kind);
                         if !clean.is_empty()
-                            && req.doc_rev == doc.rev
-                            && req.block == editor.active
-                            && req.cursor == editor.last_cursor
-                            && editor.sel.is_none()
-                            && editor.cross_sel.is_none()
+                            && anchor_valid(
+                                &req.anchor,
+                                doc,
+                                editor,
+                                self.formula_snapshot.as_ref(),
+                            )
                         {
                             if !req.shown {
                                 req.shown = true;
                                 shown_now = true;
                             }
-                            update = Some((req.block, req.cursor, req.doc_rev, clean));
+                            update = Some((req.anchor.clone(), clean));
                         }
                     }
                     if shown_now {
                         self.stats.completions_shown += 1;
                     }
-                    if let Some((block, cursor, doc_rev, text)) = update {
+                    if let Some((anchor, text)) = update {
                         self.cancel_local_inflight();
-                        editor.ghost_completion = Some(GhostCompletion {
-                            block,
-                            cursor,
-                            doc_rev,
-                            text,
-                        });
-                        self.ghost_source = Some(GhostSource::CloudApi);
+                        self.set_ghost(&anchor, text, GhostSource::CloudApi, editor);
                         self.api_last_error = None;
                         self.api_failure_count = 0;
                         self.api_backoff_until = 0.0;
@@ -930,8 +1161,7 @@ impl CompletionService {
                     let _ = req;
                     self.record_api_failure(now, &err);
                     if self.ghost_source == Some(GhostSource::CloudApi) {
-                        editor.ghost_completion = None;
-                        self.ghost_source = None;
+                        self.clear_all_ghosts(editor);
                     }
                 }
             }
@@ -981,7 +1211,12 @@ impl CompletionService {
                 }
             }
         }
-        let base = self.prefs.local_base_url.trim().trim_end_matches('/').to_string();
+        let base = self
+            .prefs
+            .local_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         let base = if base.is_empty() {
             local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
         } else {
@@ -1030,8 +1265,7 @@ impl CompletionService {
         self.stats.failures += 1;
         self.local_last_error = Some(message.to_string());
         self.local_failure_count = self.local_failure_count.saturating_add(1).min(8);
-        let delay =
-            (1.0 * 2f64.powi((self.local_failure_count as i32 - 1).max(0))).min(30.0);
+        let delay = (1.0 * 2f64.powi((self.local_failure_count as i32 - 1).max(0))).min(30.0);
         self.local_backoff_until = now + delay;
         // 本地请求失败多与 Ollama / 模型变动有关，尽快重新探测模型列表。
         self.local_probe_error = None;
@@ -1042,8 +1276,7 @@ impl CompletionService {
 
     fn abort_for_tool_call(&mut self, now: f64, editor: &mut EditorState) {
         if !self.ghost_is_fast() {
-            editor.ghost_completion = None;
-            self.ghost_source = None;
+            self.clear_all_ghosts(editor);
         }
         if self.request.is_some() {
             self.abort_request(now, "智能体尝试调用工具，已取消本次补全");
@@ -1122,8 +1355,18 @@ impl CompletionService {
         doc.path.as_deref().hash(&mut h);
         editor.active.hash(&mut h);
         editor.last_cursor.hash(&mut h);
+        editor.table_keyboard_focus.hash(&mut h);
+        editor.table_cell.hash(&mut h);
+        editor.table_text_sel.hash(&mut h);
         if let Some(b) = doc.blocks.get(editor.active) {
-            editor::block_buffer(b).hash(&mut h);
+            editor::active_block_buffer(b, editor, editor.active).hash(&mut h);
+        }
+        if let Some((idx, grid, _)) = editor.table_draft.as_ref()
+            && *idx == editor.active
+            && let Some((_, r, c, _)) = editor.table_cell
+            && let Some(cell) = grid.get(r).and_then(|row| row.get(c))
+        {
+            cell.hash(&mut h);
         }
         h.finish()
     }
@@ -1151,19 +1394,57 @@ impl CompletionService {
     }
 
     fn validate_ghost(&mut self, doc: &Document, editor: &mut EditorState) {
-        if let Some(ghost) = editor.ghost_completion.as_ref()
-            && (ghost.doc_rev != doc.rev
-                || ghost.block != editor.active
-                || ghost.cursor != editor.last_cursor
-                || editor.sel.is_some()
-                || editor.cross_sel.is_some())
-        {
-            editor.ghost_completion = None;
+        let mut changed = false;
+        if let Some(ghost) = editor.ghost_completion.as_ref() {
+            let ok = self.formula_snapshot.is_none()
+                && ghost.doc_rev == doc.rev
+                && ghost.block == editor.active
+                && ghost.cursor == editor.last_cursor
+                && editor.sel.is_none()
+                && editor.cross_sel.is_none();
+            if !ok {
+                editor.ghost_completion = None;
+                changed = true;
+            }
+        }
+        if let Some(ghost) = editor.table_ghost_completion.as_ref() {
+            let ok = self.formula_snapshot.is_none()
+                && ghost.doc_rev == doc.rev
+                && ghost.block == editor.active
+                && matches!(doc.blocks.get(ghost.block), Some(Block::Table { .. }))
+                && editor.table_cell == Some((ghost.block, ghost.row, ghost.col, ghost.cursor))
+                && !editor.table_text_sel.is_some_and(|(b, r, c, a, z)| {
+                    (b, r, c) == (ghost.block, ghost.row, ghost.col) && a != z
+                })
+                && editor.sel.is_none()
+                && editor.cross_sel.is_none()
+                && editor.table_sel.is_none();
+            if !ok {
+                editor.table_ghost_completion = None;
+                changed = true;
+            }
+        }
+        if let Some(ghost) = self.formula_ghost.clone() {
+            let ok = self.formula_snapshot.as_ref().is_some_and(|snap| {
+                snap.kind == ghost.kind
+                    && snap.edit_target == ghost.edit_target
+                    && snap.focused
+                    && !snap.has_selection
+                    && snap.cursor == ghost.cursor
+                    && token_hash(&snap.text) == ghost.text_hash
+            });
+            if !ok {
+                self.formula_ghost = None;
+                changed = true;
+            }
+        }
+        if changed && !self.has_any_ghost(editor) {
             self.ghost_source = None;
         }
     }
 
     /// 主循环每帧调用：连接管理、取消过期请求、防抖触发与流式回复消费。
+    #[allow(dead_code)]
     pub fn tick(
         &mut self,
         ctx: &egui::Context,
@@ -1171,21 +1452,89 @@ impl CompletionService {
         editor: &mut EditorState,
         active: bool,
     ) {
+        self.tick_with_formula(ctx, doc, editor, active, None);
+    }
+
+    /// 与 `tick` 相同，并额外接收公式弹窗当前编辑态快照，用于支持公式续写。
+    pub fn tick_with_formula(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        editor: &mut EditorState,
+        active: bool,
+        formula_snapshot: Option<FormulaCompletionSnapshot>,
+    ) {
+        self.formula_snapshot = formula_snapshot;
+        self.tick_impl(ctx, doc, editor, active);
+    }
+
+    fn tick_impl(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        editor: &mut EditorState,
+        active: bool,
+    ) {
         let now = ctx.input(|i| i.time);
-        let ghost_before = editor.ghost_completion.as_ref().map(|g| g.text.clone());
+        let ghost_before = (
+            editor.ghost_completion.as_ref().map(|g| g.text.clone()),
+            editor
+                .table_ghost_completion
+                .as_ref()
+                .map(|g| g.text.clone()),
+            self.formula_ghost.as_ref().map(|g| g.text.clone()),
+        );
         self.update_ime_state(ctx);
         self.validate_ghost(doc, editor);
 
-        // 文档 / 光标 / 标签页变化：立即取消旧请求并清除旧幽灵文字，重新开始防抖。
-        let sig = Self::state_signature(doc, editor);
-        if self.last_sig != Some(sig) {
-            let first = self.last_sig.is_none();
-            self.last_sig = Some(sig);
-            if !first {
-                self.dirty_since = Some(now);
-                self.suppressed_sig = None;
-                self.cancel_all_inflight(now);
-                editor.ghost_completion = None;
+        // 文档 / 光标 / 标签页 / 公式编辑框变化：立即取消旧请求并清除旧幽灵文字，
+        // 重新开始防抖。公式弹窗打开期间用公式文本签名，关掉后把基线重置到编辑器。
+        if let Some(sig) = self.formula_snapshot.as_ref().map(|snap| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            doc.rev.hash(&mut h);
+            snap.kind.hash(&mut h);
+            snap.edit_target.hash(&mut h);
+            snap.text.hash(&mut h);
+            snap.cursor.hash(&mut h);
+            snap.focused.hash(&mut h);
+            snap.has_selection.hash(&mut h);
+            h.finish()
+        }) {
+            if self.formula_last_sig != Some(sig) {
+                let first = self.formula_last_sig.is_none();
+                self.formula_last_sig = Some(sig);
+                self.last_sig = Some(sig);
+                if first {
+                    self.cancel_all_inflight(now);
+                    self.clear_all_ghosts(editor);
+                    if std::mem::take(&mut self.formula_force_dirty) {
+                        self.dirty_since = Some(now);
+                        self.suppressed_sig = None;
+                    }
+                } else {
+                    self.dirty_since = Some(now);
+                    self.suppressed_sig = None;
+                    self.cancel_all_inflight(now);
+                    self.clear_all_ghosts(editor);
+                }
+            }
+        } else if self.formula_last_sig.is_some() {
+            self.formula_last_sig = None;
+            self.last_sig = Some(Self::state_signature(doc, editor));
+            self.dirty_since = None;
+            self.cancel_all_inflight(now);
+            self.clear_all_ghosts(editor);
+        } else {
+            let sig = Self::state_signature(doc, editor);
+            if self.last_sig != Some(sig) {
+                let first = self.last_sig.is_none();
+                self.last_sig = Some(sig);
+                if !first {
+                    self.dirty_since = Some(now);
+                    self.suppressed_sig = None;
+                    self.cancel_all_inflight(now);
+                    self.clear_all_ghosts(editor);
+                }
             }
         }
 
@@ -1193,14 +1542,13 @@ impl CompletionService {
         // 因此中文 / 日文等任意输入法提交文字后都能照常续写。
         if self.ime_composing {
             self.dirty_since = None;
-            if editor.ghost_completion.is_some()
+            if self.has_any_ghost(editor)
                 || self.request.is_some()
                 || self.local_request.is_some()
                 || self.api_request.is_some()
             {
                 self.cancel_all_inflight(now);
-                editor.ghost_completion = None;
-                self.ghost_source = None;
+                self.clear_all_ghosts(editor);
             }
         }
 
@@ -1225,8 +1573,7 @@ impl CompletionService {
             self.cancel_cloud_inflight(now);
             self.record_backoff(now, "补全响应超时，已丢弃");
             if !self.ghost_is_fast() {
-                editor.ghost_completion = None;
-                self.ghost_source = None;
+                self.clear_all_ghosts(editor);
             }
         }
         // 取消后智能体长时间没有结束当前轮：后台重建会话，避免永久卡在 busy。
@@ -1238,7 +1585,14 @@ impl CompletionService {
 
         self.maybe_request(now, ctx, doc, editor, active);
 
-        let ghost_after = editor.ghost_completion.as_ref().map(|g| g.text.clone());
+        let ghost_after = (
+            editor.ghost_completion.as_ref().map(|g| g.text.clone()),
+            editor
+                .table_ghost_completion
+                .as_ref()
+                .map(|g| g.text.clone()),
+            self.formula_ghost.as_ref().map(|g| g.text.clone()),
+        );
         if ghost_after != ghost_before {
             ctx.request_repaint();
         }
@@ -1294,14 +1648,33 @@ impl CompletionService {
         let Some(dirty_at) = self.dirty_since else {
             return;
         };
-        if !active
-            || !self.prefs.auto_complete
-            || editor.read_only
+        let formula_mode = self.formula_snapshot.is_some();
+        let table_mode = !formula_mode
+            && matches!(doc.blocks.get(editor.active), Some(Block::Table { .. }))
+            && editor.table_keyboard_focus;
+        if !active || !self.prefs.auto_complete || self.ime_composing {
+            self.dirty_since = None;
+            return;
+        }
+        if let Some(snap) = self.formula_snapshot.as_ref() {
+            if !snap.focused || snap.has_selection {
+                self.dirty_since = None;
+                return;
+            }
+        } else if table_mode {
+            if editor.read_only
+                || editor.sel.is_some()
+                || editor.cross_sel.is_some()
+                || editor.table_sel.is_some()
+            {
+                self.dirty_since = None;
+                return;
+            }
+        } else if editor.read_only
             || !editor.editor_focused
             || editor.sel.is_some()
             || editor.cross_sel.is_some()
-            || !editor.table_sel.is_none()
-            || self.ime_composing
+            || editor.table_sel.is_some()
         {
             self.dirty_since = None;
             return;
@@ -1315,7 +1688,23 @@ impl CompletionService {
             ctx.request_repaint_after(Duration::from_secs_f64((dirty_at + delay - now).max(0.015)));
             return;
         }
-        let Some((prompt, kind, prefix)) = build_completion_prompt(doc, editor) else {
+        let built = if let Some(snap) = self.formula_snapshot.as_ref() {
+            build_formula_completion_request(snap, doc, editor.active)
+        } else if table_mode {
+            build_table_completion_request(doc, editor)
+        } else {
+            build_completion_prompt(doc, editor).map(|(prompt, kind, prefix)| {
+                let anchor = CompletionAnchor {
+                    target: CompletionTarget::Block {
+                        block: editor.active,
+                        cursor: editor.last_cursor,
+                    },
+                    doc_rev: doc.rev,
+                };
+                (prompt, kind, prefix, anchor)
+            })
+        };
+        let Some((prompt, kind, prefix, anchor)) = built else {
             self.dirty_since = None;
             return;
         };
@@ -1328,12 +1717,8 @@ impl CompletionService {
             && !self.busy_session
             && now >= cloud_allowed
             && self.session_id.is_some();
-        let can_local = local_ready
-            && self.local_request.is_none()
-            && now >= local_allowed;
-        let can_api = api_ready
-            && self.api_request.is_none()
-            && now >= api_allowed;
+        let can_local = local_ready && self.local_request.is_none() && now >= local_allowed;
+        let can_api = api_ready && self.api_request.is_none() && now >= api_allowed;
         if !can_cloud && !can_local && !can_api {
             let mut next: Option<f64> = None;
             if cloud_ready && self.request.is_none() && !self.busy_session && now < cloud_allowed {
@@ -1352,27 +1737,15 @@ impl CompletionService {
         }
         let context_key = stable_hash(&prompt);
         if let Some(cached) = self.cache.get(&context_key).cloned() {
-            let block = editor.active;
-            let cursor = editor.last_cursor;
-            let doc_rev = doc.rev;
             self.stats.cache_hits += 1;
             self.cancel_local_inflight();
             self.cancel_api_inflight();
-            editor.ghost_completion = Some(GhostCompletion {
-                block,
-                cursor,
-                doc_rev,
-                text: cached,
-            });
-            self.ghost_source = Some(GhostSource::Cloud);
+            self.set_ghost(&anchor, cached, GhostSource::Cloud, editor);
             self.stats.completions_shown += 1;
             self.dirty_since = None;
             self.last_request_at = now;
             return;
         }
-        let block = editor.active;
-        let cursor = editor.last_cursor;
-        let doc_rev = doc.rev;
 
         if can_local {
             let base = self.prefs.local_base_url.trim().trim_end_matches('/');
@@ -1389,9 +1762,7 @@ impl CompletionService {
                 cancel.clone(),
             );
             self.local_request = Some(LocalPending {
-                block,
-                cursor,
-                doc_rev,
+                anchor: anchor.clone(),
                 started: now,
                 raw: String::new(),
                 kind,
@@ -1416,9 +1787,7 @@ impl CompletionService {
                 cancel.clone(),
             );
             self.api_request = Some(ApiPending {
-                block,
-                cursor,
-                doc_rev,
+                anchor: anchor.clone(),
                 started: now,
                 raw: String::new(),
                 kind,
@@ -1449,9 +1818,7 @@ impl CompletionService {
                 return;
             }
             self.request = Some(PendingRequest {
-                block,
-                cursor,
-                doc_rev,
+                anchor,
                 started: now,
                 raw: String::new(),
                 kind,
@@ -1464,6 +1831,18 @@ impl CompletionService {
             self.stats.requests += 1;
             ctx.request_repaint_after(Duration::from_millis(30));
         }
+    }
+
+    /// 公式弹窗内 Tab 接受补全：重置公式签名基线，并按「下一个编辑建议」开关
+    /// 决定是否立刻在落点继续请求。
+    pub fn on_formula_accepted(&mut self, now: f64) {
+        self.stats.accepted += 1;
+        self.formula_last_sig = None;
+        self.formula_force_dirty = self.prefs.next_edit_suggestion;
+        self.dirty_since = None;
+        self.suppressed_sig = None;
+        self.cancel_all_inflight(now);
+        self.ghost_source = None;
     }
 
     /// Tab 接受补全后由应用层调用：更新调度基线，避免立刻在下一位置再次触发。
@@ -1483,8 +1862,7 @@ impl CompletionService {
         self.stats.dismissed += 1;
         self.dirty_since = None;
         self.suppressed_sig = self.last_sig;
-        editor.ghost_completion = None;
-        self.ghost_source = None;
+        self.clear_all_ghosts(editor);
         self.cancel_all_inflight(now);
     }
 }
@@ -1519,6 +1897,18 @@ fn completable_kind(block: &Block) -> Option<CompletionBlockKind> {
         Block::Heading { .. } => Some(CompletionBlockKind::Heading),
         Block::List { .. } => Some(CompletionBlockKind::List),
         Block::Quote { .. } => Some(CompletionBlockKind::Quote),
+        Block::Footnote { .. } => Some(CompletionBlockKind::Footnote),
+        Block::Div { tag, .. } => {
+            if crate::ast::callout_kind(tag).is_some() {
+                Some(CompletionBlockKind::Callout)
+            } else {
+                Some(CompletionBlockKind::Div)
+            }
+        }
+        Block::Code { .. } => Some(CompletionBlockKind::Code),
+        Block::CodeGroup { .. } => Some(CompletionBlockKind::CodeGroup),
+        Block::Diagram { .. } => Some(CompletionBlockKind::Diagram),
+        Block::FrontMatter { .. } => Some(CompletionBlockKind::FrontMatter),
         _ => None,
     }
 }
@@ -1604,14 +1994,14 @@ pub(crate) fn build_completion_prompt(
 ) -> Option<(String, CompletionBlockKind, String)> {
     let block = doc.blocks.get(editor.active)?;
     let kind = completable_kind(block)?;
-    let buffer = editor::block_buffer(block);
+    let buffer = editor::active_block_buffer(block, editor, editor.active);
     let len = buffer.chars().count();
     let cursor = editor.last_cursor.min(len);
     if cursor == 0 || cursor != len || buffer.trim().is_empty() {
         return None;
     }
 
-    let active_plain = editor::block_buffer(block);
+    let active_plain = buffer.clone();
     let mut prev = String::new();
     for b in doc.blocks[..editor.active].iter().rev() {
         let src = b.source();
@@ -1664,9 +2054,23 @@ pub(crate) fn build_completion_prompt(
         tail_chars(&headings.join(" / "), 400)
     };
     let special = kind.rule();
+    let (line_hint, char_hint) = match kind {
+        CompletionBlockKind::Heading => ("只续写同一行、不要换行", "约 40 字以内"),
+        CompletionBlockKind::TableCell => ("只写一行、不要换行", "约 40 字以内"),
+        CompletionBlockKind::Code | CompletionBlockKind::CodeGroup => {
+            ("最多 8 行", "约 200 字以内")
+        }
+        CompletionBlockKind::Diagram | CompletionBlockKind::FrontMatter => {
+            ("最多 6 行", "约 160 字以内")
+        }
+        CompletionBlockKind::MathFormula | CompletionBlockKind::ChemFormula => {
+            ("最多 2 行", "约 120 字以内")
+        }
+        _ => ("1～2 行", "约 80 字以内"),
+    };
     let prompt = format!(
         "你是 Markdown 编辑器的光标处续写引擎。直接输出紧接光标后的续写文字，不要思考过程、解释、引号或代码围栏。\n\
-         要求：不重复已出现的文字；不调用工具；1～2 行、约 80 字以内；无把握就返回空；保持语言和行内格式连贯。\n\
+         要求：不重复已出现的文字；不调用工具；{line_hint}、{char_hint}；无把握就返回空；保持语言和行内格式连贯。\n\
          当前块类型：{}。{}\n\
          标题路径：{heading_path}\n\
          上文：\n<<<\n{prev}\n>>>\n\
@@ -1679,19 +2083,162 @@ pub(crate) fn build_completion_prompt(
     Some((prompt, kind, buffer))
 }
 
+/// 表格单元格续写上下文：仅在当前表格单元格聚焦、无选区、光标在格尾且单元格非空时返回。
+fn build_table_completion_request(
+    doc: &Document,
+    editor: &EditorState,
+) -> Option<(String, CompletionBlockKind, String, CompletionAnchor)> {
+    let block = doc.blocks.get(editor.active)?;
+    if !matches!(block, Block::Table { .. }) || !editor.table_keyboard_focus {
+        return None;
+    }
+    let (draft_idx, grid, _) = editor.table_draft.as_ref()?;
+    if *draft_idx != editor.active {
+        return None;
+    }
+    let (block_idx, row, col, caret) = editor.table_cell?;
+    if block_idx != editor.active {
+        return None;
+    }
+    if editor
+        .table_text_sel
+        .is_some_and(|(b, r, c, a, z)| (b, r, c) == (block_idx, row, col) && a != z)
+    {
+        return None;
+    }
+    let cell = grid.get(row)?.get(col)?;
+    let len = cell.chars().count();
+    let cursor = caret.min(len);
+    if cursor == 0 || cursor != len || cell.trim().is_empty() {
+        return None;
+    }
+    let kind = CompletionBlockKind::TableCell;
+    let mut prev = String::new();
+    for b in doc.blocks[..editor.active].iter().rev() {
+        let src = b.source();
+        if src.trim().is_empty() {
+            continue;
+        }
+        let candidate = if prev.is_empty() {
+            src.to_string()
+        } else {
+            format!("{src}\n\n{prev}")
+        };
+        let candidate = tail_chars(&candidate, 320);
+        if candidate.chars().count() >= 320 {
+            prev = candidate;
+            break;
+        }
+        prev = candidate;
+    }
+    let header = grid
+        .first()
+        .filter(|r| r.len() > 1)
+        .map(|r| r.join(" | "))
+        .unwrap_or_default();
+    let header_line = if header.trim().is_empty() {
+        String::new()
+    } else {
+        format!("表格表头：{header}\n")
+    };
+    let prompt = format!(
+        "你是 Markdown 编辑器的表格单元格续写引擎。直接输出紧接光标后的单元格文字，不要思考过程、解释、引号或代码围栏。\n\
+         要求：不重复已出现的文字；不调用工具；只写一行、约 40 字以内；无把握就返回空；保持语言和行内格式连贯。\n\
+         当前块类型：{}。{}\n\
+         {header_line}上文：\n<<<\n{prev}\n>>>\n\
+         当前单元格文本（光标在末尾）：\n<<<\n{cell}\n>>>\n\
+         只输出续写文本：",
+        kind.label(),
+        kind.rule(),
+    );
+    let anchor = CompletionAnchor {
+        target: CompletionTarget::TableCell {
+            block: block_idx,
+            row,
+            col,
+            cursor,
+            cell_hash: token_hash(cell),
+        },
+        doc_rev: doc.rev,
+    };
+    Some((prompt, kind, cell.clone(), anchor))
+}
+
+/// 公式弹窗续写上下文：仅在编辑框聚焦、无选区、光标在文本末尾且内容非空时返回。
+fn build_formula_completion_request(
+    snapshot: &FormulaCompletionSnapshot,
+    doc: &Document,
+    active: usize,
+) -> Option<(String, CompletionBlockKind, String, CompletionAnchor)> {
+    if !snapshot.focused || snapshot.has_selection {
+        return None;
+    }
+    let text = snapshot.text.clone();
+    let len = text.chars().count();
+    let cursor = snapshot.cursor.min(len);
+    if cursor == 0 || cursor != len || text.trim().is_empty() {
+        return None;
+    }
+    let kind = match snapshot.kind {
+        FormulaCompletionKind::Math => CompletionBlockKind::MathFormula,
+        FormulaCompletionKind::Chem => CompletionBlockKind::ChemFormula,
+    };
+    let context = doc
+        .blocks
+        .get(active)
+        .map(|b| tail_chars(b.source(), 360))
+        .unwrap_or_default();
+    let prompt = format!(
+        "你是 Markdown 编辑器的公式编辑框续写引擎。直接输出紧接光标后的公式文本，不要思考过程、解释、引号或 Markdown 围栏。\n\
+         要求：不重复已出现的公式文字；不调用工具；保持 LaTeX / 化学语法正确；无把握就返回空。\n\
+         当前编辑类型：{}。{}\n\
+         文档当前公式块上下文：\n<<<\n{context}\n>>>\n\
+         当前公式文本（光标在末尾）：\n<<<\n{text}\n>>>\n\
+         只输出续写文本：",
+        kind.label(),
+        kind.rule(),
+    );
+    let anchor = CompletionAnchor {
+        target: CompletionTarget::Formula {
+            kind: snapshot.kind,
+            edit_target: snapshot.edit_target,
+            cursor,
+            text_hash: token_hash(&text),
+        },
+        doc_rev: doc.rev,
+    };
+    Some((prompt, kind, text, anchor))
+}
+
 /// 清理模型输出：去解释性前后缀 / 代码围栏 / 重复前缀 / 列表标记，并限制行数与字数。
 pub(crate) fn sanitize_completion(raw: &str, prefix: &str, kind: CompletionBlockKind) -> String {
     let raw = raw.replace("\r\n", "\n").replace('\r', "\n");
     let raw = raw.trim_start_matches('\u{feff}');
-    let wants_leading_space = raw.starts_with(' ') && !raw.starts_with("  ");
-    let mut s = raw.trim().to_string();
+    let wants_leading_space = !kind.preserve_leading_whitespace()
+        && !matches!(
+            kind,
+            CompletionBlockKind::TableCell
+                | CompletionBlockKind::MathFormula
+                | CompletionBlockKind::ChemFormula
+        )
+        && raw.starts_with(' ')
+        && !raw.starts_with("  ");
+    let mut s = if kind.preserve_leading_whitespace() {
+        raw.trim_end().to_string()
+    } else {
+        raw.trim().to_string()
+    };
     if s.is_empty() {
         return String::new();
     }
     if s.contains("```") {
         if s.starts_with("```") {
             if let Some((_, rest)) = s.split_once('\n') {
-                s = rest.trim().to_string();
+                s = if kind.preserve_leading_whitespace() {
+                    rest.trim_end().to_string()
+                } else {
+                    rest.trim().to_string()
+                };
             } else {
                 return String::new();
             }
@@ -1758,6 +2305,39 @@ pub(crate) fn sanitize_completion(raw: &str, prefix: &str, kind: CompletionBlock
         }
         break;
     }
+    // 表格单元格续写只允许单行：模型若返回多行，取第一行非空文字。
+    if kind == CompletionBlockKind::TableCell
+        && let Some(first) = s.lines().map(str::trim).find(|l| !l.is_empty())
+    {
+        s = first.to_string();
+    }
+    // 公式编辑框里只需要公式正文：模型若把整段结果包在定界符或 \\ce{} 里，
+    // 去掉外层包裹，避免接受后出现 $$...$$ / \\ce{...} 重复。
+    if matches!(
+        kind,
+        CompletionBlockKind::MathFormula | CompletionBlockKind::ChemFormula
+    ) {
+        let t = s.trim();
+        let unwrapped = if let Some(inner) = t.strip_prefix("$$").and_then(|x| x.strip_suffix("$$"))
+        {
+            Some(inner)
+        } else if let Some(inner) = t.strip_prefix("\\[").and_then(|x| x.strip_suffix("\\]")) {
+            Some(inner)
+        } else if let Some(inner) = t.strip_prefix("\\(").and_then(|x| x.strip_suffix("\\)")) {
+            Some(inner)
+        } else if t.len() >= 2 && t.starts_with('$') && t.ends_with('$') {
+            Some(&t[1..t.len() - 1])
+        } else if kind == CompletionBlockKind::ChemFormula
+            && let Some(inner) = t.strip_prefix("\\ce{").and_then(|x| x.strip_suffix('}'))
+        {
+            Some(inner)
+        } else {
+            None
+        };
+        if let Some(inner) = unwrapped {
+            s = inner.trim().to_string();
+        }
+    }
     let lower = s.to_lowercase();
     if s.starts_with("抱歉")
         || s.starts_with("无法")
@@ -1772,15 +2352,11 @@ pub(crate) fn sanitize_completion(raw: &str, prefix: &str, kind: CompletionBlock
         .lines()
         .map(|line| match kind {
             CompletionBlockKind::List => strip_md_line_prefix(line),
-            CompletionBlockKind::Quote => strip_quote_prefix(line),
+            CompletionBlockKind::Quote | CompletionBlockKind::Callout => strip_quote_prefix(line),
             _ => line.to_string(),
         })
         .collect();
-    if kind == CompletionBlockKind::Heading {
-        lines.truncate(1);
-    } else {
-        lines.truncate(kind.max_lines());
-    }
+    lines.truncate(kind.max_lines());
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }

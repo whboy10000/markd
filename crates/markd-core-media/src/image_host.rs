@@ -619,26 +619,15 @@ pub fn is_offline_upload_error(msg: &str) -> bool {
     msg.starts_with("当前无网络连接")
 }
 
-/// 探测本机是否还有可用网络：依次尝试连接几个公共 DNS/HTTPS 地址，
-/// 任意一个能建立 TCP 连接就认为有网。用短超时避免断网时界面等待过久。
+/// 探测本机是否还有可用网络：IPv4 与 IPv6 公共目标交错尝试，
+/// 任意一个能建立 TCP 连接就认为有网。纯 IPv6 环境不会被误判离线。
 pub fn network_available() -> bool {
-    const TARGETS: &[([u8; 4], u16)] = &[
-        ([223, 5, 5, 5], 443),
-        ([223, 6, 6, 6], 443),
-        ([114, 114, 114, 114], 53),
-        ([1, 1, 1, 1], 443),
-    ];
-    let addrs: Vec<std::net::SocketAddr> = TARGETS
-        .iter()
-        .map(|(ip, port)| std::net::SocketAddr::from((*ip, *port)))
-        .collect();
-    probe_network_addresses(&addrs, std::time::Duration::from_millis(600))
+    markd_core_net::probe::network_available()
 }
 
+#[cfg(test)]
 fn probe_network_addresses(addrs: &[std::net::SocketAddr], timeout: std::time::Duration) -> bool {
-    addrs
-        .iter()
-        .any(|addr| std::net::TcpStream::connect_timeout(addr, timeout).is_ok())
+    markd_core_net::probe_any_address(addrs, timeout)
 }
 
 /// 带退避重试的执行器：最多 `max_attempts` 次，仅对 `is_retryable_upload_error`
@@ -831,6 +820,14 @@ fn gitee_public_url(cfg: &ImageHostConfig, path: &str) -> String {
     )
 }
 
+/// 图床请求统一走显式双栈客户端（短建连超时 + IPv6/IPv4 自动回退）。
+fn image_host_agent() -> ureq::Agent {
+    markd_core_net::dual_stack_builder!()
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build()
+        .into()
+}
+
 fn upload_gitee(cfg: &ImageHostConfig, path: &str, bytes: &[u8]) -> Result<String, String> {
     use base64::Engine as _;
 
@@ -841,7 +838,9 @@ fn upload_gitee(cfg: &ImageHostConfig, path: &str, bytes: &[u8]) -> Result<Strin
         "message": format!("markd: 上传图片 {name}"),
         "branch": cfg.branch.trim(),
     });
-    let mut resp = ureq::post(&gitee_endpoint(cfg, path))
+    let agent = image_host_agent();
+    let mut resp = agent
+        .post(&gitee_endpoint(cfg, path))
         .header("User-Agent", "markd-image-host/1.0")
         .header("Content-Type", "application/json")
         .send_json(&body)
@@ -953,7 +952,9 @@ fn github_put(
     bytes: &[u8],
     sha: Option<&str>,
 ) -> Result<String, GithubError> {
-    let mut resp = ureq::put(&github_endpoint(cfg, path))
+    let agent = image_host_agent();
+    let mut resp = agent
+        .put(&github_endpoint(cfg, path))
         .header("Authorization", format!("Bearer {}", cfg.token.trim()))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
@@ -974,7 +975,9 @@ fn github_put(
 /// 读回同路径已有文件的 SHA：GitHub 覆盖写必须带上它。读不到返回 None。
 fn github_existing_sha(cfg: &ImageHostConfig, path: &str) -> Option<String> {
     let url = format!("{}?ref={}", github_endpoint(cfg, path), cfg.branch.trim());
-    let mut resp = ureq::get(&url)
+    let agent = image_host_agent();
+    let mut resp = agent
+        .get(&url)
         .header("Authorization", format!("Bearer {}", cfg.token.trim()))
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "markd-image-host/1.0")
@@ -1132,7 +1135,9 @@ fn upload_oss(cfg: &ImageHostConfig, key: &str, bytes: &[u8]) -> Result<String, 
         key,
     );
     let sig = v1_signature(cfg.oss_access_key_secret.trim(), &sts)?;
-    ureq::put(&oss_put_url(cfg, key))
+    let agent = image_host_agent();
+    agent
+        .put(&oss_put_url(cfg, key))
         .header("Date", &date)
         .header("Content-Type", &ct)
         .header(
@@ -1404,7 +1409,7 @@ fn upload_qiniu(cfg: &ImageHostConfig, key: &str, bytes: &[u8]) -> Result<String
         bytes,
     );
     // 关掉「非 2xx 直接抛错」，这样才能读到七牛的错误正文。
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(60)))
         .build()
@@ -1728,7 +1733,7 @@ fn upload_volc(cfg: &ImageHostConfig, key: &str, bytes: &[u8]) -> Result<String,
         &signed_headers.join(";"),
         &canonical,
     );
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(60)))
         .build()
@@ -2029,7 +2034,7 @@ fn upload_bos(cfg: &ImageHostConfig, key: &str, bytes: &[u8]) -> Result<String, 
     let sign_key = bos_sign_key(cfg.bos_secret_access_key.trim(), &info);
     let sts = bos_string_to_sign("PUT", &canonical_uri, &bos_canonical_headers(&headers));
     let auth = bos_authorization(&info, &sign_key, &sts);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(60)))
         .build()
@@ -2271,7 +2276,7 @@ fn upload_obs(cfg: &ImageHostConfig, key: &str, bytes: &[u8]) -> Result<String, 
     let sts = obs_string_to_sign(&content_type, &date, cfg.obs_bucket.trim(), key);
     let sig = v1_signature(cfg.obs_secret_access_key.trim(), &sts)?;
     let auth = obs_authorization(cfg.obs_access_key_id.trim(), &sig);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(60)))
         .build()
@@ -2564,7 +2569,7 @@ fn upload_cos(cfg: &ImageHostConfig, key: &str, bytes: &[u8]) -> Result<String, 
     let sts = cos_string_to_sign(&sign_time, &cos_format_str(key, &canonical));
     let sig = cos_signature(cfg.cos_secret_key.trim(), &sign_time, &sts);
     let auth = cos_authorization(cfg.cos_secret_id.trim(), &sign_time, &header_list, &sig);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(60)))
         .build()
@@ -2664,7 +2669,7 @@ impl ImageLinkCheck {
 /// 检测一个外部图片链接是否可访问：先发 HEAD（省流量），服务器不支持 HEAD
 /// （405/501）时退回 GET 只读响应头。在后台线程里调用，不要卡住 UI。
 pub fn check_remote_image_link(url: &str) -> ImageLinkCheck {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .timeout_global(Some(std::time::Duration::from_secs(12)))
         .build()
         .into();
@@ -2712,7 +2717,7 @@ pub fn check_remote_image_link(url: &str) -> ImageLinkCheck {
 }
 
 pub fn fetch_remote_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
         .into();

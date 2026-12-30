@@ -681,7 +681,7 @@ fn extract_typst_binary(archive: &Path, kind: ArchiveKind) -> Result<Vec<u8>, St
 /// 构造 HTTP 客户端：环境变量代理优先；macOS GUI 从 Dock 启动时拿不到 shell
 /// 环境变量，再补一次系统代理读取（与字体下载一致）。
 fn build_agent() -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT));
+    let mut builder = markd_core_net::dual_stack_builder!().timeout_global(Some(TIMEOUT));
     if ureq::Proxy::try_from_env().is_none()
         && let Some(uri) = system_proxy_uri()
         && let Ok(proxy) = ureq::Proxy::new(&uri)

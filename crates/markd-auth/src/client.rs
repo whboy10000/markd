@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-
 use serde::de::DeserializeOwned;
 use ureq::http::Response;
 
@@ -32,7 +31,7 @@ impl AccountClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let base_url = base_url.into().trim().trim_end_matches('/').to_string();
         // 关掉「非 2xx 直接抛错」，这样才能读到后端统一的错误体（code + message）。
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
@@ -259,7 +258,10 @@ mod tests {
 
     #[test]
     fn api_error_parses_unified_body() {
-        let e = api_error(409, r#"{"error":{"code":"USERNAME_TAKEN","message":"用户名已被占用"}}"#);
+        let e = api_error(
+            409,
+            r#"{"error":{"code":"USERNAME_TAKEN","message":"用户名已被占用"}}"#,
+        );
         assert_eq!(
             e,
             AuthError::Api {

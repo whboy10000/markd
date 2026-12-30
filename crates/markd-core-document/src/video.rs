@@ -358,7 +358,7 @@ pub fn video_info(json: &serde_json::Value, ep_id: Option<&str>) -> Option<Video
 
 /// 取封面与标题；网络失败或结构变化返回 `None`，卡片退化成纯链接样式。
 pub fn fetch_video_info(src: &VideoSource) -> Option<VideoInfo> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = markd_core_net::dual_stack_builder!()
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .build()
         .into();

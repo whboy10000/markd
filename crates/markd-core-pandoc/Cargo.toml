@@ -12,3 +12,4 @@ tar.workspace = true
 lzma-rs.workspace = true
 zip.workspace = true
 serde.workspace = true
+markd-core-net.workspace = true

@@ -5,6 +5,7 @@
 //! 独立出来后，只通过 [`TableEditOutcome`] 回传写回源码与变更标记。
 
 use super::super::*;
+use super::paint_ghost_text_clipped;
 use super::table_cell_at;
 
 /// 表格表头与首列的基础字重是粗体：行内排版默认把 proportional 段落在
@@ -189,8 +190,7 @@ pub(in crate::editor) fn show_active_table(
             let mut row_heights: Vec<f32> = Vec::with_capacity(visible_data_rows + 1);
             // 每格文字（含空格的单行光标高度）的实测高度：用于把每格文字块在整行高度里
             // 垂直居中，而不是让 TextEdit 按整行最小高度把文字顶在上/下边缘。
-            let mut cell_text_heights: Vec<Vec<f32>> =
-                Vec::with_capacity(visible_data_rows + 1);
+            let mut cell_text_heights: Vec<Vec<f32>> = Vec::with_capacity(visible_data_rows + 1);
             for (ri, row) in grid.iter().take(visible_data_rows + 1).enumerate() {
                 let is_head = ri == 0;
                 let text_size = if is_head { head_size } else { body_size };
@@ -258,439 +258,498 @@ pub(in crate::editor) fn show_active_table(
                     egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
                 })
                 .show(ui, |ui| {
-            ui.set_min_width(content_w);
-            ui.set_max_width(content_w);
-            let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
-            let mut cell_fills: Vec<Vec<egui::Color32>> = Vec::new();
-            let mut sticky_for_plus: Option<egui::Rect> = None;
-            egui::Grid::new(("table_edit", idx))
-                .spacing(egui::Vec2::new(0.0, 0.0))
-                .min_col_width(0.0)
-                .max_col_width(content_w)
-                .show(ui, |ui| {
-                    for (ri, row) in grid.iter_mut().enumerate().take(visible_data_rows + 1) {
-                        let mut cell_rects: Vec<egui::Rect> = Vec::new();
-                        let mut cell_row_fills: Vec<egui::Color32> = Vec::new();
-                        let cell_min_h = row_heights
-                            .get(ri)
-                            .copied()
-                            .unwrap_or(min_content_h + CELL_MARGIN_Y);
-                        for (ci, cell) in row.iter_mut().enumerate() {
-                            let cell_w =
-                                col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
-                            let is_head = ri == 0;
-                            let active_here = active_draw == Some((ri, ci));
-                            let active_row = active_draw.map(|(r, _)| r) == Some(ri);
-                            let active_col = active_draw.map(|(_, c)| c) == Some(ci);
-                            let fill = render::table_cell_fill(
-                                &pal,
-                                display.zebra,
-                                is_head,
-                                ri.saturating_sub(1),
-                                active_here,
-                                active_row,
-                                active_col,
-                            );
-                            let color = if is_head {
-                                pal.head_ink()
-                            } else if ci == 0 {
-                                pal.ink
-                            } else {
-                                pal.ink_soft
-                            };
-                            let text_size = if is_head { head_size } else { body_size };
-                            let family = if is_head || ci == 0 {
-                                egui::FontFamily::Name("markd-bold".into())
-                            } else {
-                                egui::FontFamily::Proportional
-                            };
-                            let a = aligns.get(ci).copied().unwrap_or(crate::ast::Align::Left);
-                            // 文字块在格内垂直居中靠 TextEdit 上下内边距补齐，垂直对齐必须是
-                            // TOP：否则空单元格 galley 高度为 0，CENTER 会把光标起点放在格子
-                            // 中线，光标只往下延伸半截，看起来一直靠下。
-                            let align2 = match a {
-                                crate::ast::Align::Left => egui::Align2::LEFT_TOP,
-                                crate::ast::Align::Center => egui::Align2::CENTER_TOP,
-                                crate::ast::Align::Right => egui::Align2::RIGHT_TOP,
-                            };
-                            let will_focus = state.table_focus == Some((ri, ci));
-                            let before_cell_state = (state.table_cell, state.table_text_sel);
-                            let font_id = egui::FontId::new(text_size, family);
-                            let line_h =
-                                ui.fonts_mut(|f| f.row_height(&font_id)) + extra_line_spacing;
-                            let content_h = cell_text_heights
-                                .get(ri)
-                                .and_then(|r| r.get(ci))
-                                .copied()
-                                .unwrap_or(0.0)
-                                .max(line_h);
-                            let pad_total = (cell_min_h - content_h).max(0.0);
-                            let pad_top = (pad_total * 0.5).round() as i8;
-                            let pad_bottom = (pad_total - pad_top as f32).round() as i8;
-                            // 单元格与主编辑区同一套行内富文本排版：缓冲区仍是原始
-                            // Markdown，标记以 0.1px 透明字隐藏，光标仍按缓冲区字符
-                            // 下标工作。只有当光标停在本格（且没有拖选）时才把光标
-                            // 位置交给排版器——这样点在加粗 / 颜色正文内部不展开源码，
-                            // 只有光标落到格式正文首字之前才露出对应开闭标记。
-                            let cell_selected =
-                                state.table_text_sel.is_some_and(|(b, sr, sc, a, z)| {
-                                    b == idx && sr == ri && sc == ci && a != z
-                                });
-                            let cell_cursor = if cell_selected {
-                                None
-                            } else {
-                                state
-                                    .table_cell
-                                    .filter(|(b, r, c, _)| (*b, *r, *c) == (idx, ri, ci))
-                                    .map(|(_, _, _, caret)| caret)
-                            };
-                            let table_bold = is_head || ci == 0;
-                            let mut layouter =
-                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                                    let mut job = render::inline_job_for_table(
-                                        buf.as_str(),
-                                        theme,
-                                        text_size,
-                                        color,
-                                        wrap,
-                                        cell_cursor,
-                                        None,
+                    ui.set_min_width(content_w);
+                    ui.set_max_width(content_w);
+                    let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
+                    let mut cell_fills: Vec<Vec<egui::Color32>> = Vec::new();
+                    let mut sticky_for_plus: Option<egui::Rect> = None;
+                    egui::Grid::new(("table_edit", idx))
+                        .spacing(egui::Vec2::new(0.0, 0.0))
+                        .min_col_width(0.0)
+                        .max_col_width(content_w)
+                        .show(ui, |ui| {
+                            for (ri, row) in grid.iter_mut().enumerate().take(visible_data_rows + 1)
+                            {
+                                let mut cell_rects: Vec<egui::Rect> = Vec::new();
+                                let mut cell_row_fills: Vec<egui::Color32> = Vec::new();
+                                let cell_min_h = row_heights
+                                    .get(ri)
+                                    .copied()
+                                    .unwrap_or(min_content_h + CELL_MARGIN_Y);
+                                for (ci, cell) in row.iter_mut().enumerate() {
+                                    let cell_w =
+                                        col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
+                                    let is_head = ri == 0;
+                                    let active_here = active_draw == Some((ri, ci));
+                                    let active_row = active_draw.map(|(r, _)| r) == Some(ri);
+                                    let active_col = active_draw.map(|(_, c)| c) == Some(ci);
+                                    let fill = render::table_cell_fill(
+                                        &pal,
+                                        display.zebra,
+                                        is_head,
+                                        ri.saturating_sub(1),
+                                        active_here,
+                                        active_row,
+                                        active_col,
                                     );
-                                    job.halign = align2.x();
-                                    job.keep_trailing_whitespace = true;
-                                    if table_bold {
-                                        apply_table_bold(&mut job);
-                                    }
-                                    for section in &mut job.sections {
-                                        section.format.line_height = Some(line_h);
-                                    }
-                                    render::strip_link_underlines(&mut job, theme.link);
-                                    ui.fonts_mut(|f| f.layout_job(job))
-                                };
-                            // 单元格底色与行内代码 / 井号胶囊底形要垫在文字下层：先在
-                            // 当前 painter 占一个槽位，等 TextEdit 排版完成后统一塞进去，
-                            // 否则 TextEdit 的文字 / 选区会反过来盖在芯片底色上。
-                            let under_text = ui.painter().add(egui::Shape::Noop);
-                            let out = egui::TextEdit::multiline(cell)
-                                // 单行自然高度 + min_size 撑到整格高度：TextEdit 本身仍占满
-                                // 整格（底色 / 命中 / 边框一致），但文字块通过上下内边距在格内
-                                // 垂直居中；多行内容超过行高时仍可自然撑高。
-                                .desired_rows(1)
-                                .min_size(egui::Vec2::new(0.0, cell_min_h))
-                                // 0.37 的 TextEdit 外框宽度等于 desired_width（内边距
-                                // 在框内扣，不额外加宽）：这里必须给整列宽，否则每列
-                                // 都会在右侧少 26px，表格末尾留白、行线接不上外框。
-                                .desired_width(cell_w.max(8.0))
-                                .align(align2)
-                                .font(font_id)
-                                .text_color(color)
-                                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                                    left: 13,
-                                    right: 13,
-                                    top: pad_top,
-                                    bottom: pad_bottom,
-                                }))
-                                .layouter(&mut layouter)
-                                .show(ui);
-                            let r = out.response.clone();
-                            let mut bg_shapes = vec![egui::Shape::rect_filled(r.rect, 0.0, fill)];
-                            let styles =
-                                crate::ast::inline_code_styles_in_source(&out.galley.job.text);
-                            bg_shapes.extend(render::inline_code_bg_shapes_styled(
-                                &out.galley,
-                                out.galley_pos,
-                                theme,
-                                &styles,
-                            ));
-                            let hover = ui.input(|i| i.pointer.hover_pos());
-                            bg_shapes.extend(render::tag_bg_shapes(
-                                &out.galley,
-                                out.galley_pos,
-                                theme,
-                                hover,
-                            ));
-                            bg_shapes.extend(render::block_ref_bg_shapes_from_source(
-                                &out.galley,
-                                out.galley_pos,
-                                theme,
-                                hover,
-                            ));
-                            ui.painter().set(under_text, egui::Shape::Vec(bg_shapes));
-                            cell_rects.push(r.rect);
-                            cell_row_fills.push(fill);
-                            // 聚焦请求：点击进入那一格时按点击位置放光标；
-                            // Tab / Enter / 插入行列后全选内容。
-                            if will_focus {
-                                state.table_focus = None;
-                                let select_all = state.table_focus_select_all;
-                                state.table_focus_select_all = false;
-                                let mut ts =
-                                    egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-                                let len = cell.chars().count();
-                                if let Some((fa, fz)) = state.table_focus_range.take() {
-                                    // 行内格式包好标记后保持选中，方便再按一次同一快捷键取消。
-                                    let (a, z) = (fa.min(len), fz.min(len));
-                                    let cr = if a == z {
-                                        egui::text::CCursorRange::one(egui::text::CCursor::new(a))
+                                    let color = if is_head {
+                                        pal.head_ink()
+                                    } else if ci == 0 {
+                                        pal.ink
                                     } else {
-                                        egui::text::CCursorRange::two(
-                                            egui::text::CCursor::new(a),
-                                            egui::text::CCursor::new(z),
-                                        )
+                                        pal.ink_soft
                                     };
-                                    ts.cursor.set_char_range(Some(cr));
-                                    state.table_text_sel = Some((idx, ri, ci, a, z));
-                                    state.table_cell = Some((idx, ri, ci, a));
-                                } else if select_all {
-                                    ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                        egui::text::CCursor::new(0),
-                                        egui::text::CCursor::new(len),
-                                    )));
-                                    state.table_text_sel = Some((idx, ri, ci, 0, len));
-                                    state.table_cell = Some((idx, ri, ci, 0));
-                                } else {
-                                    let pos = state
-                                        .table_focus_caret
-                                        .take()
-                                        .unwrap_or(if state.table_caret_end { len } else { 0 })
-                                        .min(len);
-                                    ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                                        egui::text::CCursor::new(pos),
-                                    )));
-                                    state.table_text_sel = Some((idx, ri, ci, pos, pos));
-                                    state.table_cell = Some((idx, ri, ci, pos));
-                                }
-                                ts.store(ui.ctx(), r.id);
-                                r.request_focus();
-                            }
-                            // 单元格空值与未聚焦时显示柔和破折号占位。
-                            if cell.trim().is_empty() && !r.has_focus() && !will_focus {
-                                let p = ui.painter();
-                                let ph = pal.alpha(pal.muted, 0.5);
-                                let g = p.layout_no_wrap(
-                                    "—".to_owned(),
-                                    egui::FontId::proportional(text_size),
-                                    ph,
-                                );
-                                let x = match a {
-                                    crate::ast::Align::Left => r.rect.left() + 13.0,
-                                    crate::ast::Align::Center => {
-                                        r.rect.center().x - g.size().x / 2.0
+                                    let text_size = if is_head { head_size } else { body_size };
+                                    let family = if is_head || ci == 0 {
+                                        egui::FontFamily::Name("markd-bold".into())
+                                    } else {
+                                        egui::FontFamily::Proportional
+                                    };
+                                    let a =
+                                        aligns.get(ci).copied().unwrap_or(crate::ast::Align::Left);
+                                    // 文字块在格内垂直居中靠 TextEdit 上下内边距补齐，垂直对齐必须是
+                                    // TOP：否则空单元格 galley 高度为 0，CENTER 会把光标起点放在格子
+                                    // 中线，光标只往下延伸半截，看起来一直靠下。
+                                    let align2 = match a {
+                                        crate::ast::Align::Left => egui::Align2::LEFT_TOP,
+                                        crate::ast::Align::Center => egui::Align2::CENTER_TOP,
+                                        crate::ast::Align::Right => egui::Align2::RIGHT_TOP,
+                                    };
+                                    let will_focus = state.table_focus == Some((ri, ci));
+                                    let before_cell_state =
+                                        (state.table_cell, state.table_text_sel);
+                                    let font_id = egui::FontId::new(text_size, family);
+                                    let line_h = ui.fonts_mut(|f| f.row_height(&font_id))
+                                        + extra_line_spacing;
+                                    let content_h = cell_text_heights
+                                        .get(ri)
+                                        .and_then(|r| r.get(ci))
+                                        .copied()
+                                        .unwrap_or(0.0)
+                                        .max(line_h);
+                                    let pad_total = (cell_min_h - content_h).max(0.0);
+                                    let pad_top = (pad_total * 0.5).round() as i8;
+                                    let pad_bottom = (pad_total - pad_top as f32).round() as i8;
+                                    // 单元格与主编辑区同一套行内富文本排版：缓冲区仍是原始
+                                    // Markdown，标记以 0.1px 透明字隐藏，光标仍按缓冲区字符
+                                    // 下标工作。只有当光标停在本格（且没有拖选）时才把光标
+                                    // 位置交给排版器——这样点在加粗 / 颜色正文内部不展开源码，
+                                    // 只有光标落到格式正文首字之前才露出对应开闭标记。
+                                    let cell_selected =
+                                        state.table_text_sel.is_some_and(|(b, sr, sc, a, z)| {
+                                            b == idx && sr == ri && sc == ci && a != z
+                                        });
+                                    let cell_cursor = if cell_selected {
+                                        None
+                                    } else {
+                                        state
+                                            .table_cell
+                                            .filter(|(b, r, c, _)| (*b, *r, *c) == (idx, ri, ci))
+                                            .map(|(_, _, _, caret)| caret)
+                                    };
+                                    let table_bold = is_head || ci == 0;
+                                    let mut layouter =
+                                        |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                            let mut job = render::inline_job_for_table(
+                                                buf.as_str(),
+                                                theme,
+                                                text_size,
+                                                color,
+                                                wrap,
+                                                cell_cursor,
+                                                None,
+                                            );
+                                            job.halign = align2.x();
+                                            job.keep_trailing_whitespace = true;
+                                            if table_bold {
+                                                apply_table_bold(&mut job);
+                                            }
+                                            for section in &mut job.sections {
+                                                section.format.line_height = Some(line_h);
+                                            }
+                                            render::strip_link_underlines(&mut job, theme.link);
+                                            ui.fonts_mut(|f| f.layout_job(job))
+                                        };
+                                    // 单元格底色与行内代码 / 井号胶囊底形要垫在文字下层：先在
+                                    // 当前 painter 占一个槽位，等 TextEdit 排版完成后统一塞进去，
+                                    // 否则 TextEdit 的文字 / 选区会反过来盖在芯片底色上。
+                                    let under_text = ui.painter().add(egui::Shape::Noop);
+                                    let out = egui::TextEdit::multiline(cell)
+                                        // 单行自然高度 + min_size 撑到整格高度：TextEdit 本身仍占满
+                                        // 整格（底色 / 命中 / 边框一致），但文字块通过上下内边距在格内
+                                        // 垂直居中；多行内容超过行高时仍可自然撑高。
+                                        .desired_rows(1)
+                                        .min_size(egui::Vec2::new(0.0, cell_min_h))
+                                        // 0.37 的 TextEdit 外框宽度等于 desired_width（内边距
+                                        // 在框内扣，不额外加宽）：这里必须给整列宽，否则每列
+                                        // 都会在右侧少 26px，表格末尾留白、行线接不上外框。
+                                        .desired_width(cell_w.max(8.0))
+                                        .align(align2)
+                                        .font(font_id)
+                                        .text_color(color)
+                                        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                                            left: 13,
+                                            right: 13,
+                                            top: pad_top,
+                                            bottom: pad_bottom,
+                                        }))
+                                        .layouter(&mut layouter)
+                                        .show(ui);
+                                    let r = out.response.clone();
+                                    let mut bg_shapes =
+                                        vec![egui::Shape::rect_filled(r.rect, 0.0, fill)];
+                                    let styles = crate::ast::inline_code_styles_in_source(
+                                        &out.galley.job.text,
+                                    );
+                                    bg_shapes.extend(render::inline_code_bg_shapes_styled(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        theme,
+                                        &styles,
+                                    ));
+                                    let hover = ui.input(|i| i.pointer.hover_pos());
+                                    bg_shapes.extend(render::tag_bg_shapes(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        theme,
+                                        hover,
+                                    ));
+                                    bg_shapes.extend(render::block_ref_bg_shapes_from_source(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        theme,
+                                        hover,
+                                    ));
+                                    ui.painter().set(under_text, egui::Shape::Vec(bg_shapes));
+                                    cell_rects.push(r.rect);
+                                    cell_row_fills.push(fill);
+                                    // 聚焦请求：点击进入那一格时按点击位置放光标；
+                                    // Tab / Enter / 插入行列后全选内容。
+                                    if will_focus {
+                                        state.table_focus = None;
+                                        let select_all = state.table_focus_select_all;
+                                        state.table_focus_select_all = false;
+                                        let mut ts = egui::TextEdit::load_state(ui.ctx(), r.id)
+                                            .unwrap_or_default();
+                                        let len = cell.chars().count();
+                                        if let Some((fa, fz)) = state.table_focus_range.take() {
+                                            // 行内格式包好标记后保持选中，方便再按一次同一快捷键取消。
+                                            let (a, z) = (fa.min(len), fz.min(len));
+                                            let cr = if a == z {
+                                                egui::text::CCursorRange::one(
+                                                    egui::text::CCursor::new(a),
+                                                )
+                                            } else {
+                                                egui::text::CCursorRange::two(
+                                                    egui::text::CCursor::new(a),
+                                                    egui::text::CCursor::new(z),
+                                                )
+                                            };
+                                            ts.cursor.set_char_range(Some(cr));
+                                            state.table_text_sel = Some((idx, ri, ci, a, z));
+                                            state.table_cell = Some((idx, ri, ci, a));
+                                        } else if select_all {
+                                            ts.cursor.set_char_range(Some(
+                                                egui::text::CCursorRange::two(
+                                                    egui::text::CCursor::new(0),
+                                                    egui::text::CCursor::new(len),
+                                                ),
+                                            ));
+                                            state.table_text_sel = Some((idx, ri, ci, 0, len));
+                                            state.table_cell = Some((idx, ri, ci, 0));
+                                        } else {
+                                            let pos = state
+                                                .table_focus_caret
+                                                .take()
+                                                .unwrap_or(if state.table_caret_end {
+                                                    len
+                                                } else {
+                                                    0
+                                                })
+                                                .min(len);
+                                            ts.cursor.set_char_range(Some(
+                                                egui::text::CCursorRange::one(
+                                                    egui::text::CCursor::new(pos),
+                                                ),
+                                            ));
+                                            state.table_text_sel = Some((idx, ri, ci, pos, pos));
+                                            state.table_cell = Some((idx, ri, ci, pos));
+                                        }
+                                        ts.store(ui.ctx(), r.id);
+                                        r.request_focus();
                                     }
-                                    crate::ast::Align::Right => r.rect.right() - 13.0 - g.size().x,
-                                };
-                                p.galley(
-                                    egui::Pos2::new(x, r.rect.center().y - g.size().y / 2.0),
-                                    g,
-                                    ph,
-                                );
+                                    // 单元格空值与未聚焦时显示柔和破折号占位。
+                                    if cell.trim().is_empty() && !r.has_focus() && !will_focus {
+                                        let p = ui.painter();
+                                        let ph = pal.alpha(pal.muted, 0.5);
+                                        let g = p.layout_no_wrap(
+                                            "—".to_owned(),
+                                            egui::FontId::proportional(text_size),
+                                            ph,
+                                        );
+                                        let x = match a {
+                                            crate::ast::Align::Left => r.rect.left() + 13.0,
+                                            crate::ast::Align::Center => {
+                                                r.rect.center().x - g.size().x / 2.0
+                                            }
+                                            crate::ast::Align::Right => {
+                                                r.rect.right() - 13.0 - g.size().x
+                                            }
+                                        };
+                                        p.galley(
+                                            egui::Pos2::new(
+                                                x,
+                                                r.rect.center().y - g.size().y / 2.0,
+                                            ),
+                                            g,
+                                            ph,
+                                        );
+                                    }
+                                    if r.changed() {
+                                        edited = true;
+                                    }
+                                    // 记下光标所在单元格（含格内光标下标）。
+                                    // 只在持有焦点时刷新：点工具条按钮后编辑框失焦，
+                                    // 上一帧记下的位置才是用户真正在改的那一格。
+                                    if r.has_focus() {
+                                        any_cell_focus = true;
+                                        let (caret, sel_pair) =
+                                            egui::TextEdit::load_state(ui.ctx(), r.id)
+                                                .and_then(|ts| ts.cursor.char_range())
+                                                .map(|cr| {
+                                                    let p = cr.primary.index.0;
+                                                    let s = cr.secondary.index.0;
+                                                    (p, (s.min(p), s.max(p)))
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    let n = cell.chars().count();
+                                                    (n, (n, n))
+                                                });
+                                        state.table_cell = Some((idx, ri, ci, caret));
+                                        state.table_text_sel =
+                                            Some((idx, ri, ci, sel_pair.0, sel_pair.1));
+                                    }
+                                    // 表格单元格续写幽灵文字：只在当前格聚焦、无选区、
+                                    // 光标停在格尾且幽灵绑定的版本 / 行列 / 光标仍一致时绘制。
+                                    if r.has_focus()
+                                        && let Some(ghost) = state.table_ghost_completion.as_ref()
+                                        && ghost.block == idx
+                                        && ghost.row == ri
+                                        && ghost.col == ci
+                                        && ghost.doc_rev == state.doc_rev
+                                        && !ghost.text.is_empty()
+                                        && state.table_cell == Some((idx, ri, ci, ghost.cursor))
+                                        && state.table_text_sel.is_none_or(|(b, sr, sc, a, z)| {
+                                            !(b == idx && sr == ri && sc == ci && a != z)
+                                        })
+                                    {
+                                        let ghost_family = if is_head || ci == 0 {
+                                            egui::FontFamily::Name("markd-bold".into())
+                                        } else {
+                                            egui::FontFamily::Proportional
+                                        };
+                                        paint_ghost_text_clipped(
+                                            ui,
+                                            theme,
+                                            &out,
+                                            &ghost.text,
+                                            ghost.cursor,
+                                            text_size,
+                                            ghost_family,
+                                            r.rect,
+                                        );
+                                    }
+                                    // 「换行」按钮 / HTML 弹窗的请求：往这一格的
+                                    // 草稿里插标签。必须在本帧置 edited，草稿才会
+                                    // 写回源码，否则下一次按键会用旧草稿把标签盖掉。
+                                    let pending = state
+                                        .table_inline_req
+                                        .as_ref()
+                                        .filter(|((bi, br, bc, _), _)| {
+                                            (*bi, *br, *bc) == (idx, ri, ci)
+                                        })
+                                        .map(|((_, _, _, bp), tag)| (*bp, tag.clone()));
+                                    if let Some((bp, tag)) = pending {
+                                        state.table_inline_req = None;
+                                        let mut cs: Vec<char> = cell.chars().collect();
+                                        let at = bp.min(cs.len());
+                                        cs.splice(at..at, tag.chars());
+                                        let next = at + tag.chars().count();
+                                        *cell = cs.into_iter().collect();
+                                        let mut ts = egui::TextEdit::load_state(ui.ctx(), r.id)
+                                            .unwrap_or_default();
+                                        ts.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(
+                                                egui::text::CCursor::new(next),
+                                            ),
+                                        ));
+                                        ts.store(ui.ctx(), r.id);
+                                        state.table_cell = Some((idx, ri, ci, next));
+                                        edited = true;
+                                    }
+                                    // 单元格光标 / 选区变化会改变「部分源码模式」露不露标记；
+                                    // 排版已经在本帧跑完，必须再排一帧才能立刻看到开闭标记。
+                                    if (state.table_cell, state.table_text_sel) != before_cell_state
+                                    {
+                                        ctx.request_repaint();
+                                    }
+                                }
+                                row_rects.push(cell_rects);
+                                cell_fills.push(cell_row_fills);
+                                ui.end_row();
                             }
-                            if r.changed() {
-                                edited = true;
-                            }
-                            // 记下光标所在单元格（含格内光标下标）。
-                            // 只在持有焦点时刷新：点工具条按钮后编辑框失焦，
-                            // 上一帧记下的位置才是用户真正在改的那一格。
-                            if r.has_focus() {
-                                any_cell_focus = true;
-                                let (caret, sel_pair) = egui::TextEdit::load_state(ui.ctx(), r.id)
-                                    .and_then(|ts| ts.cursor.char_range())
-                                    .map(|cr| {
-                                        let p = cr.primary.index.0;
-                                        let s = cr.secondary.index.0;
-                                        (p, (s.min(p), s.max(p)))
-                                    })
-                                    .unwrap_or_else(|| {
-                                        let n = cell.chars().count();
-                                        (n, (n, n))
-                                    });
-                                state.table_cell = Some((idx, ri, ci, caret));
-                                state.table_text_sel = Some((idx, ri, ci, sel_pair.0, sel_pair.1));
-                            }
-                            // 「换行」按钮 / HTML 弹窗的请求：往这一格的
-                            // 草稿里插标签。必须在本帧置 edited，草稿才会
-                            // 写回源码，否则下一次按键会用旧草稿把标签盖掉。
-                            let pending = state
-                                .table_inline_req
-                                .as_ref()
-                                .filter(|((bi, br, bc, _), _)| (*bi, *br, *bc) == (idx, ri, ci))
-                                .map(|((_, _, _, bp), tag)| (*bp, tag.clone()));
-                            if let Some((bp, tag)) = pending {
-                                state.table_inline_req = None;
-                                let mut cs: Vec<char> = cell.chars().collect();
-                                let at = bp.min(cs.len());
-                                cs.splice(at..at, tag.chars());
-                                let next = at + tag.chars().count();
-                                *cell = cs.into_iter().collect();
-                                let mut ts =
-                                    egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-                                ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                                    egui::text::CCursor::new(next),
-                                )));
-                                ts.store(ui.ctx(), r.id);
-                                state.table_cell = Some((idx, ri, ci, next));
-                                edited = true;
-                            }
-                            // 单元格光标 / 选区变化会改变「部分源码模式」露不露标记；
-                            // 排版已经在本帧跑完，必须再排一帧才能立刻看到开闭标记。
-                            if (state.table_cell, state.table_text_sel) != before_cell_state {
-                                ctx.request_repaint();
+                        });
+                    // 兜底：若个别格子因字体回退仍比同行矮，用同色补齐底部空缺，
+                    // 再把同行矩形统一到整行高度（选区/分隔线/命中都按整格算）。
+                    for (ri, row) in row_rects.iter_mut().enumerate() {
+                        let row_bottom = row
+                            .iter()
+                            .map(|r| r.bottom())
+                            .reduce(f32::max)
+                            .unwrap_or(0.0);
+                        for (ci, rect) in row.iter_mut().enumerate() {
+                            if row_bottom > rect.bottom() + 0.5 {
+                                if let Some(fill) = cell_fills.get(ri).and_then(|f| f.get(ci)) {
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::new(rect.left(), rect.bottom()),
+                                            egui::Pos2::new(rect.right(), row_bottom),
+                                        ),
+                                        0.0,
+                                        *fill,
+                                    );
+                                }
+                                rect.max.y = row_bottom;
                             }
                         }
-                        row_rects.push(cell_rects);
-                        cell_fills.push(cell_row_fills);
-                        ui.end_row();
                     }
-                });
-            // 兜底：若个别格子因字体回退仍比同行矮，用同色补齐底部空缺，
-            // 再把同行矩形统一到整行高度（选区/分隔线/命中都按整格算）。
-            for (ri, row) in row_rects.iter_mut().enumerate() {
-                let row_bottom = row
-                    .iter()
-                    .map(|r| r.bottom())
-                    .reduce(f32::max)
-                    .unwrap_or(0.0);
-                for (ci, rect) in row.iter_mut().enumerate() {
-                    if row_bottom > rect.bottom() + 0.5 {
-                        if let Some(fill) = cell_fills.get(ri).and_then(|f| f.get(ci)) {
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::Pos2::new(rect.left(), rect.bottom()),
-                                    egui::Pos2::new(rect.right(), row_bottom),
-                                ),
-                                0.0,
-                                *fill,
-                            );
-                        }
-                        rect.max.y = row_bottom;
-                    }
-                }
-            }
-            render::normalize_table_row_rects(&mut row_rects);
+                    render::normalize_table_row_rects(&mut row_rects);
 
-            // 列分隔线拖拽：与渲染态共用同一套手柄；松手后把最终宽度交给 app 写回源码。
-            let resize = render::table_column_resize_ui(ui, theme, idx, &col_widths, &row_rects);
-            let resize_active = resize.active;
-            if let Some(widths) = resize.commit {
-                actions.push(Action::TableColumnWidths(idx, widths));
-            }
-
-            // 单元格里拖选：只选中经过的那几格（与渲染态同一套规则），
-            // 拖出表格边界才把整张表交给跨块选区，好连着上下文一起选走。
-            let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
-            let pressed = ui
-                .ctx()
-                .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-            let down = ui.ctx().input(|i| i.pointer.primary_down());
-            let dragging = ui.ctx().input(|i| i.pointer.is_decidedly_dragging());
-            let press_pt = ui.ctx().input(|i| i.pointer.press_origin()).or(pointer);
-            let surrender = |ui: &egui::Ui| {
-                if let Some(fid) = ui.ctx().memory(|m| m.focused()) {
-                    ui.ctx().memory_mut(|m| m.surrender_focus(fid));
-                }
-            };
-            if pressed && !resize_active {
-                state.table_drag_from = pointer
-                    .and_then(|p| table_cell_at(&row_rects, p))
-                    .map(|(r, c)| (idx, r, c));
-            } else if !down {
-                state.table_drag_from = None;
-            } else if !resize_active
-                && let Some(range) =
-                    render::table_drag_range(&row_rects, press_pt, pointer, dragging)
-            {
-                match range {
-                    Some((from, to)) => {
-                        if to != from {
-                            state.table_sel = Some((idx, from, to));
-                            surrender(ui);
-                        }
+                    // 列分隔线拖拽：与渲染态共用同一套手柄；松手后把最终宽度交给 app 写回源码。
+                    let resize =
+                        render::table_column_resize_ui(ui, theme, idx, &col_widths, &row_rects);
+                    let resize_active = resize.active;
+                    if let Some(widths) = resize.commit {
+                        actions.push(Action::TableColumnWidths(idx, widths));
                     }
-                    None => {
+
+                    // 单元格里拖选：只选中经过的那几格（与渲染态同一套规则），
+                    // 拖出表格边界才把整张表交给跨块选区，好连着上下文一起选走。
+                    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+                    let pressed = ui
+                        .ctx()
+                        .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+                    let down = ui.ctx().input(|i| i.pointer.primary_down());
+                    let dragging = ui.ctx().input(|i| i.pointer.is_decidedly_dragging());
+                    let press_pt = ui.ctx().input(|i| i.pointer.press_origin()).or(pointer);
+                    let surrender = |ui: &egui::Ui| {
+                        if let Some(fid) = ui.ctx().memory(|m| m.focused()) {
+                            ui.ctx().memory_mut(|m| m.surrender_focus(fid));
+                        }
+                    };
+                    if pressed && !resize_active {
+                        state.table_drag_from = pointer
+                            .and_then(|p| table_cell_at(&row_rects, p))
+                            .map(|(r, c)| (idx, r, c));
+                    } else if !down {
                         state.table_drag_from = None;
-                        state.table_sel = None;
-                        state.cross_sel = Some((idx, 0, idx, block.plain().chars().count()));
-                        surrender(ui);
+                    } else if !resize_active
+                        && let Some(range) =
+                            render::table_drag_range(&row_rects, press_pt, pointer, dragging)
+                    {
+                        match range {
+                            Some((from, to)) => {
+                                if to != from {
+                                    state.table_sel = Some((idx, from, to));
+                                    surrender(ui);
+                                }
+                            }
+                            None => {
+                                state.table_drag_from = None;
+                                state.table_sel = None;
+                                state.cross_sel =
+                                    Some((idx, 0, idx, block.plain().chars().count()));
+                                surrender(ui);
+                            }
+                        }
                     }
-                }
-            }
-            if let Some(sel) = state.table_sel.filter(|s| s.0 == idx) {
-                let sel = table_sel_rect(sel);
-                render::paint_table_sel(ui, theme, &row_rects, sel);
-            }
-            // 单线分隔 + 活动单元格描边，与渲染态共用同一套框线规则。
-            render::paint_table_grid_lines(
-                ui.painter(),
-                &pal,
-                display.border,
-                &row_rects,
-                active_draw,
-            );
-            // 表头冻结：编辑态滚动到表格中段时，同样在视口顶部钉住一条静态表头；
-            // 用一层交互挡住覆盖区域，避免点到被盖住的正文单元格。
-            if display.freeze_header
-                && let Some(head_rects) = row_rects.first()
-                && let (Some(first), Some(last)) = (head_rects.first(), head_rects.last())
-            {
-                let grid_top = first.top();
-                let grid_bottom = row_rects
-                    .last()
-                    .and_then(|r| r.first())
-                    .map(|r| r.bottom())
-                    .unwrap_or(grid_top);
-                let clip_top = ui.clip_rect().top();
-                if grid_top < clip_top - 0.5 && clip_top < grid_bottom {
-                    let header_rect = egui::Rect::from_min_max(
-                        egui::pos2(first.left(), first.top()),
-                        egui::pos2(last.right(), first.bottom()),
-                    );
-                    let head_plain: Vec<String> = grid
-                        .first()
-                        .map(|row| {
-                            row.iter()
-                                .map(|c| {
-                                    let mut plain = String::new();
-                                    crate::ast::plain_inline(c, &mut plain);
-                                    plain
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if let Some(sticky) = render::paint_table_sticky_header(
-                        ui,
-                        theme,
+                    if let Some(sel) = state.table_sel.filter(|s| s.0 == idx) {
+                        let sel = table_sel_rect(sel);
+                        render::paint_table_sel(ui, theme, &row_rects, sel);
+                    }
+                    // 单线分隔 + 活动单元格描边，与渲染态共用同一套框线规则。
+                    render::paint_table_grid_lines(
+                        ui.painter(),
                         &pal,
                         display.border,
-                        &head_plain,
-                        aligns,
-                        &col_widths,
-                        header_rect,
-                        clip_top,
+                        &row_rects,
                         active_draw,
-                    ) {
-                        sticky_for_plus = Some(sticky);
-                        ui.interact(
-                            sticky,
-                            Id::unique(("table_sticky_block", idx)),
-                            Sense::click(),
-                        );
+                    );
+                    // 表头冻结：编辑态滚动到表格中段时，同样在视口顶部钉住一条静态表头；
+                    // 用一层交互挡住覆盖区域，避免点到被盖住的正文单元格。
+                    if display.freeze_header
+                        && let Some(head_rects) = row_rects.first()
+                        && let (Some(first), Some(last)) = (head_rects.first(), head_rects.last())
+                    {
+                        let grid_top = first.top();
+                        let grid_bottom = row_rects
+                            .last()
+                            .and_then(|r| r.first())
+                            .map(|r| r.bottom())
+                            .unwrap_or(grid_top);
+                        let clip_top = ui.clip_rect().top();
+                        if grid_top < clip_top - 0.5 && clip_top < grid_bottom {
+                            let header_rect = egui::Rect::from_min_max(
+                                egui::pos2(first.left(), first.top()),
+                                egui::pos2(last.right(), first.bottom()),
+                            );
+                            let head_plain: Vec<String> = grid
+                                .first()
+                                .map(|row| {
+                                    row.iter()
+                                        .map(|c| {
+                                            let mut plain = String::new();
+                                            crate::ast::plain_inline(c, &mut plain);
+                                            plain
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if let Some(sticky) = render::paint_table_sticky_header(
+                                ui,
+                                theme,
+                                &pal,
+                                display.border,
+                                &head_plain,
+                                aligns,
+                                &col_widths,
+                                header_rect,
+                                clip_top,
+                                active_draw,
+                            ) {
+                                sticky_for_plus = Some(sticky);
+                                ui.interact(
+                                    sticky,
+                                    Id::unique(("table_sticky_block", idx)),
+                                    Sense::click(),
+                                );
+                            }
+                        }
                     }
-                }
-            }
-            // 单元格内右键：打开表格专用菜单。
-            if !resize_active
-                && ui.ctx().input(|i| i.pointer.secondary_clicked())
-                && let Some(p) = ui
-                    .ctx()
-                    .input(|i| i.pointer.interact_pos())
-                    .or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()))
-                && !sticky_for_plus.is_some_and(|sr| sr.contains(p))
-                && let Some((ri, ci)) = table_cell_at(&row_rects, p)
-            {
-                actions.push(Action::TableContextMenu(idx, ri, ci, p));
-            }
-            edge_row_rects = row_rects;
-            edge_sticky = sticky_for_plus;
+                    // 单元格内右键：打开表格专用菜单。
+                    if !resize_active
+                        && ui.ctx().input(|i| i.pointer.secondary_clicked())
+                        && let Some(p) = ui
+                            .ctx()
+                            .input(|i| i.pointer.interact_pos())
+                            .or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()))
+                        && !sticky_for_plus.is_some_and(|sr| sr.contains(p))
+                        && let Some((ri, ci)) = table_cell_at(&row_rects, p)
+                    {
+                        actions.push(Action::TableContextMenu(idx, ri, ci, p));
+                    }
+                    edge_row_rects = row_rects;
+                    edge_sticky = sticky_for_plus;
                 });
             // 表格边缘悬浮加号：放在 ScrollArea 外面的完整编辑区裁剪里绘制/命中，
             // 这样行加号落在表格左侧留白，不会盖到首列文字上（见上方说明）。

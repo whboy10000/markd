@@ -12,3 +12,4 @@ memmap2.workspace = true
 # 普惠体按需下载：阻塞式 HTTP + SHA-256 完整性校验。
 ureq.workspace = true
 sha2.workspace = true
+markd-core-net.workspace = true
