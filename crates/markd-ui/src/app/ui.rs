@@ -1820,7 +1820,7 @@ impl MarkdApp {
                                         ui,
                                         "statusbar",
                                         "状态栏",
-                                        "显示或隐藏底部状态栏（视图模式、光标行列、文件编码、写作统计等）",
+                                        "显示或隐藏底部状态栏（视图模式、光标行列、消息通知、写作统计等）",
                                         self.config.show_statusbar,
                                     );
                                     if r.clicked() {
@@ -2569,6 +2569,8 @@ impl MarkdApp {
         let pal = ToolbarPalette::for_ui(ui);
         let mut stats_anchor: Option<egui::Rect> = None;
         let mut stats_clicked = false;
+        let mut notify_anchor: Option<egui::Rect> = None;
+        let mut notify_clicked = false;
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             // 状态栏左侧：源码 / 专注 / 打字机三个模式开关做成一个分段控件。
@@ -2616,13 +2618,21 @@ impl MarkdApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                // 最右：当前文件编码（应用内统一按 UTF-8 读写；带 BOM 时标明）。
-                ui.label(
-                    RichText::new(file_encoding_label(&self.doc))
-                        .size(12.0)
-                        .color(pal.ink_soft),
+                ui.add_space(2.0);
+                // 最右：消息通知铃铛（编译期嵌入的 notification-line.svg）。
+                // 点击后在按钮上方浮出最近消息卡片；未读时图标右上角带小红点。
+                let notify_resp = super::status_notify::button(
+                    ui,
+                    &self.theme,
+                    &pal,
+                    &mut self.icons,
+                    self.status_notify.unread(),
+                    self.status_notify.open,
                 );
+                notify_anchor = Some(notify_resp.rect);
+                if notify_resp.clicked() {
+                    notify_clicked = true;
+                }
                 status_vsep(ui, &pal);
                 // 光标行列位置（1 起）：每帧由编辑视图按活动块 / 源码偏移刷新。
                 ui.label(
@@ -2704,22 +2714,21 @@ impl MarkdApp {
                 &st,
             );
         }
+        if notify_clicked {
+            self.status_notify.toggle();
+        }
+        if let Some(anchor) = notify_anchor {
+            super::status_notify::show(
+                ctx,
+                &mut self.status_notify,
+                anchor,
+                &self.theme,
+                &pal,
+            );
+        }
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
-    }
-}
-
-/// 当前文件的编码标签：应用统一按 UTF-8 读写，首字符带 BOM 时单独标出。
-fn file_encoding_label(doc: &Document) -> &'static str {
-    if doc
-        .blocks
-        .first()
-        .is_some_and(|b| b.source().starts_with('\u{feff}'))
-    {
-        "UTF-8 BOM"
-    } else {
-        "UTF-8"
     }
 }
 

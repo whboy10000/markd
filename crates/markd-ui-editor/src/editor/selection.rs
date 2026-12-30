@@ -45,6 +45,9 @@ pub(super) fn text_selection_block(b: &Block) -> bool {
         | Block::Quote { .. }
         | Block::List { .. }
         | Block::Footnote { .. } => true,
+        // 内容提示（Div 承载）在渲染态把标题与正文交给 text_response 绘制，
+        // 字符下标可映射回 `plain()`；拖选时应按字符选区处理，而不是整块原子选中。
+        Block::Div { tag, .. } => crate::ast::callout_kind(tag).is_some(),
         _ => false,
     }
 }

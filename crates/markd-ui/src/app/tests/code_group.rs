@@ -2057,6 +2057,50 @@ fn warning_box_command_inserts_callout_block() {
     );
 }
 
+/// 插入弹窗提交后，光标应落在提示框正文末尾，紧接着打字直接写进提示框内部。
+#[test]
+fn callout_picker_insert_keeps_caret_inside_callout_for_typing() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.new_document();
+    app.home = false;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.insert_custom_callout(crate::ast::CalloutKind::Warning, "警告标题", "提示正文");
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let callout_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(
+            b,
+            crate::ast::Block::Div { tag, .. }
+                if crate::ast::callout_kind(tag) == Some(crate::ast::CalloutKind::Warning)
+        ))
+        .expect("应插入警告提示框");
+    assert_eq!(
+        app.editor.active, callout_idx,
+        "插入后活动块应是提示框，而不是尾部空段落"
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("继续".into())]);
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let src = app.doc.source();
+    assert!(
+        src.contains("> 提示正文继续"),
+        "插入后直接输入应接在提示框正文末尾，实际 {src:?}"
+    );
+    assert!(
+        src.ends_with('\n'),
+        "提示框后面的留白空段落应保留，实际 {src:?}"
+    );
+}
+
 /// 「插入 → 内容提示 → 建议内容」写入 `> [!TIP]`，与其他提示框共用一套引用行解析。
 #[test]
 fn tip_box_command_inserts_tip_callout() {

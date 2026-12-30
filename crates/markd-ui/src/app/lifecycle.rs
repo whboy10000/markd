@@ -288,6 +288,7 @@ impl MarkdApp {
             backup: crate::app::dialogs::backup::BackupUi::default(),
             local_backup_settings: Default::default(),
             status_stats: Default::default(),
+            status_notify: Default::default(),
             status: String::new(),
             toast: None,
             pending_notice: None,

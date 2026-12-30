@@ -1890,3 +1890,41 @@ fn backspace_deleting_first_char_in_second_paragraph_does_not_merge_blocks() {
     );
     assert_eq!(app.doc.blocks.len(), 3, "段落块数不应变化（含中间空行）");
 }
+
+/// 回归：渲染态内容提示框的文字要按字符拖选，不能把整个提示框当成原子块全选。
+#[test]
+fn drag_select_rendered_callout_text_selects_chars_not_whole_box() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("> [!NOTE]\n> **标题**\n> 提示正文内容\n\n尾部段落", None);
+    app.home = false;
+    app.editor.active = app.doc.blocks.len() - 1;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 正文内拖选：只选中「提示正文」，而不是整块提示框。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let start = point_at(&shapes, "提示正文内容", EDITOR_TOP, 0);
+    let end = point_at(&shapes, "提示正文内容", EDITOR_TOP, 4);
+    drag_select(&ctx, &mut app, &mut frame, start, end);
+    assert_eq!(
+        crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel).as_deref(),
+        Some("提示正文"),
+        "内容提示正文应能按字符选中，实际 {:?}",
+        crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel)
+    );
+
+    // 从自定义标题拖到正文：标题与正文的字符偏移必须连续对得上。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let start = point_at(&shapes, "标题", EDITOR_TOP, 0);
+    let end = point_at(&shapes, "提示正文内容", EDITOR_TOP, 2);
+    drag_select(&ctx, &mut app, &mut frame, start, end);
+    assert_eq!(
+        crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel).as_deref(),
+        Some("标题 提示"),
+        "跨标题与正文拖选应连续选中，实际 {:?}",
+        crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel)
+    );
+}

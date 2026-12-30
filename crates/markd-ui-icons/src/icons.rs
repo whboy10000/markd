@@ -457,6 +457,8 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:cloud" => "cloud.svg",
         // 主界面顶栏「通知」按钮图标。
         "arch:mail-unread-line" => "mail-unread-line.svg",
+        // 底部状态栏「消息通知」铃铛按钮图标。
+        "arch:notification-line" => "notification-line.svg",
         // 主界面左侧「打开」按钮图标。
         "arch:folder-4-line" => "folder-4-line.svg",
         // 主界面侧栏「工作空间」导航图标。
@@ -502,6 +504,7 @@ mod tests {
             "arch:message-3-line",     // 评论
             "arch:cloud",              // 主界面「云文件」导航
             "arch:mail-unread-line",   // 主界面「通知」按钮
+            "arch:notification-line",  // 底部状态栏「消息通知」铃铛
             "arch:folder-4-line",      // 主界面「打开」按钮
             "arch:home-3-line",        // 主界面「工作空间」导航
             "arch:terminal-fill",      // 标题栏右上角的终端按钮

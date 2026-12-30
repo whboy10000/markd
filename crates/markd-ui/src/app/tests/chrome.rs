@@ -1063,6 +1063,97 @@ fn statusbar_stats_is_one_button_with_upward_popup() {
     }
 }
 
+/// 状态栏最右用消息通知铃铛取代文件编码：点击后在按钮上方弹出最近消息，
+/// 新消息带未读红点，打开即已读，清空后显示空状态，Esc 关闭。
+#[test]
+fn statusbar_bell_replaces_encoding_and_opens_recent_messages() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("正文", None);
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t)
+                if t.pos.y > 700.0
+                    && (t.galley.text() == "UTF-8" || t.galley.text() == "UTF-8 BOM")
+        )),
+        "底部状态栏不应再显示文件编码文字"
+    );
+    let bell = ctx
+        .read_response(egui::Id::unique(crate::app::status_notify::BUTTON_ID))
+        .expect("状态栏最右应有消息通知铃铛按钮")
+        .rect;
+    assert!(bell.center().y > 700.0, "铃铛应位于底部状态栏内");
+
+    // 应用内通知（如后续的版本更新消息）都走 notify 记录到最近消息。
+    app.notify(&ctx, "发现新版本 2026.12.30".to_string());
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.status_notify.unread(), 1, "新消息应累计未读数");
+    assert!(!app.status_notify.open, "未点击前弹窗不应打开");
+
+    click_at(&ctx, &mut app, &mut frame, bell.center());
+    for _ in 0..12 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.status_notify.open, "点击铃铛应打开最近消息弹窗");
+    assert_eq!(app.status_notify.unread(), 0, "打开弹窗应清空未读数");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let popup_pos = |text: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y < bell.top() - 8.0).then_some(p)
+            }
+            _ => None,
+        })
+    };
+    assert!(popup_pos("消息").is_some(), "弹窗应有「消息」标题");
+    assert!(popup_pos("1 条").is_some(), "弹窗应显示消息条数");
+    assert!(
+        popup_pos("发现新版本 2026.12.30").is_some(),
+        "弹窗应显示最近一条消息，实际弹出文字={:?}",
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.pos.y < bell.top() - 8.0 => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+
+    // 清空后弹窗保持打开并显示空状态。
+    let clear = popup_pos("清空").expect("弹窗应有「清空」按钮");
+    click_at(&ctx, &mut app, &mut frame, clear);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "暂无消息"
+        )),
+        "清空后应显示空状态"
+    );
+
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    assert!(!app.status_notify.open, "Esc 应关闭消息弹窗");
+}
+
 /// 侧栏导航：点「云文件」只把高亮挪过去，不离开主界面、不打开任何文档。
 #[test]
 fn home_nav_click_only_moves_highlight() {

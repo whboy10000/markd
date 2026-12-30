@@ -136,6 +136,7 @@ impl MarkdApp {
     /// 更新状态栏文字并弹出轻提示（底部居中浮层，自动淡出），同时播放一声轻音效。
     pub(super) fn notify(&mut self, ctx: &egui::Context, msg: String) {
         self.status = msg.clone();
+        self.status_notify.push(msg.clone());
         self.toast = Some((msg, ctx.input(|i| i.time)));
         Self::play_toast_sound();
     }

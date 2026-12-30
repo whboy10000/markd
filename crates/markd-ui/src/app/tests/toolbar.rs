@@ -4556,10 +4556,10 @@ fn editor_minimap_click_and_drag_jump_scroll_without_blank_click() {
     );
 }
 
-/// 「视图 → 状态栏」：默认显示底部状态栏，并展示光标行列与当前文件编码；
+/// 「视图 → 状态栏」：默认显示底部状态栏，并展示光标行列与消息通知铃铛；
 /// 点击工具条按钮隐藏状态栏，再点恢复。
 #[test]
-fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_encoding() {
+fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_notifications() {
     fn label_pos(
         shapes: &[egui::epaint::ClippedShape],
         label: &str,
@@ -4608,9 +4608,15 @@ fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_encoding() {
 
     assert!(app.config.show_statusbar, "状态栏默认应显示");
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bell_id = egui::Id::unique(crate::app::status_notify::BUTTON_ID);
     assert!(
-        label_pos(&shapes, "UTF-8", true).is_some(),
-        "状态栏应显示当前文件编码 UTF-8"
+        label_pos(&shapes, "UTF-8", true).is_none()
+            && label_pos(&shapes, "UTF-8 BOM", true).is_none(),
+        "底部状态栏不应再显示文件编码文字"
+    );
+    assert!(
+        ctx.read_response(bell_id).is_some(),
+        "状态栏最右应显示消息通知铃铛按钮"
     );
     assert!(
         label_pos(&shapes, "行 2，列 2", true).is_some(),
@@ -4633,8 +4639,9 @@ fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_encoding() {
     assert!(
         label_pos(&shapes, "UTF-8", true).is_none()
             && label_pos(&shapes, "行 2，列 2", true).is_none()
-            && label_pos(&shapes, "源码", true).is_none(),
-        "关闭后底部状态栏应整体隐藏"
+            && label_pos(&shapes, "源码", true).is_none()
+            && ctx.read_response(bell_id).is_none(),
+        "关闭后底部状态栏（含消息通知铃铛）应整体隐藏"
     );
     // 按钮仍在视图工具条原位，可再次点开。
     let status_btn = label_pos(&shapes, "状态栏", false).expect("状态栏隐藏后按钮仍应在工具条里");
@@ -4642,9 +4649,9 @@ fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_encoding() {
     assert!(app.config.show_statusbar, "再次点击应恢复状态栏");
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        label_pos(&shapes, "UTF-8", true).is_some()
+        ctx.read_response(bell_id).is_some()
             && label_pos(&shapes, "行 2，列 2", true).is_some(),
-        "恢复后状态栏应重新显示编码与光标行列"
+        "恢复后状态栏应重新显示消息通知铃铛与光标行列"
     );
 
     // 源码模式：整篇一个 TextEdit，状态栏按全文行首表计算行列。

@@ -95,7 +95,7 @@ impl MarkdApp {
     }
 
     /// 弹窗插入：把自定义标题（首行 `**标题**`）与正文写进提示块，并在后面补一个
-    /// 空段落、把光标移过去，插入后保持干净渲染态（对齐参考页 `.co-trail`）。
+    /// 空段落保持块间留白；光标留在提示框正文末尾，插入后可直接继续输入。
     pub(super) fn insert_custom_callout(
         &mut self,
         kind: crate::ast::CalloutKind,
@@ -118,7 +118,25 @@ impl MarkdApp {
                     .join("\n"),
             );
         }
+        let insert_at = self.editor.active;
         editor::insert_rendered_block(&mut self.doc, &mut self.editor, &md);
+        // 弹窗插入后把焦点收回提示框正文末尾（`insert_rendered_block` 默认把光标
+        // 放到尾部空段落）。提示框编辑缓冲隐藏了 `> [!KIND]` 头部与每行 `> ` 前缀，
+        // 光标位置要按可编辑缓冲的长度算，才能落在正文最后、继续打字时接在正文后。
+        let callout_idx = insert_at + 1;
+        if let Some(block) = self.doc.blocks.get(callout_idx)
+            && matches!(block, crate::ast::Block::Div { tag, .. } if crate::ast::callout_kind(tag).is_some())
+        {
+            let cursor = editor::block_buffer(block).chars().count();
+            self.editor.active = callout_idx;
+            self.editor.focus_req = Some(callout_idx);
+            self.editor.caret_req = Some((callout_idx, cursor));
+            self.editor.scroll_req = Some(callout_idx);
+            self.editor.scroll_top = false;
+            self.editor.last_cursor = cursor;
+            self.editor.sel = None;
+            self.editor.last_sel = None;
+        }
         self.on_changed();
     }
 

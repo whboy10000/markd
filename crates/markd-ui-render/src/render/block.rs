@@ -270,9 +270,15 @@ fn callout_panel(
     } = style;
 
     let (custom_title, body_slice) = split_callout_content(content);
-    let title_text: String = match &custom_title {
-        Some(parts) => inline_plain(parts),
-        None => kind.title().to_string(),
+    // 自定义标题也是提示块正文的一部分（渲染在首行），正文从标题（及其后的换行）
+    // 之后开始。两段文本都要按整块 `plain()` 的字符坐标上报动作，才能精确拖选。
+    let block_len = inline_plain(content).chars().count();
+    let body_offset = match &custom_title {
+        Some(parts) => {
+            inline_plain(parts).chars().count()
+                + usize::from(matches!(content.get(1), Some(Inline::Break)))
+        }
+        None => 0,
     };
     let text_size = theme.body * 0.9;
     let avail_w = ui.available_width();
@@ -310,16 +316,44 @@ fn callout_panel(
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    ui.label(
-                        egui::RichText::new(title_text)
-                            .size(text_size)
-                            .strong()
-                            .color(title_color),
-                    );
+                    if let Some(parts) = &custom_title {
+                        text_response_list_item(
+                            ui,
+                            parts,
+                            theme,
+                            text_size,
+                            title_color,
+                            true,
+                            env,
+                            idx,
+                            None,
+                            0,
+                            block_len,
+                            Vec2::ZERO,
+                        );
+                    } else {
+                        ui.label(
+                            egui::RichText::new(kind.title())
+                                .size(text_size)
+                                .strong()
+                                .color(title_color),
+                        );
+                    }
                     ui.add_space(2.0);
                     if !body_slice.is_empty() {
-                        text_response(
-                            ui, body_slice, theme, text_size, paper_soft, false, env, idx, None,
+                        text_response_list_item(
+                            ui,
+                            body_slice,
+                            theme,
+                            text_size,
+                            paper_soft,
+                            false,
+                            env,
+                            idx,
+                            None,
+                            body_offset,
+                            block_len,
+                            Vec2::ZERO,
                         );
                     } else {
                         ui.add_space(1.0);
