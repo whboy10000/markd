@@ -3207,9 +3207,183 @@ fn acp_official_icons_rasterize_to_visible_pixels() {
         let svg = markd_acp::registry::icon_svg(id).unwrap_or_else(|| panic!("{id} 缺少图标"));
         let img = markd_ui_icons::icons::rasterize_svg_bytes(svg, 96)
             .unwrap_or_else(|| panic!("{id} 无法栅格化"));
-        let chromatic = img.pixels.iter().any(|p| {
-            p.a() > 40 && (p.r().abs_diff(p.g()) > 24 || p.g().abs_diff(p.b()) > 24)
-        });
+        let chromatic = img
+            .pixels
+            .iter()
+            .any(|p| p.a() > 40 && (p.r().abs_diff(p.g()) > 24 || p.g().abs_diff(p.b()) > 24));
         assert!(chromatic, "{id} 的官方图标应为彩色，而不是黑白");
     }
+}
+
+/// 云端 API Key 输入框必须能接收文本 / 粘贴，并且改动写回 ACP 配置。
+#[test]
+fn cloud_api_key_field_accepts_text_and_paste() {
+    let mut cfg = Config::default();
+    let mut acp = markd_acp::AcpConfig::default();
+    acp.cloud_api_enabled = true;
+    acp.cloud_api_key.clear();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Completion);
+    s.acp_config = Some(acp);
+    s.acp_detected = Some(Default::default());
+
+    let mut h = Frames::new();
+    let find_field = |frame: &[egui::epaint::ClippedShape]| -> Option<Pos2> {
+        frame.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("sk-…") => {
+                Some(t.pos + t.galley.rect.center().to_vec2() + egui::vec2(80.0, 0.0))
+            }
+            _ => None,
+        })
+    };
+    let mut frame = h.idle(&mut s, &mut cfg, 2);
+    for _ in 0..40 {
+        if find_field(&frame).is_some() {
+            break;
+        }
+        frame = h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(Pos2::new(600.0, 300.0), 120.0),
+        );
+    }
+    find_field(&frame).expect("滚到续写页应能看到 API Key 输入框");
+    // 等滚动惯性停下。
+    for _ in 0..60 {
+        let before = find_field(&frame);
+        frame = h.frame(&mut s, &mut cfg, Vec::new());
+        if before == find_field(&frame) {
+            break;
+        }
+    }
+    let click = find_field(&frame).expect("API Key 输入框仍在视口内");
+    h.frame(
+        &mut s,
+        &mut cfg,
+        vec![
+            egui::Event::PointerMoved(click),
+            egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    // 发送粘贴事件（设置视口内 Cmd+V 会被还原成该事件）。
+    h.frame(
+        &mut s,
+        &mut cfg,
+        vec![egui::Event::Paste("sk-ws-test-key".to_string())],
+    );
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert_eq!(
+        s.acp_config.as_ref().unwrap().cloud_api_key,
+        "sk-ws-test-key",
+        "点击 API Key 输入框后粘贴应写入配置"
+    );
+    // 继续手动输入：追加文本也能写入。
+    h.frame(
+        &mut s,
+        &mut cfg,
+        vec![egui::Event::Text("-more".to_string())],
+    );
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert_eq!(
+        s.acp_config.as_ref().unwrap().cloud_api_key,
+        "sk-ws-test-key-more",
+        "API Key 输入框应继续接受普通文字输入"
+    );
+}
+
+/// 「已安装」区块可以点击标题折叠/展开，折叠后隐藏列表但保留标题与计数。
+#[test]
+fn installed_agents_section_can_collapse() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Agents);
+    s.acp_config = Some(markd_acp::AcpConfig::default());
+    s.acp_detected = Some(Default::default());
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    assert!(
+        texts(&before).iter().any(|t| t.contains("OpenCode")),
+        "默认应展开已安装列表"
+    );
+    let click = click_at(&before, "已安装");
+    h.frame(&mut s, &mut cfg, click);
+    let after = h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(s.acp_installed_collapsed, "点击标题应折叠已安装区块");
+    let ts = texts(&after);
+    assert!(ts.iter().any(|t| t == "已安装"), "折叠后仍保留标题");
+    assert!(
+        ts.iter().any(|t| t.contains("已检测")),
+        "折叠后仍保留检测计数"
+    );
+    assert!(
+        !ts.iter().any(|t| t.contains("OpenCode")),
+        "折叠后不应渲染智能体列表"
+    );
+    // 再点一次恢复展开。
+    let expand = click_at(&after, "已安装");
+    h.frame(&mut s, &mut cfg, expand);
+    let restored = h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(!s.acp_installed_collapsed, "再次点击应展开");
+    assert!(
+        texts(&restored).iter().any(|t| t.contains("OpenCode")),
+        "展开后列表应恢复"
+    );
+}
+
+/// 「可安装」区块同样可以折叠/展开，折叠后保留标题与数量。
+#[test]
+fn installable_agents_section_can_collapse() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Agents);
+    s.acp_config = Some(markd_acp::AcpConfig::default());
+    s.acp_detected = Some(Default::default());
+    // 先把较长的「已安装」列表收起，让「可安装」标题进入窗口视口。
+    s.acp_installed_collapsed = true;
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    assert!(
+        texts(&before).iter().any(|t| t == "Amp"),
+        "默认应展开可安装列表"
+    );
+    let click = click_at(&before, "可安装");
+    h.frame(&mut s, &mut cfg, click);
+    let after = h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(s.acp_installable_collapsed, "点击标题应折叠可安装区块");
+    let ts = texts(&after);
+    assert!(ts.iter().any(|t| t == "可安装"), "折叠后仍保留标题");
+    assert!(
+        ts.iter().any(|t| t.contains("智能体")),
+        "折叠后仍保留数量提示"
+    );
+    assert!(
+        !ts.iter().any(|t| t == "Amp"),
+        "折叠后不应渲染可安装列表"
+    );
+    assert!(
+        !ts.iter().any(|t| t.contains("ACP 官方注册表")),
+        "折叠后应隐藏说明与注册表状态"
+    );
+    let expand = click_at(&after, "可安装");
+    h.frame(&mut s, &mut cfg, expand);
+    let restored = h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(!s.acp_installable_collapsed, "再次点击应展开");
+    assert!(
+        texts(&restored).iter().any(|t| t == "Amp"),
+        "展开后列表应恢复"
+    );
 }

@@ -11,6 +11,7 @@ use crate::theme::{
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
 use egui::{Color32, RichText};
+use markd_acp::local_completion::{self, LocalModelInfo};
 use markd_acp::registry::{RegistryAgent, RegistryStatus};
 use markd_acp::{AcpConfig, PermissionMode, default_config_path};
 use markd_core::inline_code::{
@@ -43,6 +44,8 @@ enum Page {
     Export,
     /// 智能体：默认智能体、权限、已安装与可安装（官方注册表）。
     Agents,
+    /// 续写：云端 API、ACP 兜底、本地 Ollama 与自动补全开关。
+    Completion,
 }
 
 /// 导航分组。
@@ -81,7 +84,7 @@ impl Group {
     }
 }
 
-const PAGES: [Page; 17] = [
+const PAGES: [Page; 18] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
@@ -99,6 +102,7 @@ const PAGES: [Page; 17] = [
     Page::Markdown,
     Page::Export,
     Page::Agents,
+    Page::Completion,
 ];
 
 impl Page {
@@ -122,6 +126,7 @@ impl Page {
             Page::Markdown => "Markdown",
             Page::Export => "导出",
             Page::Agents => "智能体",
+            Page::Completion => "续写",
         }
     }
 
@@ -139,7 +144,7 @@ impl Page {
             | Page::Images
             | Page::Markdown
             | Page::Export => Group::Content,
-            Page::Agents => Group::Agents,
+            Page::Agents | Page::Completion => Group::Agents,
         }
     }
 
@@ -165,6 +170,7 @@ impl Page {
             Page::Markdown => "ui:settings-markdown",
             Page::Export => "ui:settings-export",
             Page::Agents => "ui:settings-advanced",
+            Page::Completion => "ui:settings-editor",
         }
     }
 }
@@ -423,6 +429,36 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "可安装",
         "智能体 可安装 安装 引导 ACP 注册表 官方",
         Page::Agents,
+    ),
+    (
+        "云端 API 补全（极速）",
+        "续写 补全 自动补全 AI API Key 模型 云端 流式",
+        Page::Completion,
+    ),
+    (
+        "云端模型（ACP·质量兜底）",
+        "续写 补全 自动补全 智能体 ACP 质量 兜底",
+        Page::Completion,
+    ),
+    (
+        "续写底层模型",
+        "续写 补全 自动补全 智能体 codebuddy 自定义",
+        Page::Completion,
+    ),
+    (
+        "自动补全",
+        "续写 补全 幽灵文字 tab 上下文",
+        Page::Completion,
+    ),
+    (
+        "下一个编辑建议",
+        "续写 补全 下一个 编辑 建议 tab",
+        Page::Completion,
+    ),
+    (
+        "本地补全模型",
+        "续写 补全 本地 ollama 小模型 qwen",
+        Page::Completion,
     ),
 ];
 
@@ -4928,6 +4964,72 @@ fn viewport_id() -> egui::ViewportId {
 
 /// 独立系统窗口的参数。`inner_size` 只是新建时的初始尺寸，之后由系统记住用户拉成的尺寸；
 /// 最小宽度按「220 导航 + 图床那行 300pt 输入框 + 边距」算，再窄就要裁掉控件。
+/// 设置窗口是独立副视口，而主程序关闭了 eframe 的 `clipboard_shortcuts`（为了接管
+/// 主编辑区的图片粘贴）。主窗口的快捷键处理只作用于主视口，收不到设置窗口里的
+/// ⌘/Ctrl+C/X/V，结果 API Key 等输入框既粘不进也复制不出。这里在设置视口内把
+/// 这些按键还原成 egui 的 Copy/Cut/Paste 虚拟事件。
+fn settings_viewport_clipboard_shortcuts(ui: &egui::Ui) {
+    let mac = cfg!(target_os = "macos");
+    let (has_copy, has_cut, has_paste) = ui.ctx().input(|i| {
+        (
+            i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Paste(_))),
+        )
+    });
+    let (mut want_copy, mut want_cut, mut want_paste) = (false, false, false);
+    ui.ctx().input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.alt && (modifiers.command || (mac && modifiers.ctrl)) => match key {
+                egui::Key::C if !modifiers.shift => {
+                    if !has_copy {
+                        want_copy = true;
+                    }
+                    false
+                }
+                egui::Key::X if !modifiers.shift => {
+                    if !has_cut {
+                        want_cut = true;
+                    }
+                    false
+                }
+                egui::Key::V => {
+                    if !has_paste {
+                        want_paste = true;
+                    }
+                    false
+                }
+                _ => true,
+            },
+            _ => true,
+        });
+        if want_copy {
+            i.events.push(egui::Event::Copy);
+        }
+        if want_cut {
+            i.events.push(egui::Event::Cut);
+        }
+    });
+    if want_paste {
+        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+            if let Ok(text) = clipboard.get_text() {
+                let text = text.replace("\r\n", "\n");
+                if !text.is_empty() {
+                    ui.ctx()
+                        .input_mut(|i| i.events.push(egui::Event::Paste(text)));
+                }
+            }
+        }
+    }
+}
+
 fn viewport_builder() -> egui::ViewportBuilder {
     let builder = egui::ViewportBuilder::default()
         .with_title("设置")
@@ -5076,6 +5178,10 @@ pub struct Settings {
     acp_detected: Option<std::collections::BTreeMap<String, bool>>,
     /// 已安装列表中展开详情的智能体 id。
     acp_expanded: Option<String>,
+    /// 「已安装」整段是否折叠（默认展开）。
+    acp_installed_collapsed: bool,
+    /// 「可安装」整段是否折叠（默认展开）。
+    acp_installable_collapsed: bool,
     /// 智能体页的提示条（复制安装命令等）。
     acp_notice: Option<String>,
     /// 后台自动补全服务当前状态（由主应用每帧注入，页面只展示）。
@@ -5088,6 +5194,10 @@ pub struct Settings {
     acp_registry_rx: Option<std::sync::mpsc::Receiver<Result<RegistryStatus, String>>>,
     /// 本次打开设置是否已经自动检查过一次官方注册表更新。
     acp_registry_auto_fetched: bool,
+    /// 本地 Ollama 已安装模型探测结果 / 进行中的后台通道 / 错误提示。
+    acp_local_models: Option<Vec<LocalModelInfo>>,
+    acp_local_probe_rx: Option<std::sync::mpsc::Receiver<Result<Vec<LocalModelInfo>, String>>>,
+    acp_local_probe_error: Option<String>,
 }
 
 impl Settings {
@@ -5116,8 +5226,13 @@ impl Settings {
         self.acp_config = None;
         self.acp_detected = None;
         self.acp_expanded = None;
+        self.acp_installed_collapsed = false;
+        self.acp_installable_collapsed = false;
         self.acp_notice = None;
         self.acp_registry_auto_fetched = false;
+        self.acp_local_models = None;
+        self.acp_local_probe_rx = None;
+        self.acp_local_probe_error = None;
         if self.open {
             // 已经开着（比如又按了一次 Cmd+,）：把它带到前面就够了。
             ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
@@ -5134,6 +5249,19 @@ impl Settings {
         let changed = self.acp_changed;
         self.acp_changed = false;
         changed
+    }
+
+    /// 在后台线程探测本机 Ollama 与已安装模型，避免网络超时卡住设置界面。
+    fn start_acp_local_probe(&mut self, base_url: String) {
+        if self.acp_local_probe_rx.is_some() {
+            return;
+        }
+        self.acp_local_probe_error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(local_completion::probe_ollama(&base_url));
+        });
+        self.acp_local_probe_rx = Some(rx);
     }
 
     /// 在后台线程拉取 ACP 官方注册表；已有请求在跑时不重复发。
@@ -5172,6 +5300,7 @@ impl Settings {
                 close = true;
             }
             bump_text(ui);
+            settings_viewport_clipboard_shortcuts(ui);
             apply_settings_style(ui, theme);
             // 关闭 × 贴在整个设置窗口的右上角（对应参考页 `.dlg .x`）。
             let dialog_rect = ui.max_rect();
@@ -7192,6 +7321,398 @@ impl Settings {
     /// 字体都不随安装包分发；下载在后台线程进行，校验通过后由 `markd-core-font`
     /// 重新注册进 egui，本页只负责展示与触发。
     /// 「智能体」页：默认智能体、权限、已安装列表（可启用/禁用、单智能体权限）与可安装预留位。
+    fn show_completion_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+        let pal = settings_palette(theme);
+        ui.label(RichText::new("续写").size(17.0).strong().color(pal.ink));
+        ui.add_space(12.0);
+        let width = ui.available_width();
+        let (line_rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+        ui.add_space(8.0);
+
+        let mut config = self
+            .acp_config
+            .take()
+            .unwrap_or_else(|| AcpConfig::load(&default_config_path()));
+        let mut changed = false;
+
+        // 收取本地 Ollama 模型探测结果；探测失败后下次进入页面或点刷新再试。
+        if let Some(rx) = self.acp_local_probe_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(models)) => {
+                    self.acp_local_probe_rx = None;
+                    self.acp_local_models = Some(models);
+                    self.acp_local_probe_error = None;
+                }
+                Ok(Err(err)) => {
+                    self.acp_local_probe_rx = None;
+                    self.acp_local_models = None;
+                    self.acp_local_probe_error = Some(err);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(120));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.acp_local_probe_rx = None;
+                    self.acp_local_probe_error = Some("本地模型检测线程意外退出".to_string());
+                }
+            }
+        }
+        if config.auto_complete
+            && config.local_completion
+            && self.acp_local_models.is_none()
+            && self.acp_local_probe_error.is_none()
+            && self.acp_local_probe_rx.is_none()
+        {
+            let base = if config.local_base_url.trim().is_empty() {
+                local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
+            } else {
+                config.local_base_url.trim().trim_end_matches('/').to_string()
+            };
+            self.start_acp_local_probe(base);
+        }
+
+        let local_models_now = self.acp_local_models.clone().unwrap_or_default();
+        let local_probing_now = self.acp_local_probe_rx.is_some();
+        let local_probe_error_now = self.acp_local_probe_error.clone();
+        let mut local_refresh_now = false;
+
+        changed |= setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "云端 API 补全（极速）",
+                "直连 OpenAI 兼容流式接口，不经过 ACP；首字通常 0.4～1 秒，适合即时幽灵文字交互。",
+                None,
+                &mut config.cloud_api_enabled,
+            );
+            if config.cloud_api_enabled {
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "API 地址",
+                    "OpenAI 兼容接口的基础地址，例如 https://dashscope.aliyuncs.com/compatible-mode/v1。",
+                    None,
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut config.cloud_api_base_url)
+                                .id(ui.make_persistent_id("settings_cloud_api_base_url"))
+                                .desired_width(260.0)
+                                .hint_text("https://…/v1"),
+                        )
+                        .changed()
+                    },
+                );
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "API Key",
+                    "保存在本机 ~/.markd/acp/config.json；只填 Key 即可，不要带 Bearer 前缀。",
+                    None,
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut config.cloud_api_key)
+                                .id(ui.make_persistent_id("settings_cloud_api_key"))
+                                .desired_width(260.0)
+                                .password(true)
+                                .hint_text("sk-…"),
+                        )
+                        .changed()
+                    },
+                );
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "API 模型",
+                    "推荐 qwen-flash（通义千问，国内极速）；也可填 doubao-1-5-lite-32k、glm-4-flash 等。",
+                    None,
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut config.cloud_api_model)
+                                .id(ui.make_persistent_id("settings_cloud_api_model"))
+                                .desired_width(200.0)
+                                .hint_text("qwen-flash"),
+                        )
+                        .changed()
+                    },
+                );
+            }
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "云端模型（ACP·质量兜底）",
+                "启动 Markd 时在后台静默连接默认智能体，通过 ACP 提供质量更高的续写建议（通常需要数秒）。",
+                None,
+                &mut config.auto_connect,
+            );
+            group_changed |= row(
+                ui,
+                theme,
+                "续写底层模型",
+                "云端续写使用的智能体；默认 CodeBuddy（国内响应更快），可按已启用 / 已安装的智能体自定义。",
+                None,
+                |ui| {
+                    let mut picked = false;
+                    let resolved_id = config.completion_agent_id();
+                    let custom = config.completion_agent_id.clone();
+                    let resolved_name = resolved_id
+                        .as_deref()
+                        .and_then(|id| config.agents.iter().find(|a| a.id == id))
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| "未选择".to_string());
+                    let selected_text = custom
+                        .as_deref()
+                        .and_then(|id| config.agents.iter().find(|a| a.id == id))
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| format!("自动（{resolved_name}）"));
+                    egui::ComboBox::from_id_salt("settings_acp_completion_agent")
+                        .selected_text(selected_text)
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(custom.is_none(), "自动选择（优先 CodeBuddy）")
+                                .clicked()
+                            {
+                                config.completion_agent_id = None;
+                                picked = true;
+                            }
+                            ui.separator();
+                            let choices: Vec<(String, String)> = config
+                                .agents
+                                .iter()
+                                .filter(|a| a.enabled)
+                                .map(|a| (a.id.clone(), a.name.clone()))
+                                .collect();
+                            for (id, name) in choices {
+                                if ui
+                                    .selectable_label(custom.as_deref() == Some(id.as_str()), name)
+                                    .clicked()
+                                {
+                                    config.completion_agent_id = Some(id);
+                                    picked = true;
+                                }
+                            }
+                        });
+                    picked
+                },
+            );
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "自动补全",
+                "已启用所有内容的自动补全：光标停顿后根据上下文显示半透明续写建议；按 Tab 接受，Esc 取消。",
+                None,
+                &mut config.auto_complete,
+            );
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "下一个编辑建议",
+                "已启用下一个编辑建议：按 Tab 接受续写后，立即在落点继续给出下一段修改 / 续写建议。",
+                None,
+                &mut config.next_edit_suggestion,
+            );
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "本地补全模型",
+                "使用本机 Ollama 小模型，停顿约 0.14 秒即开始流式续写；与云端模型同时开启时先显示本地预览、再由云端结果覆盖。",
+                None,
+                &mut config.local_completion,
+            );
+            if config.local_completion {
+                let installed = local_models_now.clone();
+                let current = config.local_model.clone();
+                let probing = local_probing_now;
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "本地模型",
+                    "从本机 Ollama 已安装模型或推荐列表中选择用于续写的模型。",
+                    None,
+                    |ui| {
+                        let mut picked = false;
+                        let mut chosen: Option<String> = None;
+                        egui::ComboBox::from_id_salt("settings_acp_local_model")
+                            .selected_text(current.clone())
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                let mut seen: Vec<String> = Vec::new();
+                                if !installed.is_empty() {
+                                    ui.label(
+                                        RichText::new("已安装（本机 Ollama）")
+                                            .size(11.0)
+                                            .color(pal.muted),
+                                    );
+                                    for m in &installed {
+                                        if seen.iter().any(|n| n == &m.name) {
+                                            continue;
+                                        }
+                                        seen.push(m.name.clone());
+                                        let label = format!("{}（已安装）", m.name);
+                                        if ui
+                                            .selectable_label(current == m.name, label)
+                                            .clicked()
+                                        {
+                                            chosen = Some(m.name.clone());
+                                        }
+                                    }
+                                    ui.separator();
+                                }
+                                ui.label(
+                                    RichText::new("推荐模型（未安装时可执行 ollama pull）")
+                                        .size(11.0)
+                                        .color(pal.muted),
+                                );
+                                for rec in local_completion::RECOMMENDED_LOCAL_MODELS {
+                                    let has = installed
+                                        .iter()
+                                        .any(|m| local_completion::model_installed(
+                                            std::slice::from_ref(m),
+                                            rec.id,
+                                        ));
+                                    let label = format!(
+                                        "{} · {} · {}（{}）",
+                                        rec.id,
+                                        rec.label,
+                                        rec.size,
+                                        if has { "已安装" } else { "未安装" }
+                                    );
+                                    if ui
+                                        .selectable_label(current == rec.id, label)
+                                        .clicked()
+                                    {
+                                        chosen = Some(rec.id.to_string());
+                                    }
+                                }
+                            });
+                        if let Some(name) = chosen {
+                            config.local_model = name;
+                            picked = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !probing,
+                                egui::Button::new(if probing { "检测中…" } else { "刷新检测" }),
+                            )
+                            .clicked()
+                        {
+                            local_refresh_now = true;
+                        }
+                        picked
+                    },
+                );
+            }
+            group_changed
+        });
+        if local_refresh_now {
+            self.acp_local_models = None;
+            self.acp_local_probe_error = None;
+            let base = if config.local_base_url.trim().is_empty() {
+                local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
+            } else {
+                config.local_base_url.trim().trim_end_matches('/').to_string()
+            };
+            self.start_acp_local_probe(base);
+        }
+        ui.add_space(4.0);
+        if let Some(status) = self.acp_completion_status.clone() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(status).size(11.5).color(pal.muted));
+        }
+        if config.auto_complete && config.local_completion {
+            ui.add_space(4.0);
+            let base = if config.local_base_url.trim().is_empty() {
+                local_completion::DEFAULT_LOCAL_BASE_URL
+            } else {
+                config.local_base_url.trim()
+            };
+            if local_probing_now {
+                ui.label(
+                    RichText::new(format!("正在检测本机 Ollama（{base}）…"))
+                        .size(11.5)
+                        .color(pal.muted),
+                );
+            } else if let Some(err) = local_probe_error_now.clone() {
+                ui.label(
+                    RichText::new(format!(
+                        "未检测到可用的 Ollama：{err}。请先安装并启动 Ollama（https://ollama.com/download），然后点「刷新检测」。"
+                    ))
+                    .size(11.5)
+                    .color(pal.muted),
+                );
+            } else if self.acp_local_models.is_some() {
+                let installed = local_models_now
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>();
+                let current_ready = local_completion::model_installed(
+                    &local_models_now,
+                    &config.local_model,
+                );
+                if current_ready {
+                    ui.label(
+                        RichText::new(format!(
+                            "已检测到 Ollama，本地模型 {} 已就绪；已安装：{}。",
+                            config.local_model,
+                            if installed.is_empty() {
+                                "无".to_string()
+                            } else {
+                                installed.join("、")
+                            }
+                        ))
+                        .size(11.5)
+                        .color(pal.muted),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "已检测到 Ollama，但尚未安装本地模型 {}。请在终端执行：ollama pull {}（已安装：{}）。",
+                            config.local_model,
+                            config.local_model,
+                            if installed.is_empty() {
+                                "无".to_string()
+                            } else {
+                                installed.join("、")
+                            }
+                        ))
+                        .size(11.5)
+                        .color(pal.muted),
+                    );
+                }
+            }
+            ui.label(
+                RichText::new("未安装 Ollama 时：先到 https://ollama.com/download 安装并启动，再执行 ollama pull qwen2.5:1.5b；推荐模型：qwen2.5:0.5b（约 400 MB，极速预览）、qwen2.5:1.5b（约 1 GB，推荐）、qwen2.5:3b（约 2 GB）、qwen2.5-coder:3b（约 2 GB）、qwen3:4b（约 2.6 GB）。")
+                    .size(11.0)
+                    .color(pal.muted),
+            );
+        }
+
+
+        if let Some(notice) = self.acp_notice.clone() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(notice).size(11.5).color(pal.primary));
+        }
+        if changed {
+            match config.save(&default_config_path()) {
+                Ok(()) => {
+                    self.acp_changed = true;
+                }
+                Err(err) => {
+                    self.acp_notice = Some(format!("保存续写配置失败：{err}"));
+                }
+            }
+        }
+        self.acp_config = Some(config);
+        changed
+    }
+
     fn show_agents_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
         // 先收取后台注册表更新结果，再决定本帧列表内容。
         let mut registry_updated = false;
@@ -7245,6 +7766,7 @@ impl Settings {
         let mut changed = false;
         let mut refresh = false;
         let mut clicked_notice: Option<String> = None;
+
         // 首次进入本页（或点刷新后）把本机已安装的官方注册表智能体自动并入配置，
         // 这样用户装过的智能体会直接出现在「已安装」与对话框的智能体列表里。
         if self.acp_detected.is_none() && sync_detected_registry_agents(&mut config) {
@@ -7323,22 +7845,6 @@ impl Settings {
                     picked
                 },
             );
-            group_changed |= bool_row(
-                ui,
-                theme,
-                "后台自动连接",
-                "启动 Markd 时在后台静默连接默认智能体，用于文章自动补全，不弹出面板。",
-                None,
-                &mut config.auto_connect,
-            );
-            group_changed |= bool_row(
-                ui,
-                theme,
-                "文章自动补全",
-                "光标停顿后根据上下文显示半透明续写建议；按 Tab 接受，Esc 取消。",
-                None,
-                &mut config.auto_complete,
-            );
             group_changed
         });
         ui.add_space(4.0);
@@ -7351,10 +7857,6 @@ impl Settings {
             .size(11.5)
             .color(pal.muted),
         );
-        if let Some(status) = self.acp_completion_status.clone() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(status).size(11.5).color(pal.muted));
-        }
 
         if let Some(notice) = self.acp_notice.clone() {
             ui.add_space(8.0);
@@ -7372,14 +7874,43 @@ impl Settings {
             .filter(|a| detected.get(&a.command).copied().unwrap_or(false))
             .count();
         ui.add_space(8.0);
+        let installed_collapsed = self.acp_installed_collapsed;
+        let mut toggle_installed = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("已安装").size(15.0).strong().color(pal.ink));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("{} 已检测", detected_count))
-                    .size(11.0)
-                    .color(pal.muted),
+            let title = ui.add(
+                egui::Label::new(RichText::new("已安装").size(15.0).strong().color(pal.ink))
+                    .sense(egui::Sense::click()),
             );
+            if title.clicked() {
+                toggle_installed = true;
+            }
+            ui.add_space(6.0);
+            let meta = ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{} 已检测", detected_count))
+                        .size(11.0)
+                        .color(pal.muted),
+                )
+                .sense(egui::Sense::click()),
+            );
+            if meta.clicked() {
+                toggle_installed = true;
+            }
+            ui.add_space(2.0);
+            let arrow = ui.add(
+                egui::Label::new(
+                    RichText::new(if installed_collapsed { "›" } else { "⌄" })
+                        .size(12.0)
+                        .color(pal.muted),
+                )
+                .sense(egui::Sense::click()),
+            );
+            if arrow.clicked() {
+                toggle_installed = true;
+            }
+            if title.hovered() || meta.hovered() || arrow.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let refresh_label = if self.acp_registry_rx.is_some() {
                     "刷新中…"
@@ -7394,26 +7925,31 @@ impl Settings {
                 }
             });
         });
-        ui.add_space(4.0);
+        if toggle_installed {
+            self.acp_installed_collapsed = !installed_collapsed;
+        }
         let mut expanded = self.acp_expanded.clone();
         let mut icons = self.acp_icons.clone();
-        changed |= setting_group(ui, theme, |ui| {
-            let mut group_changed = false;
-            for (idx, agent) in config.agents.iter_mut().enumerate() {
-                let is_detected = detected.get(&agent.command).copied().unwrap_or(false);
-                group_changed |= acp_agent_row(
-                    ui,
-                    theme,
-                    agent,
-                    is_detected,
-                    idx,
-                    &mut expanded,
-                    &mut icons,
-                );
-            }
-            ui.add_space(6.0);
-            group_changed
-        });
+        if !self.acp_installed_collapsed {
+            ui.add_space(4.0);
+            changed |= setting_group(ui, theme, |ui| {
+                let mut group_changed = false;
+                for (idx, agent) in config.agents.iter_mut().enumerate() {
+                    let is_detected = detected.get(&agent.command).copied().unwrap_or(false);
+                    group_changed |= acp_agent_row(
+                        ui,
+                        theme,
+                        agent,
+                        is_detected,
+                        idx,
+                        &mut expanded,
+                        &mut icons,
+                    );
+                }
+                ui.add_space(6.0);
+                group_changed
+            });
+        }
 
         // ---------- 可安装（ACP 官方注册表） ----------
         let installable: Vec<RegistryAgent> = markd_acp::registry::installable_registry_agents()
@@ -7423,58 +7959,92 @@ impl Settings {
         let npx_available = command_on_path("npx");
         let uvx_available = command_on_path("uvx");
         ui.add_space(10.0);
+        let installable_collapsed = self.acp_installable_collapsed;
+        let mut toggle_installable = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("可安装").size(15.0).strong().color(pal.ink));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("{} 智能体", installable.len()))
-                    .size(11.0)
-                    .color(pal.muted),
+            let title = ui.add(
+                egui::Label::new(RichText::new("可安装").size(15.0).strong().color(pal.ink))
+                    .sense(egui::Sense::click()),
             );
-        });
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new("来自 ACP 官方注册表；本机已安装的会自动出现在「已安装」，其余点击条目查看安装/运行命令。")
-                .size(11.5)
-                .color(pal.muted),
-        );
-        let status = markd_acp::registry::registry_status();
-        let mut status_text = format!(
-            "注册表 v{} · 共 {} 个条目 · 来源：{}",
-            if status.version.is_empty() {
-                "未知"
-            } else {
-                status.version.as_str()
-            },
-            status.agent_count,
-            status.source.label()
-        );
-        if let Some(at) = &status.updated_at {
-            status_text.push_str(&format!(" · 同步于 {at}"));
-        }
-        if self.acp_registry_rx.is_some() {
-            status_text.push_str(" · 正在检查官方更新…");
-        }
-        ui.add_space(2.0);
-        ui.label(RichText::new(status_text).size(10.5).color(pal.muted));
-        ui.add_space(4.0);
-        setting_group(ui, theme, |ui| {
-            for (idx, reg) in installable.iter().enumerate() {
-                acp_registry_row(
-                    ui,
-                    theme,
-                    reg,
-                    idx,
-                    &mut expanded,
-                    &mut clicked_notice,
-                    npx_available,
-                    uvx_available,
-                    &mut icons,
-                );
+            if title.clicked() {
+                toggle_installable = true;
             }
             ui.add_space(6.0);
-            false
+            let meta = ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{} 智能体", installable.len()))
+                        .size(11.0)
+                        .color(pal.muted),
+                )
+                .sense(egui::Sense::click()),
+            );
+            if meta.clicked() {
+                toggle_installable = true;
+            }
+            ui.add_space(2.0);
+            let arrow = ui.add(
+                egui::Label::new(
+                    RichText::new(if installable_collapsed { "›" } else { "⌄" })
+                        .size(12.0)
+                        .color(pal.muted),
+                )
+                .sense(egui::Sense::click()),
+            );
+            if arrow.clicked() {
+                toggle_installable = true;
+            }
+            if title.hovered() || meta.hovered() || arrow.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
         });
+        if toggle_installable {
+            self.acp_installable_collapsed = !installable_collapsed;
+        }
+        if !self.acp_installable_collapsed {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("来自 ACP 官方注册表；本机已安装的会自动出现在「已安装」，其余点击条目查看安装/运行命令。")
+                    .size(11.5)
+                    .color(pal.muted),
+            );
+            let status = markd_acp::registry::registry_status();
+            let mut status_text = format!(
+                "注册表 v{} · 共 {} 个条目 · 来源：{}",
+                if status.version.is_empty() {
+                    "未知"
+                } else {
+                    status.version.as_str()
+                },
+                status.agent_count,
+                status.source.label()
+            );
+            if let Some(at) = &status.updated_at {
+                status_text.push_str(&format!(" · 同步于 {at}"));
+            }
+            if self.acp_registry_rx.is_some() {
+                status_text.push_str(" · 正在检查官方更新…");
+            }
+            ui.add_space(2.0);
+            ui.label(RichText::new(status_text).size(10.5).color(pal.muted));
+            ui.add_space(4.0);
+            setting_group(ui, theme, |ui| {
+                for (idx, reg) in installable.iter().enumerate() {
+                    acp_registry_row(
+                        ui,
+                        theme,
+                        reg,
+                        idx,
+                        &mut expanded,
+                        &mut clicked_notice,
+                        npx_available,
+                        uvx_available,
+                        &mut icons,
+                    );
+                }
+                ui.add_space(6.0);
+                false
+            });
+        }
         self.acp_expanded = expanded;
         if clicked_notice.is_some() {
             self.acp_notice = clicked_notice;
@@ -8116,6 +8686,9 @@ impl Settings {
         if page == Page::Agents {
             return self.show_agents_page(ui, theme);
         }
+        if page == Page::Completion {
+            return self.show_completion_page(ui, theme);
+        }
         let mut changed = false;
         // 页名只在内容区顶部写一次，各页里不再重复。
         let pal = settings_palette(theme);
@@ -8142,7 +8715,7 @@ impl Settings {
         ui.add_space(if compact_header { 4.0 } else { 8.0 });
         match page {
             // 个人资料页与字体库页已在上方提前返回。
-            Page::Profile | Page::Fonts | Page::Agents => {}
+            Page::Profile | Page::Fonts | Page::Agents | Page::Completion => {}
             Page::General => {
                 let lang = cfg.language;
                 let mut picked = lang;

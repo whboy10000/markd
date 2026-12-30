@@ -11,19 +11,32 @@
 use crate::ast::Block;
 use crate::document::Document;
 use crate::editor::{self, EditorState, GhostCompletion};
+use markd_acp::cloud_completion::{self, CloudStreamEvent};
+use markd_acp::local_completion::{self, LocalModelInfo, LocalStreamEvent};
 use markd_acp::{
     AcpConfig, AcpEvent, AcpRuntime, AcpUpdate, AgentConfig, ConnectionState, HostReply,
-    HostRequest, default_config_path,
+    HostRequest, SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigValue,
+    default_config_path,
 };
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-/// 两次请求之间的最小间隔（秒），避免连续输入时频繁打扰智能体。
-const MIN_REQUEST_INTERVAL: f64 = 0.8;
-/// 单次补全请求的最长等待（秒），超过后取消并丢弃过期回复。
+/// 两次请求之间的最小间隔（秒），避免连续输入时频繁打扰模型。
+const MIN_REQUEST_INTERVAL: f64 = 0.25;
+/// 本地 / 直连云端 API 等快速通道就绪后的防抖（秒）。
+const LOCAL_DEBOUNCE: f64 = 0.14;
+const FAST_DEBOUNCE: f64 = 0.15;
+/// 单次 ACP 补全请求的最长等待（秒），超过后取消并丢弃过期回复。
 const REQUEST_TIMEOUT: f64 = 12.0;
+/// 本地模型首次加载可能需要数秒，给更宽松的超时避免冷启动被误杀。
+const LOCAL_REQUEST_TIMEOUT: f64 = 30.0;
+/// 直连云端 API 的等待超时（秒）。
+const API_REQUEST_TIMEOUT: f64 = 20.0;
 /// 取消后等待智能体结束当前轮的最长时间（秒）；超时则重建连接，避免会话卡死。
 const CANCEL_GRACE: f64 = 4.0;
 const CACHE_CAPACITY: usize = 64;
@@ -99,6 +112,14 @@ impl CompletionStats {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GhostSource {
+    Local,
+    CloudApi,
+    Cloud,
+}
+
+
 struct PendingRequest {
     block: usize,
     cursor: usize,
@@ -111,6 +132,48 @@ struct PendingRequest {
 }
 
 impl PendingRequest {
+    fn context(&self) -> (&str, CompletionBlockKind) {
+        (&self.prefix, self.kind)
+    }
+}
+
+/// 本地 Ollama 补全请求：线程流式把分片送回 UI 线程。
+struct LocalPending {
+    block: usize,
+    cursor: usize,
+    doc_rev: u64,
+    started: f64,
+    raw: String,
+    kind: CompletionBlockKind,
+    prefix: String,
+    context_key: u64,
+    shown: bool,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<LocalStreamEvent>,
+}
+
+impl LocalPending {
+    fn context(&self) -> (&str, CompletionBlockKind) {
+        (&self.prefix, self.kind)
+    }
+}
+
+/// 直连云端 API 补全请求（SSE 流式）。
+struct ApiPending {
+    block: usize,
+    cursor: usize,
+    doc_rev: u64,
+    started: f64,
+    raw: String,
+    kind: CompletionBlockKind,
+    prefix: String,
+    context_key: u64,
+    shown: bool,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<CloudStreamEvent>,
+}
+
+impl ApiPending {
     fn context(&self) -> (&str, CompletionBlockKind) {
         (&self.prefix, self.kind)
     }
@@ -136,6 +199,20 @@ pub(crate) struct CompletionService {
     failure_count: u32,
     backoff_until: f64,
     request: Option<PendingRequest>,
+    api_request: Option<ApiPending>,
+    api_last_error: Option<String>,
+    api_failure_count: u32,
+    api_backoff_until: f64,
+    local_request: Option<LocalPending>,
+    local_models: Option<Vec<LocalModelInfo>>,
+    local_probe_error: Option<String>,
+    local_probe_rx: Option<Receiver<Result<Vec<LocalModelInfo>, String>>>,
+    local_probe_url: Option<String>,
+    local_probe_next_at: f64,
+    local_last_error: Option<String>,
+    local_failure_count: u32,
+    local_backoff_until: f64,
+    ghost_source: Option<GhostSource>,
     last_request_at: f64,
     last_sig: Option<u64>,
     dirty_since: Option<f64>,
@@ -162,6 +239,8 @@ impl CompletionService {
         let mut svc = Self::with_config_path(PathBuf::from("__markd_completion_test_disabled__"));
         svc.prefs.auto_connect = false;
         svc.prefs.auto_complete = false;
+        svc.prefs.local_completion = false;
+        svc.prefs.cloud_api_enabled = false;
         svc
     }
 
@@ -187,6 +266,20 @@ impl CompletionService {
             failure_count: 0,
             backoff_until: 0.0,
             request: None,
+            api_request: None,
+            api_last_error: None,
+            api_failure_count: 0,
+            api_backoff_until: 0.0,
+            local_request: None,
+            local_models: None,
+            local_probe_error: None,
+            local_probe_rx: None,
+            local_probe_url: None,
+            local_probe_next_at: 0.0,
+            local_last_error: None,
+            local_failure_count: 0,
+            local_backoff_until: 0.0,
+            ghost_source: None,
             last_request_at: f64::NEG_INFINITY,
             last_sig: None,
             dirty_since: None,
@@ -198,62 +291,141 @@ impl CompletionService {
         }
     }
 
-    /// 设置页保存 ACP 配置后调用：重新读取开关 / 默认智能体，并在下一帧重连。
+    /// 设置页保存 ACP / 本地补全配置后调用：重读开关并在下一帧重连、重探测模型。
     pub fn sync_preferences_from_disk(&mut self) {
         self.prefs = AcpConfig::load(&self.config_path);
         self.restart_requested = true;
         self.last_error = None;
         self.auth_required = false;
         self.connect_deadline = None;
+        self.local_probe_rx = None;
+        self.local_models = None;
+        self.local_probe_error = None;
+        self.local_probe_url = None;
+        self.local_probe_next_at = 0.0;
+        self.local_last_error = None;
+        self.local_failure_count = 0;
+        self.local_backoff_until = 0.0;
+        self.local_request = None;
+        self.api_request = None;
+        self.api_last_error = None;
+        self.api_failure_count = 0;
+        self.api_backoff_until = 0.0;
+        self.cache.clear();
+        self.cache_order.clear();
+        self.ghost_source = None;
         self.last_sig = None;
         self.dirty_since = None;
         self.suppressed_sig = None;
     }
 
-    pub fn stats(&self) -> &CompletionStats {
-        &self.stats
+    fn local_ready(&self) -> bool {
+        self.prefs.local_completion
+            && !self.prefs.local_model.trim().is_empty()
+            && local_completion::model_installed(
+                self.local_models.as_deref().unwrap_or(&[]),
+                &self.prefs.local_model,
+            )
     }
 
-    /// 设置页顶部的后台补全状态说明。
+    fn cloud_ready(&self) -> bool {
+        self.prefs.auto_connect
+            && self.prefs.auto_complete
+            && self.conn == ConnectionState::Ready
+            && self.session_id.is_some()
+    }
+
+    fn api_ready(&self) -> bool {
+        self.prefs.auto_complete
+            && self.prefs.cloud_api_enabled
+            && !self.prefs.cloud_api_base_url.trim().is_empty()
+            && !self.prefs.cloud_api_key.trim().is_empty()
+            && !self.prefs.cloud_api_model.trim().is_empty()
+    }
+
+    fn ghost_is_fast(&self) -> bool {
+        matches!(self.ghost_source, Some(GhostSource::Local | GhostSource::CloudApi))
+    }
+
+    /// 设置页顶部的后台补全状态说明（本地 / 云端双通道分别展示）。
     pub fn status_text(&self) -> String {
-        if !self.prefs.auto_connect || !self.prefs.auto_complete {
-            return "后台自动补全已关闭".to_string();
+        if !self.prefs.auto_complete {
+            return "文章自动补全已关闭".to_string();
         }
-        if let Some(err) = self.last_error.as_deref() {
-            return format!("后台补全未就绪：{err}");
+        let local_on = self.prefs.local_completion;
+        let api_on = self.prefs.cloud_api_enabled;
+        let cloud_on = self.prefs.auto_connect;
+        if !local_on && !api_on && !cloud_on {
+            return "云端补全与本地补全均已关闭".to_string();
         }
-        match self.conn {
-            ConnectionState::Ready if self.session_id.is_some() => {
-                let name = if self.ready_agent_name.is_empty() {
-                    self.active_agent
-                        .as_ref()
-                        .map(|a| a.name.as_str())
-                        .unwrap_or("默认智能体")
-                } else {
-                    self.ready_agent_name.as_str()
-                };
-                let base = format!("后台补全已就绪（{name}）");
-                if self.stats.requests > 0 {
-                    format!(
-                        "{base} · 已请求 {} 次 · 平均 {}ms · 缓存命中 {} 次",
-                        self.stats.requests,
-                        self.stats.average_latency_ms(),
-                        self.stats.cache_hits
-                    )
-                } else {
-                    base
+        let mut parts: Vec<String> = Vec::new();
+        if local_on {
+            if self.local_ready() {
+                parts.push(format!("本地补全已就绪（{}）", self.prefs.local_model));
+            } else if let Some(err) = self
+                .local_last_error
+                .as_deref()
+                .or(self.local_probe_error.as_deref())
+            {
+                parts.push(format!("本地模型未就绪：{err}"));
+            } else if self.local_models.is_some() {
+                parts.push(format!(
+                    "本地模型未就绪：未安装 {}，请执行 ollama pull {}",
+                    self.prefs.local_model, self.prefs.local_model
+                ));
+            } else {
+                parts.push("正在检测本地 Ollama 模型…".to_string());
+            }
+        }
+        if api_on {
+            if self.api_ready() {
+                parts.push(format!("云端API已就绪（{}）", self.prefs.cloud_api_model.trim()));
+            } else if let Some(err) = self.api_last_error.as_deref() {
+                parts.push(format!("云端API未就绪：{err}"));
+            } else {
+                parts.push("云端API未配置：请在设置里填写 API 地址、Key 与模型".to_string());
+            }
+        }
+        if cloud_on {
+            if let Some(err) = self.last_error.as_deref() {
+                parts.push(format!("云端补全未就绪：{err}"));
+            } else {
+                match self.conn {
+                    ConnectionState::Ready if self.session_id.is_some() => {
+                        let name = if self.ready_agent_name.is_empty() {
+                            self.active_agent
+                                .as_ref()
+                                .map(|a| a.name.as_str())
+                                .unwrap_or("默认智能体")
+                        } else {
+                            self.ready_agent_name.as_str()
+                        };
+                        parts.push(format!("云端补全已就绪（{name}）"));
+                    }
+                    ConnectionState::Ready => parts.push("正在创建云端补全会话…".into()),
+                    ConnectionState::Connecting | ConnectionState::Initializing => {
+                        parts.push("正在后台启动默认智能体…".into())
+                    }
+                    ConnectionState::Disconnected => {
+                        parts.push("云端补全未连接（稍后自动重试）".into())
+                    }
                 }
             }
-            ConnectionState::Ready => "正在创建后台补全会话…".to_string(),
-            ConnectionState::Connecting | ConnectionState::Initializing => {
-                "正在后台启动默认智能体…".to_string()
-            }
-            ConnectionState::Disconnected => "后台补全未连接（稍后自动重试）".to_string(),
         }
+        let mut text = parts.join(" · ");
+        if self.stats.requests > 0 {
+            text.push_str(&format!(
+                " · 已请求 {} 次 · 平均 {}ms · 缓存命中 {} 次",
+                self.stats.requests,
+                self.stats.average_latency_ms(),
+                self.stats.cache_hits
+            ));
+        }
+        text
     }
 
     fn desired_agent(&self) -> Option<AgentConfig> {
-        let id = self.prefs.default_agent_id()?;
+        let id = self.prefs.completion_agent_id()?;
         let agent = self.prefs.agent(&id)?.clone();
         if agent.command.trim().is_empty() {
             None
@@ -376,7 +548,10 @@ impl CompletionService {
                         self.request = None;
                         self.cancel_deadline = None;
                         self.next_retry_at = now + 2.0;
-                        editor.ghost_completion = None;
+                        if !self.ghost_is_fast() {
+                            editor.ghost_completion = None;
+                            self.ghost_source = None;
+                        }
                     }
                 }
                 AcpEvent::Ready { agent_name, .. } => {
@@ -403,9 +578,23 @@ impl CompletionService {
                     self.cancel_deadline = None;
                     self.next_retry_at = now + 30.0;
                     self.last_error = Some("智能体需要登录认证，请在右侧 ACP 面板完成登录".into());
-                    editor.ghost_completion = None;
+                    if !self.ghost_is_fast() {
+                        editor.ghost_completion = None;
+                        self.ghost_source = None;
+                    }
                 }
-                AcpEvent::SessionCreated { session_id, .. } => {
+                AcpEvent::SessionCreated {
+                    session_id,
+                    config_options,
+                    ..
+                } => {
+                    // 续写场景关闭思考强度 / 推理开关，直接问、直接答，避免首字被思考拖慢。
+                    if let Some((config_id, value)) = quiet_thought_choice(&config_options)
+                        && let Some(rt) = &self.runtime
+                    {
+                        rt.handle()
+                            .set_config_option(session_id.clone(), config_id, value);
+                    }
                     self.session_id = Some(session_id);
                     self.creating_session = false;
                     self.auth_required = false;
@@ -439,7 +628,10 @@ impl CompletionService {
                     }
                     if is_mutating || self.request.is_some() {
                         self.abort_request(now, "智能体请求了额外操作，已取消本次补全");
-                        editor.ghost_completion = None;
+                        if !self.ghost_is_fast() {
+                            editor.ghost_completion = None;
+                            self.ghost_source = None;
+                        }
                     }
                 }
                 AcpEvent::TurnFinished { session_id, .. } => {
@@ -465,12 +657,16 @@ impl CompletionService {
                         && editor.sel.is_none()
                         && editor.cross_sel.is_none()
                     {
+                        // 云端结果比本地 / 直连 API 更完整：停止快速通道并用云端文字替换幽灵。
+                        self.cancel_local_inflight();
+                        self.cancel_api_inflight();
                         editor.ghost_completion = Some(GhostCompletion {
                             block: req.block,
                             cursor: req.cursor,
                             doc_rev: req.doc_rev,
                             text: clean.clone(),
                         });
+                        self.ghost_source = Some(GhostSource::Cloud);
                         self.stats.completions_shown += 1;
                     }
                     self.failure_count = 0;
@@ -482,7 +678,10 @@ impl CompletionService {
                     self.request = None;
                     self.busy_session = false;
                     self.cancel_deadline = None;
-                    editor.ghost_completion = None;
+                    if !self.ghost_is_fast() {
+                        editor.ghost_completion = None;
+                        self.ghost_source = None;
+                    }
                     if fatal {
                         self.reset_connection(Some(
                             self.last_error
@@ -502,33 +701,350 @@ impl CompletionService {
         if text.is_empty() {
             return;
         }
-        let Some(req) = self.request.as_mut() else {
-            return;
+        let update = {
+            let Some(req) = self.request.as_mut() else {
+                return;
+            };
+            await_chunk_into(req, text);
+            let (prefix, kind) = req.context();
+            let clean = sanitize_completion(&req.raw, prefix, kind);
+            if clean.is_empty()
+                || req.doc_rev != doc.rev
+                || req.block != editor.active
+                || req.cursor != editor.last_cursor
+                || editor.sel.is_some()
+                || editor.cross_sel.is_some()
+            {
+                None
+            } else {
+                Some((req.block, req.cursor, req.doc_rev, clean))
+            }
         };
-        await_chunk_into(req, text);
-        let (prefix, kind) = req.context();
-        let clean = sanitize_completion(&req.raw, prefix, kind);
-        if clean.is_empty() {
-            return;
+        if let Some((block, cursor, doc_rev, text)) = update {
+            self.cancel_local_inflight();
+            self.cancel_api_inflight();
+            editor.ghost_completion = Some(GhostCompletion {
+                block,
+                cursor,
+                doc_rev,
+                text,
+            });
+            self.ghost_source = Some(GhostSource::Cloud);
         }
-        if req.doc_rev != doc.rev
-            || req.block != editor.active
-            || req.cursor != editor.last_cursor
-            || editor.sel.is_some()
-            || editor.cross_sel.is_some()
+    }
+
+    /// 消费本地 Ollama 流式分片：先显示即时预览，云端结果到达后再覆盖为更完整的版本。
+    fn poll_local_events(&mut self, now: f64, doc: &Document, editor: &mut EditorState) {
+        if self
+            .local_request
+            .as_ref()
+            .is_some_and(|r| now - r.started > LOCAL_REQUEST_TIMEOUT)
         {
+            self.cancel_local_inflight();
+            self.record_local_failure(now, "本地补全响应超时，已丢弃");
+            if self.ghost_source == Some(GhostSource::Local) {
+                editor.ghost_completion = None;
+                self.ghost_source = None;
+            }
             return;
         }
-        editor.ghost_completion = Some(GhostCompletion {
-            block: req.block,
-            cursor: req.cursor,
-            doc_rev: req.doc_rev,
-            text: clean,
-        });
+        let mut events = Vec::new();
+        if let Some(req) = self.local_request.as_ref() {
+            while let Ok(ev) = req.rx.try_recv() {
+                events.push(ev);
+                if events.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        for ev in events {
+            match ev {
+                LocalStreamEvent::Chunk(text) => {
+                    if self.ghost_source == Some(GhostSource::Cloud) {
+                        continue;
+                    }
+                    let mut shown_now = false;
+                    let mut update = None;
+                    if let Some(req) = self.local_request.as_mut() {
+                        req.raw.push_str(&text);
+                        if req.raw.chars().count() > MAX_RAW_CHARS {
+                            req.raw = req.raw.chars().take(MAX_RAW_CHARS).collect();
+                        }
+                        let (prefix, kind) = req.context();
+                        let clean = sanitize_completion(&req.raw, prefix, kind);
+                        if !clean.is_empty()
+                            && req.doc_rev == doc.rev
+                            && req.block == editor.active
+                            && req.cursor == editor.last_cursor
+                            && editor.sel.is_none()
+                            && editor.cross_sel.is_none()
+                        {
+                            if !req.shown {
+                                req.shown = true;
+                                shown_now = true;
+                            }
+                            update = Some((req.block, req.cursor, req.doc_rev, clean));
+                        }
+                    }
+                    if shown_now {
+                        self.stats.completions_shown += 1;
+                    }
+                    if let Some((block, cursor, doc_rev, text)) = update {
+                        editor.ghost_completion = Some(GhostCompletion {
+                            block,
+                            cursor,
+                            doc_rev,
+                            text,
+                        });
+                        self.ghost_source = Some(GhostSource::Local);
+                        self.local_last_error = None;
+                        self.local_failure_count = 0;
+                        self.local_backoff_until = 0.0;
+                    }
+                }
+                LocalStreamEvent::Done => {
+                    let Some(req) = self.local_request.take() else {
+                        continue;
+                    };
+                    let elapsed_ms = ((now - req.started).max(0.0) * 1000.0) as u64;
+                    self.stats.total_latency_ms += elapsed_ms;
+                    // 只有云端没有接过幽灵文字时才缓存本地结果，避免本地短结果覆盖云端细化结果。
+                    if self.ghost_source == Some(GhostSource::Local) && self.request.is_none() {
+                        let (prefix, kind) = req.context();
+                        let clean = sanitize_completion(&req.raw, prefix, kind);
+                        if !clean.is_empty() {
+                            self.put_cache(req.context_key, clean);
+                        }
+                    }
+                }
+                LocalStreamEvent::Error(err) => {
+                    let Some(req) = self.local_request.take() else {
+                        continue;
+                    };
+                    let _ = req;
+                    self.record_local_failure(now, &err);
+                    if self.ghost_source == Some(GhostSource::Local) {
+                        editor.ghost_completion = None;
+                        self.ghost_source = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 消费直连云端 API 的 SSE 流式分片：首字到达即可显示幽灵文字。
+    fn poll_api_events(&mut self, now: f64, doc: &Document, editor: &mut EditorState) {
+        if self
+            .api_request
+            .as_ref()
+            .is_some_and(|r| now - r.started > API_REQUEST_TIMEOUT)
+        {
+            self.cancel_api_inflight();
+            self.record_api_failure(now, "云端API响应超时，已丢弃");
+            if self.ghost_source == Some(GhostSource::CloudApi) {
+                editor.ghost_completion = None;
+                self.ghost_source = None;
+            }
+            return;
+        }
+        let mut events = Vec::new();
+        if let Some(req) = self.api_request.as_ref() {
+            while let Ok(ev) = req.rx.try_recv() {
+                events.push(ev);
+                if events.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        for ev in events {
+            match ev {
+                CloudStreamEvent::Chunk(text) => {
+                    // ACP 已接管（优先级更高）时忽略较慢的 API 分片。
+                    if self.ghost_source == Some(GhostSource::Cloud) {
+                        continue;
+                    }
+                    let mut shown_now = false;
+                    let mut update = None;
+                    if let Some(req) = self.api_request.as_mut() {
+                        req.raw.push_str(&text);
+                        if req.raw.chars().count() > MAX_RAW_CHARS {
+                            req.raw = req.raw.chars().take(MAX_RAW_CHARS).collect();
+                        }
+                        let (prefix, kind) = req.context();
+                        let clean = sanitize_completion(&req.raw, prefix, kind);
+                        if !clean.is_empty()
+                            && req.doc_rev == doc.rev
+                            && req.block == editor.active
+                            && req.cursor == editor.last_cursor
+                            && editor.sel.is_none()
+                            && editor.cross_sel.is_none()
+                        {
+                            if !req.shown {
+                                req.shown = true;
+                                shown_now = true;
+                            }
+                            update = Some((req.block, req.cursor, req.doc_rev, clean));
+                        }
+                    }
+                    if shown_now {
+                        self.stats.completions_shown += 1;
+                    }
+                    if let Some((block, cursor, doc_rev, text)) = update {
+                        self.cancel_local_inflight();
+                        editor.ghost_completion = Some(GhostCompletion {
+                            block,
+                            cursor,
+                            doc_rev,
+                            text,
+                        });
+                        self.ghost_source = Some(GhostSource::CloudApi);
+                        self.api_last_error = None;
+                        self.api_failure_count = 0;
+                        self.api_backoff_until = 0.0;
+                    }
+                }
+                CloudStreamEvent::Done => {
+                    let Some(req) = self.api_request.take() else {
+                        continue;
+                    };
+                    let elapsed_ms = ((now - req.started).max(0.0) * 1000.0) as u64;
+                    self.stats.total_latency_ms += elapsed_ms;
+                    if self.ghost_source == Some(GhostSource::CloudApi) && self.request.is_none() {
+                        let (prefix, kind) = req.context();
+                        let clean = sanitize_completion(&req.raw, prefix, kind);
+                        if !clean.is_empty() {
+                            self.put_cache(req.context_key, clean);
+                        }
+                    }
+                }
+                CloudStreamEvent::Error(err) => {
+                    let Some(req) = self.api_request.take() else {
+                        continue;
+                    };
+                    let _ = req;
+                    self.record_api_failure(now, &err);
+                    if self.ghost_source == Some(GhostSource::CloudApi) {
+                        editor.ghost_completion = None;
+                        self.ghost_source = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_api_failure(&mut self, now: f64, message: &str) {
+        self.stats.failures += 1;
+        self.api_last_error = Some(message.to_string());
+        self.api_failure_count = self.api_failure_count.saturating_add(1).min(6);
+        let delay = (0.5 * 2f64.powi((self.api_failure_count as i32 - 1).max(0))).min(15.0);
+        self.api_backoff_until = now + delay;
+    }
+
+    /// 后台探测本机 Ollama 及已安装模型；失败后定时重试，用户启动 Ollama 后自动恢复。
+    fn ensure_local_probe(&mut self, now: f64, ctx: &egui::Context) {
+        if !self.prefs.auto_complete || !self.prefs.local_completion {
+            self.local_probe_rx = None;
+            self.local_models = None;
+            self.local_probe_error = None;
+            self.local_probe_url = None;
+            return;
+        }
+        if let Some(rx) = self.local_probe_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(models)) => {
+                    self.local_probe_rx = None;
+                    let ready = local_completion::model_installed(&models, &self.prefs.local_model);
+                    self.local_probe_next_at = now + if ready { 30.0 } else { 8.0 };
+                    self.local_models = Some(models);
+                    self.local_probe_error = None;
+                    ctx.request_repaint();
+                }
+                Ok(Err(err)) => {
+                    self.local_probe_rx = None;
+                    self.local_probe_next_at = now + 8.0;
+                    self.local_probe_error = Some(err);
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.local_probe_rx = None;
+                    self.local_probe_next_at = now + 8.0;
+                }
+            }
+        }
+        let base = self.prefs.local_base_url.trim().trim_end_matches('/').to_string();
+        let base = if base.is_empty() {
+            local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
+        } else {
+            base
+        };
+        if self.local_probe_url.as_deref() != Some(base.as_str()) {
+            self.local_probe_url = Some(base.clone());
+            self.local_models = None;
+            self.local_probe_error = None;
+            self.local_probe_next_at = 0.0;
+            self.local_last_error = None;
+        }
+        if self.local_probe_rx.is_none()
+            && self.local_models.is_none()
+            && self.local_probe_error.is_none()
+            && now >= self.local_probe_next_at
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let url = base.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(local_completion::probe_ollama(&url));
+            });
+            self.local_probe_rx = Some(rx);
+            self.local_probe_next_at = now + 8.0;
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.local_probe_rx.is_none() && now >= self.local_probe_next_at {
+            // 定期重新探测，识别用户新拉取的模型 / 新启动的 Ollama。
+            let (tx, rx) = std::sync::mpsc::channel();
+            let url = base;
+            std::thread::spawn(move || {
+                let _ = tx.send(local_completion::probe_ollama(&url));
+            });
+            self.local_probe_rx = Some(rx);
+            self.local_probe_next_at = now + 30.0;
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.local_probe_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.local_probe_next_at > now {
+            ctx.request_repaint_after(Duration::from_secs_f64(
+                (self.local_probe_next_at - now).clamp(1.0, 30.0),
+            ));
+        }
+    }
+
+    fn record_local_failure(&mut self, now: f64, message: &str) {
+        self.stats.failures += 1;
+        self.local_last_error = Some(message.to_string());
+        self.local_failure_count = self.local_failure_count.saturating_add(1).min(8);
+        let delay =
+            (1.0 * 2f64.powi((self.local_failure_count as i32 - 1).max(0))).min(30.0);
+        self.local_backoff_until = now + delay;
+        // 本地请求失败多与 Ollama / 模型变动有关，尽快重新探测模型列表。
+        self.local_probe_error = None;
+        self.local_models = None;
+        self.local_probe_url = None;
+        self.local_probe_next_at = now + 2.0;
     }
 
     fn abort_for_tool_call(&mut self, now: f64, editor: &mut EditorState) {
-        editor.ghost_completion = None;
+        if !self.ghost_is_fast() {
+            editor.ghost_completion = None;
+            self.ghost_source = None;
+        }
         if self.request.is_some() {
             self.abort_request(now, "智能体尝试调用工具，已取消本次补全");
         }
@@ -536,7 +1052,7 @@ impl CompletionService {
 
     fn abort_request(&mut self, now: f64, message: &str) {
         // 先发取消再记录失败：note_failure 会清空 request，必须在清空前拿到会话。
-        self.cancel_inflight(now);
+        self.cancel_cloud_inflight(now);
         self.record_backoff(now, message);
         if self.cancel_deadline.is_none() {
             self.busy_session = false;
@@ -557,7 +1073,7 @@ impl CompletionService {
         self.busy_session = false;
     }
 
-    fn cancel_inflight(&mut self, now: f64) {
+    fn cancel_cloud_inflight(&mut self, now: f64) {
         let Some(_req) = self.request.take() else {
             return;
         };
@@ -568,6 +1084,24 @@ impl CompletionService {
         }
         self.busy_session = true;
         self.cancel_deadline = Some(now + CANCEL_GRACE);
+    }
+
+    fn cancel_local_inflight(&mut self) {
+        if let Some(req) = self.local_request.take() {
+            req.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_api_inflight(&mut self) {
+        if let Some(req) = self.api_request.take() {
+            req.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_all_inflight(&mut self, now: f64) {
+        self.cancel_cloud_inflight(now);
+        self.cancel_local_inflight();
+        self.cancel_api_inflight();
     }
 
     fn put_cache(&mut self, key: u64, value: String) {
@@ -597,14 +1131,20 @@ impl CompletionService {
     fn update_ime_state(&mut self, ctx: &egui::Context) {
         ctx.input(|i| {
             for event in &i.events {
-                if let egui::Event::Ime(ime) = event {
-                    match ime {
+                match event {
+                    egui::Event::Ime(ime) => match ime {
                         egui::ImeEvent::Preedit { text, .. } => {
                             self.ime_composing = !text.is_empty();
                         }
                         egui::ImeEvent::Commit(_) => self.ime_composing = false,
                         _ => {}
+                    },
+                    // 部分输入法（或系统直接上屏）只发 Text / Key 文本而不发 Ime::Commit，
+                    // 收到真实输入后必须解除组合态，否则后续续写会一直被挡住。
+                    egui::Event::Text(text) if !text.is_empty() => {
+                        self.ime_composing = false;
                     }
+                    _ => {}
                 }
             }
         });
@@ -619,6 +1159,7 @@ impl CompletionService {
                 || editor.cross_sel.is_some())
         {
             editor.ghost_completion = None;
+            self.ghost_source = None;
         }
     }
 
@@ -643,21 +1184,29 @@ impl CompletionService {
             if !first {
                 self.dirty_since = Some(now);
                 self.suppressed_sig = None;
-                self.cancel_inflight(now);
+                self.cancel_all_inflight(now);
                 editor.ghost_completion = None;
             }
         }
 
-        // 输入法组合期间不触发、不显示补全。
+        // 输入法组合期间（候选未上屏）不触发、不显示补全；上屏后由文档变化重新防抖，
+        // 因此中文 / 日文等任意输入法提交文字后都能照常续写。
         if self.ime_composing {
             self.dirty_since = None;
-            if editor.ghost_completion.is_some() {
+            if editor.ghost_completion.is_some()
+                || self.request.is_some()
+                || self.local_request.is_some()
+                || self.api_request.is_some()
+            {
+                self.cancel_all_inflight(now);
                 editor.ghost_completion = None;
+                self.ghost_source = None;
             }
-            self.cancel_inflight(now);
         }
 
         self.poll_events(now, doc, editor);
+        self.poll_local_events(now, doc, editor);
+        self.poll_api_events(now, doc, editor);
         if matches!(
             self.conn,
             ConnectionState::Connecting | ConnectionState::Initializing
@@ -667,14 +1216,18 @@ impl CompletionService {
             self.next_retry_at = now + 2.0;
         }
         self.ensure_connection(now, doc, ctx);
+        self.ensure_local_probe(now, ctx);
 
-        // 请求超时：取消并丢弃过期回复，进入退避。
+        // 请求超时：取消并丢弃过期回复，进入退避。本地在途请求单独处理，互不误伤。
         if let Some(req) = self.request.as_ref()
             && now - req.started > REQUEST_TIMEOUT
         {
-            self.cancel_inflight(now);
+            self.cancel_cloud_inflight(now);
             self.record_backoff(now, "补全响应超时，已丢弃");
-            editor.ghost_completion = None;
+            if !self.ghost_is_fast() {
+                editor.ghost_completion = None;
+                self.ghost_source = None;
+            }
         }
         // 取消后智能体长时间没有结束当前轮：后台重建会话，避免永久卡在 busy。
         if self.busy_session && self.cancel_deadline.is_some_and(|d| now >= d) {
@@ -689,14 +1242,30 @@ impl CompletionService {
         if ghost_after != ghost_before {
             ctx.request_repaint();
         }
-        if self.request.is_some() || self.busy_session {
+        if self.request.is_some()
+            || self.local_request.is_some()
+            || self.api_request.is_some()
+            || self.busy_session
+            || self.local_probe_rx.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(30));
         } else if let Some(dirty) = self.dirty_since {
-            let delay = (self.prefs.completion_delay_ms.clamp(250, 1200) as f64) / 1000.0;
+            let delay = self.effective_debounce();
             let left = (dirty + delay - now).max(0.015);
             if left > 0.02 {
                 ctx.request_repaint_after(Duration::from_secs_f64(left));
             }
+        }
+    }
+
+    fn effective_debounce(&self) -> f64 {
+        let cloud_delay = (self.prefs.completion_delay_ms.clamp(250, 1200) as f64) / 1000.0;
+        if self.local_ready() {
+            LOCAL_DEBOUNCE.min(cloud_delay)
+        } else if self.api_ready() {
+            FAST_DEBOUNCE.min(cloud_delay)
+        } else {
+            cloud_delay
         }
     }
 
@@ -708,7 +1277,18 @@ impl CompletionService {
         editor: &mut EditorState,
         active: bool,
     ) {
-        if self.request.is_some() || self.busy_session {
+        let cloud_ready = self.cloud_ready();
+        let local_ready = self.local_ready();
+        let api_ready = self.api_ready();
+        if !cloud_ready && !local_ready && !api_ready {
+            // 本地模型还在后台探测时保留脏标记，探测完成后自动触发一次。
+            if self.prefs.auto_complete
+                && self.prefs.local_completion
+                && self.local_models.is_none()
+                && self.local_probe_rx.is_some()
+            {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
             return;
         }
         let Some(dirty_at) = self.dirty_since else {
@@ -730,22 +1310,44 @@ impl CompletionService {
             self.dirty_since = None;
             return;
         }
-        let delay = (self.prefs.completion_delay_ms.clamp(250, 1200) as f64) / 1000.0;
+        let delay = self.effective_debounce();
         if now - dirty_at < delay {
             ctx.request_repaint_after(Duration::from_secs_f64((dirty_at + delay - now).max(0.015)));
-            return;
-        }
-        if self.conn != ConnectionState::Ready || self.session_id.is_none() {
-            ctx.request_repaint_after(Duration::from_millis(120));
             return;
         }
         let Some((prompt, kind, prefix)) = build_completion_prompt(doc, editor) else {
             self.dirty_since = None;
             return;
         };
-        let allowed_at = (self.last_request_at + MIN_REQUEST_INTERVAL).max(self.backoff_until);
-        if now < allowed_at {
-            ctx.request_repaint_after(Duration::from_secs_f64((allowed_at - now).max(0.015)));
+        let base_allowed = self.last_request_at + MIN_REQUEST_INTERVAL;
+        let cloud_allowed = base_allowed.max(self.backoff_until);
+        let local_allowed = base_allowed.max(self.local_backoff_until);
+        let api_allowed = base_allowed.max(self.api_backoff_until);
+        let can_cloud = cloud_ready
+            && self.request.is_none()
+            && !self.busy_session
+            && now >= cloud_allowed
+            && self.session_id.is_some();
+        let can_local = local_ready
+            && self.local_request.is_none()
+            && now >= local_allowed;
+        let can_api = api_ready
+            && self.api_request.is_none()
+            && now >= api_allowed;
+        if !can_cloud && !can_local && !can_api {
+            let mut next: Option<f64> = None;
+            if cloud_ready && self.request.is_none() && !self.busy_session && now < cloud_allowed {
+                next = Some(cloud_allowed);
+            }
+            if local_ready && self.local_request.is_none() && now < local_allowed {
+                next = Some(next.map_or(local_allowed, |n| n.min(local_allowed)));
+            }
+            if api_ready && self.api_request.is_none() && now < api_allowed {
+                next = Some(next.map_or(api_allowed, |n| n.min(api_allowed)));
+            }
+            if let Some(t) = next {
+                ctx.request_repaint_after(Duration::from_secs_f64((t - now).max(0.015)));
+            }
             return;
         }
         let context_key = stable_hash(&prompt);
@@ -754,12 +1356,15 @@ impl CompletionService {
             let cursor = editor.last_cursor;
             let doc_rev = doc.rev;
             self.stats.cache_hits += 1;
+            self.cancel_local_inflight();
+            self.cancel_api_inflight();
             editor.ghost_completion = Some(GhostCompletion {
                 block,
                 cursor,
                 doc_rev,
                 text: cached,
             });
+            self.ghost_source = Some(GhostSource::Cloud);
             self.stats.completions_shown += 1;
             self.dirty_since = None;
             self.last_request_at = now;
@@ -768,41 +1373,109 @@ impl CompletionService {
         let block = editor.active;
         let cursor = editor.last_cursor;
         let doc_rev = doc.rev;
-        let Some(session) = self.session_id.clone() else {
-            return;
-        };
-        let sent = self
-            .runtime
-            .as_ref()
-            .is_some_and(|rt| rt.handle().prompt(session, prompt, Vec::new()));
-        if !sent {
-            self.note_failure(now, "后台补全运行时已停止");
+
+        if can_local {
+            let base = self.prefs.local_base_url.trim().trim_end_matches('/');
+            let base = if base.is_empty() {
+                local_completion::DEFAULT_LOCAL_BASE_URL
+            } else {
+                base
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let rx = local_completion::spawn_generate(
+                base.to_string(),
+                self.prefs.local_model.clone(),
+                prompt.clone(),
+                cancel.clone(),
+            );
+            self.local_request = Some(LocalPending {
+                block,
+                cursor,
+                doc_rev,
+                started: now,
+                raw: String::new(),
+                kind,
+                prefix: prefix.clone(),
+                context_key,
+                shown: false,
+                cancel,
+                rx,
+            });
+            self.stats.requests += 1;
+            self.last_request_at = now;
             self.dirty_since = None;
-            return;
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
-        self.request = Some(PendingRequest {
-            block,
-            cursor,
-            doc_rev,
-            started: now,
-            raw: String::new(),
-            kind,
-            prefix,
-            context_key,
-        });
-        self.busy_session = true;
-        self.last_request_at = now;
-        self.dirty_since = None;
-        self.stats.requests += 1;
-        ctx.request_repaint_after(Duration::from_millis(30));
+        if can_api {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let rx = cloud_completion::spawn_chat_completion(
+                self.prefs.cloud_api_base_url.clone(),
+                self.prefs.cloud_api_key.clone(),
+                self.prefs.cloud_api_model.clone(),
+                prompt.clone(),
+                cancel.clone(),
+            );
+            self.api_request = Some(ApiPending {
+                block,
+                cursor,
+                doc_rev,
+                started: now,
+                raw: String::new(),
+                kind,
+                prefix: prefix.clone(),
+                context_key,
+                shown: false,
+                cancel,
+                rx,
+            });
+            self.stats.requests += 1;
+            self.last_request_at = now;
+            self.dirty_since = None;
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+        if can_cloud {
+            let Some(session) = self.session_id.clone() else {
+                return;
+            };
+            let sent = self
+                .runtime
+                .as_ref()
+                .is_some_and(|rt| rt.handle().prompt(session, prompt, Vec::new()));
+            if !sent {
+                self.note_failure(now, "后台补全运行时已停止");
+                if self.local_request.is_none() && self.api_request.is_none() {
+                    self.dirty_since = None;
+                }
+                return;
+            }
+            self.request = Some(PendingRequest {
+                block,
+                cursor,
+                doc_rev,
+                started: now,
+                raw: String::new(),
+                kind,
+                prefix,
+                context_key,
+            });
+            self.busy_session = true;
+            self.last_request_at = now;
+            self.dirty_since = None;
+            self.stats.requests += 1;
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
     }
 
     /// Tab 接受补全后由应用层调用：更新调度基线，避免立刻在下一位置再次触发。
-    pub fn on_accepted(&mut self, doc: &Document, editor: &EditorState) {
+    pub fn on_accepted(&mut self, now: f64, doc: &Document, editor: &EditorState) {
         self.stats.accepted += 1;
-        self.dirty_since = None;
+        // 开启「下一个编辑建议」时，接受后立刻在续写落点继续防抖请求下一段建议；
+        // 关闭时保持原有行为：抑制当前位置，等用户再次输入。
+        self.dirty_since = self.prefs.next_edit_suggestion.then_some(now);
         self.suppressed_sig = None;
         self.last_sig = Some(Self::state_signature(doc, editor));
+        self.cancel_all_inflight(now);
+        self.ghost_source = None;
     }
 
     /// Esc 取消补全：取消在途请求，并在当前光标位置抑制再次弹出。
@@ -811,7 +1484,8 @@ impl CompletionService {
         self.dirty_since = None;
         self.suppressed_sig = self.last_sig;
         editor.ghost_completion = None;
-        self.cancel_inflight(now);
+        self.ghost_source = None;
+        self.cancel_all_inflight(now);
     }
 }
 
@@ -849,6 +1523,72 @@ fn completable_kind(block: &Block) -> Option<CompletionBlockKind> {
     }
 }
 
+/// 在 ACP 会话配置项中挑出「关闭思考」的选项：优先 thought_level / reasoning 类目，
+/// 有布尔开关就关掉，是枚举就选最低档（off / none / minimal / low）。
+fn quiet_thought_choice(
+    options: &[SessionConfigOptionInfo],
+) -> Option<(String, SessionConfigValue)> {
+    for opt in options {
+        let cat = opt.category.as_deref().unwrap_or("");
+        let id_l = opt.id.to_lowercase();
+        let is_thought = cat == "thought_level"
+            || id_l.contains("thought")
+            || id_l.contains("reasoning")
+            || id_l.contains("thinking");
+        if !is_thought {
+            continue;
+        }
+        match &opt.kind {
+            SessionConfigKindInfo::Boolean { current_value } => {
+                if *current_value {
+                    return Some((opt.id.clone(), SessionConfigValue::Boolean(false)));
+                }
+            }
+            SessionConfigKindInfo::Select {
+                current_value,
+                options: items,
+            } => {
+                let Some(best) = items
+                    .iter()
+                    .min_by_key(|o| quiet_choice_score(&o.value, &o.name))
+                else {
+                    continue;
+                };
+                if best.value == *current_value {
+                    continue;
+                }
+                return Some((
+                    opt.id.clone(),
+                    SessionConfigValue::ValueId(best.value.clone()),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn quiet_choice_score(value: &str, name: &str) -> u8 {
+    let text = format!("{value} {name}").to_lowercase();
+    if text.contains("off")
+        || text.contains("none")
+        || text.contains("disabled")
+        || text.contains("关闭")
+        || text.contains("不思考")
+    {
+        0
+    } else if text.contains("minimal") || text.contains("minimum") || text.contains("最少") {
+        1
+    } else if text.contains("low") || text.contains("低") {
+        2
+    } else if text.contains("medium") || text.contains("中") {
+        3
+    } else if text.contains("high") || text.contains("高") {
+        4
+    } else {
+        5
+    }
+}
+
 fn tail_chars(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars {
@@ -883,8 +1623,8 @@ pub(crate) fn build_completion_prompt(
         } else {
             format!("{src}\n\n{prev}")
         };
-        let candidate = tail_chars(&candidate, 2200);
-        if candidate.chars().count() >= 2200 {
+        let candidate = tail_chars(&candidate, 450);
+        if candidate.chars().count() >= 450 {
             prev = candidate;
             break;
         }
@@ -900,8 +1640,8 @@ pub(crate) fn build_completion_prompt(
             next.push_str("\n\n");
         }
         next.push_str(src);
-        if next.chars().count() >= 700 {
-            next = next.chars().take(700).collect();
+        if next.chars().count() >= 180 {
+            next = next.chars().take(180).collect();
             break;
         }
     }
@@ -925,17 +1665,12 @@ pub(crate) fn build_completion_prompt(
     };
     let special = kind.rule();
     let prompt = format!(
-        "你正在为 Markdown 编辑器提供「光标处续写」自动补全。\n\
-         请根据上下文，只输出紧接在光标之后应当出现的续写内容本身。\n\n\
-         硬性要求：\n\
-         1. 只返回续写文字，不要解释、不要思考过程、不要前后缀说明、不要用代码围栏包裹，不要加引号。\n\
-         2. 不要重复光标前已经出现的文字；不要调用任何工具，不要读取或修改文件，不要请求权限。\n\
-         3. 篇幅控制在 1～3 行、约 120 字以内；没有把握时返回空字符串。\n\
-         4. 保持语言一致（中文续中文、英文续英文）和 Markdown 行内格式连贯。\n\
-         5. 当前块类型：{}。{}\n\n\
+        "你是 Markdown 编辑器的光标处续写引擎。直接输出紧接光标后的续写文字，不要思考过程、解释、引号或代码围栏。\n\
+         要求：不重复已出现的文字；不调用工具；1～2 行、约 80 字以内；无把握就返回空；保持语言和行内格式连贯。\n\
+         当前块类型：{}。{}\n\
          标题路径：{heading_path}\n\
          上文：\n<<<\n{prev}\n>>>\n\
-         当前块可编辑文本（光标位于末尾）：\n<<<\n{active_plain}\n>>>\n\
+         当前文本（光标在末尾）：\n<<<\n{active_plain}\n>>>\n\
          下文：\n<<<\n{next}\n>>>\n\
          只输出续写文本：",
         kind.label(),

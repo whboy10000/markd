@@ -8,21 +8,23 @@
 //!
 //! UI 侧（`markd-ui-acp`）只通过 [`AcpRuntime`]、[`AcpHandle`] 与 [`types`] 交互。
 
+mod convert;
+pub mod cloud_completion;
+pub mod local_completion;
 pub mod paths;
 pub mod registry;
 mod registry_icons;
+mod runtime;
 pub mod transcript;
 pub mod types;
-mod convert;
-mod runtime;
 
 pub use runtime::{AcpHandle, AcpRuntime};
 pub use transcript::TranscriptWriter;
 pub use types::{
     AcpCommand, AcpConfig, AcpEvent, AcpUpdate, AgentConfig, AuthMethodInfo, ConnectionState,
-    HostReply, HostRequest, McpServerSpec, PermissionMode, PermissionOptionInfo, PlanItem, SessionConfigKindInfo,
-    SessionConfigOptionInfo, SessionConfigSelectOptionInfo, SessionConfigValue, ToolCallInfo,
-    default_config_path, default_sessions_dir,
+    HostReply, HostRequest, McpServerSpec, PermissionMode, PermissionOptionInfo, PlanItem,
+    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectOptionInfo,
+    SessionConfigValue, ToolCallInfo, default_config_path, default_sessions_dir,
 };
 
 #[cfg(test)]
@@ -47,11 +49,11 @@ mod tests {
         assert_eq!(cfg.agents[3].id, "qoder");
         assert_eq!(cfg.agents[3].command, "qoderclicn");
         assert_eq!(cfg.agents[3].args, vec!["--acp".to_string()]);
-        assert_eq!(cfg.default_agent_id().as_deref(), Some("opencode"));
+        assert_eq!(cfg.default_agent_id().as_deref(), Some("codebuddy"));
         cfg.last_agent_id = None;
         cfg.save(&path).unwrap();
         let loaded = AcpConfig::load(&path);
-        assert_eq!(loaded.default_agent_id().as_deref(), Some("opencode"));
+        assert_eq!(loaded.default_agent_id().as_deref(), Some("codebuddy"));
         assert!(loaded.agent("opencode").is_some());
         assert!(loaded.agent("copilot").is_some());
         assert!(loaded.agent("codebuddy").is_some());
@@ -74,13 +76,45 @@ mod tests {
         let loaded = AcpConfig::load(&path);
         assert_eq!(loaded.default_agent_id().as_deref(), Some("codebuddy"));
         assert_eq!(loaded.permission_mode, PermissionMode::FullAccess);
-        assert_eq!(loaded.agents[0].permission_mode, Some(PermissionMode::AutoApprove));
+        assert_eq!(
+            loaded.agents[0].permission_mode,
+            Some(PermissionMode::AutoApprove)
+        );
         assert!(!loaded.agents[0].enabled);
         // 默认智能体被禁用后回落到上次使用或第一个启用的。
         let mut fallback = loaded.clone();
-        fallback.agents.iter_mut().find(|a| a.id == "codebuddy").unwrap().enabled = false;
+        fallback
+            .agents
+            .iter_mut()
+            .find(|a| a.id == "codebuddy")
+            .unwrap()
+            .enabled = false;
         assert_ne!(fallback.default_agent_id().as_deref(), Some("codebuddy"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completion_agent_prefers_custom_then_codebuddy_then_fallback() {
+        let mut cfg = AcpConfig::default();
+        // 默认走 CodeBuddy（国内响应更快）。
+        assert_eq!(cfg.completion_agent_id().as_deref(), Some("codebuddy"));
+        // 用户自定义续写模型后按自定义走。
+        cfg.completion_agent_id = Some("qoder".into());
+        assert_eq!(cfg.completion_agent_id().as_deref(), Some("qoder"));
+        // 自定义的智能体被禁用时自动回落到 CodeBuddy。
+        cfg.agents
+            .iter_mut()
+            .find(|a| a.id == "qoder")
+            .unwrap()
+            .enabled = false;
+        assert_eq!(cfg.completion_agent_id().as_deref(), Some("codebuddy"));
+        // CodeBuddy 也被禁用时回落到默认智能体。
+        cfg.agents
+            .iter_mut()
+            .find(|a| a.id == "codebuddy")
+            .unwrap()
+            .enabled = false;
+        assert_eq!(cfg.completion_agent_id().as_deref(), Some("opencode"));
     }
 
     #[test]

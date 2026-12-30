@@ -3713,6 +3713,7 @@ dependencies = [
 name = "markd-ui-settings"
 version = "2026.12.30"
 dependencies = [
+ "arboard",
  "egui",
  "image",
  "markd-acp",

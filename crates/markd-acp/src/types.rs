@@ -147,39 +147,94 @@ pub struct AcpConfig {
     /// 用户明确设置的默认智能体。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_agent_id: Option<String>,
+    /// 续写（云端 ACP）使用的智能体；None 表示自动（优先 CodeBuddy）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_agent_id: Option<String>,
     /// 全局权限策略。
     #[serde(default)]
     pub permission_mode: PermissionMode,
     /// 启动时在后台静默连接默认智能体（供文章自动补全使用，不弹出面板）。
-    #[serde(default = "default_true")]
+    /// 默认关闭：只有用户主动开启续写 / 云端模型后才在后台连接。
+    #[serde(default)]
     pub auto_connect: bool,
     /// 是否启用基于当前上下文的文章自动补全（光标停顿后显示幽灵文字）。
-    #[serde(default = "default_true")]
+    /// 默认关闭：只有用户主动打开续写功能后才生效。
+    #[serde(default)]
     pub auto_complete: bool,
-    /// 自动补全防抖延迟（毫秒），默认 420ms。
+    /// 是否启用「下一个编辑建议」：按 Tab 接受续写后立刻在下一位置继续给出建议。
+    #[serde(default = "default_true")]
+    pub next_edit_suggestion: bool,
+    /// 自动补全防抖延迟（毫秒），默认 420ms；启用本地模型时会自动压到约 140ms。
     #[serde(default = "default_completion_delay_ms")]
     pub completion_delay_ms: u64,
+    /// 是否启用本地补全模型（Ollama HTTP，不经 ACP）。
+    #[serde(default)]
+    pub local_completion: bool,
+    /// Ollama 服务地址。
+    #[serde(default = "default_local_base_url")]
+    pub local_base_url: String,
+    /// 本地补全模型名（需通过 `ollama pull` 安装）。
+    #[serde(default = "default_local_model")]
+    pub local_model: String,
+    /// 是否启用直连云端补全 API（OpenAI 兼容流式接口，不走 ACP）。
+    #[serde(default)]
+    pub cloud_api_enabled: bool,
+    /// 云端补全 API 基础地址（如 `https://dashscope.aliyuncs.com/compatible-mode/v1`）。
+    #[serde(default = "default_cloud_api_base_url")]
+    pub cloud_api_base_url: String,
+    /// 云端补全 API Key（保存在本机 `~/.markd/acp/config.json`）。
+    #[serde(default)]
+    pub cloud_api_key: String,
+    /// 云端补全模型名（默认 qwen-flash，国内极速）。
+    #[serde(default = "default_cloud_api_model")]
+    pub cloud_api_model: String,
 }
 
 fn default_version() -> u32 {
-    1
+    2
 }
 
 fn default_completion_delay_ms() -> u64 {
     420
 }
 
+fn default_local_base_url() -> String {
+    crate::local_completion::DEFAULT_LOCAL_BASE_URL.to_string()
+}
+
+fn default_local_model() -> String {
+    crate::local_completion::DEFAULT_LOCAL_MODEL.to_string()
+}
+
+fn default_cloud_api_base_url() -> String {
+    crate::cloud_completion::DEFAULT_CLOUD_API_BASE_URL.to_string()
+}
+
+fn default_cloud_api_model() -> String {
+    crate::cloud_completion::DEFAULT_CLOUD_API_MODEL.to_string()
+}
+
 impl Default for AcpConfig {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             agents: AgentConfig::builtin_presets(),
-            last_agent_id: Some("opencode".to_string()),
-            default_agent_id: Some("opencode".to_string()),
+            // 默认使用国内的 CodeBuddy 作为续写 / 对话智能体，通常响应更快。
+            last_agent_id: Some("codebuddy".to_string()),
+            default_agent_id: Some("codebuddy".to_string()),
+            completion_agent_id: None,
             permission_mode: PermissionMode::Ask,
-            auto_connect: true,
-            auto_complete: true,
+            auto_connect: false,
+            auto_complete: false,
+            next_edit_suggestion: true,
             completion_delay_ms: default_completion_delay_ms(),
+            local_completion: false,
+            local_base_url: default_local_base_url(),
+            local_model: default_local_model(),
+            cloud_api_enabled: false,
+            cloud_api_base_url: default_cloud_api_base_url(),
+            cloud_api_key: String::new(),
+            cloud_api_model: default_cloud_api_model(),
         }
     }
 }
@@ -192,6 +247,14 @@ impl AcpConfig {
             Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
             Err(_) => return Self::default(),
         };
+        // v1 时代的配置把续写开关默认写成了开启；升级到 v2 后统一改回「默认关闭」，
+        // 需要用户主动在设置里打开。
+        if config.version < 2 {
+            config.auto_connect = false;
+            config.auto_complete = false;
+            config.local_completion = false;
+            config.version = 2;
+        }
         // 老版本配置里只有 OpenCode，载入时补齐后来新增的内置预设。
         for preset in AgentConfig::builtin_presets() {
             if !config
@@ -239,6 +302,16 @@ impl AcpConfig {
 
     pub fn agent(&self, id: &str) -> Option<&AgentConfig> {
         self.agents.iter().find(|a| a.enabled && a.id == id)
+    }
+
+    /// 续写底层智能体：优先用户自定义的续写智能体，其次默认 CodeBuddy（国内响应更快），
+    /// 再回落到默认 / 上次使用 / 第一个启用的智能体。被禁用或不存在时自动跳过。
+    pub fn completion_agent_id(&self) -> Option<String> {
+        self.completion_agent_id
+            .as_deref()
+            .and_then(|id| self.agent(id).map(|a| a.id.clone()))
+            .or_else(|| self.agent("codebuddy").map(|a| a.id.clone()))
+            .or_else(|| self.default_agent_id())
     }
 
     /// 默认选中的 Agent：优先用户设置的默认值，其次上次使用的，最后第一个启用的。

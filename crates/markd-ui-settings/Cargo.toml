@@ -6,6 +6,7 @@ license.workspace = true
 description = "Markd 设置窗口"
 
 [dependencies]
+arboard.workspace = true
 egui.workspace = true
 image.workspace = true
 rfd.workspace = true

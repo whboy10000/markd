@@ -843,7 +843,8 @@ impl MarkdApp {
                     });
                 });
                 if editor::accept_ghost_completion(&mut self.doc, &mut self.editor) {
-                    self.completion.on_accepted(&self.doc, &self.editor);
+                    let now = ctx.input(|i| i.time);
+                    self.completion.on_accepted(now, &self.doc, &self.editor);
                     self.on_changed();
                     self.status = "已接受智能体补全".to_string();
                     ctx.request_repaint();
