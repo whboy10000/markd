@@ -3303,6 +3303,139 @@ fn cloud_api_key_field_accepts_text_and_paste() {
     );
 }
 
+/// 续写页应分为「云端极速 / ACP 兜底 / 本地补全」三组，云端 API 区带「测试 API」按钮。
+#[test]
+fn completion_page_has_three_groups_and_api_test_button() {
+    let mut cfg = Config::default();
+    let mut acp = markd_acp::AcpConfig::default();
+    acp.cloud_api_enabled = true;
+    acp.cloud_api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".into();
+    acp.cloud_api_key = "sk-test".into();
+    acp.cloud_api_model = "qwen-flash".into();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Completion);
+    s.acp_config = Some(acp);
+    s.acp_detected = Some(Default::default());
+
+    let mut h = Frames::new();
+    let mut frame = h.idle(&mut s, &mut cfg, 3);
+    let mut seen: std::collections::HashSet<String> = texts(&frame).into_iter().collect();
+    for _ in 0..80 {
+        if ["云端极速", "ACP 兜底", "本地补全", "测试 API"]
+            .iter()
+            .all(|t| seen.iter().any(|s| s == t))
+        {
+            break;
+        }
+        frame = h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(Pos2::new(640.0, 400.0), 120.0),
+        );
+        seen.extend(texts(&frame));
+    }
+    for title in ["云端极速", "ACP 兜底", "本地补全", "测试 API"] {
+        assert!(
+            seen.iter().any(|s| s == title),
+            "续写页应包含「{title}」"
+        );
+    }
+}
+
+/// 自绘开关点击必须返回 changed，否则设置页不会把改动写回磁盘，重开后开关又弹回关闭。
+#[test]
+fn toggle_switch_click_marks_changed() {
+    let ctx = egui::Context::default();
+    let theme = Theme::get(ThemeKind::Light);
+    let mut value = false;
+    let mut changed = false;
+    let mut center = Pos2::ZERO;
+    for pass in 0..2 {
+        let events = if pass == 0 {
+            Vec::new()
+        } else {
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            let mut ui = egui::Ui::new(
+                root.clone(),
+                Id::unique("toggle_switch_test"),
+                UiBuilder::new(),
+            );
+            center = egui::Rect::from_min_size(ui.cursor().min, SWITCH_SIZE).center();
+            changed = toggle_switch(&mut ui, &theme, Id::unique("toggle_test_switch"), &mut value);
+        });
+        out.textures_delta.clear();
+    }
+    assert!(value, "点击后开关值应翻转");
+    assert!(changed, "点击开关必须返回 changed，设置页才会保存到磁盘");
+}
+
+/// 续写页选择「服务商」应自动填充对应 API 地址与推荐模型。
+#[test]
+fn cloud_api_provider_selection_fills_base_url_and_model() {
+    let mut cfg = Config::default();
+    let mut acp = markd_acp::AcpConfig::default();
+    acp.cloud_api_enabled = true;
+    acp.cloud_api_base_url = "https://example.com/v1".to_string();
+    acp.cloud_api_model = "my-custom-model".to_string();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Completion);
+    s.acp_config = Some(acp);
+    s.acp_detected = Some(Default::default());
+
+    let mut h = Frames::new();
+    let mut frame = h.idle(&mut s, &mut cfg, 3);
+    for _ in 0..40 {
+        if texts(&frame).iter().any(|t| t == "自定义（手动填写）") {
+            break;
+        }
+        frame = h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(Pos2::new(600.0, 300.0), 120.0),
+        );
+    }
+    assert!(
+        texts(&frame).iter().any(|t| t == "自定义（手动填写）"),
+        "续写页应显示服务商下拉，未知地址标记为自定义"
+    );
+    let open = click_at(&frame, "自定义（手动填写）");
+    h.frame(&mut s, &mut cfg, open);
+    let popup = h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(
+        texts(&popup).iter().any(|t| t == "DeepSeek 官方"),
+        "服务商下拉应包含国内主流平台"
+    );
+    let pick = click_at(&popup, "DeepSeek 官方");
+    h.frame(&mut s, &mut cfg, pick);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    let saved = s.acp_config.as_ref().unwrap();
+    assert_eq!(saved.cloud_api_base_url, "https://api.deepseek.com");
+    assert_eq!(saved.cloud_api_model, "deepseek-flash");
+}
+
 /// 「已安装」区块可以点击标题折叠/展开，折叠后隐藏列表但保留标题与计数。
 #[test]
 fn installed_agents_section_can_collapse() {

@@ -255,6 +255,14 @@ impl AcpConfig {
             config.local_completion = false;
             config.version = 2;
         }
+        // 旧界面把总开关「自动补全」放在页面底部，用户只打开云端 API / 本地模型 /
+        // ACP 通道时容易漏掉总开关，导致配置里通道已启用但 auto_complete 仍为 false。
+        // 通道已主动开启即视为用户意图开启续写，载入时归一化补开总开关。
+        if !config.auto_complete
+            && (config.cloud_api_enabled || config.local_completion || config.auto_connect)
+        {
+            config.auto_complete = true;
+        }
         // 老版本配置里只有 OpenCode，载入时补齐后来新增的内置预设。
         for preset in AgentConfig::builtin_presets() {
             if !config

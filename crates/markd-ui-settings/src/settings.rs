@@ -11,6 +11,7 @@ use crate::theme::{
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
 use egui::{Color32, RichText};
+use markd_acp::cloud_completion::{self, CloudProviderPreset};
 use markd_acp::local_completion::{self, LocalModelInfo};
 use markd_acp::registry::{RegistryAgent, RegistryStatus};
 use markd_acp::{AcpConfig, PermissionMode, default_config_path};
@@ -432,7 +433,7 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     (
         "云端 API 补全（极速）",
-        "续写 补全 自动补全 AI API Key 模型 云端 流式",
+        "续写 补全 自动补全 AI API Key 模型 云端 流式 服务商 平台 阿里百炼 火山引擎 方舟 豆包 智谱 DeepSeek Kimi 千帆 文心 混元 MiniMax",
         Page::Completion,
     ),
     (
@@ -1703,6 +1704,18 @@ fn setting_group(
     out
 }
 
+/// 续写页的小分组标题：云端极速 / ACP 兜底 / 本地补全。
+fn completion_section_title(ui: &mut egui::Ui, theme: &Theme, title: &str, desc: &str) {
+    let pal = settings_palette(theme);
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(RichText::new(title).size(13.5).strong().color(pal.ink));
+        ui.label(RichText::new(desc).size(11.0).color(pal.muted));
+    });
+    ui.add_space(5.0);
+}
+
 /// 画一条设置行底部分隔线；在 `setting_group` 内登记，供分组结束时去掉最后一条。
 fn setting_row_line(ui: &mut egui::Ui, x0: f32, x1: f32, y: f32, stroke: egui::Stroke) {
     let idx = ui.painter().add(egui::Shape::line_segment(
@@ -2229,9 +2242,10 @@ fn ease_out_back(t: f32) -> f32 {
 /// 绘制一个拨动开关，返回本次是否点击切换。
 /// `id` 用设置项标题生成，保证每行动画互不干扰。
 fn toggle_switch(ui: &mut egui::Ui, theme: &Theme, id: egui::Id, value: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(SWITCH_SIZE, egui::Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(SWITCH_SIZE, egui::Sense::click());
     if resp.clicked() {
         *value = !*value;
+        resp.mark_changed();
     }
     let pal = settings_palette(theme);
     // 参考页滑块过渡 .3s cubic-bezier(.34,1.56,.64,1)。
@@ -5198,6 +5212,12 @@ pub struct Settings {
     acp_local_models: Option<Vec<LocalModelInfo>>,
     acp_local_probe_rx: Option<std::sync::mpsc::Receiver<Result<Vec<LocalModelInfo>, String>>>,
     acp_local_probe_error: Option<String>,
+    /// 续写页「测试 API」后台通道与结果。
+    cloud_api_test_rx: Option<
+        std::sync::mpsc::Receiver<Result<cloud_completion::CloudApiTestReport, String>>,
+    >,
+    cloud_api_test_pending: bool,
+    cloud_api_test_message: Option<(bool, String)>,
 }
 
 impl Settings {
@@ -5233,6 +5253,9 @@ impl Settings {
         self.acp_local_models = None;
         self.acp_local_probe_rx = None;
         self.acp_local_probe_error = None;
+        self.cloud_api_test_rx = None;
+        self.cloud_api_test_pending = false;
+        self.cloud_api_test_message = None;
         if self.open {
             // 已经开着（比如又按了一次 Cmd+,）：把它带到前面就够了。
             ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
@@ -7363,6 +7386,36 @@ impl Settings {
                 }
             }
         }
+        if let Some(rx) = self.cloud_api_test_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(report)) => {
+                    self.cloud_api_test_rx = None;
+                    self.cloud_api_test_pending = false;
+                    self.cloud_api_test_message = Some((
+                        true,
+                        format!(
+                            "连接成功：首字 {}ms，完成 {}ms，返回「{}」",
+                            report.first_chunk_ms, report.total_ms, report.preview
+                        ),
+                    ));
+                }
+                Ok(Err(err)) => {
+                    self.cloud_api_test_rx = None;
+                    self.cloud_api_test_pending = false;
+                    self.cloud_api_test_message = Some((false, format!("连接失败：{err}")));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.cloud_api_test_rx = None;
+                    self.cloud_api_test_pending = false;
+                    self.cloud_api_test_message =
+                        Some((false, "连接失败：API 测试线程意外退出".to_string()));
+                }
+            }
+        }
         if config.auto_complete
             && config.local_completion
             && self.acp_local_models.is_none()
@@ -7382,9 +7435,48 @@ impl Settings {
         let local_probe_error_now = self.acp_local_probe_error.clone();
         let mut local_refresh_now = false;
 
-        changed |= setting_group(ui, theme, |ui| {
+        let mut cloud_test_request = false;
+        let cloud_test_pending = self.cloud_api_test_pending;
+        let cloud_test_message = self.cloud_api_test_message.clone();
+
+        let shared_changed = setting_group(ui, theme, |ui| {
             let mut group_changed = false;
+            let master_changed = bool_row(
+                ui,
+                theme,
+                "自动补全",
+                "续写总开关（默认关闭）。打开后，下方已启用的云端极速 / ACP 兜底 / 本地补全通道才会在光标停顿后显示半透明续写建议；按 Tab 接受，Esc 取消。",
+                None,
+                &mut config.auto_complete,
+            );
+            if master_changed && !config.auto_complete {
+                // 关闭总开关时同步关掉各通道，避免出现「开关显示开着但完全不触发」的状态。
+                config.cloud_api_enabled = false;
+                config.auto_connect = false;
+                config.local_completion = false;
+            }
+            group_changed |= master_changed;
             group_changed |= bool_row(
+                ui,
+                theme,
+                "下一个编辑建议",
+                "按 Tab 接受续写后，立即在落点继续给出下一段修改 / 续写建议。",
+                None,
+                &mut config.next_edit_suggestion,
+            );
+            group_changed
+        });
+
+        completion_section_title(
+            ui,
+            theme,
+            "云端极速",
+            "直连 OpenAI 兼容接口 · 首字通常 0.4～1 秒",
+        );
+        let cloud_changed_group = setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            let cloud_before = config.cloud_api_enabled;
+            let cloud_changed = bool_row(
                 ui,
                 theme,
                 "云端 API 补全（极速）",
@@ -7392,12 +7484,55 @@ impl Settings {
                 None,
                 &mut config.cloud_api_enabled,
             );
+            if cloud_changed && !cloud_before && config.cloud_api_enabled {
+                config.auto_complete = true;
+            }
+            group_changed |= cloud_changed;
             if config.cloud_api_enabled {
                 group_changed |= row(
                     ui,
                     theme,
+                    "服务商",
+                    "选择国内主流大模型平台，自动填入 OpenAI 兼容 API 地址与推荐极速模型；下方地址和模型仍可手动修改。",
+                    None,
+                    |ui| {
+                        let current = cloud_completion::provider_for_base_url(
+                            &config.cloud_api_base_url,
+                        );
+                        let selected_text = current
+                            .map(|p| p.name)
+                            .unwrap_or("自定义（手动填写）");
+                        let mut picked: Option<CloudProviderPreset> = None;
+                        egui::ComboBox::from_id_salt("settings_cloud_api_provider")
+                            .selected_text(selected_text)
+                            .width(230.0)
+                            .show_ui(ui, |ui| {
+                                for preset in cloud_completion::CLOUD_PROVIDERS {
+                                    let selected =
+                                        current.is_some_and(|p| p.id == preset.id);
+                                    if ui.selectable_label(selected, preset.name).clicked() {
+                                        picked = Some(*preset);
+                                    }
+                                }
+                            });
+                        if let Some(preset) = picked {
+                            if config.cloud_api_base_url.trim_end_matches('/')
+                                != preset.base_url.trim_end_matches('/')
+                                || config.cloud_api_model.trim() != preset.default_model
+                            {
+                                config.cloud_api_base_url = preset.base_url.to_string();
+                                config.cloud_api_model = preset.default_model.to_string();
+                                return true;
+                            }
+                        }
+                        false
+                    },
+                );
+                group_changed |= row(
+                    ui,
+                    theme,
                     "API 地址",
-                    "OpenAI 兼容接口的基础地址，例如 https://dashscope.aliyuncs.com/compatible-mode/v1。",
+                    "OpenAI 兼容接口的基础地址；选择服务商后自动填入，也可改成自建代理或兼容网关地址。",
                     None,
                     |ui| {
                         ui.add(
@@ -7409,11 +7544,20 @@ impl Settings {
                         .changed()
                     },
                 );
+                let selected_provider =
+                    cloud_completion::provider_for_base_url(&config.cloud_api_base_url);
+                let key_desc = match selected_provider {
+                    Some(p) => format!(
+                        "在「{}」控制台申请 API Key；保存在本机 ~/.markd/acp/config.json，只填 Key 即可，不要带 Bearer 前缀。",
+                        p.name
+                    ),
+                    None => "保存在本机 ~/.markd/acp/config.json；只填 Key 即可，不要带 Bearer 前缀。".to_string(),
+                };
                 group_changed |= row(
                     ui,
                     theme,
                     "API Key",
-                    "保存在本机 ~/.markd/acp/config.json；只填 Key 即可，不要带 Bearer 前缀。",
+                    &key_desc,
                     None,
                     |ui| {
                         ui.add(
@@ -7426,24 +7570,76 @@ impl Settings {
                         .changed()
                     },
                 );
+                let model_desc = match selected_provider {
+                    Some(p) => format!(
+                        "{} 推荐：{}；可直接修改为该平台的其他模型。",
+                        p.name,
+                        p.models.join(" / ")
+                    ),
+                    None => "填写平台支持的模型名，例如 qwen-flash、deepseek-flash、glm-5.3-flash。".to_string(),
+                };
+                let model_hint = selected_provider
+                    .map(|p| p.default_model)
+                    .unwrap_or("模型名");
                 group_changed |= row(
                     ui,
                     theme,
                     "API 模型",
-                    "推荐 qwen-flash（通义千问，国内极速）；也可填 doubao-1-5-lite-32k、glm-4-flash 等。",
+                    &model_desc,
                     None,
                     |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut config.cloud_api_model)
                                 .id(ui.make_persistent_id("settings_cloud_api_model"))
-                                .desired_width(200.0)
-                                .hint_text("qwen-flash"),
+                                .desired_width(220.0)
+                                .hint_text(model_hint),
                         )
                         .changed()
                     },
                 );
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "测试 API",
+                    "发送一条极短请求，检查 API 地址、Key 与模型是否可用，并显示首字延迟与返回内容。",
+                    None,
+                    |ui| {
+                        let pending = cloud_test_pending;
+                        if ui
+                            .add_enabled(
+                                !pending,
+                                egui::Button::new(if pending { "测试中…" } else { "测试 API" }),
+                            )
+                            .clicked()
+                        {
+                            cloud_test_request = true;
+                        }
+                        false
+                    },
+                );
             }
-            group_changed |= bool_row(
+            group_changed
+        });
+        if let Some((ok, message)) = cloud_test_message {
+            ui.add_space(6.0);
+            let color = if ok {
+                pal.primary
+            } else {
+                Color32::from_rgb(220, 38, 38)
+            };
+            ui.label(RichText::new(message).size(11.5).color(color));
+        }
+
+        completion_section_title(
+            ui,
+            theme,
+            "ACP 兜底",
+            "后台连接默认智能体 · 质量更高、通常需数秒",
+        );
+        let acp_changed_group = setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            let acp_before = config.auto_connect;
+            let acp_changed = bool_row(
                 ui,
                 theme,
                 "云端模型（ACP·质量兜底）",
@@ -7451,6 +7647,10 @@ impl Settings {
                 None,
                 &mut config.auto_connect,
             );
+            if acp_changed && !acp_before && config.auto_connect {
+                config.auto_complete = true;
+            }
+            group_changed |= acp_changed;
             group_changed |= row(
                 ui,
                 theme,
@@ -7502,30 +7702,30 @@ impl Settings {
                     picked
                 },
             );
-            group_changed |= bool_row(
-                ui,
-                theme,
-                "自动补全",
-                "已启用所有内容的自动补全：光标停顿后根据上下文显示半透明续写建议；按 Tab 接受，Esc 取消。",
-                None,
-                &mut config.auto_complete,
-            );
-            group_changed |= bool_row(
-                ui,
-                theme,
-                "下一个编辑建议",
-                "已启用下一个编辑建议：按 Tab 接受续写后，立即在落点继续给出下一段修改 / 续写建议。",
-                None,
-                &mut config.next_edit_suggestion,
-            );
-            group_changed |= bool_row(
+            group_changed
+        });
+
+        completion_section_title(
+            ui,
+            theme,
+            "本地补全",
+            "本机 Ollama 小模型 · 停顿约 0.14 秒即开始流式续写",
+        );
+        let local_changed_group = setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            let local_before = config.local_completion;
+            let local_changed = bool_row(
                 ui,
                 theme,
                 "本地补全模型",
-                "使用本机 Ollama 小模型，停顿约 0.14 秒即开始流式续写；与云端模型同时开启时先显示本地预览、再由云端结果覆盖。",
+                "使用本机 Ollama 小模型；与云端模型同时开启时先显示本地预览、再由云端结果覆盖。",
                 None,
                 &mut config.local_completion,
             );
+            if local_changed && !local_before && config.local_completion {
+                config.auto_complete = true;
+            }
+            group_changed |= local_changed;
             if config.local_completion {
                 let installed = local_models_now.clone();
                 let current = config.local_model.clone();
@@ -7611,6 +7811,29 @@ impl Settings {
             }
             group_changed
         });
+        changed |=
+            shared_changed || cloud_changed_group || acp_changed_group || local_changed_group;
+
+        if cloud_test_request {
+            let base = config.cloud_api_base_url.trim().to_string();
+            let key = config.cloud_api_key.trim().to_string();
+            let model = config.cloud_api_model.trim().to_string();
+            if base.is_empty() || key.is_empty() || model.is_empty() {
+                self.cloud_api_test_pending = false;
+                self.cloud_api_test_message = Some((
+                    false,
+                    "连接失败：请先填写 API 地址、API Key 与 API 模型".to_string(),
+                ));
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(cloud_completion::test_connection(&base, &key, &model));
+                });
+                self.cloud_api_test_rx = Some(rx);
+                self.cloud_api_test_pending = true;
+                self.cloud_api_test_message = None;
+            }
+        }
         if local_refresh_now {
             self.acp_local_models = None;
             self.acp_local_probe_error = None;

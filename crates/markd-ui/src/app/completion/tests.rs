@@ -318,6 +318,22 @@ fn acp_config_defaults_keep_completion_disabled_until_user_enables_it() {
 }
 
 #[test]
+fn v2_channel_enabled_normalizes_master_switch_on_load() {
+    let path = temp_config_path("v2-channel-master-normalize");
+    std::fs::write(
+        &path,
+        r#"{"version":2,"agents":[],"permission_mode":"ask","auto_connect":false,"auto_complete":false,"cloud_api_enabled":true,"cloud_api_key":"k","cloud_api_model":"qwen-flash"}"#,
+    )
+    .unwrap();
+    let loaded = AcpConfig::load(&path);
+    assert!(
+        loaded.auto_complete,
+        "旧配置里只打开了云端 API 通道时，载入应补开总开关，否则输入不会触发续写"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn cache_hit_shows_ghost_without_sending_request() {
     let mut svc = CompletionService::with_config_path(temp_config_path("hit"));
     svc.prefs.auto_connect = true;
