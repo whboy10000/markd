@@ -159,6 +159,9 @@ fn pandoc_dialog_confirm_passes_options_to_pandoc() {
     app.config.pandoc_path = fake.to_string_lossy().to_string();
     warm(&ctx, &mut app);
 
+    // 默认导出格式为 PDF，未安装排版引擎时会先弹引擎引导窗。
+    // 本测试只验证导出参数是否正确传给 pandoc，固定用非 PDF 格式以保持环境无关。
+    app.pandoc_dialog.format_id = "html5".to_string();
     app.pandoc_dialog.name = "属性验证".to_string();
     app.pandoc_dialog.dir = dir.to_string_lossy().to_string();
     app.pandoc_dialog.options.toc = true;
