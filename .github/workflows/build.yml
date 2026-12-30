@@ -233,7 +233,8 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    # 测试与三平台打包全部通过后才允许发布，避免测试失败时仍更新 Release。
+    needs: [test, build]
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/master' ||
