@@ -1426,6 +1426,77 @@ fn ctrl_a_selects_whole_document_including_blank_lines() {
     );
 }
 
+/// 回归：整篇全选后退格应彻底清空文档，不能因为首块是标题 / 引用 / 代码块 /
+/// 内容提示而残留 `#`、`>`、空围栏或提示框头。
+#[test]
+fn select_all_then_backspace_clears_document_without_residual_block_markers() {
+    let cases = [
+        "# 标题\n\n正文内容",
+        "## 二级标题\n\n正文内容",
+        "> 引用正文\n\n正文内容",
+        "> [!NOTE]\n> **标题**\n> 正文内容\n\n正文内容",
+        "```rust\nfn main() {}\n```\n\n正文内容",
+        "- 列表项\n- 第二项\n\n正文内容",
+    ];
+    for src in cases {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.home = false;
+        app.doc = Document::new(src, None);
+        app.editor.active = 0;
+        app.editor.focus_req = Some(0);
+        for _ in 0..4 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+        if src.starts_with("```") {
+            // 代码块内第一次 Cmd/Ctrl+A 只全选当前代码，第二次才升级为整篇。
+            let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+        }
+        let last = app.doc.blocks.len() - 1;
+        let last_len = app.doc.blocks[last].plain().chars().count();
+        assert_eq!(
+            app.editor.cross_sel,
+            Some((0, 0, last, last_len)),
+            "{src:?} 应按 Ctrl/Cmd+A 建立整篇跨块选区"
+        );
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..2 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert!(
+            app.doc.source().trim().is_empty(),
+            "{src:?} 全选退格后应清空，实际残留 {:?}",
+            app.doc.source()
+        );
+        assert!(
+            app.doc.blocks.iter().all(|b| b.plain().trim().is_empty()),
+            "{src:?} 不应残留带标记的空壳块: {:?}",
+            app.doc
+                .blocks
+                .iter()
+                .map(|b| b.source().to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            app.editor.cross_sel.is_none(),
+            "{src:?} 删除后跨块选区应清空"
+        );
+    }
+}
+
 /// 代码块里全选时，中间的空行同样要整行高亮（原生 TextEdit 选区原本只在
 /// 行首画一条换行符宽度的小竖条）。
 #[test]

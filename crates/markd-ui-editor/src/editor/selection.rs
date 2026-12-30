@@ -156,11 +156,18 @@ pub(super) fn apply_cross_sel_edit(
     doc.record();
     // 按首块的编辑类型补回标记（标题的 #、列表的 - 等）；脚注正文删剩下的部分
     // 仍须保留 `[^id]: ` 定义前缀，否则会被当成普通段落，脚注卡片直接消失。
-    let new_src = match &doc.blocks[s] {
-        Block::Footnote { id, .. } if !merged.is_empty() => {
-            format!("[^{}]: {}", id, merged.trim_start())
+    let new_src = if merged.is_empty() {
+        // 选区把首块内容整段删空时，不能再按首块类型补回块标记（标题的 `#`、
+        // 引用的 `>`、代码围栏、提示框头等），否则全选后退格会残留一个 `#`
+        // 或空壳块。直接写空内容，让解析器还原成干净的空白段落。
+        String::new()
+    } else {
+        match &doc.blocks[s] {
+            Block::Footnote { id, .. } => {
+                format!("[^{}]: {}", id, merged.trim_start())
+            }
+            b => EditKind::of(b).rebuild(&merged),
         }
-        b => EditKind::of(b).rebuild(&merged),
     };
     doc.edit_block(s, &new_src);
     // 中间块与尾块倒序移除（索引不失效）
