@@ -1136,3 +1136,66 @@ fn triple_hyphen_renders_as_text_until_enter_commits_rule() {
         doc.blocks[1]
     );
 }
+
+/// 回归：在普通段落里输入 `1.` 时不能立刻被识别成有序列表，否则接着输入
+/// `1` 想得到 `1.1` 时会变成「有序列表 + 正文 1」；只有带空格的显式有序
+/// 标记（如工具栏插入的 `1. `）才解析为列表。
+#[test]
+fn typing_ordered_marker_prefix_stays_plain_paragraph() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for (prefix, tail, expected) in [
+        ("1.", "1", "1.1"),
+        ("1)", "2", "1)2"),
+        ("1.:cn", "条目", "1.:cn条目"),
+    ] {
+        let mut doc = Document::new("", None);
+        let mut state = EditorState::default();
+        state.active = 0;
+        state.focus_req = Some(0);
+        for _ in 0..2 {
+            run_editor_frame(
+                &ctx,
+                &mut doc,
+                &mut state,
+                &theme,
+                &mut images,
+                &mut actions,
+                vec![],
+            );
+        }
+        // 逐字输入：先敲 `1.` / `1)` / `1.:cn`，此时仍应是普通段落。
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![egui::Event::Text(prefix.to_string())],
+        );
+        assert!(
+            !doc.blocks.iter().any(|b| matches!(b, Block::List { .. })),
+            "{prefix:?} 刚输入时不应变成有序列表: {:?}",
+            doc.blocks
+        );
+        // 继续输入后续字符，应保持普通段落并得到字面文本。
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![egui::Event::Text(tail.to_string())],
+        );
+        assert!(
+            !doc.blocks.iter().any(|b| matches!(b, Block::List { .. })),
+            "{prefix:?} + {tail:?} 应保持普通段落: {:?}",
+            doc.blocks
+        );
+        assert_eq!(doc.source().trim(), expected, "应保留字面文本 {expected:?}");
+    }
+}

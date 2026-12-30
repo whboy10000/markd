@@ -3833,7 +3833,10 @@ fn list_marker(line: &str) -> Option<(usize, String, Option<bool>, &str)> {
         return Some((indent, marker, None, body));
     }
 
-    // 有序标记：数字 + `.`/`)` + 可选 `:<style>`；空项行尾允许无空格。
+    // 有序标记：数字 + `.`/`)` + 可选 `:<style>`，后面必须跟空格才算列表。
+    // 只有标记本身（如 `1.` / `1)` / `1.:cn`）时保持普通文字，否则用户刚敲下
+    // `1.` 想继续输入 `1.1` 就会被立刻吞成有序列表；显式插入的有序列表
+    // 始终写作 `1. `（带空格），不受影响。
     let mut k = 0usize;
     while k < b.len() && b[k].is_ascii_digit() {
         k += 1;
@@ -3846,7 +3849,7 @@ fn list_marker(line: &str) -> Option<(usize, String, Option<bool>, &str)> {
         let len = list_style_suffix_len(&rest[end..])?;
         end += len;
     }
-    if end < b.len() && b[end] != b' ' {
+    if b.get(end) != Some(&b' ') {
         return None;
     }
     let marker = rest[..end].to_string();
