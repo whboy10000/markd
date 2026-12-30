@@ -798,6 +798,59 @@ impl MarkdApp {
         if self.profile_page_active() {
             return;
         }
+        // 智能体自动补全的幽灵文字：Tab 接受（一步撤销写入）、Esc 取消。
+        // 必须在编辑器处理输入前消费这两个按键，避免 Tab 被当缩进 / 焦点切换、
+        // Esc 被其它浮层关掉。
+        let ghost_visible = !self.home
+            && !self.terminal.has_focus()
+            && self.editor.editor_focused
+            && self.editor.ghost_completion.as_ref().is_some_and(|g| {
+                !g.text.is_empty()
+                    && g.doc_rev == self.doc.rev
+                    && g.block == self.editor.active
+                    && g.cursor == self.editor.last_cursor
+            });
+        if ghost_visible {
+            if key(egui::Key::Escape) {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::Key {
+                                key: egui::Key::Escape,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    });
+                });
+                let now = ctx.input(|i| i.time);
+                self.completion.on_dismissed(now, &mut self.editor);
+                ctx.request_repaint();
+                return;
+            }
+            if key(egui::Key::Tab) && !ctrl && !alt && !shift && !cmd {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::Key {
+                                key: egui::Key::Tab,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    });
+                });
+                if editor::accept_ghost_completion(&mut self.doc, &mut self.editor) {
+                    self.completion.on_accepted(&self.doc, &self.editor);
+                    self.on_changed();
+                    self.status = "已接受智能体补全".to_string();
+                    ctx.request_repaint();
+                }
+                return;
+            }
+        }
         #[cfg(test)]
         eprintln!(
             "[shortcuts] cmd={cmd} ctrl={ctrl} alt={alt} shift={shift} C_pressed={} terminal_focus={}",
@@ -1200,7 +1253,6 @@ impl MarkdApp {
             self.notify(ctx, super::util::UNSUPPORTED_FILE_TIP.to_string());
         }
     }
-
 }
 
 /// 公式工作室弹窗内的文本编辑剪贴板快捷键。

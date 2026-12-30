@@ -10,9 +10,9 @@ use crate::theme::{
     default_quote_style, heading_family_name,
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
+use egui::{Color32, RichText};
 use markd_acp::registry::{RegistryAgent, RegistryStatus};
 use markd_acp::{AcpConfig, PermissionMode, default_config_path};
-use egui::{Color32, RichText};
 use markd_core::inline_code::{
     InlineCodeBorder, InlineCodeCustom, InlineCodePreset, InlineCodeStyle,
 };
@@ -54,7 +54,12 @@ enum Group {
     Agents,
 }
 
-const GROUPS: [Group; 4] = [Group::General, Group::Features, Group::Content, Group::Agents];
+const GROUPS: [Group; 4] = [
+    Group::General,
+    Group::Features,
+    Group::Content,
+    Group::Agents,
+];
 
 impl Group {
     fn title(self) -> &'static str {
@@ -419,7 +424,6 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "智能体 可安装 安装 引导 ACP 注册表 官方",
         Page::Agents,
     ),
-
 ];
 
 /// 主题下拉的三档视图。「跟随系统」不是一个配色档，所以不塞进 `ThemeKind`，
@@ -5074,13 +5078,14 @@ pub struct Settings {
     acp_expanded: Option<String>,
     /// 智能体页的提示条（复制安装命令等）。
     acp_notice: Option<String>,
+    /// 后台自动补全服务当前状态（由主应用每帧注入，页面只展示）。
+    pub acp_completion_status: Option<String>,
     /// 智能体官方图标纹理缓存（key -> 已栅格化的图标）。
     acp_icons: std::collections::HashMap<String, egui::TextureHandle>,
     /// 本次设置窗口里是否改过 ACP 配置，供主应用通知 ACP 面板重新加载。
     acp_changed: bool,
     /// 官方注册表在线刷新结果通道（网络请求放后台线程，不卡设置界面）。
-    acp_registry_rx:
-        Option<std::sync::mpsc::Receiver<Result<RegistryStatus, String>>>,
+    acp_registry_rx: Option<std::sync::mpsc::Receiver<Result<RegistryStatus, String>>>,
     /// 本次打开设置是否已经自动检查过一次官方注册表更新。
     acp_registry_auto_fetched: bool,
 }
@@ -7202,9 +7207,8 @@ impl Settings {
                 }
                 Ok(Err(err)) => {
                     self.acp_registry_rx = None;
-                    self.acp_notice = Some(format!(
-                        "更新官方注册表失败：{err}；继续使用当前版本。"
-                    ));
+                    self.acp_notice =
+                        Some(format!("更新官方注册表失败：{err}；继续使用当前版本。"));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ui.ctx()
@@ -7319,6 +7323,22 @@ impl Settings {
                     picked
                 },
             );
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "后台自动连接",
+                "启动 Markd 时在后台静默连接默认智能体，用于文章自动补全，不弹出面板。",
+                None,
+                &mut config.auto_connect,
+            );
+            group_changed |= bool_row(
+                ui,
+                theme,
+                "文章自动补全",
+                "光标停顿后根据上下文显示半透明续写建议；按 Tab 接受，Esc 取消。",
+                None,
+                &mut config.auto_complete,
+            );
             group_changed
         });
         ui.add_space(4.0);
@@ -7331,6 +7351,10 @@ impl Settings {
             .size(11.5)
             .color(pal.muted),
         );
+        if let Some(status) = self.acp_completion_status.clone() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(status).size(11.5).color(pal.muted));
+        }
 
         if let Some(notice) = self.acp_notice.clone() {
             ui.add_space(8.0);
@@ -7362,10 +7386,9 @@ impl Settings {
                 } else {
                     "刷新"
                 };
-                let refresh_btn = egui::Button::new(
-                    RichText::new(refresh_label).size(11.5).color(pal.primary),
-                )
-                .frame(false);
+                let refresh_btn =
+                    egui::Button::new(RichText::new(refresh_label).size(11.5).color(pal.primary))
+                        .frame(false);
                 if ui.add(refresh_btn).clicked() {
                     refresh = true;
                 }
@@ -7418,7 +7441,11 @@ impl Settings {
         let status = markd_acp::registry::registry_status();
         let mut status_text = format!(
             "注册表 v{} · 共 {} 个条目 · 来源：{}",
-            if status.version.is_empty() { "未知" } else { status.version.as_str() },
+            if status.version.is_empty() {
+                "未知"
+            } else {
+                status.version.as_str()
+            },
             status.agent_count,
             status.source.label()
         );
@@ -9812,7 +9839,6 @@ fn paint_table_preview_stage(ui: &mut egui::Ui, theme: &Theme, cfg: &Config) {
     );
 }
 
-
 /// 扫描 PATH 上已安装的官方注册表智能体，自动加入 ACP 配置（缺的才补）。
 fn sync_detected_registry_agents(config: &mut AcpConfig) -> bool {
     config.merge_detected_registry_agents()
@@ -9881,9 +9907,9 @@ fn paint_agent_badge(
         Color32::from_rgb(20, 184, 166),
         Color32::from_rgb(245, 158, 11),
     ];
-    let hash = name
-        .bytes()
-        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let hash = name.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
     let fill = colors[hash % colors.len()];
     ui.painter().rect_filled(rect, 8.0, fill);
     let initial = name
@@ -9933,7 +9959,12 @@ fn acp_agent_row(
             ui.vertical(|ui| {
                 ui.set_width(left_w);
                 ui.spacing_mut().item_spacing.y = 1.5;
-                ui.label(RichText::new(&agent.name).size(12.5).strong().color(pal.ink));
+                ui.label(
+                    RichText::new(&agent.name)
+                        .size(12.5)
+                        .strong()
+                        .color(pal.ink),
+                );
                 let cmd = if agent.args.is_empty() {
                     agent.command.clone()
                 } else {
@@ -10067,8 +10098,12 @@ fn acp_registry_row(
                         .color(pal.ink_soft),
                 );
                 ui.add(
-                    egui::Label::new(RichText::new(&agent.description).size(10.5).color(pal.muted))
-                        .truncate(),
+                    egui::Label::new(
+                        RichText::new(&agent.description)
+                            .size(10.5)
+                            .color(pal.muted),
+                    )
+                    .truncate(),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -10078,7 +10113,11 @@ fn acp_registry_row(
                         .color(pal.muted),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new(agent.kind.label()).size(10.0).color(pal.primary));
+                ui.label(
+                    RichText::new(agent.kind.label())
+                        .size(10.0)
+                        .color(pal.primary),
+                );
             });
         })
         .response
@@ -10126,7 +10165,11 @@ fn acp_registry_row(
                         )
                         .wrap(),
                     );
-                    let copy_label = if is_binary { "复制链接" } else { "复制命令" };
+                    let copy_label = if is_binary {
+                        "复制链接"
+                    } else {
+                        "复制命令"
+                    };
                     if ui
                         .add(
                             egui::Button::new(
@@ -10140,7 +10183,11 @@ fn acp_registry_row(
                         *notice = Some(format!(
                             "已复制「{}」{}",
                             agent.name,
-                            if is_binary { "下载链接" } else { "安装命令" }
+                            if is_binary {
+                                "下载链接"
+                            } else {
+                                "安装命令"
+                            }
                         ));
                     }
                 });
@@ -10188,7 +10235,6 @@ fn acp_registry_row(
         egui::Stroke::new(1.0, pal.line),
     );
 }
-
 
 #[cfg(test)]
 mod tests;

@@ -1610,6 +1610,12 @@ impl eframe::App for MarkdApp {
             super::code_guess::GuessOutcome::Dismiss => {}
             super::code_guess::GuessOutcome::None => {}
         }
+        // 文章上下文自动补全：每帧消费后台 ACP 事件、按防抖触发补全并维护幽灵文字。
+        // 仅在真实的文档编辑界面（非首页 / 个人中心 / 阅读视图）激活。
+        let completion_active =
+            !self.home && !profile_page && !self.config.reading_view && !self.fullscreen;
+        self.completion
+            .tick(&ctx, &self.doc, &mut self.editor, completion_active);
         self.auto_save();
         self.auto_backup(&ctx);
         self.auto_recovery();

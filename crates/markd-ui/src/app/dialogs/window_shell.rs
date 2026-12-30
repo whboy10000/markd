@@ -139,12 +139,14 @@ impl MarkdApp {
         }
 
         let outline_mode_before = self.config.outline_mode;
+        self.settings.acp_completion_status = Some(self.completion.status_text());
         let (settings_changed, settings_reset) =
             self.settings.show(ctx, &self.theme, &mut self.config);
         let acp_settings_changed = self.settings.take_acp_changed();
         if acp_settings_changed {
-            // 智能体页改了默认智能体/权限/启用列表：让 ACP 面板重读配置。
+            // 智能体页改了默认智能体/权限/启用列表：让 ACP 面板与后台补全重读配置。
             self.acp.sync_preferences_from_disk();
+            self.completion.sync_preferences_from_disk();
             self.apply_config(ctx);
             ctx.request_repaint();
         }

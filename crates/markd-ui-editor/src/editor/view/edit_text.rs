@@ -37,6 +37,50 @@ pub(super) fn line_content_inset(ui: &egui::Ui, row_h: f32, font_size: f32) -> f
     ((row_h - glyph_h) * 0.5).clamp(0.0, row_h * 0.22)
 }
 
+/// 绘制智能体自动补全的半透明幽灵文字。不修改源码与布局，只在当前光标处
+/// 叠加显示；有选区、失去焦点或补全位置已过期时自动隐藏。
+pub(super) fn paint_ghost_completion(
+    ui: &egui::Ui,
+    theme: &Theme,
+    state: &EditorState,
+    out: &egui::widgets::text_edit::TextEditOutput,
+    font_size: f32,
+    idx: usize,
+    cursor_idx: usize,
+    has_selection: bool,
+) {
+    if has_selection || state.cross_sel.is_some() {
+        return;
+    }
+    let Some(ghost) = state.ghost_completion.as_ref() else {
+        return;
+    };
+    if ghost.block != idx
+        || ghost.cursor != cursor_idx
+        || ghost.doc_rev != state.doc_rev
+        || ghost.text.is_empty()
+    {
+        return;
+    }
+    if !out.response.response.has_focus() {
+        return;
+    }
+    let len = out.galley.text().chars().count();
+    let c = egui::text::CCursor::new(cursor_idx.min(len));
+    let local = out.galley.pos_from_cursor(c);
+    let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
+    let x = origin.x + local.center().x;
+    let y = out.galley_pos.y + local.top();
+    let max_w = (out.response.rect.right() - x).max(48.0);
+    let font = egui::FontId::new(font_size, egui::FontFamily::Proportional);
+    let color = theme.dim.gamma_multiply(0.85);
+    let galley = ui.painter().layout(ghost.text.clone(), font, color, max_w);
+    let clip = ui.clip_rect();
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(egui::pos2(x, y), galley, color);
+}
+
 /// 在编辑框之后画自定义光标：高度与当前行高亮带一致（整行行框去掉上下行距
 /// 留白后的内容行高，跟随字号、行距、标题/代码/列表等块样式动态变化），
 /// 并与当前行高亮带上下对齐。
@@ -139,7 +183,10 @@ pub(super) fn paint_custom_caret(
     } else if let Some(cy) = forced_center_y {
         (cy, blank_h)
     } else {
-        (out.response.rect.center().y, (font_size * theme.paragraph.lh).max(8.0))
+        (
+            out.response.rect.center().y,
+            (font_size * theme.paragraph.lh).max(8.0),
+        )
     };
     let inset = line_content_inset(ui, full_h, font_size);
     let h = (full_h - inset * 2.0).max(1.0);

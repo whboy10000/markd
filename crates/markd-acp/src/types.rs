@@ -150,10 +150,23 @@ pub struct AcpConfig {
     /// 全局权限策略。
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    /// 启动时在后台静默连接默认智能体（供文章自动补全使用，不弹出面板）。
+    #[serde(default = "default_true")]
+    pub auto_connect: bool,
+    /// 是否启用基于当前上下文的文章自动补全（光标停顿后显示幽灵文字）。
+    #[serde(default = "default_true")]
+    pub auto_complete: bool,
+    /// 自动补全防抖延迟（毫秒），默认 420ms。
+    #[serde(default = "default_completion_delay_ms")]
+    pub completion_delay_ms: u64,
 }
 
 fn default_version() -> u32 {
     1
+}
+
+fn default_completion_delay_ms() -> u64 {
+    420
 }
 
 impl Default for AcpConfig {
@@ -164,6 +177,9 @@ impl Default for AcpConfig {
             last_agent_id: Some("opencode".to_string()),
             default_agent_id: Some("opencode".to_string()),
             permission_mode: PermissionMode::Ask,
+            auto_connect: true,
+            auto_complete: true,
+            completion_delay_ms: default_completion_delay_ms(),
         }
     }
 }
@@ -337,7 +353,6 @@ pub struct AuthMethodInfo {
     /// true 表示由客户端运行终端命令完成认证（terminal 类型）。
     pub terminal: bool,
 }
-
 
 /// 设置会话配置项时提交的值。
 #[derive(Clone, Debug, PartialEq, Eq)]

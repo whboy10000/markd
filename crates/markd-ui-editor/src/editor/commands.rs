@@ -986,6 +986,61 @@ pub fn paste_text(doc: &mut Document, state: &mut EditorState, text: &str) -> bo
     true
 }
 
+/// 接受当前显示中的幽灵补全：把补全文本写入活动块，只记一步撤销。
+///
+/// 仅当补全仍绑定在当前活动块 / 光标位置时生效；文档块数因多行补全而变化时，
+/// 把活动块与光标移动到最后一个补全行，保证接下来继续输入落在正确位置。
+pub fn accept_ghost_completion(doc: &mut Document, state: &mut EditorState) -> bool {
+    let Some(ghost) = state.ghost_completion.take() else {
+        return false;
+    };
+    if ghost.text.is_empty()
+        || ghost.doc_rev != doc.rev
+        || ghost.block != state.active
+        || ghost.cursor != state.last_cursor
+    {
+        return false;
+    }
+    let idx = state.active;
+    let Some(b) = doc.blocks.get(idx) else {
+        return false;
+    };
+    let chars: Vec<char> = block_buffer(b).chars().collect();
+    let len = chars.len();
+    let p = state.last_cursor.min(len);
+    let mut out: String = chars[..p].iter().collect();
+    out.push_str(&ghost.text);
+    out.extend(&chars[p..]);
+    let src = rebuild_source(b, &out);
+    let old_blocks = doc.blocks.len();
+    doc.record();
+    doc.edit_block(idx, &src);
+    state.active = idx;
+    state.focus_req = Some(idx);
+    state.last_cursor = p + ghost.text.chars().count();
+    state.caret_req = Some((idx, state.last_cursor));
+    state.sel = None;
+    state.last_sel = None;
+    if doc.blocks.len() != old_blocks {
+        let added = doc.blocks.len().saturating_sub(old_blocks);
+        let lines = ghost.text.matches('\n').count();
+        let advance = added.min(lines.max(1));
+        state.active = (idx + advance).min(doc.blocks.len().saturating_sub(1));
+        // 末尾块的编辑缓冲已经剥掉标题 / 列表等 Markdown 标记，光标应落在
+        // 缓冲区末尾（而不是原始续写最后一行的源码长度，那会把光标顶到正文外）。
+        state.last_cursor = doc
+            .blocks
+            .get(state.active)
+            .map(|b| block_buffer(b).chars().count())
+            .unwrap_or(0);
+        state.focus_req = Some(state.active);
+        state.caret_req = Some((state.active, state.last_cursor));
+        state.scroll_req = Some(state.active);
+        state.scroll_top = false;
+    }
+    true
+}
+
 /// 在上方 / 下方插入一个空段落，并把光标移过去。
 pub fn insert_paragraph(doc: &mut Document, state: &mut EditorState, above: bool) {
     let idx = state.active;

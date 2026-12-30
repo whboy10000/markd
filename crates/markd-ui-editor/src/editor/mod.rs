@@ -100,6 +100,18 @@ pub struct AiWriteHighlight {
     pub duration: f32,
 }
 
+/// 智能体自动补全的「幽灵文字」：只画在编辑区，不写入 `Document` 源码。
+///
+/// `doc_rev` / `block` / `cursor` 用来校验请求是否已经过期：文档被编辑、
+/// 切换活动块或移动光标后，旧补全立即失效，不会错贴到别的位置。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GhostCompletion {
+    pub block: usize,
+    pub cursor: usize,
+    pub doc_rev: u64,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct EditorState {
     pub active: usize,
@@ -169,6 +181,12 @@ pub struct EditorState {
     pub caret_blink_key: Option<(usize, usize)>,
     /// 终端持有键盘焦点时置 true：编辑区不渲染可编辑控件，避免把焦点抢回来。
     pub read_only: bool,
+    /// 上一帧活动块的编辑框是否持有键盘焦点（自动补全只在用户真正在正文输入时触发）。
+    pub editor_focused: bool,
+    /// 当前帧文档版本（由编辑视图每帧写入），用于让幽灵文字在文档变化后立即失效。
+    pub doc_rev: u64,
+    /// 智能体上下文自动补全的半透明幽灵文字（不进入文档源码，Tab 接受 / Esc 取消）。
+    pub ghost_completion: Option<GhostCompletion>,
     /// AI 流式写入完成后给新写入区域叠加的主题色高亮（自动淡出）。
     pub ai_write_highlight: Option<AiWriteHighlight>,
     /// 本帧是否点击了某个块（app 用它把焦点从终端交还给编辑区）。

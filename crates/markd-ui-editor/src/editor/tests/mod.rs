@@ -8,6 +8,7 @@ mod block_drag;
 mod body_fold;
 mod bookmark;
 mod commands;
+mod completion;
 mod drag_matrix;
 mod editing;
 mod focus;

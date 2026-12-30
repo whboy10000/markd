@@ -24,6 +24,7 @@ markd-auth = { path = "../markd-auth" }
 markd-formula-ocr.workspace = true
 markd-platform.workspace = true
 markd-ui-acp.workspace = true
+markd-acp = { path = "../markd-acp" }
 markd-ui-architecture.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-code.workspace = true

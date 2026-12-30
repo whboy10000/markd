@@ -394,6 +394,7 @@ impl MarkdApp {
             embed_index_dirty: true,
             embed_index_at: std::time::Instant::now(),
             acp: markd_ui_acp::AcpPanel::new(),
+            completion: completion::CompletionService::new(),
             ai_panel_open: false,
             ai_input: String::new(),
             ai_last_sent: String::new(),

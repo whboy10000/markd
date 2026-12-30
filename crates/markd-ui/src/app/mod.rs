@@ -27,7 +27,7 @@ mod block_plus;
 mod bookmark;
 mod code_guess;
 mod code_image;
-mod table_image;
+mod completion;
 mod context;
 mod dialogs;
 mod document_loading;
@@ -61,6 +61,7 @@ mod selection_bar;
 mod self_pdf;
 mod status_notify;
 mod status_stats;
+mod table_image;
 mod tabs;
 mod tag_pop;
 #[cfg(test)]
@@ -1241,6 +1242,8 @@ pub struct MarkdApp {
     formula_cache: crate::render::FormulaCache,
     /// 右侧 ACP Agent 面板（连接外部编码 Agent、流式会话、权限确认）。
     acp: markd_ui_acp::AcpPanel,
+    /// 后台静默连接默认智能体的文章上下文自动补全服务。
+    completion: completion::CompletionService,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
     ai_panel_open: bool,
     /// AI 面板里的输入草稿。

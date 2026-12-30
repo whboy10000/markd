@@ -9,9 +9,9 @@ use super::active_overlay;
 use super::code_edit;
 use super::heading_marker_prefix_width;
 use super::heading_prefix_left;
-use super::paint_custom_caret;
 use super::paint_heading_marker;
 use super::show_caretless_text_edit;
+use super::{paint_custom_caret, paint_ghost_completion};
 
 pub(in crate::editor) struct ActiveTextArgs<'a> {
     pub ui: &'a mut egui::Ui,
@@ -1153,9 +1153,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 theme.body
             }
         }
-        _ if matches!(block, Block::Paragraph { .. } | Block::Blank { .. }) => {
-            theme.paragraph.size
-        }
+        _ if matches!(block, Block::Paragraph { .. } | Block::Blank { .. }) => theme.paragraph.size,
         _ => theme.body,
     };
     let finished = active_overlay::finish_active_text(active_overlay::ActiveOverlayArgs {
@@ -1206,6 +1204,16 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         forced_caret_center,
         blank_active,
         heading_prefix_left,
+    );
+    paint_ghost_completion(
+        ui,
+        theme,
+        state,
+        &out,
+        caret_font_size,
+        idx,
+        finished.cursor_idx,
+        finished.selection.is_some(),
     );
     // 标题的 `#` 只在光标真正落在标题文字首位（字符下标 0）、没有选区且编辑框
     // 持有焦点时露出。标记画在光标之后、标题文字之前的前导空间里；放在
@@ -1334,11 +1342,7 @@ mod list_wrap_tests {
     fn active_list_wrapped_rows_keep_hanging_indent() {
         let theme = Theme::get(crate::theme::ThemeKind::Light);
         let text = "Paginated（分页）预览：它可以像 Word 一样显示 A4 纸的页面边界和分页效果，让你在写 Markdown 时就能直观看到打出来的排版效果，再补一句确保换到第三行。";
-        for (marker, checked) in [
-            ("-", None),
-            ("1.", None),
-            ("- [ ]", Some(false)),
-        ] {
+        for (marker, checked) in [("-", None), ("1.", None), ("- [ ]", Some(false))] {
             let items = vec![list_item(0, marker, checked)];
             let expected = render::list_marker_plan(&theme, 0, marker, checked);
             let expect_x = expected.marker_left + expected.slot_w;
@@ -1357,13 +1361,7 @@ mod list_wrap_tests {
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {
                         let mut job = render::inline_job(
-                            text,
-                            &theme,
-                            theme.body,
-                            theme.text,
-                            400.0,
-                            None,
-                            None,
+                            text, &theme, theme.body, theme.text, 400.0, None, None,
                         );
                         apply_list_block_layout(
                             &mut job,

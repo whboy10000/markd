@@ -76,6 +76,7 @@ pub fn show_editor(
     {
         state.last_minimap_rect = None;
     }
+    state.doc_rev = doc.rev;
     // ---------------- AI LaTeX 定界符自动转换 ----------------
     // 大模型输出常用 `\(...\)` / `\[...\]`，主流 Markdown 不认；在 TextEdit 消费
     // 粘贴事件之前统一规范成 `$...$` / `$$...$$`，源码模式与混合模式同口径。
@@ -153,11 +154,7 @@ pub fn show_editor(
             ctx.request_repaint();
         }
     }
-    if table_active
-        && !state.table_tab_nav_off
-        && state.table_keyboard_focus
-        && !state.read_only
-    {
+    if table_active && !state.table_tab_nav_off && state.table_keyboard_focus && !state.read_only {
         let shift_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Tab));
         let tab_plain = if shift_tab {
             false
@@ -225,6 +222,7 @@ pub fn show_editor(
     // （包括空白行 Block::Blank），用户能看到确实全选了，复制/剪切/删除也走同一套逻辑。
     let editor_id = Id::unique(("block_edit", tab_key, active));
     let editor_focused = ctx.memory(|m| m.focused() == Some(editor_id));
+    state.editor_focused = editor_focused;
     // 有悬浮窗/菜单/弹窗盖在编辑区上方时，Ctrl+A 属于那个窗口（架构图画布、
     // 输入框等都有自己的全选），不能抢它的按键。
     let has_upper_layer = ctx.memory(|m| {
