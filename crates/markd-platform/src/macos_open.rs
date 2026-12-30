@@ -57,7 +57,7 @@ mod imp {
     use super::push_pending;
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{class, msg_send, sel};
-    use std::ffi::{c_char, CStr};
+    use std::ffi::{CStr, c_char};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static SWIZZLED: AtomicBool = AtomicBool::new(false);
@@ -66,12 +66,7 @@ mod imp {
         fn object_getClass(obj: *mut AnyObject) -> *mut AnyClass;
         fn class_getInstanceMethod(cls: *mut AnyClass, name: Sel) -> *mut std::ffi::c_void;
         fn method_exchangeImplementations(m1: *mut std::ffi::c_void, m2: *mut std::ffi::c_void);
-        fn class_addMethod(
-            cls: *mut AnyClass,
-            name: Sel,
-            imp: Imp,
-            types: *const c_char,
-        ) -> bool;
+        fn class_addMethod(cls: *mut AnyClass, name: Sel, imp: Imp, types: *const c_char) -> bool;
     }
 
     unsafe fn ns_string_to_string(obj: *mut AnyObject) -> Option<String> {
@@ -82,7 +77,11 @@ mod imp {
         if ptr.is_null() {
             None
         } else {
-            Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+            Some(
+                unsafe { CStr::from_ptr(ptr) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )
         }
     }
 
@@ -189,8 +188,7 @@ mod imp {
                     >(markd_set_delegate),
                     types.as_ptr(),
                 );
-                let orig =
-                    class_getInstanceMethod(app_cls, sel!(setDelegate:));
+                let orig = class_getInstanceMethod(app_cls, sel!(setDelegate:));
                 let mine = class_getInstanceMethod(app_cls, sel!(markd_setDelegate:));
                 if added && !orig.is_null() && !mine.is_null() {
                     method_exchangeImplementations(orig, mine);

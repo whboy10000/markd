@@ -1084,9 +1084,7 @@ fn callout_line_highlight_starts_at_content_column() {
         let text_rect = shapes
             .iter()
             .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t)
-                    if t.galley.text().contains("正文内容") =>
-                {
+                egui::Shape::Text(t) if t.galley.text().contains("正文内容") => {
                     Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
                 }
                 _ => None,
@@ -1525,7 +1523,12 @@ fn enter_at_document_end_keeps_full_blank_gap_before_typing() {
             vec![],
         );
     }
-    assert_eq!(state.active, 1, "回车后光标应落在新空段落上：{:?}", doc.source());
+    assert_eq!(
+        state.active,
+        1,
+        "回车后光标应落在新空段落上：{:?}",
+        doc.source()
+    );
     let rect_of = |i: usize| {
         state
             .last_block_rects
@@ -1648,9 +1651,7 @@ fn toolbar_line_break_trailing_empty_line_has_breathing_gap_and_no_jump_on_typin
     let caret = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) =>
-            {
+            egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) => {
                 Some(r.rect)
             }
             _ => None,

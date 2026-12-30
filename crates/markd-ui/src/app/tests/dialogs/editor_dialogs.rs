@@ -354,7 +354,7 @@ fn toolbar_tools_tab_opens_pandoc_export_dialog() {
         "打开弹窗时还不该启动导出：{}",
         app.status
     );
-    assert_eq!(app.pandoc_dialog.format_id, "html5", "默认格式取自设置页");
+    assert_eq!(app.pandoc_dialog.format_id, "pdf", "默认格式取自设置页");
 
     // 弹窗里应同时有格式列表、保存位置、文件名与确认按钮。
     let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
@@ -392,7 +392,7 @@ fn toolbar_tools_tab_opens_pandoc_export_dialog() {
         "点格式项应切换选中格式"
     );
     assert_eq!(
-        app.config.pandoc_format, "html5",
+        app.config.pandoc_format, "pdf",
         "弹窗里的选择不该写回设置"
     );
 

@@ -2,8 +2,8 @@
 //! 直接连接默认 Agent（OpenCode），自动处理文件读写与权限（选第一个 allow 选项）。
 
 use markd_acp::{
-    AcpEvent, AcpRuntime, AcpUpdate, AgentConfig, HostReply, HostRequest,
-    SessionConfigKindInfo, SessionConfigValue,
+    AcpEvent, AcpRuntime, AcpUpdate, AgentConfig, HostReply, HostRequest, SessionConfigKindInfo,
+    SessionConfigValue,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -44,11 +44,17 @@ fn main() {
                     load_session,
                     auth_methods,
                 } => {
-                    println!("[ready] {agent_name} {agent_version} load_session={load_session} auth={}", auth_methods.len());
+                    println!(
+                        "[ready] {agent_name} {agent_version} load_session={load_session} auth={}",
+                        auth_methods.len()
+                    );
                     assert!(handle.new_session(cwd.clone()));
                 }
                 AcpEvent::AuthRequired { methods } => {
-                    println!("[auth-required] {:?}", methods.iter().map(|m| &m.name).collect::<Vec<_>>());
+                    println!(
+                        "[auth-required] {:?}",
+                        methods.iter().map(|m| &m.name).collect::<Vec<_>>()
+                    );
                 }
                 AcpEvent::SessionCreated {
                     session_id: id,
@@ -62,8 +68,15 @@ fn main() {
                             .iter()
                             .find(|o| o.category.as_deref() == Some("model") || o.id == "model");
                         if let Some(opt) = opt {
-                            if let SessionConfigKindInfo::Select { current_value, options } = &opt.kind {
-                                println!("[model] current={current_value} options={} wanted={model}", options.len());
+                            if let SessionConfigKindInfo::Select {
+                                current_value,
+                                options,
+                            } = &opt.kind
+                            {
+                                println!(
+                                    "[model] current={current_value} options={} wanted={model}",
+                                    options.len()
+                                );
                                 if options.iter().any(|o| o.value == model) {
                                     assert!(handle.set_config_option(
                                         id.clone(),
@@ -84,18 +97,27 @@ fn main() {
                 AcpEvent::Update { update, .. } => match update {
                     AcpUpdate::AgentMessage(t) => print!("{t}"),
                     AcpUpdate::AgentThought(t) => eprintln!("<thought> {t}"),
-                    AcpUpdate::ToolCall(info) => println!("\n[tool] {} {} {}", info.title, info.kind, info.status),
-                    AcpUpdate::ToolCallUpdate { id, status, title, .. } => println!("[tool-update] {id} {:?} {:?}", title, status),
+                    AcpUpdate::ToolCall(info) => {
+                        println!("\n[tool] {} {} {}", info.title, info.kind, info.status)
+                    }
+                    AcpUpdate::ToolCallUpdate {
+                        id, status, title, ..
+                    } => println!("[tool-update] {id} {:?} {:?}", title, status),
                     AcpUpdate::Plan(items) => println!("[plan] {}", items.len()),
                     AcpUpdate::ConfigOptionsUpdated(options) => {
                         let current = options.iter().find_map(|o| match (&o.category, &o.kind) {
                             (Some(c), SessionConfigKindInfo::Select { current_value, .. })
-                                if c == "model" || o.id == "model" => Some(current_value.clone()),
+                                if c == "model" || o.id == "model" =>
+                            {
+                                Some(current_value.clone())
+                            }
                             _ => None,
                         });
                         println!("[config] model={current:?}");
                         if !prompted {
-                            if let (Some(id), Some(model)) = (session_id.clone(), wanted_model.as_deref()) {
+                            if let (Some(id), Some(model)) =
+                                (session_id.clone(), wanted_model.as_deref())
+                            {
                                 if current.as_deref() == Some(model) {
                                     assert!(handle.prompt(id, prompt.clone(), vec![]));
                                     prompted = true;
@@ -105,9 +127,21 @@ fn main() {
                     }
                     other => println!("\n[update] {other:?}"),
                 },
-                AcpEvent::HostRequest { request_id, request } => match request {
-                    HostRequest::Permission { tool_call, options, .. } => {
-                        println!("\n[permission] {} options={:?}", tool_call.title, options.iter().map(|o| (&o.name, &o.kind)).collect::<Vec<_>>());
+                AcpEvent::HostRequest {
+                    request_id,
+                    request,
+                } => match request {
+                    HostRequest::Permission {
+                        tool_call, options, ..
+                    } => {
+                        println!(
+                            "\n[permission] {} options={:?}",
+                            tool_call.title,
+                            options
+                                .iter()
+                                .map(|o| (&o.name, &o.kind))
+                                .collect::<Vec<_>>()
+                        );
                         let chosen = options
                             .iter()
                             .find(|o| o.kind.starts_with("allow"))

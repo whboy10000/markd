@@ -1865,6 +1865,43 @@ fn search_index_matches_rendered_titles() {
     }
 }
 
+/// 导出页：默认 Pandoc 输出格式为 PDF，只保留通用选项与三项 Pandoc 设置；
+/// 底部排版引擎、打印浏览器、状态提示与长说明不再占用界面。
+#[test]
+fn export_page_defaults_to_pdf_and_trims_advanced_paths() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.pandoc_format, "pdf", "新建配置默认输出 PDF");
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Export);
+    let shapes = render_whole_page_with(&mut s, Page::Export, &mut cfg);
+    let ts = texts(&shapes);
+    for expected in [
+        "导出选项",
+        "Pandoc 导出",
+        "Pandoc 输出格式",
+        "Pandoc 可执行文件路径",
+        "Pandoc 额外参数",
+        "PDF（需外部引擎）",
+    ] {
+        assert!(
+            ts.iter().any(|t| t == expected),
+            "导出页缺少「{expected}」：{ts:?}"
+        );
+    }
+    for removed in [
+        "PDF 排版引擎路径",
+        "PDF 打印浏览器路径",
+        "当前 PDF 引擎",
+        "未检测到排版引擎",
+    ] {
+        assert!(
+            !ts.iter().any(|t| t.contains(removed)),
+            "导出页不应再显示「{removed}」：{ts:?}"
+        );
+    }
+}
+
 /// 搜索时导航只列命中项：命中的排上、没命中的别赖着；整页无命中给提示。
 #[test]
 fn search_lists_only_hits_in_the_nav() {

@@ -4649,8 +4649,7 @@ fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_notifications() {
     assert!(app.config.show_statusbar, "再次点击应恢复状态栏");
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        ctx.read_response(bell_id).is_some()
-            && label_pos(&shapes, "行 2，列 2", true).is_some(),
+        ctx.read_response(bell_id).is_some() && label_pos(&shapes, "行 2，列 2", true).is_some(),
         "恢复后状态栏应重新显示消息通知铃铛与光标行列"
     );
 

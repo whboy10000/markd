@@ -5,21 +5,20 @@
 
 use crate::bridge::{self, BridgeReply, BridgeRequest, EditorBridgeServer};
 use crate::edit::{
-    EditRequest, ResolvedEdit, change_notice, diff_preview, parse_tool_request,
-    parse_insert_after_many, request_section_label, resolve_diff, resolve_edit,
-    resolve_insert_after_many, section_label, split_markdown_boxes, InsertAfterItem,
-    ResolvedBatchEdit, TypedBox,
+    EditRequest, InsertAfterItem, ResolvedBatchEdit, ResolvedEdit, TypedBox, change_notice,
+    diff_preview, parse_insert_after_many, parse_tool_request, request_section_label, resolve_diff,
+    resolve_edit, resolve_insert_after_many, section_label, split_markdown_boxes,
 };
 use crate::host::{EditorContext, HostAccess, WriteTarget};
 use egui::{Color32, RichText, Stroke};
 use markd_acp::{
     AcpConfig, AcpEvent, AcpHandle, AcpRuntime, AcpUpdate, AgentConfig, AuthMethodInfo,
-    ConnectionState, HostReply, HostRequest, PermissionMode, PlanItem,
-    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigValue, ToolCallInfo,
+    ConnectionState, HostReply, HostRequest, PermissionMode, PlanItem, SessionConfigKindInfo,
+    SessionConfigOptionInfo, SessionConfigSelectOptionInfo, SessionConfigValue, ToolCallInfo,
     TranscriptWriter, default_config_path, default_sessions_dir,
 };
 use markd_core_theme::theme::Theme;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 const INPUT_ID: &str = "markd_acp_input";
@@ -27,6 +26,8 @@ const INPUT_ID: &str = "markd_acp_input";
 #[derive(Clone, Debug)]
 struct SessionView {
     id: String,
+    /// 创建该会话的智能体 id；切换智能体后旧会话不会混入新智能体的模型列表。
+    agent_id: String,
     title: String,
     cwd: PathBuf,
     items: Vec<Item>,
@@ -34,6 +35,14 @@ struct SessionView {
     cancelling: bool,
     transcript: Option<TranscriptWriter>,
     config_options: Vec<SessionConfigOptionInfo>,
+}
+
+/// 某个智能体在会话配置里上报过的全部模型（ACP `session/new` 或 `config_option_update`）。
+#[derive(Clone, Debug, Default)]
+struct AgentModelCatalog {
+    config_id: String,
+    current_value: String,
+    options: Vec<SessionConfigSelectOptionInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -295,7 +304,10 @@ enum UiAction {
         config_id: String,
         value: SessionConfigValue,
     },
-    Permission { request_id: u64, option_id: String },
+    Permission {
+        request_id: u64,
+        option_id: String,
+    },
     Stop,
     /// 把某条 AI 回复写入编辑器。
     WriteAssistant {
@@ -337,6 +349,10 @@ pub struct AcpPanel {
     model_picker_open: bool,
     model_picker_search: String,
     model_picker_focus: bool,
+    /// 按智能体缓存的模型清单：重新选择某个智能体时立即带出它附属的全部模型。
+    agent_models: HashMap<String, AgentModelCatalog>,
+    /// 在会话尚未创建完成时先点了模型，会话就绪后自动应用。
+    pending_model_pick: Option<(String, String, String)>,
     /// 本机编辑器 MCP 桥的启动命令（通常是 `[当前可执行文件, "mcp-bridge"]`）；
     /// `None` 表示禁用自动注入（单元测试用）。
     bridge_command: Option<Vec<String>>,
@@ -471,6 +487,8 @@ impl AcpPanel {
             model_picker_open: false,
             model_picker_search: String::new(),
             model_picker_focus: false,
+            agent_models: HashMap::new(),
+            pending_model_pick: None,
             bridge_command,
             bridge_registry_path,
             bridge_server: None,
@@ -572,27 +590,39 @@ impl AcpPanel {
         } = request;
         match name.as_str() {
             "markd_append_markdown" => match tool_content(&arguments) {
-                Ok(content) => {
-                    self.start_editor_write(WriteTarget::Append, content, host, WriteOrigin::Bridge(reply))
-                }
+                Ok(content) => self.start_editor_write(
+                    WriteTarget::Append,
+                    content,
+                    host,
+                    WriteOrigin::Bridge(reply),
+                ),
                 Err(err) => reply.send(Err(err)),
             },
             "markd_insert_markdown" => match tool_content(&arguments) {
-                Ok(content) => {
-                    self.start_editor_write(WriteTarget::Cursor, content, host, WriteOrigin::Bridge(reply))
-                }
+                Ok(content) => self.start_editor_write(
+                    WriteTarget::Cursor,
+                    content,
+                    host,
+                    WriteOrigin::Bridge(reply),
+                ),
                 Err(err) => reply.send(Err(err)),
             },
             "markd_replace_selection" => match tool_content(&arguments) {
-                Ok(content) => {
-                    self.start_editor_write(WriteTarget::Selection, content, host, WriteOrigin::Bridge(reply))
-                }
+                Ok(content) => self.start_editor_write(
+                    WriteTarget::Selection,
+                    content,
+                    host,
+                    WriteOrigin::Bridge(reply),
+                ),
                 Err(err) => reply.send(Err(err)),
             },
             "markd_replace_document" => match tool_content(&arguments) {
-                Ok(content) => {
-                    self.start_editor_write(WriteTarget::ReplaceAll, content, host, WriteOrigin::Bridge(reply))
-                }
+                Ok(content) => self.start_editor_write(
+                    WriteTarget::ReplaceAll,
+                    content,
+                    host,
+                    WriteOrigin::Bridge(reply),
+                ),
                 Err(err) => reply.send(Err(err)),
             },
             "markd_edit_document" => match parse_tool_request(&arguments) {
@@ -755,9 +785,7 @@ impl AcpPanel {
                 QueuedWrite::Write { origin, .. }
                 | QueuedWrite::Edit { origin, .. }
                 | QueuedWrite::BatchInsert { origin, .. } => origin,
-                QueuedWrite::FileWrite { request_id, .. } => {
-                    WriteOrigin::AcpFile { request_id }
-                }
+                QueuedWrite::FileWrite { request_id, .. } => WriteOrigin::AcpFile { request_id },
             };
             self.respond_origin(origin, Err(reason.to_string()));
         }
@@ -1158,11 +1186,8 @@ impl AcpPanel {
                     .map(|(i, _)| i)
                     .unwrap_or(text.len());
                 let old_prefix = *prefix_bytes;
-                let res = host.stream_replace(
-                    stream.start + new_prefix,
-                    stream.start + old_prefix,
-                    "",
-                );
+                let res =
+                    host.stream_replace(stream.start + new_prefix, stream.start + old_prefix, "");
                 if res.is_ok() {
                     *prefix_bytes = new_prefix;
                 }
@@ -1281,21 +1306,8 @@ impl AcpPanel {
             WriteTarget::ReplaceAll => "全文".to_string(),
             _ => section_label(&source, start),
         };
-        if self.can_stream(
-            &*host,
-            deleted.chars().count(),
-            replacement.chars().count(),
-        ) {
-            self.begin_streaming(
-                start,
-                end,
-                deleted,
-                replacement,
-                label,
-                msg,
-                origin,
-                host,
-            );
+        if self.can_stream(&*host, deleted.chars().count(), replacement.chars().count()) {
+            self.begin_streaming(start, end, deleted, replacement, label, msg, origin, host);
             return;
         }
         // 宿主不支持流式或规模过大时，沿用原来的直接写入语义。
@@ -1478,7 +1490,11 @@ impl AcpPanel {
             let preview = format!(
                 "{}：{}删除 {} 字{}",
                 section,
-                if resolved.added_chars > 0 { "替换并" } else { "" },
+                if resolved.added_chars > 0 {
+                    "替换并"
+                } else {
+                    ""
+                },
                 resolved.deleted_chars,
                 if resolved.added_chars > 0 {
                     format!("，新增 {} 字", resolved.added_chars)
@@ -1509,7 +1525,8 @@ impl AcpPanel {
         host: &mut dyn HostAccess,
         origin: WriteOrigin,
     ) {
-        let mutation = if request.kind_label() == "替换文本" && resolved.replacement.is_empty() {
+        let mutation = if request.kind_label() == "替换文本" && resolved.replacement.is_empty()
+        {
             "删除"
         } else {
             "修改"
@@ -1673,10 +1690,8 @@ impl AcpPanel {
                 }
                 let response = match host.write_file(&path, &content) {
                     Ok(()) => {
-                        let msg = format!(
-                            "已修改当前文档，共 1 处（{} 字）",
-                            content.chars().count()
-                        );
+                        let msg =
+                            format!("已修改当前文档，共 1 处（{} 字）", content.chars().count());
                         self.notice = Some(msg.clone());
                         Ok(msg)
                     }
@@ -1806,9 +1821,9 @@ impl AcpPanel {
                         if session.busy {
                             session.busy = false;
                             session.cancelling = false;
-                            session.items.push(Item::System(
-                                "连接已断开，本轮回复已中止".to_string(),
-                            ));
+                            session
+                                .items
+                                .push(Item::System("连接已断开，本轮回复已中止".to_string()));
                             if let Some(t) = &session.transcript {
                                 let _ = t.append(
                                     "turn_aborted",
@@ -1855,15 +1870,19 @@ impl AcpPanel {
                 config_options,
             } => {
                 self.creating_session = false;
+                let session_agent = self.selected_agent_id.clone().unwrap_or_default();
+                self.remember_model_catalog(&session_agent, &config_options);
                 if let Some(idx) = self.sessions.iter().position(|s| s.id == session_id) {
                     self.sessions[idx].config_options = config_options;
                     self.current = Some(idx);
+                    self.apply_pending_model_pick(&session_id, &session_agent);
                     return;
                 }
                 self.session_seq += 1;
                 let transcript = TranscriptWriter::open(&self.sessions_dir, &session_id).ok();
                 self.sessions.push(SessionView {
-                    id: session_id,
+                    id: session_id.clone(),
+                    agent_id: session_agent.clone(),
                     title: format!("会话 {}", self.session_seq),
                     cwd,
                     items: Vec::new(),
@@ -1874,6 +1893,7 @@ impl AcpPanel {
                 });
                 self.current = Some(self.sessions.len() - 1);
                 self.stick_bottom = true;
+                self.apply_pending_model_pick(&session_id, &session_agent);
             }
             AcpEvent::Update { session_id, update } => {
                 self.apply_update(&session_id, update);
@@ -1897,12 +1917,8 @@ impl AcpPanel {
                     let mode = self.effective_permission_mode();
                     if let Some(option_id) = self.auto_permission_option(mode, &options) {
                         let title = tool_call.title.clone();
-                        self.reply_host(
-                            request_id,
-                            HostReply::Permission(Some(option_id)),
-                        );
-                        if let Some(session) =
-                            self.sessions.iter_mut().find(|s| s.id == session_id)
+                        self.reply_host(request_id, HostReply::Permission(Some(option_id)));
+                        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id)
                         {
                             session.items.push(Item::System(format!(
                                 "已按「{}」自动批准权限请求：{}",
@@ -1936,9 +1952,7 @@ impl AcpPanel {
                     session.busy = false;
                     session.cancelling = false;
                     match stop_reason.as_str() {
-                        "cancelled" => session
-                            .items
-                            .push(Item::System("已停止生成".to_string())),
+                        "cancelled" => session.items.push(Item::System("已停止生成".to_string())),
                         "error" => session
                             .items
                             .push(Item::Error("本轮请求失败，详情见上方错误信息".to_string())),
@@ -2052,6 +2066,36 @@ impl AcpPanel {
         host.default_cwd()
     }
 
+    /// 把会话配置里的模型选项记到对应智能体的模型目录里。
+    fn remember_model_catalog(&mut self, agent_id: &str, options: &[SessionConfigOptionInfo]) {
+        if agent_id.is_empty() {
+            return;
+        }
+        if let Some(catalog) = model_catalog_from_options(options) {
+            self.agent_models.insert(agent_id.to_string(), catalog);
+        }
+    }
+
+    /// 会话创建前先选了模型时，等 `SessionCreated` 到达后补发切换请求。
+    fn apply_pending_model_pick(&mut self, session_id: &str, agent_id: &str) {
+        let Some((pending_agent, config_id, value)) = self.pending_model_pick.clone() else {
+            return;
+        };
+        if pending_agent != agent_id {
+            return;
+        }
+        self.pending_model_pick = None;
+        if let Some(handle) = &self.handle {
+            if !handle.set_config_option(
+                session_id.to_string(),
+                config_id,
+                SessionConfigValue::ValueId(value),
+            ) {
+                self.notice = Some("后台连接不可用，无法切换模型".to_string());
+            }
+        }
+    }
+
     fn apply_update(&mut self, session_id: &str, update: AcpUpdate) {
         let Some(idx) = self.sessions.iter().position(|s| s.id == session_id) else {
             return;
@@ -2067,6 +2111,8 @@ impl AcpPanel {
                 return;
             }
             AcpUpdate::ConfigOptionsUpdated(options) => {
+                let agent_id = self.sessions[idx].agent_id.clone();
+                self.remember_model_catalog(&agent_id, &options);
                 self.sessions[idx].config_options = options;
                 return;
             }
@@ -2274,14 +2320,12 @@ impl AcpPanel {
                 request_id,
                 option_id,
             } => {
-                let Some(pos) = self.pending.iter().position(|p| p.request_id == request_id)
-                else {
+                let Some(pos) = self.pending.iter().position(|p| p.request_id == request_id) else {
                     return;
                 };
                 let perm = self.pending.remove(pos);
                 self.reply_host(request_id, HostReply::Permission(Some(option_id)));
-                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == perm.session_id)
-                {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == perm.session_id) {
                     session.items.push(Item::System(format!(
                         "已确认权限请求：{}",
                         perm.tool_call.title
@@ -2416,12 +2460,7 @@ impl AcpPanel {
             }
         };
         if let Some(original_id) = &draft.original_id {
-            if let Some(pos) = self
-                .config
-                .agents
-                .iter()
-                .position(|a| &a.id == original_id)
-            {
+            if let Some(pos) = self.config.agents.iter().position(|a| &a.id == original_id) {
                 self.config.agents[pos] = agent.clone();
             } else if !self.config.agents.iter().any(|a| a.id == agent.id) {
                 self.config.agents.push(agent.clone());
@@ -2698,109 +2737,235 @@ impl AcpPanel {
         let mut send_clicked = false;
         let mut close_clicked = false;
 
+        let pal = acp_palette(theme);
+
         // ---------- 顶栏 ----------
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("AI 助手")
-                    .strong()
-                    .size(15.0)
-                    .color(theme.text),
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let (logo_rect, _) = ui.allocate_exact_size(
+                egui::vec2(26.0, 26.0),
+                egui::Sense::hover(),
             );
-            ui.add_space(4.0);
-            let (label, color) = match self.conn {
-                ConnectionState::Disconnected => ("未连接", theme.dim),
-                ConnectionState::Connecting => ("连接中", theme.accent),
-                ConnectionState::Initializing => ("初始化中", theme.accent),
-                ConnectionState::Ready => ("已连接", Color32::from_rgb(46, 160, 98)),
+            ui.painter().rect_filled(
+                logo_rect,
+                egui::CornerRadius::same(8),
+                pal.accent_soft,
+            );
+            paint_sparkle(ui.painter(), logo_rect.center(), 7.0, pal.accent);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("AI 助手")
+                        .strong()
+                        .size(15.0)
+                        .color(pal.ink),
+                )
+                .selectable(false),
+            );
+            let (label, color, bg) = match self.conn {
+                ConnectionState::Disconnected => ("未连接", pal.muted, pal.surface_alt),
+                ConnectionState::Connecting => ("连接中", pal.accent, pal.accent_soft),
+                ConnectionState::Initializing => ("初始化中", pal.accent, pal.accent_soft),
+                ConnectionState::Ready => ("已连接", pal.success, pal.success_soft),
             };
-            ui.label(RichText::new(label).size(11.0).color(color));
+            egui::Frame::new()
+                .fill(bg)
+                .corner_radius(egui::CornerRadius::same(9))
+                .inner_margin(egui::Margin::symmetric(6, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (dot, _) = ui.allocate_exact_size(
+                            egui::vec2(6.0, 6.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().circle_filled(dot.center(), 2.5, color);
+                        ui.add(
+                            egui::Label::new(RichText::new(label).size(10.0).color(color))
+                                .selectable(false),
+                        );
+                    });
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("关闭").clicked() {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                if ghost_icon_button(ui, &pal, PanelIcon::Close, false)
+                    .on_hover_text("关闭面板")
+                    .clicked()
+                {
                     close_clicked = true;
                 }
-                let config_label = if self.show_config { "收起配置" } else { "配置" };
-                if ui.small_button(config_label).clicked() {
+                let config_tip = if self.show_config {
+                    "收起智能体配置"
+                } else {
+                    "智能体配置"
+                };
+                if ghost_icon_button(ui, &pal, PanelIcon::Sliders, self.show_config)
+                    .on_hover_text(config_tip)
+                    .clicked()
+                {
                     actions.push(UiAction::ToggleConfig(!self.show_config));
                 }
             });
         });
 
-        // ---------- Agent 选择 + 连接按钮 ----------
+        // ---------- 智能体选择 + 连接按钮 ----------
+        ui.add_space(8.0);
         let agents = self.config.agents.clone();
-        let mut selected = self.selected_agent_id.clone();
-        let enabled_agents: Vec<&AgentConfig> = agents.iter().filter(|a| a.enabled).collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Agent").size(11.5).color(theme.dim));
-            let selected_text = selected
-                .as_deref()
-                .and_then(|id| agents.iter().find(|a| a.id == id && a.enabled))
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| "未选择".to_string());
-            egui::ComboBox::from_id_salt("acp_agent_combo")
-                .selected_text(selected_text)
-                .width(130.0)
-                .show_ui(ui, |ui| {
-                    for agent in &enabled_agents {
-                        ui.selectable_value(
-                            &mut selected,
-                            Some(agent.id.clone()),
-                            &agent.name,
+        let enabled_agents: Vec<AgentConfig> = agents
+            .iter()
+            .filter(|a| a.enabled)
+            .cloned()
+            .collect();
+        let selected_agent = self.selected_agent().cloned();
+        let initial_selected = self.selected_agent_id.clone();
+        let mut selected = initial_selected.clone();
+        let connect_label = format!(
+            "连接 {}",
+            selected_agent
+                .as_ref()
+                .map(|a| a.name.as_str())
+                .unwrap_or("")
+        );
+        egui::Frame::new()
+            .fill(pal.surface)
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(egui::CornerRadius::same(11))
+            .inner_margin(egui::Margin::symmetric(10, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let compact = ui.available_width() < 250.0;
+                let action_w = match self.conn {
+                    ConnectionState::Disconnected => {
+                        (connect_label.chars().count() as f32 * 10.8 + 18.0).clamp(74.0, 132.0)
+                    }
+                    ConnectionState::Connecting | ConnectionState::Initializing => 58.0,
+                    ConnectionState::Ready => 118.0,
+                };
+                let show_actions_inline = !compact;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (badge_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(32.0, 32.0),
+                        egui::Sense::hover(),
+                    );
+                    if let Some(agent) = &selected_agent {
+                        paint_agent_badge(ui, badge_rect, agent);
+                    } else {
+                        ui.painter().rect_filled(
+                            badge_rect.shrink(2.0),
+                            egui::CornerRadius::same(8),
+                            pal.surface_alt,
                         );
                     }
+                    let action_w = if show_actions_inline { action_w } else { 0.0 };
+                    let left_w = (ui.available_width() - action_w - 10.0).max(96.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("智能体").size(10.0).color(pal.faint),
+                                )
+                                .selectable(false),
+                            );
+                            ui.scope(|ui| {
+                                let visuals = &mut ui.visuals_mut().widgets;
+                                visuals.inactive.bg_fill = pal.surface_alt;
+                                visuals.inactive.weak_bg_fill = pal.surface_alt;
+                                visuals.inactive.bg_stroke = Stroke::new(1.0, pal.line);
+                                visuals.inactive.corner_radius = egui::CornerRadius::same(6);
+                                visuals.hovered.bg_fill = pal.surface_hover;
+                                visuals.hovered.weak_bg_fill = pal.surface_hover;
+                                visuals.hovered.bg_stroke = Stroke::new(1.0, pal.line_strong);
+                                visuals.hovered.corner_radius = egui::CornerRadius::same(6);
+                                visuals.open.bg_fill = pal.surface_hover;
+                                visuals.open.weak_bg_fill = pal.surface_hover;
+                                visuals.open.bg_stroke = Stroke::new(1.0, pal.accent);
+                                visuals.open.corner_radius = egui::CornerRadius::same(6);
+                                ui.spacing_mut().interact_size.y = 22.0;
+                                ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
+                                let selected_text = selected
+                                    .as_deref()
+                                    .and_then(|id| {
+                                        enabled_agents.iter().find(|a| a.id == id)
+                                    })
+                                    .map(|a| a.name.clone())
+                                    .unwrap_or_else(|| "未选择".to_string());
+                                egui::ComboBox::from_id_salt("acp_agent_combo")
+                                    .selected_text(
+                                        RichText::new(selected_text)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(pal.ink),
+                                    )
+                                    .width((left_w - 46.0).clamp(72.0, 132.0))
+                                    .show_ui(ui, |ui| {
+                                        for agent in &enabled_agents {
+                                            ui.selectable_value(
+                                                &mut selected,
+                                                Some(agent.id.clone()),
+                                                &agent.name,
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                        let sub = match self.conn {
+                            ConnectionState::Disconnected => "选择智能体后连接，开启对话".to_string(),
+                            ConnectionState::Connecting | ConnectionState::Initializing => {
+                                if self.conn_message.is_empty() {
+                                    "正在启动智能体…".to_string()
+                                } else {
+                                    self.conn_message.clone()
+                                }
+                            }
+                            ConnectionState::Ready => {
+                                if self.agent_version.is_empty() {
+                                    "会话已就绪".to_string()
+                                } else {
+                                    format!("{} {}", self.agent_name, self.agent_version)
+                                }
+                            }
+                        };
+                        let sub = truncate_to_px(&sub, left_w, 10.5);
+                        ui.add(
+                            egui::Label::new(RichText::new(sub).size(10.5).color(pal.muted))
+                                .selectable(false),
+                        );
+                    });
+                    if show_actions_inline {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            agent_action_buttons(
+                                ui,
+                                &pal,
+                                self.conn,
+                                &connect_label,
+                                self.creating_session,
+                                &mut actions,
+                            );
+                        });
+                    }
                 });
-            if selected != self.selected_agent_id {
-                if let Some(id) = selected.clone() {
-                    actions.push(UiAction::SelectAgent(id));
-                }
-            }
-            match self.conn {
-                ConnectionState::Disconnected => {
-                    let text = self
-                        .selected_agent()
-                        .map(|a| format!("连接 {}", a.name))
-                        .unwrap_or_else(|| "连接".to_string());
-                    let btn = egui::Button::new(RichText::new(text).size(12.0).color(Color32::WHITE))
-                        .fill(theme.accent)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(6);
-                    if ui.add(btn).clicked() {
-                        actions.push(UiAction::Connect);
+                if selected != self.selected_agent_id {
+                    if let Some(id) = selected.clone() {
+                        actions.push(UiAction::SelectAgent(id));
                     }
                 }
-                ConnectionState::Connecting | ConnectionState::Initializing => {
-                    ui.spinner();
-                    ui.label(
-                        RichText::new(if self.conn_message.is_empty() {
-                            "正在连接…"
-                        } else {
-                            self.conn_message.as_str()
-                        })
-                        .size(11.5)
-                        .color(theme.dim),
-                    );
-                    if ui.small_button("取消").clicked() {
-                        actions.push(UiAction::Disconnect);
-                    }
+                if !show_actions_inline {
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        agent_action_buttons(
+                            ui,
+                            &pal,
+                            self.conn,
+                            &connect_label,
+                            self.creating_session,
+                            &mut actions,
+                        );
+                    });
                 }
-                ConnectionState::Ready => {
-                    let label = if self.agent_version.is_empty() {
-                        self.agent_name.clone()
-                    } else {
-                        format!("{} {}", self.agent_name, self.agent_version)
-                    };
-                    ui.label(RichText::new(label).size(11.5).color(theme.dim));
-                    if ui
-                        .add_enabled(!self.creating_session, egui::Button::new("新建会话"))
-                        .clicked()
-                    {
-                        actions.push(UiAction::NewSession);
-                    }
-                    if ui.small_button("断开").clicked() {
-                        actions.push(UiAction::Disconnect);
-                    }
-                }
-            }
-        });
+            });
 
         if self.show_config {
             ui.add_space(6.0);
@@ -2809,8 +2974,13 @@ impl AcpPanel {
 
         // 会话选择器 + 当前工作目录
         if !self.sessions.is_empty() {
-            ui.add_space(2.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add(
+                    egui::Label::new(RichText::new("会话").size(10.5).color(pal.faint))
+                        .selectable(false),
+                );
                 let current_idx = self.current.unwrap_or(0);
                 let mut chosen = current_idx;
                 let current_title = self
@@ -2818,22 +2988,39 @@ impl AcpPanel {
                     .get(current_idx)
                     .map(|s| s.title.clone())
                     .unwrap_or_default();
-                egui::ComboBox::from_id_salt("acp_session_combo")
-                    .selected_text(current_title)
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for (idx, session) in self.sessions.iter().enumerate() {
-                            ui.selectable_value(&mut chosen, idx, &session.title);
-                        }
-                    });
+                ui.scope(|ui| {
+                    let visuals = &mut ui.visuals_mut().widgets;
+                    visuals.inactive.bg_fill = pal.surface_alt;
+                    visuals.inactive.weak_bg_fill = pal.surface_alt;
+                    visuals.inactive.bg_stroke = Stroke::new(1.0, pal.line);
+                    visuals.inactive.corner_radius = egui::CornerRadius::same(6);
+                    visuals.hovered.bg_fill = pal.surface_hover;
+                    visuals.hovered.weak_bg_fill = pal.surface_hover;
+                    visuals.hovered.bg_stroke = Stroke::new(1.0, pal.line_strong);
+                    visuals.hovered.corner_radius = egui::CornerRadius::same(6);
+                    visuals.open.bg_fill = pal.surface_hover;
+                    visuals.open.weak_bg_fill = pal.surface_hover;
+                    visuals.open.bg_stroke = Stroke::new(1.0, pal.accent);
+                    visuals.open.corner_radius = egui::CornerRadius::same(6);
+                    ui.spacing_mut().interact_size.y = 22.0;
+                    egui::ComboBox::from_id_salt("acp_session_combo")
+                        .selected_text(RichText::new(current_title).size(11.0).color(pal.ink))
+                        .width(132.0)
+                        .show_ui(ui, |ui| {
+                            for (idx, session) in self.sessions.iter().enumerate() {
+                                ui.selectable_value(&mut chosen, idx, &session.title);
+                            }
+                        });
+                });
                 if chosen != current_idx {
                     actions.push(UiAction::SelectSession(chosen));
                 }
                 if let Some(session) = self.current.and_then(|idx| self.sessions.get(idx)) {
-                    ui.label(
-                        RichText::new(session.cwd.display().to_string())
-                            .size(10.5)
-                            .color(theme.dim),
+                    let cwd = session.cwd.display().to_string();
+                    let cwd = truncate_to_px(&cwd, ui.available_width().max(30.0), 10.5);
+                    ui.add(
+                        egui::Label::new(RichText::new(cwd).size(10.5).color(pal.muted))
+                            .selectable(false),
                     );
                 }
             });
@@ -2846,14 +3033,18 @@ impl AcpPanel {
                 .map(|m| m.name.clone())
                 .collect::<Vec<_>>()
                 .join("、");
-            ui.label(
-                RichText::new(format!("Agent 报告登录方式：{names}（未登录时请先在终端运行 opencode auth login）"))
-                    .size(10.5)
-                    .color(theme.dim),
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("登录方式：{names}（未登录时请先在终端运行 opencode auth login）"))
+                        .size(10.5)
+                        .color(pal.muted),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
             );
         }
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
         // ---------- 时间线 ----------
         // 给底部输入区和权限卡片留出高度，避免卡片把输入框挤出面板。
@@ -2969,7 +3160,9 @@ impl AcpPanel {
                         ui.label(RichText::new(text).size(11.5).strong().color(theme.text));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let btn = egui::Button::new(
-                                RichText::new("停止写入").size(11.0).color(error_color(theme)),
+                                RichText::new("停止写入")
+                                    .size(11.0)
+                                    .color(error_color(theme)),
                             )
                             .frame(false);
                             if ui.add(btn).clicked() {
@@ -3005,24 +3198,18 @@ impl AcpPanel {
             .map(|s| s.cancelling)
             .unwrap_or(false);
         let session_id_now = self.current_session_id().map(str::to_string);
-        let model_option = self
+        let active_session_for_input = self
             .current
             .and_then(|idx| self.sessions.get(idx))
-            .and_then(|s| {
-                s.config_options
-                    .iter()
-                    .find(|o| o.category.as_deref() == Some("model") || o.id == "model")
-                    .cloned()
-            });
-        let mode_option = self
-            .current
-            .and_then(|idx| self.sessions.get(idx))
-            .and_then(|s| {
-                s.config_options
-                    .iter()
-                    .find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")
-                    .cloned()
-            });
+            .filter(|s| self.selected_agent_id.as_deref() == Some(s.agent_id.as_str()));
+        let model_option = active_session_for_input
+            .and_then(|s| find_model_option(&s.config_options).cloned());
+        let mode_option = active_session_for_input.and_then(|s| {
+            s.config_options
+                .iter()
+                .find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")
+                .cloned()
+        });
         let model_label = match &model_option {
             Some(opt) => match &opt.kind {
                 SessionConfigKindInfo::Select {
@@ -3035,7 +3222,19 @@ impl AcpPanel {
                     .unwrap_or_else(|| short_model_label(current_value)),
                 SessionConfigKindInfo::Boolean { .. } => "模型".to_string(),
             },
-            None => "选择模型".to_string(),
+            None => {
+                let cached = self
+                    .selected_agent_id
+                    .as_deref()
+                    .and_then(|id| self.agent_models.get(id))
+                    .and_then(|cat| {
+                        cat.options
+                            .iter()
+                            .find(|o| o.value == cat.current_value)
+                            .map(|o| short_model_label(&o.name))
+                    });
+                cached.unwrap_or_else(|| "选择模型".to_string())
+            }
         };
         let context_file = host.current_context_file();
 
@@ -3065,16 +3264,26 @@ impl AcpPanel {
         let mut plus_clicked = false;
         let mut mode_clicked = false;
         let mut stop_clicked = false;
-        let card_bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::WHITE, 0.035)
+        let card_border = if self.model_picker_open {
+            pal.accent.gamma_multiply(0.55)
         } else {
-            Color32::WHITE
+            pal.line_strong
         };
         let _ = egui::Frame::new()
-            .fill(card_bg)
-            .stroke(Stroke::new(1.0, theme.border))
+            .fill(pal.surface)
+            .stroke(Stroke::new(1.0, card_border))
             .corner_radius(egui::CornerRadius::same(14))
-            .inner_margin(egui::Margin::symmetric(10, 8))
+            .shadow(egui::Shadow {
+                offset: [0, 2],
+                blur: 8,
+                spread: 0,
+                color: if pal.dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 50)
+                } else {
+                    Color32::from_rgba_unmultiplied(30, 40, 90, 16)
+                },
+            })
+            .inner_margin(egui::Margin::symmetric(11, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let input_resp = ui.add(
@@ -3083,22 +3292,49 @@ impl AcpPanel {
                         .frame(egui::Frame::NONE)
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
-                        .hint_text("有问题尽管问，@ 或 /"),
+                        .hint_text("有问题尽管问，@ 引用文档 / 命令"),
                 );
                 if *focus {
                     input_resp.request_focus();
                     *focus = false;
                 }
-                ui.add_space(2.0);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let plus_color = if self.attach_current && context_file.is_some() {
-                        theme.accent
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let attached = self.attach_current && context_file.is_some();
+                    let (plus_rect, plus_resp) = ui.allocate_exact_size(
+                        egui::vec2(26.0, 26.0),
+                        egui::Sense::click(),
+                    );
+                    if attached {
+                        ui.painter().rect_filled(
+                            plus_rect,
+                            egui::CornerRadius::same(7),
+                            pal.accent_soft,
+                        );
+                    } else if plus_resp.hovered() {
+                        ui.painter().rect_filled(
+                            plus_rect,
+                            egui::CornerRadius::same(7),
+                            pal.surface_hover,
+                        );
+                    }
+                    let plus_color = if attached {
+                        pal.accent
+                    } else if plus_resp.hovered() {
+                        pal.ink
                     } else {
-                        theme.dim
+                        pal.muted
                     };
-                    let plus = egui::Button::new(RichText::new("+").size(16.0).color(plus_color))
-                        .frame(false)
-                        .min_size(egui::vec2(24.0, 24.0));
+                    let pc = plus_rect.center();
+                    ui.painter().line_segment(
+                        [egui::pos2(pc.x - 4.5, pc.y), egui::pos2(pc.x + 4.5, pc.y)],
+                        Stroke::new(1.45, plus_color),
+                    );
+                    ui.painter().line_segment(
+                        [egui::pos2(pc.x, pc.y - 4.5), egui::pos2(pc.x, pc.y + 4.5)],
+                        Stroke::new(1.45, plus_color),
+                    );
                     let plus_tip = match (&context_file, self.attach_current) {
                         (Some(path), true) => format!(
                             "已附上当前文档：{}（点击取消）",
@@ -3109,7 +3345,7 @@ impl AcpPanel {
                         (Some(_), false) => "附上当前文档".to_string(),
                         (None, _) => "当前没有打开文档".to_string(),
                     };
-                    if ui.add(plus).on_hover_text(plus_tip).clicked() {
+                    if plus_resp.on_hover_text(plus_tip).clicked() {
                         plus_clicked = true;
                     }
                     let mode_active = mode_option
@@ -3121,7 +3357,7 @@ impl AcpPanel {
                             _ => None,
                         })
                         .unwrap_or(false);
-                    let shield = mode_shield_button(ui, theme, mode_active);
+                    let shield = mode_shield_button(ui, &pal, mode_active);
                     let shield_tip = match &mode_option {
                         Some(opt) => format!("会话模式：{}（点击切换）", opt.name),
                         None => "当前 Agent 未提供模式切换".to_string(),
@@ -3130,21 +3366,37 @@ impl AcpPanel {
                         mode_clicked = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let send_fill = if busy { error_color(theme) } else { theme.accent };
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let chip_text_max =
+                            (ui.available_width() - 28.0 - 5.0 - 62.0 - if busy { 20.0 } else { 0.0 })
+                                .clamp(40.0, 128.0);
+                        let can_send = busy || !input.trim().is_empty();
+                        let send_fill = if busy {
+                            pal.danger
+                        } else if can_send {
+                            pal.accent
+                        } else {
+                            blend_color(pal.accent, pal.surface, 0.52)
+                        };
                         let send_text = if busy { "■" } else { "↑" };
-                        let send_btn =
-                            egui::Button::new(RichText::new(send_text).size(14.0).color(Color32::WHITE))
-                                .fill(send_fill)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(14)
-                                .min_size(egui::vec2(28.0, 28.0));
-                        let send_resp = ui.add_enabled(!cancelling, send_btn).on_hover_text(
-                            if busy {
-                                if cancelling { "正在停止…" } else { "停止生成" }
-                            } else {
-                                "发送（Enter）"
-                            },
-                        );
+                        let send_btn = egui::Button::new(
+                            RichText::new(send_text).size(14.0).color(Color32::WHITE),
+                        )
+                        .fill(send_fill)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(14)
+                        .min_size(egui::vec2(28.0, 28.0));
+                        let send_resp =
+                            ui.add_enabled(!cancelling, send_btn)
+                                .on_hover_text(if busy {
+                                    if cancelling {
+                                        "正在停止…"
+                                    } else {
+                                        "停止生成"
+                                    }
+                                } else {
+                                    "发送（Enter）"
+                                });
                         if send_resp.clicked() {
                             if busy {
                                 stop_clicked = true;
@@ -3155,8 +3407,13 @@ impl AcpPanel {
                         if busy {
                             ui.spinner();
                         }
-                        let (chip_resp, chip_rect) =
-                            model_chip_button(ui, theme, &model_label, self.model_picker_open, 145.0);
+                        let (chip_resp, chip_rect) = model_chip_button(
+                            ui,
+                            &pal,
+                            &model_label,
+                            self.model_picker_open,
+                            chip_text_max,
+                        );
                         model_chip_anchor = Some(chip_rect);
                         if chip_resp.on_hover_text("选择智能体与模型").clicked() {
                             self.model_picker_open = !self.model_picker_open;
@@ -3211,15 +3468,13 @@ impl AcpPanel {
             });
         }
         if let Some(notice) = &self.notice {
-            ui.label(
-                RichText::new(notice)
-                    .size(11.0)
-                    .color(if notice.contains("失败") || notice.contains("错误") {
-                        error_color(theme)
-                    } else {
-                        theme.dim
-                    }),
-            );
+            ui.label(RichText::new(notice).size(11.0).color(
+                if notice.contains("失败") || notice.contains("错误") {
+                    error_color(theme)
+                } else {
+                    theme.dim
+                },
+            ));
         }
 
         if close_clicked {
@@ -3244,7 +3499,6 @@ impl AcpPanel {
         outcome
     }
 
-
     fn show_model_picker(
         &mut self,
         ctx: &egui::Context,
@@ -3252,6 +3506,7 @@ impl AcpPanel {
         anchor: egui::Rect,
         actions: &mut Vec<UiAction>,
     ) {
+        let pal = acp_palette(theme);
         let agents: Vec<AgentConfig> = self
             .config
             .agents
@@ -3260,46 +3515,65 @@ impl AcpPanel {
             .cloned()
             .collect();
         let selected_agent_id = self.selected_agent_id.clone();
-        let current_model = self
+        let selected_agent = selected_agent_id
+            .as_deref()
+            .and_then(|id| agents.iter().find(|a| a.id == id))
+            .cloned();
+        let active_session = self
             .current
             .and_then(|idx| self.sessions.get(idx))
-            .and_then(|s| {
-                s.config_options
-                    .iter()
-                    .find(|o| o.category.as_deref() == Some("model") || o.id == "model")
-                    .cloned()
-            });
-        let session_id = self.current_session_id().map(str::to_string);
+            .filter(|s| selected_agent_id.as_deref() == Some(s.agent_id.as_str()));
+        let active_model_id = active_session
+            .and_then(|s| find_model_option(&s.config_options))
+            .map(|o| o.id.clone());
+        let active_catalog = active_session
+            .and_then(|s| find_model_option(&s.config_options))
+            .and_then(|opt| model_catalog_from_options(std::slice::from_ref(opt)));
+        let catalog = active_catalog.clone().or_else(|| {
+            selected_agent_id
+                .as_deref()
+                .and_then(|id| self.agent_models.get(id))
+                .cloned()
+        });
+        let catalog_config_id = catalog
+            .as_ref()
+            .map(|c| c.config_id.clone())
+            .unwrap_or_else(|| "model".to_string());
+        let session_id = if active_session.is_some() {
+            active_session.map(|s| s.id.clone())
+        } else {
+            None
+        };
+        let selected_value = catalog
+            .as_ref()
+            .map(|c| c.current_value.clone())
+            .unwrap_or_default();
+        let all_options = catalog
+            .as_ref()
+            .map(|c| c.options.clone())
+            .unwrap_or_default();
         let mut search = self.model_picker_search.clone();
         let mut focus_search = self.model_picker_focus;
         self.model_picker_focus = false;
         let mut close = false;
         let mut pick_agent: Option<String> = None;
         let mut pick_model: Option<String> = None;
+        let mut connect_clicked = false;
 
         let screen = ctx.content_rect();
-        const W: f32 = 304.0;
-        const H: f32 = 306.0;
-        let x = anchor.left().clamp(
+        let popup_w = 456.0_f32.min((screen.width() - 16.0).max(240.0));
+        const POPUP_H: f32 = 324.0;
+        let x = (anchor.right() - popup_w).clamp(
             screen.left() + 8.0,
-            (screen.right() - W - 8.0).max(screen.left() + 8.0),
+            (screen.right() - popup_w - 8.0).max(screen.left() + 8.0),
         );
-        let y = (anchor.top() - H - 8.0).max(screen.top() + 8.0);
-        let popup_bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::WHITE, 0.045)
+        let y = (anchor.top() - POPUP_H - 8.0).max(screen.top() + 8.0);
+        let popup_bg = if pal.dark {
+            blend_color(theme.bg, Color32::WHITE, 0.055)
         } else {
             Color32::WHITE
         };
-        let hover_bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::WHITE, 0.10)
-        } else {
-            Color32::from_rgb(242, 243, 245)
-        };
-        let search_bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::BLACK, 0.28)
-        } else {
-            Color32::from_rgb(246, 247, 249)
-        };
+        let list_h = 222.0;
 
         let area = egui::Area::new(egui::Id::unique("markd_acp_model_picker"))
             .order(egui::Order::Foreground)
@@ -3308,138 +3582,231 @@ impl AcpPanel {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(popup_bg)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(egui::CornerRadius::same(12))
-                    .inner_margin(egui::Margin::same(8))
+                    .stroke(Stroke::new(1.0, pal.line_strong))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(10))
                     .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
+                        offset: [0, 8],
+                        blur: 24,
                         spread: 0,
-                        color: if theme.kind.is_dark() {
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 110)
+                        color: if pal.dark {
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 130)
                         } else {
-                            Color32::from_rgba_unmultiplied(30, 40, 80, 32)
+                            Color32::from_rgba_unmultiplied(30, 40, 100, 42)
                         },
                     })
                     .show(ui, |ui| {
-                        ui.set_width(W - 16.0);
+                        ui.set_width(popup_w - 20.0);
+                        let search_id = egui::Id::unique("markd_acp_model_search");
+                        let search_focused = ui.memory(|m| m.has_focus(search_id));
                         egui::Frame::new()
-                            .fill(search_bg)
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .fill(pal.surface_alt)
+                            .stroke(Stroke::new(
+                                1.0,
+                                if search_focused {
+                                    pal.accent.gamma_multiply(0.6)
+                                } else {
+                                    pal.line
+                                },
+                            ))
+                            .corner_radius(egui::CornerRadius::same(9))
+                            .inner_margin(egui::Margin::symmetric(9, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     let (ico_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(14.0, 18.0),
                                         egui::Sense::hover(),
                                     );
-                                    paint_search_icon(ui.painter(), ico_rect, theme.dim);
+                                    paint_search_icon(ui.painter(), ico_rect, pal.muted);
                                     let search_resp = ui.add(
                                         egui::TextEdit::singleline(&mut search)
-                                            .id(egui::Id::unique("markd_acp_model_search"))
+                                            .id(search_id)
                                             .frame(egui::Frame::NONE)
-                                            .hint_text("搜索所有模型和智能体...")
-                                            .desired_width(ui.available_width()),
+                                            .hint_text(RichText::new("搜索模型…").size(12.0))
+                                            .text_color(pal.ink)
+                                            .desired_width(ui.available_width() - 18.0),
                                     );
                                     if focus_search {
                                         search_resp.request_focus();
                                         focus_search = false;
+                                    }
+                                    if !search.is_empty() {
+                                        let (clear_rect, clear_resp) = ui.allocate_exact_size(
+                                            egui::vec2(18.0, 18.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let cc = clear_rect.center();
+                                        let c = if clear_resp.hovered() {
+                                            pal.ink
+                                        } else {
+                                            pal.muted
+                                        };
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(cc.x - 3.0, cc.y - 3.0),
+                                                egui::pos2(cc.x + 3.0, cc.y + 3.0),
+                                            ],
+                                            Stroke::new(1.2, c),
+                                        );
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(cc.x + 3.0, cc.y - 3.0),
+                                                egui::pos2(cc.x - 3.0, cc.y + 3.0),
+                                            ],
+                                            Stroke::new(1.2, c),
+                                        );
+                                        if clear_resp.clicked() {
+                                            search.clear();
+                                        }
                                     }
                                 });
                             });
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
-                        ui.add_space(4.0);
-                        let line = ui.available_rect_before_wrap();
-                        ui.painter().hline(
-                            line.x_range(),
-                            line.min.y,
-                            Stroke::new(1.0, theme.border),
-                        );
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         let query = search.trim().to_lowercase();
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
                             ui.vertical(|ui| {
-                                ui.set_width(32.0);
-                                for agent in &agents {
-                                    let selected =
-                                        selected_agent_id.as_deref() == Some(agent.id.as_str());
-                                    let resp = agent_icon_button(ui, theme, &agent.name, selected);
-                                    if resp.clicked() && !selected {
-                                        pick_agent = Some(agent.id.clone());
-                                        close = true;
-                                    }
-                                    ui.add_space(3.0);
-                                }
+                                ui.set_width(58.0);
+                                ui.set_min_height(list_h + 24.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.vertical_centered(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new("智能体")
+                                                .size(9.5)
+                                                .color(pal.faint),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                                egui::ScrollArea::vertical()
+                                    .id_salt("acp_model_picker_agents")
+                                    .max_height(list_h + 16.0)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for agent in &agents {
+                                            let is_selected = selected_agent_id.as_deref()
+                                                == Some(agent.id.as_str());
+                                            let resp = agent_rail_button(
+                                                ui,
+                                                &pal,
+                                                agent,
+                                                is_selected,
+                                            );
+                                            if resp.clicked() && !is_selected {
+                                                pick_agent = Some(agent.id.clone());
+                                                search.clear();
+                                            }
+                                            ui.add_space(2.0);
+                                        }
+                                    });
                             });
-                            let rail = ui.available_rect_before_wrap();
-                            ui.painter().vline(
-                                rail.min.x,
-                                rail.y_range(),
-                                Stroke::new(1.0, theme.border),
+                            ui.add_space(6.0);
+                            let (sep_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(1.0, list_h + 24.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                sep_rect,
+                                egui::CornerRadius::ZERO,
+                                pal.line,
                             );
                             ui.add_space(8.0);
                             let list_w = ui.available_width().max(120.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(list_w, 242.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                  ui.set_width(list_w);
-                                  egui::ScrollArea::vertical()
+                            ui.vertical(|ui| {
+                                ui.set_width(list_w);
+                                ui.set_min_height(list_h + 24.0);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let agent_name = selected_agent
+                                    .as_ref()
+                                    .map(|a| a.name.clone())
+                                    .unwrap_or_else(|| "选择智能体".to_string());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(agent_name)
+                                                .strong()
+                                                .size(12.5)
+                                                .color(pal.ink),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    let loading = matches!(
+                                        self.conn,
+                                        ConnectionState::Connecting
+                                            | ConnectionState::Initializing
+                                    ) || (self.conn == ConnectionState::Ready
+                                        && self.creating_session);
+                                    if !all_options.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{} 个模型",
+                                                    all_options.len()
+                                                ))
+                                                .size(10.0)
+                                                .color(pal.faint),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    } else if loading {
+                                        ui.spinner();
+                                    }
+                                    if active_session.is_some() {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(
+                                                egui::Align::Center,
+                                            ),
+                                            |ui| {
+                                                egui::Frame::new()
+                                                    .fill(pal.success_soft)
+                                                    .corner_radius(
+                                                        egui::CornerRadius::same(8),
+                                                    )
+                                                    .inner_margin(
+                                                        egui::Margin::symmetric(5, 2),
+                                                    )
+                                                    .show(ui, |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new("当前")
+                                                                    .size(9.5)
+                                                                    .color(pal.success),
+                                                            )
+                                                            .selectable(false),
+                                                        );
+                                                    });
+                                            },
+                                        );
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                let line = ui.available_rect_before_wrap();
+                                ui.painter().hline(
+                                    line.x_range(),
+                                    line.min.y,
+                                    Stroke::new(1.0, pal.line),
+                                );
+                                ui.add_space(5.0);
+                                egui::ScrollArea::vertical()
                                     .id_salt("acp_model_picker_scroll")
-                                    .max_height(242.0)
+                                    .max_height(list_h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         ui.set_width(list_w);
-                                        let matching_agents: Vec<&AgentConfig> = agents
-                                            .iter()
-                                            .filter(|a| {
-                                                query.is_empty()
-                                                    || a.name.to_lowercase().contains(&query)
-                                                    || a.id.to_lowercase().contains(&query)
-                                            })
-                                            .collect();
-                                        if !matching_agents.is_empty() {
-                                            ui.label(
-                                                RichText::new("智能体")
-                                                    .size(10.5)
-                                                    .color(theme.dim),
-                                            );
-                                            for agent in matching_agents {
-                                                let selected = selected_agent_id.as_deref()
-                                                    == Some(agent.id.as_str());
-                                                if picker_row(
-                                                    ui,
-                                                    theme,
-                                                    list_w,
-                                                    &agent.name,
-                                                    selected,
-                                                    hover_bg,
-                                                )
-                                                .clicked()
-                                                    && !selected
-                                                {
-                                                    pick_agent = Some(agent.id.clone());
-                                                    close = true;
-                                                }
-                                            }
-                                            ui.add_space(4.0);
-                                        }
-                                        match &current_model {
-                                            Some(opt) => {
-                                                if let SessionConfigKindInfo::Select {
-                                                    current_value,
-                                                    options,
-                                                } = &opt.kind
-                                                {
-                                                    ui.label(
-                                                        RichText::new("模型")
-                                                            .size(10.5)
-                                                            .color(theme.dim),
-                                                    );
-                                                    let mut shown = 0;
-                                                    for item in options {
+                                        if !all_options.is_empty() {
+                                            let filtered: Vec<&SessionConfigSelectOptionInfo> =
+                                                all_options
+                                                    .iter()
+                                                    .filter(|item| {
+                                                        if query.is_empty() {
+                                                            return true;
+                                                        }
                                                         let hay = format!(
                                                             "{} {} {}",
                                                             item.name,
@@ -3449,162 +3816,375 @@ impl AcpPanel {
                                                                 .unwrap_or_default()
                                                         )
                                                         .to_lowercase();
-                                                        if !query.is_empty()
-                                                            && !hay.contains(&query)
-                                                        {
-                                                            continue;
-                                                        }
-                                                        shown += 1;
-                                                        let selected =
-                                                            &item.value == current_value;
-                                                        if picker_row(
-                                                            ui,
-                                                            theme,
-                                                            list_w,
-                                                            &item.name,
-                                                            selected,
-                                                            hover_bg,
+                                                        hay.contains(&query)
+                                                    })
+                                                    .collect();
+                                            if filtered.is_empty() {
+                                                ui.add_space(18.0);
+                                                ui.vertical_centered(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new("没有找到匹配的模型")
+                                                                .size(11.0)
+                                                                .color(pal.muted),
                                                         )
-                                                        .clicked()
-                                                            && !selected
-                                                        {
+                                                        .selectable(false),
+                                                    );
+                                                });
+                                            } else {
+                                                for item in filtered {
+                                                    let selected =
+                                                        item.value == selected_value;
+                                                    let resp = model_row(
+                                                        ui,
+                                                        &pal,
+                                                        list_w - 6.0,
+                                                        &item.name,
+                                                        selected,
+                                                    );
+                                                    let tip = item
+                                                        .description
+                                                        .clone()
+                                                        .filter(|d| !d.trim().is_empty())
+                                                        .unwrap_or_else(|| {
+                                                            item.value.clone()
+                                                        });
+                                                    if resp.on_hover_text(tip).clicked() {
+                                                        if selected {
+                                                            close = true;
+                                                        } else {
                                                             pick_model =
                                                                 Some(item.value.clone());
                                                             close = true;
                                                         }
                                                     }
-                                                    if shown == 0 {
-                                                        ui.label(
-                                                            RichText::new("没有匹配的模型")
-                                                                .size(11.0)
-                                                                .color(theme.dim),
-                                                        );
-                                                    }
+                                                    ui.add_space(1.0);
                                                 }
                                             }
-                                            None => {
-                                                ui.label(
-                                                    RichText::new(
-                                                        "连接 Agent 并创建会话后可选择模型",
+                                        } else {
+                                            let loading = matches!(
+                                                self.conn,
+                                                ConnectionState::Connecting
+                                                    | ConnectionState::Initializing
+                                            ) || (self.conn == ConnectionState::Ready
+                                                && self.creating_session);
+                                            ui.add_space(22.0);
+                                            ui.vertical_centered(|ui| {
+                                                if loading {
+                                                    ui.spinner();
+                                                    ui.add_space(8.0);
+                                                    let name = selected_agent
+                                                        .as_ref()
+                                                        .map(|a| a.name.clone())
+                                                        .unwrap_or_else(|| {
+                                                            "智能体".to_string()
+                                                        });
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "正在加载 {name} 的模型…"
+                                                            ))
+                                                            .size(11.5)
+                                                            .color(pal.muted),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(
+                                                                "连接并创建会话后自动带出全部模型",
+                                                            )
+                                                            .size(10.0)
+                                                            .color(pal.faint),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                } else if self.conn
+                                                    == ConnectionState::Disconnected
+                                                {
+                                                    let name = selected_agent
+                                                        .as_ref()
+                                                        .map(|a| a.name.clone())
+                                                        .unwrap_or_else(|| {
+                                                            "该智能体".to_string()
+                                                        });
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "尚未加载 {name} 的模型"
+                                                            ))
+                                                            .size(11.5)
+                                                            .color(pal.ink),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(
+                                                                "连接后会自动带出它附属的全部模型",
+                                                            )
+                                                            .size(10.5)
+                                                            .color(pal.muted),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                    ui.add_space(10.0);
+                                                    if primary_pill_button(
+                                                        ui,
+                                                        &pal,
+                                                        "连接并加载模型",
+                                                        110.0,
                                                     )
-                                                    .size(11.0)
-                                                    .color(theme.dim),
-                                                );
-                                            }
+                                                    .clicked()
+                                                    {
+                                                        connect_clicked = true;
+                                                    }
+                                                } else {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(
+                                                                "该智能体暂未提供可选模型",
+                                                            )
+                                                            .size(11.5)
+                                                            .color(pal.muted),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                }
+                                            });
                                         }
                                     });
-                                },
-                            );
+                            });
                         });
                     });
             });
         let popup_rect = area.response.rect;
         let clicked_outside = ctx.input(|i| {
             if let Some(pos) = i.pointer.interact_pos() {
-                i.pointer.any_click()
-                    && !popup_rect.contains(pos)
-                    && !anchor.contains(pos)
+                i.pointer.any_click() && !popup_rect.contains(pos) && !anchor.contains(pos)
             } else {
                 false
             }
         });
         self.model_picker_search = search;
+        if connect_clicked {
+            actions.push(UiAction::Connect);
+        }
+        if let Some(agent_id) = pick_agent {
+            self.model_picker_search.clear();
+            actions.push(UiAction::SwitchAgent(agent_id.clone()));
+            if self.conn == ConnectionState::Disconnected {
+                actions.push(UiAction::Connect);
+            }
+        }
         if close || clicked_outside {
             self.model_picker_open = false;
         }
-        if let Some(agent_id) = pick_agent {
-            actions.push(UiAction::SwitchAgent(agent_id));
-        }
-        if let (Some(value), Some(session_id), Some(opt)) =
-            (pick_model, session_id, current_model)
-        {
-            actions.push(UiAction::SetConfigOption {
-                session_id,
-                config_id: opt.id,
-                value: SessionConfigValue::ValueId(value),
-            });
+        if let Some(value) = pick_model {
+            if let Some(session_id) = session_id {
+                actions.push(UiAction::SetConfigOption {
+                    session_id,
+                    config_id: active_model_id.unwrap_or_else(|| catalog_config_id.clone()),
+                    value: SessionConfigValue::ValueId(value),
+                });
+            } else if let Some(agent_id) = selected_agent_id {
+                self.pending_model_pick = Some((agent_id, catalog_config_id, value));
+                if self.conn == ConnectionState::Disconnected {
+                    actions.push(UiAction::Connect);
+                }
+            }
         }
     }
 
-    fn show_empty_state(
-        &mut self,
-        ui: &mut egui::Ui,
-        theme: &Theme,
-        actions: &mut Vec<UiAction>,
-    ) {
-        egui::Frame::NONE
-            .fill(theme.panel)
-            .stroke(Stroke::new(1.0, theme.border))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(10))
+    fn show_empty_state(&mut self, ui: &mut egui::Ui, theme: &Theme, actions: &mut Vec<UiAction>) {
+        let pal = acp_palette(theme);
+        let selected_agent = self.selected_agent().cloned();
+        let agent_name = selected_agent
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "智能体".to_string());
+        let card = egui::Frame::new()
+            .fill(pal.surface)
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(egui::CornerRadius::same(14))
+            .inner_margin(egui::Margin::symmetric(16, 18))
             .show(ui, |ui| {
-                match self.conn {
-                    ConnectionState::Disconnected => {
-                        ui.label(
-                            RichText::new("连接一个 ACP Agent，在右侧直接对话")
-                                .strong()
-                                .size(12.5)
-                                .color(theme.text),
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(46.0, 46.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        icon_rect,
+                        egui::CornerRadius::same(14),
+                        pal.accent_soft,
+                    );
+                    if let Some(agent) = &selected_agent {
+                        let badge = egui::Rect::from_center_size(
+                            icon_rect.center(),
+                            egui::vec2(26.0, 26.0),
                         );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(
-                                "Markd 作为 ACP 客户端，通过 JSON-RPC over stdio 启动外部编码 Agent。\n\
-                                 1. 点击「连接 OpenCode」启动 `opencode acp`\n\
-                                 2. 连接成功后自动创建会话\n\
-                                 3. Agent 修改文件前会弹出权限确认卡片",
-                            )
-                            .size(11.5)
-                            .color(theme.dim),
-                        );
-                        ui.add_space(6.0);
-                        let connect_label = self
-                            .selected_agent()
-                            .map(|a| format!("连接 {}", a.name))
-                            .unwrap_or_else(|| "连接 OpenCode".to_string());
-                        if ui.button(connect_label).clicked() {
-                            actions.push(UiAction::Connect);
-                        }
+                        paint_agent_badge(ui, badge, agent);
+                    } else {
+                        paint_sparkle(ui.painter(), icon_rect.center(), 12.0, pal.accent);
                     }
-                    ConnectionState::Connecting | ConnectionState::Initializing => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new("正在连接 Agent，请稍候…")
+                    ui.add_space(10.0);
+                    match self.conn {
+                        ConnectionState::Disconnected => {
+                            let title = format!("连接 {agent_name}，开始协作");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title).strong().size(14.0).color(pal.ink),
+                                )
+                                .selectable(false),
+                            );
+                            ui.add_space(5.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Markd 以 ACP 协议接入外部编码智能体，读取当前文档、理解上下文，修改前会先征得你的确认。",
+                                    )
+                                    .size(11.5)
+                                    .color(pal.muted),
+                                )
+                                .selectable(false)
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                            ui.add_space(12.0);
+                            for line in [
+                                "自动读取当前文档作为上下文",
+                                "文件修改前先弹确认卡片",
+                                "支持流式回复与一键写入编辑器",
+                            ] {
+                                ui.horizontal(|ui| {
+                                    let row_w = 190.0_f32.min(ui.available_width());
+                                    let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                                    ui.add_space(pad);
+                                    let (dot, _) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 18.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    paint_check_mark(ui.painter(), dot.center(), pal.accent);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(line).size(11.0).color(pal.ink),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                            }
+                            ui.add_space(14.0);
+                            let label = format!("连接 {agent_name}");
+                            let w = ui.available_width().min(240.0);
+                            let btn = egui::Button::new(
+                                RichText::new(label)
                                     .size(12.0)
-                                    .color(theme.dim),
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.accent)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(9))
+                            .min_size(egui::vec2(w, 34.0));
+                            if ui.add(btn).clicked() {
+                                actions.push(UiAction::Connect);
+                            }
+                        }
+                        ConnectionState::Connecting | ConnectionState::Initializing => {
+                            ui.add_space(2.0);
+                            ui.spinner();
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("正在连接 {agent_name}…"))
+                                        .strong()
+                                        .size(13.5)
+                                        .color(pal.ink),
+                                )
+                                .selectable(false),
                             );
-                        });
-                    }
-                    ConnectionState::Ready => {
-                        if self.creating_session {
-                            ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            let detail = if self.conn_message.is_empty() {
+                                "正在启动智能体进程并创建会话".to_string()
+                            } else {
+                                self.conn_message.clone()
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(detail).size(11.0).color(pal.muted),
+                                )
+                                .selectable(false)
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                            ui.add_space(12.0);
+                            if secondary_pill_button(ui, &pal, "取消连接", 86.0).clicked() {
+                                actions.push(UiAction::Disconnect);
+                            }
+                        }
+                        ConnectionState::Ready => {
+                            if self.creating_session {
+                                ui.add_space(2.0);
                                 ui.spinner();
-                                ui.label(
-                                    RichText::new("正在创建会话…")
-                                        .size(12.0)
-                                        .color(theme.dim),
+                                ui.add_space(8.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("正在创建会话…")
+                                            .strong()
+                                            .size(13.5)
+                                            .color(pal.ink),
+                                    )
+                                    .selectable(false),
                                 );
-                            });
-                        } else {
-                            ui.label(
-                                RichText::new("当前没有活动会话").size(12.0).color(theme.dim),
-                            );
-                            if ui.button("新建会话").clicked() {
-                                actions.push(UiAction::NewSession);
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("会话就绪后即可在下方输入问题开始对话")
+                                            .size(11.0)
+                                            .color(pal.muted),
+                                    )
+                                    .selectable(false),
+                                );
+                            } else {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("当前没有活动会话")
+                                            .strong()
+                                            .size(13.5)
+                                            .color(pal.ink),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add_space(5.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("新建一个会话，继续让智能体协助处理当前文档。")
+                                            .size(11.0)
+                                            .color(pal.muted),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add_space(12.0);
+                                if primary_pill_button(ui, &pal, "新建会话", 96.0).clicked() {
+                                    actions.push(UiAction::NewSession);
+                                }
                             }
                         }
                     }
-                }
+                });
             });
+        let _ = card;
     }
 }
-
 
 fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| -> u8 {
-        (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
     };
     Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), 255)
 }
@@ -3639,6 +4219,29 @@ fn truncate_to_px(text: &str, max_width: f32, font_size: f32) -> String {
     out
 }
 
+fn find_model_option<'a>(
+    options: &'a [SessionConfigOptionInfo],
+) -> Option<&'a SessionConfigOptionInfo> {
+    options
+        .iter()
+        .find(|o| o.category.as_deref() == Some("model") || o.id == "model")
+}
+
+fn model_catalog_from_options(options: &[SessionConfigOptionInfo]) -> Option<AgentModelCatalog> {
+    let opt = find_model_option(options)?;
+    match &opt.kind {
+        SessionConfigKindInfo::Select {
+            current_value,
+            options,
+        } => Some(AgentModelCatalog {
+            config_id: opt.id.clone(),
+            current_value: current_value.clone(),
+            options: options.clone(),
+        }),
+        SessionConfigKindInfo::Boolean { .. } => None,
+    }
+}
+
 fn short_model_label(name: &str) -> String {
     let base = name.split(" / ").nth(1).unwrap_or(name).trim();
     let base = if base.is_empty() { name.trim() } else { base };
@@ -3657,158 +4260,474 @@ fn paint_search_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) 
     );
 }
 
-fn mode_shield_button(ui: &mut egui::Ui, theme: &Theme, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-    if resp.hovered() {
-        let bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::WHITE, 0.08)
-        } else {
-            Color32::from_rgb(242, 243, 245)
-        };
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(6), bg);
-    }
-    let color = if active { theme.accent } else { theme.dim };
-    let c = rect.center();
-    let pts = vec![
-        egui::pos2(c.x, c.y - 6.0),
-        egui::pos2(c.x + 5.0, c.y - 3.5),
-        egui::pos2(c.x + 4.5, c.y + 2.0),
-        egui::pos2(c.x, c.y + 5.5),
-        egui::pos2(c.x - 4.5, c.y + 2.0),
-        egui::pos2(c.x - 5.0, c.y - 3.5),
-    ];
-    ui.painter()
-        .add(egui::Shape::closed_line(pts, Stroke::new(1.3, color)));
-    resp
+#[derive(Clone, Copy)]
+struct AcpPalette {
+    dark: bool,
+    surface: Color32,
+    surface_alt: Color32,
+    surface_hover: Color32,
+    ink: Color32,
+    muted: Color32,
+    faint: Color32,
+    line: Color32,
+    line_strong: Color32,
+    accent: Color32,
+    accent_soft: Color32,
+    success: Color32,
+    success_soft: Color32,
+    danger: Color32,
 }
 
-fn agent_icon_button(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    name: &str,
-    selected: bool,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
-    if selected || resp.hovered() {
-        let bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::WHITE, if selected { 0.12 } else { 0.07 })
-        } else if selected {
-            Color32::from_rgb(232, 234, 238)
-        } else {
-            Color32::from_rgb(244, 245, 247)
-        };
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(8), bg);
+fn acp_palette(theme: &Theme) -> AcpPalette {
+    let dark = theme.kind.is_dark();
+    let bg = theme.bg;
+    let accent = theme.accent;
+    let success = if dark {
+        Color32::from_rgb(78, 202, 138)
+    } else {
+        Color32::from_rgb(32, 150, 92)
+    };
+    let surface = if dark {
+        blend_color(bg, Color32::WHITE, 0.04)
+    } else {
+        Color32::WHITE
+    };
+    let surface_alt = if dark {
+        blend_color(bg, Color32::WHITE, 0.075)
+    } else {
+        Color32::from_rgb(246, 247, 251)
+    };
+    let surface_hover = if dark {
+        blend_color(bg, Color32::WHITE, 0.11)
+    } else {
+        Color32::from_rgb(240, 242, 247)
+    };
+    let line = if dark {
+        blend_color(theme.border, Color32::WHITE, 0.08)
+    } else {
+        theme.border
+    };
+    let line_strong = if dark {
+        blend_color(theme.border, Color32::WHITE, 0.18)
+    } else {
+        blend_color(theme.border, Color32::from_rgb(120, 130, 160), 0.28)
+    };
+    let accent_soft = if dark {
+        blend_color(bg, accent, 0.22)
+    } else {
+        blend_color(Color32::WHITE, accent, 0.10)
+    };
+    let success_soft = if dark {
+        blend_color(bg, success, 0.20)
+    } else {
+        blend_color(Color32::WHITE, success, 0.11)
+    };
+    AcpPalette {
+        dark,
+        surface,
+        surface_alt,
+        surface_hover,
+        ink: theme.text,
+        muted: theme.dim,
+        faint: blend_color(theme.dim, bg, 0.25),
+        line,
+        line_strong,
+        accent,
+        accent_soft,
+        success,
+        success_soft,
+        danger: error_color(theme),
     }
-    let c = rect.center();
-    ui.painter().circle_filled(c, 10.5, theme.accent);
-    let ch = name
+}
+
+fn paint_sparkle(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32) {
+    let inner = radius * 0.34;
+    let mut pts = Vec::with_capacity(8);
+    for i in 0..8 {
+        let ang = std::f32::consts::FRAC_PI_4 * i as f32 - std::f32::consts::FRAC_PI_2;
+        let r = if i % 2 == 0 { radius } else { inner };
+        pts.push(egui::pos2(
+            center.x + ang.cos() * r,
+            center.y + ang.sin() * r,
+        ));
+    }
+    for i in 0..8 {
+        let a = pts[i];
+        let b = pts[(i + 1) % 8];
+        painter.add(egui::Shape::convex_polygon(
+            vec![center, a, b],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn agent_icon_texture(
+    ctx: &egui::Context,
+    agent: &AgentConfig,
+) -> Option<egui::TextureHandle> {
+    let svg = markd_acp::registry::icon_svg_for_agent(agent)?;
+    #[allow(deprecated)]
+    let cache_id = egui::Id::new("markd_acp_agent_icon_cache_v1");
+    if let Some(handle) = ctx.data(|d| {
+        d.get_temp::<HashMap<String, egui::TextureHandle>>(cache_id)
+            .and_then(|m| m.get(&agent.id).cloned())
+    }) {
+        return Some(handle);
+    }
+    let image = markd_ui_icons::icons::rasterize_svg_bytes(svg, 96)?;
+    let handle = ctx.load_texture(
+        format!("acp-agent-icon:{}", agent.id),
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache_id)
+            .insert(agent.id.clone(), handle.clone());
+    });
+    Some(handle)
+}
+
+fn agent_initial_fill(name: &str) -> Color32 {
+    let colors = [
+        Color32::from_rgb(99, 102, 241),
+        Color32::from_rgb(20, 160, 150),
+        Color32::from_rgb(232, 148, 42),
+        Color32::from_rgb(214, 76, 132),
+    ];
+    let hash = name.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
+    colors[hash % colors.len()]
+}
+
+/// 画智能体徽标：优先官方品牌图标，未收录的自定义智能体回退到圆角首字母块。
+fn paint_agent_badge(ui: &egui::Ui, rect: egui::Rect, agent: &AgentConfig) {
+    if let Some(texture) = agent_icon_texture(ui.ctx(), agent) {
+        let side = rect.width().min(rect.height()) * 0.86;
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
+        ui.painter().image(
+            texture.id(),
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        return;
+    }
+    let side = rect.width().min(rect.height()) * 0.86;
+    let r = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    ui.painter()
+        .rect_filled(r, egui::CornerRadius::same(7), agent_initial_fill(&agent.name));
+    let ch = agent
+        .name
         .chars()
-        .next()
+        .find(|c| c.is_alphanumeric())
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "A".to_string());
     ui.painter().text(
-        c,
+        r.center(),
         egui::Align2::CENTER_CENTER,
         ch,
-        egui::FontId::proportional(11.5),
+        egui::FontId::proportional(12.5),
         Color32::WHITE,
     );
-    resp.on_hover_text(format!("{name}（点击切换智能体）"))
 }
 
-fn picker_row(
+#[derive(Clone, Copy)]
+enum PanelIcon {
+    Sliders,
+    Close,
+}
+
+fn ghost_icon_button(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    pal: &AcpPalette,
+    icon: PanelIcon,
+    active: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    if active {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(7), pal.accent_soft);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(7), pal.surface_hover);
+    }
+    let color = if active {
+        pal.accent
+    } else if resp.hovered() {
+        pal.ink
+    } else {
+        pal.muted
+    };
+    let c = rect.center();
+    let stroke = Stroke::new(1.25, color);
+    match icon {
+        PanelIcon::Sliders => {
+            for (row, knob) in [-4.5_f32, 0.0, 4.5].into_iter().zip([-2.0_f32, 1.8, -0.8]) {
+                let y = c.y + row;
+                ui.painter()
+                    .line_segment([egui::pos2(c.x - 5.5, y), egui::pos2(c.x + 5.5, y)], stroke);
+                ui.painter()
+                    .circle_filled(egui::pos2(c.x + knob, y), 1.7, pal.surface);
+                ui.painter()
+                    .circle_stroke(egui::pos2(c.x + knob, y), 1.7, Stroke::new(1.1, color));
+            }
+        }
+        PanelIcon::Close => {
+            ui.painter().line_segment(
+                [egui::pos2(c.x - 4.2, c.y - 4.2), egui::pos2(c.x + 4.2, c.y + 4.2)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [egui::pos2(c.x + 4.2, c.y - 4.2), egui::pos2(c.x - 4.2, c.y + 4.2)],
+                stroke,
+            );
+        }
+    }
+    resp
+}
+
+fn primary_pill_button(
+    ui: &mut egui::Ui,
+    pal: &AcpPalette,
+    label: &str,
+    min_w: f32,
+) -> egui::Response {
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .size(11.5)
+            .strong()
+            .color(Color32::WHITE),
+    )
+    .fill(pal.accent)
+    .stroke(Stroke::NONE)
+    .corner_radius(egui::CornerRadius::same(8))
+    .min_size(egui::vec2(min_w, 27.0));
+    ui.add(btn)
+}
+
+fn secondary_pill_button(
+    ui: &mut egui::Ui,
+    pal: &AcpPalette,
+    label: &str,
+    min_w: f32,
+) -> egui::Response {
+    let btn = egui::Button::new(RichText::new(label).size(11.0).color(pal.ink))
+        .fill(pal.surface_alt)
+        .stroke(Stroke::new(1.0, pal.line))
+        .corner_radius(egui::CornerRadius::same(8))
+        .min_size(egui::vec2(min_w, 26.0));
+    ui.add(btn)
+}
+
+fn mode_shield_button(ui: &mut egui::Ui, pal: &AcpPalette, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    if active {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(7), pal.accent_soft);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(7), pal.surface_hover);
+    }
+    let color = if active { pal.accent } else { pal.muted };
+    let c = rect.center();
+    let pts = vec![
+        egui::pos2(c.x, c.y - 5.5),
+        egui::pos2(c.x + 4.6, c.y - 3.2),
+        egui::pos2(c.x + 4.1, c.y + 1.8),
+        egui::pos2(c.x, c.y + 5.0),
+        egui::pos2(c.x - 4.1, c.y + 1.8),
+        egui::pos2(c.x - 4.6, c.y - 3.2),
+    ];
+    ui.painter()
+        .add(egui::Shape::closed_line(pts, Stroke::new(1.25, color)));
+    resp
+}
+
+fn agent_rail_button(
+    ui: &mut egui::Ui,
+    pal: &AcpPalette,
+    agent: &AgentConfig,
+    selected: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(52.0, 40.0), egui::Sense::click());
+    let inner = rect.shrink2(egui::vec2(3.0, 2.0));
+    if selected {
+        ui.painter()
+            .rect_filled(inner, egui::CornerRadius::same(9), pal.accent_soft);
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(inner.left() + 1.0, inner.center().y - 9.0),
+            egui::vec2(3.0, 18.0),
+        );
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), pal.accent);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(inner, egui::CornerRadius::same(9), pal.surface_hover);
+    }
+    let badge_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(26.0, 26.0));
+    paint_agent_badge(ui, badge_rect, agent);
+    resp.on_hover_text(&agent.name)
+}
+
+fn paint_check_mark(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    painter.line_segment(
+        [
+            egui::pos2(center.x - 4.0, center.y + 0.2),
+            egui::pos2(center.x - 1.2, center.y + 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(center.x - 1.2, center.y + 3.0),
+            egui::pos2(center.x + 4.2, center.y - 2.8),
+        ],
+        stroke,
+    );
+}
+
+fn model_row(
+    ui: &mut egui::Ui,
+    pal: &AcpPalette,
     width: f32,
     label: &str,
     selected: bool,
-    hover_bg: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 27.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 31.0), egui::Sense::click());
+    let inner = rect.shrink2(egui::vec2(2.0, 1.0));
     if selected {
         ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(6), hover_bg);
+            .rect_filled(inner, egui::CornerRadius::same(8), pal.accent_soft);
     } else if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(6), hover_bg);
+            .rect_filled(inner, egui::CornerRadius::same(8), pal.surface_hover);
     }
     let text_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 9.0, rect.top()),
-        egui::pos2(rect.right() - 22.0, rect.bottom()),
+        egui::pos2(rect.left() + 11.0, rect.top()),
+        egui::pos2(rect.right() - 28.0, rect.bottom()),
     );
     let shown = truncate_to_px(label, text_rect.width(), 12.0);
+    let color = if selected { pal.accent } else { pal.ink };
     ui.painter().with_clip_rect(text_rect).text(
         egui::pos2(text_rect.left(), rect.center().y),
         egui::Align2::LEFT_CENTER,
         &shown,
         egui::FontId::proportional(12.0),
-        theme.text,
+        color,
     );
     if selected {
-        ui.painter().text(
-            egui::pos2(rect.right() - 10.0, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            "✓",
-            egui::FontId::proportional(12.0),
-            theme.text,
-        );
+        paint_check_mark(ui.painter(), egui::pos2(rect.right() - 15.0, rect.center().y), color);
     }
     resp
 }
 
 fn model_chip_button(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    pal: &AcpPalette,
     label: &str,
     open: bool,
     max_text_width: f32,
 ) -> (egui::Response, egui::Rect) {
-    let font = egui::FontId::proportional(11.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, theme.text);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(11.5),
+        if open { pal.accent } else { pal.ink },
+    );
     let text_w = galley.size().x.min(max_text_width);
-    let w = 12.0 + 24.0 + text_w + 8.0 + 9.0;
+    let w = 14.0 + 17.0 + text_w + 7.0 + 9.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
-    if open || resp.hovered() {
-        let bg = if theme.kind.is_dark() {
-            blend_color(theme.panel, Color32::WHITE, 0.08)
-        } else {
-            Color32::from_rgb(242, 243, 245)
-        };
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(7), bg);
-    }
-    let c = rect.center();
-    ui.painter().circle_filled(
-        egui::pos2(rect.left() + 13.0, c.y),
-        4.0,
-        theme.accent,
-    );
-    let text_origin = egui::pos2(
-        rect.left() + 21.0,
-        c.y - galley.size().y / 2.0,
-    );
-    let clip = egui::Rect::from_min_size(text_origin, egui::vec2(text_w, galley.size().y));
+    let bg = if open {
+        pal.accent_soft
+    } else if resp.hovered() {
+        pal.surface_hover
+    } else {
+        pal.surface_alt
+    };
+    let radius = egui::CornerRadius::same(8);
+    ui.painter().rect_filled(rect, radius, bg);
+    let border = if open {
+        pal.accent.gamma_multiply(0.55)
+    } else {
+        pal.line
+    };
     ui.painter()
-        .with_clip_rect(clip)
-        .galley(text_origin, galley, theme.text);
+        .rect_stroke(rect, radius, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let c = rect.center();
+    paint_sparkle(
+        ui.painter(),
+        egui::pos2(rect.left() + 14.0, c.y),
+        5.0,
+        if open { pal.accent } else { pal.accent },
+    );
+    let text_origin = egui::pos2(rect.left() + 24.0, c.y - galley.size().y / 2.0);
+    let clip = egui::Rect::from_min_size(text_origin, egui::vec2(text_w, galley.size().y));
+    ui.painter().with_clip_rect(clip).galley(
+        text_origin,
+        galley,
+        if open { pal.accent } else { pal.ink },
+    );
     let cx = rect.right() - 12.0;
-    let stroke = Stroke::new(1.2, theme.dim);
+    let stroke = Stroke::new(1.2, if open { pal.accent } else { pal.muted });
     ui.painter().line_segment(
-        [
-            egui::pos2(cx - 3.2, c.y - 1.6),
-            egui::pos2(cx, c.y + 1.6),
-        ],
+        [egui::pos2(cx - 3.2, c.y - 1.6), egui::pos2(cx, c.y + 1.6)],
         stroke,
     );
     ui.painter().line_segment(
-        [
-            egui::pos2(cx, c.y + 1.6),
-            egui::pos2(cx + 3.2, c.y - 1.6),
-        ],
+        [egui::pos2(cx, c.y + 1.6), egui::pos2(cx + 3.2, c.y - 1.6)],
         stroke,
     );
     (resp, rect)
+}
+
+fn agent_action_buttons(
+    ui: &mut egui::Ui,
+    pal: &AcpPalette,
+    conn: ConnectionState,
+    connect_label: &str,
+    creating: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    match conn {
+        ConnectionState::Disconnected => {
+            let w = (connect_label.chars().count() as f32 * 10.8 + 18.0).clamp(74.0, 132.0);
+            if primary_pill_button(ui, pal, connect_label, w).clicked() {
+                actions.push(UiAction::Connect);
+            }
+        }
+        ConnectionState::Connecting | ConnectionState::Initializing => {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("取消").size(11.0).color(pal.muted))
+                        .frame(false),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::Disconnect);
+            }
+            ui.spinner();
+        }
+        ConnectionState::Ready => {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("断开").size(11.0).color(pal.muted))
+                        .frame(false),
+                )
+                .on_hover_text("断开智能体连接")
+                .clicked()
+            {
+                actions.push(UiAction::Disconnect);
+            }
+            ui.add_enabled_ui(!creating, |ui| {
+                if secondary_pill_button(ui, pal, "新建会话", 60.0).clicked() {
+                    actions.push(UiAction::NewSession);
+                }
+            });
+        }
+    }
 }
 
 fn truncate_title(text: &str) -> String {
@@ -3907,17 +4826,15 @@ fn render_item(ui: &mut egui::Ui, item: &Item, theme: &Theme) {
                 });
         }
         Item::Thought(text) => {
-            egui::CollapsingHeader::new(
-                RichText::new("思考过程").size(11.5).color(theme.dim),
-            )
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(text).size(11.0).color(theme.dim))
-                        .selectable(true)
-                        .wrap_mode(egui::TextWrapMode::Wrap),
-                );
-            });
+            egui::CollapsingHeader::new(RichText::new("思考过程").size(11.5).color(theme.dim))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).size(11.0).color(theme.dim))
+                            .selectable(true)
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                });
         }
         Item::Tool(tool) => {
             egui::Frame::NONE
@@ -4026,9 +4943,7 @@ fn render_item(ui: &mut egui::Ui, item: &Item, theme: &Theme) {
                         };
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(symbol).size(11.5).color(color));
-                            ui.label(
-                                RichText::new(&entry.content).size(11.5).color(theme.text),
-                            );
+                            ui.label(RichText::new(&entry.content).size(11.5).color(theme.text));
                         });
                     }
                 });
@@ -4047,11 +4962,9 @@ fn render_item(ui: &mut egui::Ui, item: &Item, theme: &Theme) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(text).size(11.5).color(error_color(theme)),
-                        )
-                        .selectable(true)
-                        .wrap_mode(egui::TextWrapMode::Wrap),
+                        egui::Label::new(RichText::new(text).size(11.5).color(error_color(theme)))
+                            .selectable(true)
+                            .wrap_mode(egui::TextWrapMode::Wrap),
                     );
                 });
         }
@@ -4325,7 +5238,11 @@ fn render_write_confirm(
         Color32::from_rgb(180, 105, 20)
     };
     egui::Frame::NONE
-        .fill(blend_color(theme.panel, accent, if theme.kind.is_dark() { 0.12 } else { 0.08 }))
+        .fill(blend_color(
+            theme.panel,
+            accent,
+            if theme.kind.is_dark() { 0.12 } else { 0.08 },
+        ))
         .stroke(Stroke::new(1.0, accent))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(8))
@@ -4337,16 +5254,8 @@ fn render_write_confirm(
                     .size(12.0)
                     .color(theme.text),
             );
-            ui.label(
-                RichText::new(&pending.preview)
-                    .size(10.5)
-                    .color(theme.dim),
-            );
-            ui.label(
-                RichText::new(&pending.hint)
-                    .size(10.5)
-                    .color(theme.dim),
-            );
+            ui.label(RichText::new(&pending.preview).size(10.5).color(theme.dim));
+            ui.label(RichText::new(&pending.hint).size(10.5).color(theme.dim));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let confirm = egui::Button::new(
@@ -4409,13 +5318,9 @@ fn render_permission(
                         egui::Button::new(RichText::new(&option.name).size(11.5).color(text_color))
                             .corner_radius(6);
                     if allow {
-                        button = button
-                            .fill(theme.accent)
-                            .stroke(Stroke::NONE);
+                        button = button.fill(theme.accent).stroke(Stroke::NONE);
                     } else {
-                        button = button
-                            .fill(theme.bg)
-                            .stroke(Stroke::new(1.0, theme.border));
+                        button = button.fill(theme.bg).stroke(Stroke::new(1.0, theme.border));
                     }
                     if ui
                         .push_id(("perm_option", &option.option_id), |ui| ui.add(button))
@@ -4492,6 +5397,7 @@ mod tests {
         };
         panel.sessions.push(SessionView {
             id: "s1".into(),
+            agent_id: "opencode".into(),
             title: "会话 1".into(),
             cwd: dir.clone(),
             items: Vec::new(),
@@ -4511,6 +5417,12 @@ mod tests {
             }
             other => panic!("unexpected kind: {other:?}"),
         }
+        let catalog = panel
+            .agent_models
+            .get("opencode")
+            .expect("会话上报的模型清单应按智能体缓存");
+        assert_eq!(catalog.options.len(), 2);
+        assert_eq!(catalog.current_value, "opencode/deepseek-v4.1-flash-free");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4526,8 +5438,10 @@ mod tests {
         panel.conn = ConnectionState::Ready;
         panel.agent_name = "OpenCode".into();
         panel.agent_version = "2.6.7".into();
+        let active_agent = panel.selected_agent_id.clone().unwrap_or_default();
         panel.sessions.push(SessionView {
             id: "s1".into(),
+            agent_id: active_agent,
             title: "会话 1".into(),
             cwd: dir.clone(),
             items: Vec::new(),
@@ -4560,7 +5474,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(360.0, 800.0),
+                    egui::vec2(1000.0, 800.0),
                 )),
                 ..Default::default()
             };
@@ -4592,13 +5506,109 @@ mod tests {
         let _ = run(&mut panel, &mut input);
         let texts = run(&mut panel, &mut input);
         assert!(
-            texts.iter().any(|t| t == "搜索所有模型和智能体...")
-                || texts.iter().any(|t| t.contains("搜索所有模型")),
+            texts.iter().any(|t| t.contains("搜索模型")),
             "打开模型弹层后应显示搜索框：{texts:?}"
         );
         assert!(
-            texts.iter().any(|t| t == "智能体") && texts.iter().any(|t| t == "模型"),
-            "弹层应同时提供智能体与模型分区：{texts:?}"
+            texts.iter().any(|t| t == "智能体") && texts.iter().any(|t| t.contains("1 个模型")),
+            "弹层应同时提供智能体栏与模型数量：{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Moonshot AI (China) / Kimi K3.2 Flash")),
+            "右侧应列出当前智能体的模型：{texts:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_picker_lists_all_models_of_selected_agent() {
+        use crate::host::FsHost;
+        use markd_core_theme::theme::{Theme, ThemeKind};
+
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-picker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        panel.selected_agent_id = Some("opencode".into());
+        panel.conn = ConnectionState::Disconnected;
+        let options = vec![
+            markd_acp::SessionConfigSelectOptionInfo {
+                value: "opencode/deepseek-v4.1-flash-free".into(),
+                name: "OpenCode API / DeepSeek V4.1 Flash Free".into(),
+                description: None,
+            },
+            markd_acp::SessionConfigSelectOptionInfo {
+                value: "opencode/qwen3.8-free".into(),
+                name: "OpenCode API / Qwen3.8 Free".into(),
+                description: None,
+            },
+            markd_acp::SessionConfigSelectOptionInfo {
+                value: "kimi/kimi-k3.2-flash".into(),
+                name: "Kimi / Kimi K3.2 Flash".into(),
+                description: None,
+            },
+        ];
+        panel.agent_models.insert(
+            "opencode".into(),
+            AgentModelCatalog {
+                config_id: "model".into(),
+                current_value: "opencode/qwen3.8-free".into(),
+                options,
+            },
+        );
+        panel.model_picker_open = true;
+
+        let ctx = egui::Context::default();
+        let theme = Theme::get(ThemeKind::Dark);
+        let mut host = FsHost::new(dir.clone());
+        let mut input = String::new();
+        let mut focus = false;
+        let mut run = |panel: &mut AcpPanel| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |root| {
+                let ctx_clone = root.ctx().clone();
+                egui::CentralPanel::default().show(root, |ui| {
+                    ui.set_width(340.0);
+                    panel.show(ui, &ctx_clone, &mut host, &mut input, &mut focus, &theme);
+                });
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .flat_map(|cs| flatten_shape_text(cs.shape))
+                .collect::<Vec<_>>()
+        };
+        let _ = run(&mut panel);
+        let texts = run(&mut panel);
+        for name in [
+            "OpenCode API / DeepSeek V4.1 Flash Free",
+            "OpenCode API / Qwen3.8 Free",
+            "Kimi / Kimi K3.2 Flash",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(name)),
+                "模型选择器应列出所选智能体的全部模型 {name}：{texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("3 个模型")),
+            "标题应显示该智能体的模型数量：{texts:?}"
+        );
+        // 已缓存清单在未连接时也能展示；选择另一个智能体后仍留在同一个两栏弹层内。
+        panel.selected_agent_id = Some("codebuddy".into());
+        let texts = run(&mut panel);
+        assert!(
+            texts.iter().any(|t| t.contains("尚未加载 CodeBuddy 的模型")),
+            "未缓存模型的智能体应提示先连接加载：{texts:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4620,7 +5630,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
         assert_eq!(panel.connection_state(), ConnectionState::Disconnected);
-        assert_eq!(panel.selected_agent_id.as_deref(), Some("opencode"));
+        assert_eq!(panel.selected_agent_id.as_deref(), Some("codebuddy"));
         assert!(panel.current_session_id().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4741,14 +5751,12 @@ mod tests {
                 line_no += 1;
             }
             let _ = byte;
-            let selection = self
-                .has_selection
-                .then(|| SelectionInfo {
-                    block: 0,
-                    start: 0,
-                    end: 0,
-                    text: String::new(),
-                });
+            let selection = self.has_selection.then(|| SelectionInfo {
+                block: 0,
+                start: 0,
+                end: 0,
+                text: String::new(),
+            });
             DocumentSnapshot {
                 outline,
                 active_block: 0,
@@ -4811,11 +5819,7 @@ mod tests {
                 has_selection: self.has_selection,
             }
         }
-        fn write_markdown(
-            &mut self,
-            target: WriteTarget,
-            content: &str,
-        ) -> Result<(), String> {
+        fn write_markdown(&mut self, target: WriteTarget, content: &str) -> Result<(), String> {
             if self.saved.is_none() {
                 return Err("当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string());
             }
@@ -4852,6 +5856,7 @@ mod tests {
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
         panel.sessions.push(SessionView {
             id: "s1".into(),
+            agent_id: "opencode".into(),
             title: "会话 1".into(),
             cwd: dir.clone(),
             items: vec![
@@ -4920,7 +5925,13 @@ mod tests {
             host.writes,
             vec![(WriteTarget::Append, "# 标题\n\n正文内容".to_string())]
         );
-        assert!(panel.notice.as_deref().unwrap_or("").contains("已追加到文末"));
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("已追加到文末")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4981,10 +5992,8 @@ mod tests {
 
     #[test]
     fn bridge_tool_calls_append_and_confirm_full_replace() {
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ui-acp-bridge-panel-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-bridge-panel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let registry = dir.join("bridge.json");
@@ -5016,7 +6025,10 @@ mod tests {
             host.writes[0],
             (WriteTarget::Append, "# 新文章".to_string())
         );
-        assert_eq!(append_call.join().unwrap().unwrap().contains("已追加"), true);
+        assert_eq!(
+            append_call.join().unwrap().unwrap().contains("已追加"),
+            true
+        );
 
         let reg = registry.clone();
         let replace_call = std::thread::spawn(move || {
@@ -5039,7 +6051,10 @@ mod tests {
         assert_eq!(host.writes.len(), 1, "确认前不应执行覆盖");
         panel.apply_action(UiAction::ConfirmEditorWrite(true), &mut host);
         assert_eq!(host.writes.len(), 2);
-        assert_eq!(host.writes[1], (WriteTarget::ReplaceAll, "全新全文".to_string()));
+        assert_eq!(
+            host.writes[1],
+            (WriteTarget::ReplaceAll, "全新全文".to_string())
+        );
         let response = replace_call.join().unwrap();
         assert!(response.is_ok(), "确认后应回复工具调用：{response:?}");
         let _ = std::fs::remove_dir_all(&panel_dir);
@@ -5051,7 +6066,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("markd-ui-acp-mcp-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
-        assert!(panel.editor_mcp_servers().is_empty(), "测试默认不启用编辑器桥");
+        assert!(
+            panel.editor_mcp_servers().is_empty(),
+            "测试默认不启用编辑器桥"
+        );
         panel.enable_editor_bridge(
             vec!["/tmp/markd".to_string(), "mcp-bridge".to_string()],
             dir.join("bridge.json"),
@@ -5081,7 +6099,8 @@ mod tests {
 
         // Copilot CLI 拒绝客户端 stdio，应改为本机 HTTP MCP 端点。
         panel.selected_agent_id = Some("copilot".to_string());
-        panel.bridge_server = Some(EditorBridgeServer::start(dir.join("bridge-http.json")).unwrap());
+        panel.bridge_server =
+            Some(EditorBridgeServer::start(dir.join("bridge-http.json")).unwrap());
         let servers = panel.editor_mcp_servers();
         match &servers[0] {
             markd_acp::McpServerSpec::Http { name, url, .. } => {
@@ -5176,11 +6195,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             panel.poll(&ctx, &mut host);
             for perm in panel.pending.clone() {
-                if let Some(option) = perm
-                    .options
-                    .iter()
-                    .find(|o| o.kind.starts_with("allow"))
-                {
+                if let Some(option) = perm.options.iter().find(|o| o.kind.starts_with("allow")) {
                     panel.apply_action(
                         UiAction::Permission {
                             request_id: perm.request_id,
@@ -5190,9 +6205,10 @@ mod tests {
                     );
                 }
             }
-            let written = host.writes.iter().any(|(t, c)| {
-                *t == WriteTarget::Append && c.contains("MCP 自动写入成功")
-            });
+            let written = host
+                .writes
+                .iter()
+                .any(|(t, c)| *t == WriteTarget::Append && c.contains("MCP 自动写入成功"));
             if written && !panel.is_busy() {
                 finished = true;
                 break;
@@ -5272,7 +6288,8 @@ mod tests {
                             SessionConfigValue::ValueId(wanted.to_string()),
                         );
                     }
-                    let switch_deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    let switch_deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(8);
                     while std::time::Instant::now() < switch_deadline {
                         panel.poll(&ctx, &mut host);
                         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -5307,7 +6324,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         if !finished {
-            eprintln!("notice={:?} source={:?} edits={:?}", panel.notice, host.source, host.edits);
+            eprintln!(
+                "notice={:?} source={:?} edits={:?}",
+                panel.notice, host.source, host.edits
+            );
             if let Some(session) = panel.sessions.first() {
                 for item in &session.items {
                     eprintln!("ITEM: {item:?}");
@@ -5315,10 +6335,22 @@ mod tests {
             }
         }
         assert!(finished, "opencode 应通过 markd_edit_document 局部替换正文");
-        assert!(host.source.contains("# 第二章\n\n其他内容。"), "其余内容应保持不变: {}", host.source);
-        assert!(host.edits.len() == 1, "应只产生一次局部编辑: {:?}", host.edits);
         assert!(
-            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            host.source.contains("# 第二章\n\n其他内容。"),
+            "其余内容应保持不变: {}",
+            host.source
+        );
+        assert!(
+            host.edits.len() == 1,
+            "应只产生一次局部编辑: {:?}",
+            host.edits
+        );
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("第 1 节「第一章」"),
             "应显示细粒度章节提示: {:?}",
             panel.notice
         );
@@ -5341,7 +6373,8 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let doc_path = work.join("note.md");
         std::fs::write(&doc_path, "原有内容\n").unwrap();
-        let tmp = std::env::temp_dir().join(format!("markd-acp-copilot-live-{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("markd-acp-copilot-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
@@ -5357,7 +6390,12 @@ mod tests {
             if panel.is_connected() && panel.current_session_id().is_some() {
                 break;
             }
-            if !panel.is_busy() && panel.notice.as_deref().is_some_and(|n| n.contains("失败") || n.contains("认证")) {
+            if !panel.is_busy()
+                && panel
+                    .notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("失败") || n.contains("认证"))
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -5376,11 +6414,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             panel.poll(&ctx, &mut host);
             for perm in panel.pending.clone() {
-                if let Some(option) = perm
-                    .options
-                    .iter()
-                    .find(|o| o.kind.starts_with("allow"))
-                {
+                if let Some(option) = perm.options.iter().find(|o| o.kind.starts_with("allow")) {
                     panel.apply_action(
                         UiAction::Permission {
                             request_id: perm.request_id,
@@ -5390,9 +6424,10 @@ mod tests {
                     );
                 }
             }
-            let written = host.writes.iter().any(|(t, c)| {
-                *t == WriteTarget::Append && c.contains("Copilot MCP 自动写入成功")
-            });
+            let written = host
+                .writes
+                .iter()
+                .any(|(t, c)| *t == WriteTarget::Append && c.contains("Copilot MCP 自动写入成功"));
             if written && !panel.is_busy() {
                 finished = true;
                 break;
@@ -5410,7 +6445,11 @@ mod tests {
                 }
             }
         }
-        assert!(finished, "Copilot 应通过 markd MCP 工具自动追加到当前文档：{:?}", host.writes);
+        assert!(
+            finished,
+            "Copilot 应通过 markd MCP 工具自动追加到当前文档：{:?}",
+            host.writes
+        );
         let _ = std::fs::remove_dir_all(&work);
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -5430,7 +6469,8 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let doc_path = work.join("note.md");
         std::fs::write(&doc_path, "原有内容\n").unwrap();
-        let tmp = std::env::temp_dir().join(format!("markd-acp-codebuddy-live-{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("markd-acp-codebuddy-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
@@ -5446,7 +6486,12 @@ mod tests {
             if panel.is_connected() && panel.current_session_id().is_some() {
                 break;
             }
-            if !panel.is_busy() && panel.notice.as_deref().is_some_and(|n| n.contains("失败") || n.contains("认证")) {
+            if !panel.is_busy()
+                && panel
+                    .notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("失败") || n.contains("认证"))
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -5465,11 +6510,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             panel.poll(&ctx, &mut host);
             for perm in panel.pending.clone() {
-                if let Some(option) = perm
-                    .options
-                    .iter()
-                    .find(|o| o.kind.starts_with("allow"))
-                {
+                if let Some(option) = perm.options.iter().find(|o| o.kind.starts_with("allow")) {
                     panel.apply_action(
                         UiAction::Permission {
                             request_id: perm.request_id,
@@ -5499,7 +6540,11 @@ mod tests {
                 }
             }
         }
-        assert!(finished, "CodeBuddy 应通过 markd MCP 工具自动追加到当前文档：{:?}", host.writes);
+        assert!(
+            finished,
+            "CodeBuddy 应通过 markd MCP 工具自动追加到当前文档：{:?}",
+            host.writes
+        );
         let _ = std::fs::remove_dir_all(&work);
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -5554,11 +6599,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             panel.poll(&ctx, &mut host);
             for perm in panel.pending.clone() {
-                if let Some(option) = perm
-                    .options
-                    .iter()
-                    .find(|o| o.kind.starts_with("allow"))
-                {
+                if let Some(option) = perm.options.iter().find(|o| o.kind.starts_with("allow")) {
                     panel.apply_action(
                         UiAction::Permission {
                             request_id: perm.request_id,
@@ -5568,9 +6609,10 @@ mod tests {
                     );
                 }
             }
-            let written = host.writes.iter().any(|(t, c)| {
-                *t == WriteTarget::Append && c.contains("Qoder MCP 自动写入成功")
-            });
+            let written = host
+                .writes
+                .iter()
+                .any(|(t, c)| *t == WriteTarget::Append && c.contains("Qoder MCP 自动写入成功"));
             if written && !panel.is_busy() {
                 finished = true;
                 break;
@@ -5588,7 +6630,11 @@ mod tests {
                 }
             }
         }
-        assert!(finished, "Qoder 应通过 markd MCP 工具自动追加到当前文档：{:?}", host.writes);
+        assert!(
+            finished,
+            "Qoder 应通过 markd MCP 工具自动追加到当前文档：{:?}",
+            host.writes
+        );
         let _ = std::fs::remove_dir_all(&work);
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -5630,7 +6676,10 @@ mod tests {
         assert_eq!(host.edits.len(), 1);
         panel.apply_action(UiAction::ConfirmEditorWrite(true), &mut host);
         assert_eq!(host.writes.len(), 1);
-        assert_eq!(host.writes[0], (WriteTarget::ReplaceAll, "完全不同的全文".into()));
+        assert_eq!(
+            host.writes[0],
+            (WriteTarget::ReplaceAll, "完全不同的全文".into())
+        );
         assert_eq!(host.source, "完全不同的全文");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5685,10 +6734,8 @@ mod tests {
         use crate::host::FsHost;
         use markd_core_theme::theme::{Theme, ThemeKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ui-acp-write-render-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-write-render-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut panel, panel_dir) = panel_with_assistant_reply("# 一篇文章\n\n正文");
@@ -5747,7 +6794,8 @@ mod tests {
             texts.iter().any(|t| t.contains("确认覆盖当前文档")),
             "覆盖全文前应显示确认卡片：{texts:?}"
         );
-        assert!(texts.iter().any(|t| t == "确认覆盖"));        let _ = std::fs::remove_dir_all(&panel_dir);
+        assert!(texts.iter().any(|t| t == "确认覆盖"));
+        let _ = std::fs::remove_dir_all(&panel_dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5774,7 +6822,11 @@ mod tests {
         );
         assert_eq!(host.edits.len(), 1);
         assert!(
-            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("第 1 节「第一章」"),
             "提示应定位到第一章: {:?}",
             panel.notice
         );
@@ -5799,7 +6851,13 @@ mod tests {
             WriteOrigin::Button,
         );
         assert!(host.edits.is_empty(), "不唯一匹配不能改动文档");
-        assert!(panel.notice.as_deref().unwrap_or("").contains("更长的唯一文本"));
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("更长的唯一文本")
+        );
         panel.start_editor_edit(
             EditRequest::InsertAtHeadingEnd {
                 heading: "第一章".into(),
@@ -5814,7 +6872,11 @@ mod tests {
             host.source
         );
         assert!(
-            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("第 1 节「第一章」"),
             "章节提示应指向目标标题: {:?}",
             panel.notice
         );
@@ -5865,7 +6927,11 @@ mod tests {
         assert_eq!(host.source, "# 第一章\n\n新句子\n\n# 第二章\n\n其他");
         assert_eq!(host.edits.len(), 1, "局部小改动走差量直写");
         assert!(
-            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("第 1 节「第一章」"),
             "应显示细粒度章节提示: {:?}",
             panel.notice
         );
@@ -5919,13 +6985,22 @@ mod tests {
             panel.auto_permission_option(PermissionMode::FullAccess, &opts),
             Some("always".to_string())
         );
-        assert_eq!(panel.auto_permission_option(PermissionMode::Ask, &opts), None);
-        assert_eq!(panel.auto_permission_option(PermissionMode::PerAgent, &opts), None);
+        assert_eq!(
+            panel.auto_permission_option(PermissionMode::Ask, &opts),
+            None
+        );
+        assert_eq!(
+            panel.auto_permission_option(PermissionMode::PerAgent, &opts),
+            None
+        );
         // 各智能体自己的设置：读取当前智能体的覆盖值。
         panel.config.permission_mode = PermissionMode::PerAgent;
         panel.selected_agent_id = Some("opencode".to_string());
         panel.config.agents[0].permission_mode = Some(PermissionMode::FullAccess);
-        assert_eq!(panel.effective_permission_mode(), PermissionMode::FullAccess);
+        assert_eq!(
+            panel.effective_permission_mode(),
+            PermissionMode::FullAccess
+        );
         panel.config.agents[0].permission_mode = None;
         assert_eq!(panel.effective_permission_mode(), PermissionMode::Ask);
         let _ = std::fs::remove_dir_all(&dir);
@@ -5966,9 +7041,17 @@ mod tests {
         );
         assert_eq!(host.stream_commits, 1, "整批插入只提交一步撤销");
         assert_eq!(host.stream_rollbacks, 0);
-        assert!(host.edits.len() >= 3, "应按锚点和逐字分多次写入: {:?}", host.edits.len());
         assert!(
-            panel.notice.as_deref().unwrap_or("").contains("已插入 2 处"),
+            host.edits.len() >= 3,
+            "应按锚点和逐字分多次写入: {:?}",
+            host.edits.len()
+        );
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("已插入 2 处"),
             "完成提示应说明插入处数：{:?}",
             panel.notice
         );
@@ -5990,7 +7073,13 @@ mod tests {
         assert!(!panel.is_streaming());
         assert_eq!(host.source, original, "定位失败时整批不写入");
         assert_eq!(host.stream_commits, 0);
-        assert!(panel.notice.as_deref().unwrap_or("").contains("批量插入失败"));
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("批量插入失败")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6084,7 +7173,11 @@ mod tests {
         assert!(!host.source.contains("新文章"));
 
         panel.advance_streaming(0.30, &mut host);
-        assert!(host.source.contains("# 新"), "标题应逐字打出一部分: {}", host.source);
+        assert!(
+            host.source.contains("# 新"),
+            "标题应逐字打出一部分: {}",
+            host.source
+        );
         assert!(!host.source.contains("# 新文章"), "标题不应一次性全部出现");
         assert!(!host.source.contains("第一段"), "后续盒子还没到时间");
         let (done, total) = panel.streaming_box_status().expect("应有块进度");
@@ -6092,7 +7185,11 @@ mod tests {
         assert!(total >= 3, "标题与两段应拆成多个盒子: {total}");
 
         panel.advance_streaming(0.45, &mut host);
-        assert!(host.source.contains("第一段"), "第二个盒子应出现: {}", host.source);
+        assert!(
+            host.source.contains("第一段"),
+            "第二个盒子应出现: {}",
+            host.source
+        );
         assert!(!host.source.contains("第二段"), "第三个盒子还没到时间");
 
         panel.advance_streaming(10.0, &mut host);
@@ -6121,7 +7218,10 @@ mod tests {
         assert!(panel.is_streaming(), "安全局部编辑应进入流式写入动画");
         assert_eq!(host.stream_commits, 0, "动画期间不应提交撤销组");
         assert!(!host.source.contains("旧句子。"), "开始时先移除旧片段");
-        assert!(!host.source.contains("新标题"), "首个盒子应等待开场停顿后再出现");
+        assert!(
+            !host.source.contains("新标题"),
+            "首个盒子应等待开场停顿后再出现"
+        );
         let (label, p0) = panel.streaming_status().expect("应有进度");
         assert!(label.contains("第 1 节"), "进度应显示章节：{label}");
         assert_eq!(p0, 0.0);
@@ -6137,7 +7237,11 @@ mod tests {
         // 越过开场停顿：标题盒子开始逐字打字，但还没写完，后面的段落也没出现。
         panel.advance_streaming(0.30, &mut host);
         assert!(panel.is_streaming(), "逐字打字期间不应立刻完成");
-        assert!(host.source.contains("# 新标"), "标题应逐字打出一部分: {}", host.source);
+        assert!(
+            host.source.contains("# 新标"),
+            "标题应逐字打出一部分: {}",
+            host.source
+        );
         assert!(!host.source.contains("新段落一"), "后续盒子应依次等待出现");
         let (done1, total1) = panel.streaming_box_status().unwrap();
         assert_eq!(done1, 0, "当前标题盒子还在逐字打字，尚未完成");
@@ -6147,8 +7251,16 @@ mod tests {
 
         // 再推进：标题打完并进入第二段逐字打字，但第三段还没开始。
         panel.advance_streaming(0.45, &mut host);
-        assert!(host.source.contains("新段落一。"), "第二个盒子应出现: {}", host.source);
-        assert!(!host.source.contains("新段落二"), "第三个盒子还没到时间: {}", host.source);
+        assert!(
+            host.source.contains("新段落一。"),
+            "第二个盒子应出现: {}",
+            host.source
+        );
+        assert!(
+            !host.source.contains("新段落二"),
+            "第三个盒子还没到时间: {}",
+            host.source
+        );
         let (done2, _) = panel.streaming_box_status().unwrap();
         assert_eq!(done2, 2, "应完成前两个盒子");
 
@@ -6160,11 +7272,19 @@ mod tests {
         assert!(host.source.contains("新段落二。"), "{}", host.source);
         assert!(host.source.contains("# 第二章\n\n其他"), "其余章节不变");
         assert!(
-            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            panel
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("第 1 节「第一章」"),
             "完成后应提示修改章节：{:?}",
             panel.notice
         );
-        assert!(host.edits.len() >= 4, "应按盒子分多次写入: {:?}", host.edits.len());
+        assert!(
+            host.edits.len() >= 4,
+            "应按盒子分多次写入: {:?}",
+            host.edits.len()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6211,13 +7331,21 @@ mod tests {
         );
         assert!(panel.is_streaming());
         panel.advance_streaming(0.05, &mut host);
-        assert!(host.source.starts_with("# 标题\n\nA"), "删除应从尾部折叠: {}", host.source);
+        assert!(
+            host.source.starts_with("# 标题\n\nA"),
+            "删除应从尾部折叠: {}",
+            host.source
+        );
         assert!(host.source.len() < original.len());
         panel.advance_streaming(10.0, &mut host);
         assert!(!panel.is_streaming());
         assert_eq!(host.source, "# 标题\n\n");
         assert_eq!(host.stream_commits, 1);
-        assert!(panel.notice.as_deref().unwrap_or("").contains("删除"), "提示应标明删除：{:?}", panel.notice);
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("删除"),
+            "提示应标明删除：{:?}",
+            panel.notice
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6248,7 +7376,10 @@ mod tests {
             WriteOrigin::Button,
         );
         assert_eq!(panel.stream_queue.len(), 1, "后续写入应排队");
-        assert!(!host.source.contains("第二处新内容"), "排队请求不应提前写入");
+        assert!(
+            !host.source.contains("第二处新内容"),
+            "排队请求不应提前写入"
+        );
         // 完成第一段后，队列自动开始第二段；再推进完成第二段。
         panel.advance_streaming(10.0, &mut host);
         assert!(panel.is_streaming(), "队列中的第二段应自动开始动画");
@@ -6278,12 +7409,14 @@ mod tests {
         assert_eq!(host.source, original, "开始时应等待首帧插入");
         panel.advance_streaming(0.05, &mut host);
         assert!(panel.is_streaming());
-        assert!(host.source.starts_with(original), "追加动画应只增长不破坏原文");
+        assert!(
+            host.source.starts_with(original),
+            "追加动画应只增长不破坏原文"
+        );
         panel.advance_streaming(10.0, &mut host);
         assert!(!panel.is_streaming());
         assert_eq!(host.source, "# 标题\n\n旧内容。\n\n新增段落。");
         assert_eq!(host.stream_commits, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

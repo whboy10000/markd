@@ -187,11 +187,7 @@ pub fn resolve_edit(source: &str, request: &EditRequest) -> Result<ResolvedEdit,
             if content.trim().is_empty() {
                 return Err("插入内容不能为空".to_string());
             }
-            let wanted = heading
-                .trim()
-                .trim_start_matches('#')
-                .trim()
-                .to_lowercase();
+            let wanted = heading.trim().trim_start_matches('#').trim().to_lowercase();
             if wanted.is_empty() {
                 return Err("heading 不能为空".to_string());
             }
@@ -280,8 +276,7 @@ pub fn resolve_diff(old: &str, new: &str) -> ResolvedEdit {
         suffix += 1;
     }
     while suffix > 0
-        && (!old.is_char_boundary(old.len() - suffix)
-            || !new.is_char_boundary(new.len() - suffix))
+        && (!old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix))
     {
         suffix -= 1;
     }
@@ -308,15 +303,9 @@ pub fn resolve_diff(old: &str, new: &str) -> ResolvedEdit {
 pub fn diff_preview(old: &str, resolved: &ResolvedEdit) -> String {
     let section = section_label(old, resolved.start);
     if resolved.deleted_chars == 0 {
-        format!(
-            "{}：新增 {} 字",
-            section, resolved.added_chars
-        )
+        format!("{}：新增 {} 字", section, resolved.added_chars)
     } else if resolved.added_chars == 0 {
-        format!(
-            "{}：删除 {} 字",
-            section, resolved.deleted_chars
-        )
+        format!("{}：删除 {} 字", section, resolved.deleted_chars)
     } else {
         format!(
             "{}：删除 {} 字，新增 {} 字",
@@ -331,7 +320,11 @@ pub fn change_notice(source: &str, byte_pos: usize) -> String {
 }
 
 /// 本次编辑实际改到的章节说明：`在章节末尾插入` 用目标标题本身，其余按改动位置定位。
-pub fn request_section_label(source: &str, request: &EditRequest, resolved: &ResolvedEdit) -> String {
+pub fn request_section_label(
+    source: &str,
+    request: &EditRequest,
+    resolved: &ResolvedEdit,
+) -> String {
     if let EditRequest::InsertAtHeadingEnd { heading, .. } = request {
         let wanted = heading.trim().trim_start_matches('#').trim().to_lowercase();
         if let Some((i, (_, _, title))) = parse_headings(source)
@@ -441,7 +434,9 @@ pub fn resolve_insert_after_many(
     let mut first = true;
     for entry in &located {
         if !first && entry.match_start < prev_end {
-            return Err("批量插入的定位文本存在重叠或重复，请给每个条目提供互不重叠的唯一锚点".to_string());
+            return Err(
+                "批量插入的定位文本存在重叠或重复，请给每个条目提供互不重叠的唯一锚点".to_string(),
+            );
         }
         prev_end = entry.edit.end;
         first = false;
@@ -449,7 +444,9 @@ pub fn resolve_insert_after_many(
     // 插入点相同（例如两个不同 anchor 恰好都结束在同一位置）也拒绝。
     for pair in located.windows(2) {
         if pair[0].edit.start == pair[1].edit.start {
-            return Err("批量插入的多个条目定位到同一位置，请合并为一个条目或使用不同锚点".to_string());
+            return Err(
+                "批量插入的多个条目定位到同一位置，请合并为一个条目或使用不同锚点".to_string(),
+            );
         }
     }
     let added_chars = located.iter().map(|entry| entry.edit.added_chars).sum();
@@ -476,7 +473,8 @@ pub fn parse_tool_request(args: &serde_json::Value) -> Result<EditRequest, Strin
         Some(v) => Some(
             v.as_u64()
                 .filter(|n| *n >= 1)
-                .ok_or_else(|| "occurrence 必须是大于等于 1 的整数".to_string())? as usize,
+                .ok_or_else(|| "occurrence 必须是大于等于 1 的整数".to_string())?
+                as usize,
         ),
     };
     match operation {
@@ -508,7 +506,6 @@ pub fn parse_tool_request(args: &serde_json::Value) -> Result<EditRequest, Strin
         )),
     }
 }
-
 
 /// 把一段 Markdown 源码切成「一个盒子一个盒子」的写入单元：
 /// 标题、代码块、表格、数学块各自成盒，列表按项拆分，普通段落按空行拆分。
@@ -814,10 +811,7 @@ fn parse_marker_lines_box(text: &str) -> Option<TypedBox> {
             t.starts_with("- ")
                 || t.starts_with("* ")
                 || t.starts_with("+ ")
-                || t.chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .count()
-                    > 0
+                || t.chars().take_while(|c| c.is_ascii_digit()).count() > 0
                     && (t.contains(". ") || t.contains(") "))
         });
         if !any_item {
@@ -891,10 +885,7 @@ fn parse_marker_lines_box(text: &str) -> Option<TypedBox> {
 }
 
 fn list_marker_len(rest: &str) -> usize {
-    if rest.starts_with("- ")
-        || rest.starts_with("* ")
-        || rest.starts_with("+ ")
-    {
+    if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
         return 2;
     }
     let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
@@ -1228,9 +1219,16 @@ mod tests {
         let src = "# 标题\n\n第一段第一行\n第一段第二行\n\n- 项一\n- 项二\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n结尾段落\n";
         let boxes = split_markdown_boxes(src);
         assert_eq!(boxes.concat(), src, "切块后必须能原样拼回");
-        assert!(boxes.len() >= 6, "应按标题/段落/列表/表格/代码块拆分: {boxes:?}");
+        assert!(
+            boxes.len() >= 6,
+            "应按标题/段落/列表/表格/代码块拆分: {boxes:?}"
+        );
         assert!(boxes[0].starts_with("# 标题"));
-        assert!(boxes.iter().any(|b| b.starts_with("```rust") && b.contains("```\n")));
+        assert!(
+            boxes
+                .iter()
+                .any(|b| b.starts_with("```rust") && b.contains("```\n"))
+        );
         assert!(boxes.iter().any(|b| b.starts_with("| A | B |")));
         let list_boxes: Vec<&String> = boxes.iter().filter(|b| b.starts_with("- ")).collect();
         assert_eq!(list_boxes.len(), 1, "连续列表项合成一个列表盒子: {boxes:?}");
@@ -1241,7 +1239,10 @@ mod tests {
         let append = "\n\n# 标题\n\n第一段\n";
         let boxes = split_markdown_boxes(append);
         assert_eq!(boxes.concat(), append);
-        assert!(boxes[0].starts_with("\n\n# 标题"), "首个盒子应包含前导空行: {boxes:?}");
+        assert!(
+            boxes[0].starts_with("\n\n# 标题"),
+            "首个盒子应包含前导空行: {boxes:?}"
+        );
     }
 
     #[test]
@@ -1257,7 +1258,10 @@ mod tests {
         let source = "# Title\n\nHello world.\n\nSecond paragraph.\n";
         let batch = resolve_insert_after_many(source, &items).unwrap();
         assert_eq!(batch.edits.len(), 2);
-        assert!(batch.edits[0].start < batch.edits[1].start, "应按原文顺序排序");
+        assert!(
+            batch.edits[0].start < batch.edits[1].start,
+            "应按原文顺序排序"
+        );
         let mut out = source.to_string();
         for edit in batch.edits.iter().rev() {
             out.replace_range(edit.start..edit.end, &edit.replacement);
@@ -1322,10 +1326,16 @@ mod tests {
         let code_text = "```rust\nfn main() {\n}\n```\n\n";
         let code = TypedBox::parse(code_text);
         let skeleton = code.render(0);
-        assert!(skeleton.starts_with("```rust\n") && skeleton.ends_with("```\n\n"), "{skeleton:?}");
+        assert!(
+            skeleton.starts_with("```rust\n") && skeleton.ends_with("```\n\n"),
+            "{skeleton:?}"
+        );
         assert!(!skeleton.contains("fn main"), "骨架阶段不写代码内容");
         let mid = code.render(4);
-        assert!(mid.contains("fn m") && mid.ends_with("\n```\n\n"), "{mid:?}");
+        assert!(
+            mid.contains("fn m") && mid.ends_with("\n```\n\n"),
+            "{mid:?}"
+        );
         assert_eq!(code.render(code.total_chars()), code_text);
 
         // 列表先铺所有符号，再逐项填空。
@@ -1347,12 +1357,17 @@ mod tests {
         let table_text = "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n";
         let table = TypedBox::parse(table_text);
         let skeleton = table.render(0);
-        assert!(skeleton.contains("|  |  |"), "表格骨架应有空单元格: {skeleton:?}");
+        assert!(
+            skeleton.contains("|  |  |"),
+            "表格骨架应有空单元格: {skeleton:?}"
+        );
         assert!(skeleton.contains("| --- | --- |"));
-        assert!(!skeleton.contains("1"), "骨架阶段不应出现单元格文字: {skeleton:?}");
+        assert!(
+            !skeleton.contains("1"),
+            "骨架阶段不应出现单元格文字: {skeleton:?}"
+        );
         let mid = table.render(1);
         assert!(mid.contains("| A |  |"), "应按格逐字填文字: {mid:?}");
         assert_eq!(table.render(table.total_chars()), table_text);
     }
-
 }

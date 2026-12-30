@@ -3547,6 +3547,7 @@ dependencies = [
  "egui",
  "markd-acp",
  "markd-core-theme",
+ "markd-ui-icons",
  "serde_json",
 ]
 

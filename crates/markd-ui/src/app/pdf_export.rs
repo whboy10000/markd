@@ -134,9 +134,7 @@ impl PdfExport {
             .map(|t| now.duration_since(t).as_secs_f32())
             .unwrap_or(0.0);
         let ramp = (elapsed / 0.45).min(1.0) * 0.08;
-        let target = (0.92 * (1.0 - (-elapsed / 1.5).exp()))
-            .max(ramp)
-            .min(0.94);
+        let target = (0.92 * (1.0 - (-elapsed / 1.5).exp())).max(ramp).min(0.94);
         if target > self.shown {
             self.shown = (self.shown + (target - self.shown) * 0.4 + 0.001).min(target);
         }
@@ -227,10 +225,10 @@ impl MarkdApp {
         let card_w = 392.0_f32;
         let card_h = 80.0_f32;
         let modal = egui::Modal::new(egui::Id::unique("markd_pdf_export_progress_modal"))
-            .area(egui::Modal::default_area(egui::Id::unique(
-                "markd_pdf_export_progress_modal",
-            ))
-            .order(egui::Order::Tooltip))
+            .area(
+                egui::Modal::default_area(egui::Id::unique("markd_pdf_export_progress_modal"))
+                    .order(egui::Order::Tooltip),
+            )
             .backdrop_color(self.pdf_modal_backdrop())
             .frame(self.pdf_modal_frame(egui::Margin {
                 left: 24,
@@ -240,18 +238,14 @@ impl MarkdApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(card_w);
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(card_w, card_h),
-                    egui::Sense::hover(),
-                );
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
                 let left = rect.left();
                 let right = rect.right();
                 let p = ui.painter();
                 // 左上角小文档图标：一张带折角的淡色纸片（与加载进度卡片同款）。
-                let icon_rect = egui::Rect::from_min_size(
-                    egui::pos2(left, rect.top()),
-                    egui::vec2(26.0, 26.0),
-                );
+                let icon_rect =
+                    egui::Rect::from_min_size(egui::pos2(left, rect.top()), egui::vec2(26.0, 26.0));
                 let icon_bg = Color32::from_rgba_unmultiplied(
                     theme.accent.r(),
                     theme.accent.g(),
@@ -321,8 +315,7 @@ impl MarkdApp {
                 p.rect_filled(track, 3.0, track_bg);
                 if shown > 0.0 {
                     let fw = (track.width() * shown).max(6.0).min(track.width());
-                    let fill =
-                        egui::Rect::from_min_size(track.min, egui::vec2(fw, track.height()));
+                    let fill = egui::Rect::from_min_size(track.min, egui::vec2(fw, track.height()));
                     super::paint::paint_crisp_rounded_fill(p, fill, 3, theme.accent);
                     let head_x = fill.right() - 3.0;
                     if fw > 9.0 {
@@ -343,10 +336,10 @@ impl MarkdApp {
         let mut dismiss = false;
 
         let modal = egui::Modal::new(egui::Id::unique("markd_pdf_browser_prompt_modal"))
-            .area(egui::Modal::default_area(egui::Id::unique(
-                "markd_pdf_browser_prompt_modal",
-            ))
-            .order(egui::Order::Tooltip))
+            .area(
+                egui::Modal::default_area(egui::Id::unique("markd_pdf_browser_prompt_modal"))
+                    .order(egui::Order::Tooltip),
+            )
             .backdrop_color(self.pdf_modal_backdrop())
             .frame(self.pdf_modal_frame(egui::Margin {
                 left: 24,
@@ -356,10 +349,8 @@ impl MarkdApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(card_w);
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(card_w, card_h),
-                    egui::Sense::hover(),
-                );
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
                 let left = rect.left();
                 let right = rect.right();
                 let p = ui.painter();
@@ -382,7 +373,10 @@ impl MarkdApp {
                     theme.accent,
                 );
                 p.galley(
-                    egui::pos2(icon_c.x - bang.size().x * 0.5, icon_c.y - bang.size().y * 0.5),
+                    egui::pos2(
+                        icon_c.x - bang.size().x * 0.5,
+                        icon_c.y - bang.size().y * 0.5,
+                    ),
                     bang,
                     theme.accent,
                 );
@@ -436,20 +430,17 @@ impl MarkdApp {
                     btn_rect
                 };
                 let accent2 = lighten(theme.accent, if dark { 34 } else { 42 });
-                super::paint::paint_gradient_rounded(
-                    p,
-                    r,
-                    10,
-                    theme.accent,
-                    accent2,
-                );
+                super::paint::paint_gradient_rounded(p, r, 10, theme.accent, accent2);
                 let label = p.layout_no_wrap(
                     "知道了".to_owned(),
                     egui::FontId::proportional(12.5),
                     Color32::WHITE,
                 );
                 p.galley(
-                    egui::pos2(r.center().x - label.size().x * 0.5, r.center().y - label.size().y * 0.5),
+                    egui::pos2(
+                        r.center().x - label.size().x * 0.5,
+                        r.center().y - label.size().y * 0.5,
+                    ),
                     label,
                     Color32::WHITE,
                 );

@@ -303,13 +303,13 @@ fn toolbar_bookmark_inserts_at_real_caret_and_draws_marker() {
     );
     let bm = app.theme.bookmark_color();
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == bm)),
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == bm)),
         "插入后应画出主题紫色书签标记"
     );
     assert!(
-        app.toast
-            .as_ref()
-            .is_some_and(|(m, _)| m == "已插入书签"),
+        app.toast.as_ref().is_some_and(|(m, _)| m == "已插入书签"),
         "成功反馈应通过轻提示显示，旧状态栏已删除"
     );
 }
@@ -343,7 +343,10 @@ fn toolbar_bookmark_from_code_block_adds_visible_bookmark_paragraph() {
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.doc.blocks.len(), 2, "应在代码块后新增独立书签段");
-    assert!(app.doc.blocks[0].source().contains("fn main() {}"), "代码块不能被改坏");
+    assert!(
+        app.doc.blocks[0].source().contains("fn main() {}"),
+        "代码块不能被改坏"
+    );
     assert!(
         app.doc.blocks[1]
             .source()
@@ -354,17 +357,16 @@ fn toolbar_bookmark_from_code_block_adds_visible_bookmark_paragraph() {
     assert_eq!(app.editor.active, 1, "焦点应落到新书签段");
     let bm = app.theme.bookmark_color();
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == bm)),
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == bm)),
         "新书签段应画出主题紫色书签标记"
     );
     assert!(
-        app.toast
-            .as_ref()
-            .is_some_and(|(m, _)| m == "已插入书签"),
+        app.toast.as_ref().is_some_and(|(m, _)| m == "已插入书签"),
         "应弹出已插入书签提示"
     );
 }
-
 
 /// 空行插入书签：图标必须与当前行高亮带 / 光标垂直居中，
 /// 不能因为整行只有 0.1px 透明书签标签而顶到行首。
@@ -411,7 +413,6 @@ fn empty_line_bookmark_icon_aligns_with_caret_line() {
         "书签图标应与当前行垂直居中：icon={icon:?} line={line:?}"
     );
 }
-
 
 /// 「我的书签」弹窗保持紧凑：头部字号与添加按钮收小，列表条目行高 42px
 /// （原 58px），避免每个盒子过高、整窗松垮。

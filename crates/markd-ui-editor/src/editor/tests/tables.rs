@@ -1119,10 +1119,7 @@ fn six_col_table_in_edit_mode_gets_horizontal_scrollbar() {
             && r.rect.top() > 40.0
             && r.fill.a() > 24
     });
-    assert!(
-        handle.is_some(),
-        "六列表格编辑态应画出横向滚动条滑块"
-    );
+    assert!(handle.is_some(), "六列表格编辑态应画出横向滚动条滑块");
     let card = rects
         .iter()
         .filter(|r| {

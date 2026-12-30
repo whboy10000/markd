@@ -89,7 +89,8 @@ impl MarkdApp {
         ui.style_mut().interaction.selectable_labels = false;
 
         // 头部：38×38 蓝紫渐变视频图标 + 标题 + 副标题。
-        let (head, _) = ui.allocate_exact_size(egui::vec2(VIDEO_BODY_W, 40.0), egui::Sense::hover());
+        let (head, _) =
+            ui.allocate_exact_size(egui::vec2(VIDEO_BODY_W, 40.0), egui::Sense::hover());
         let icon_rect = egui::Rect::from_min_size(head.left_top(), egui::vec2(38.0, 38.0));
         paint_soft_shadow(ui.painter(), icon_rect, 12, pal.glow, 8.0, 18.0);
         paint_gradient(ui.painter(), icon_rect, 12, pal.primary, pal.primary2);
@@ -173,12 +174,7 @@ impl MarkdApp {
         } else {
             crate::video::parse_video(&url_now)
         };
-        video_status_strip(
-            ui,
-            pal,
-            parsed.as_ref(),
-            self.video_dialog.error.as_deref(),
-        );
+        video_status_strip(ui, pal, parsed.as_ref(), self.video_dialog.error.as_deref());
 
         ui.add_space(12.0);
 
@@ -196,8 +192,10 @@ impl MarkdApp {
             egui::Stroke::new(1.0, pal.line),
         );
         ui.add_space(14.0);
-        let (foot, _) =
-            ui.allocate_exact_size(egui::vec2(VIDEO_BODY_W, VIDEO_BUTTON_H), egui::Sense::hover());
+        let (foot, _) = ui.allocate_exact_size(
+            egui::vec2(VIDEO_BODY_W, VIDEO_BUTTON_H),
+            egui::Sense::hover(),
+        );
         let note = ui.painter().layout_no_wrap(
             "导出 HTML 后可在页面内播放".to_string(),
             egui::FontId::proportional(11.5),
@@ -482,8 +480,10 @@ impl MarkdApp {
             egui::Stroke::new(1.0, pal.line),
         );
         ui.add_space(14.0);
-        let (foot, _) =
-            ui.allocate_exact_size(egui::vec2(ATTACH_BODY_W, VIDEO_BUTTON_H), egui::Sense::hover());
+        let (foot, _) = ui.allocate_exact_size(
+            egui::vec2(ATTACH_BODY_W, VIDEO_BUTTON_H),
+            egui::Sense::hover(),
+        );
         let note = ui.painter().layout_no_wrap(
             "插入后以附件卡片显示".to_string(),
             egui::FontId::proportional(11.5),
@@ -574,7 +574,10 @@ fn video_url_field(
     );
     ui.add_space(7.0);
     let field = ui
-        .allocate_exact_size(egui::vec2(VIDEO_BODY_W, VIDEO_FIELD_H), egui::Sense::hover())
+        .allocate_exact_size(
+            egui::vec2(VIDEO_BODY_W, VIDEO_FIELD_H),
+            egui::Sense::hover(),
+        )
         .0;
     let painter = ui.painter().clone();
     painter.rect_filled(field, egui::CornerRadius::same(12), pal.pill);
@@ -665,17 +668,18 @@ fn video_status_strip(
         let text = shorten_error(err);
         let g = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), pal.err);
         painter.galley(
-            egui::pos2(
-                rect.left() + 40.0,
-                rect.center().y - g.size().y * 0.5,
-            ),
+            egui::pos2(rect.left() + 40.0, rect.center().y - g.size().y * 0.5),
             g,
             pal.err,
         );
         return;
     }
     if let Some(src) = parsed {
-        painter.rect_filled(rect, egui::CornerRadius::same(12), pal.rgba(pal.primary, 16));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(12),
+            pal.rgba(pal.primary, 16),
+        );
         painter.rect_stroke(
             rect,
             egui::CornerRadius::same(12),
@@ -715,13 +719,21 @@ fn video_status_strip(
             pal.ink,
         );
         let kind = video_source_kind(src);
-        let kg = painter.layout_no_wrap(kind.to_string(), egui::FontId::proportional(11.0), pal.primary);
+        let kg = painter.layout_no_wrap(
+            kind.to_string(),
+            egui::FontId::proportional(11.0),
+            pal.primary,
+        );
         let pill_w = kg.size().x + 20.0;
         let pill = egui::Rect::from_min_size(
             egui::pos2(rect.right() - 12.0 - pill_w, rect.center().y - 11.0),
             egui::vec2(pill_w, 22.0),
         );
-        painter.rect_filled(pill, egui::CornerRadius::same(11), pal.rgba(pal.primary, 22));
+        painter.rect_filled(
+            pill,
+            egui::CornerRadius::same(11),
+            pal.rgba(pal.primary, 22),
+        );
         painter.galley(
             egui::pos2(
                 pill.center().x - kg.size().x * 0.5,
@@ -784,10 +796,8 @@ fn video_format_row(ui: &mut egui::Ui, pal: &ImPalette) {
             pal.ink_soft,
         );
         let w = g.size().x + 18.0;
-        let chip = egui::Rect::from_min_size(
-            egui::pos2(x, row.center().y - 10.0),
-            egui::vec2(w, 20.0),
-        );
+        let chip =
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 10.0), egui::vec2(w, 20.0));
         painter.rect_filled(chip, egui::CornerRadius::same(10), pal.pill);
         painter.rect_stroke(
             chip,
@@ -877,7 +887,10 @@ fn attachment_path_field(
     );
     ui.add_space(7.0);
     let field = ui
-        .allocate_exact_size(egui::vec2(ATTACH_BODY_W, VIDEO_FIELD_H), egui::Sense::hover())
+        .allocate_exact_size(
+            egui::vec2(ATTACH_BODY_W, VIDEO_FIELD_H),
+            egui::Sense::hover(),
+        )
         .0;
     let painter = ui.painter().clone();
     painter.rect_filled(field, egui::CornerRadius::same(12), pal.pill);
@@ -1031,7 +1044,10 @@ fn attachment_name_field(
     );
     ui.add_space(7.0);
     let field = ui
-        .allocate_exact_size(egui::vec2(ATTACH_BODY_W, VIDEO_FIELD_H), egui::Sense::hover())
+        .allocate_exact_size(
+            egui::vec2(ATTACH_BODY_W, VIDEO_FIELD_H),
+            egui::Sense::hover(),
+        )
         .0;
     let painter = ui.painter().clone();
     painter.rect_filled(field, egui::CornerRadius::same(12), pal.pill);
@@ -1126,7 +1142,11 @@ fn attachment_status_strip(
         return;
     }
     if let Some(kind) = kind {
-        painter.rect_filled(rect, egui::CornerRadius::same(12), pal.rgba(pal.primary, 16));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(12),
+            pal.rgba(pal.primary, 16),
+        );
         painter.rect_stroke(
             rect,
             egui::CornerRadius::same(12),
@@ -1167,7 +1187,11 @@ fn attachment_status_strip(
             egui::pos2(rect.right() - 12.0 - pill_w, rect.center().y - 11.0),
             egui::vec2(pill_w, 22.0),
         );
-        painter.rect_filled(pill, egui::CornerRadius::same(11), pal.rgba(pal.primary, 24));
+        painter.rect_filled(
+            pill,
+            egui::CornerRadius::same(11),
+            pal.rgba(pal.primary, 24),
+        );
         painter.galley(
             egui::pos2(
                 pill.center().x - bg.size().x * 0.5,
@@ -1177,8 +1201,7 @@ fn attachment_status_strip(
             pal.primary,
         );
 
-        let name_font =
-            egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into()));
+        let name_font = egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into()));
         let max_w = (pill.left() - 10.0 - (rect.left() + 50.0)).max(40.0);
         let name_g = ellipsize_galley(painter, display_name, name_font, pal.ink, max_w);
         painter.galley(
@@ -1210,7 +1233,11 @@ fn attachment_status_strip(
     } else {
         "地址需要带文件扩展名，例如 .pdf / .docx / .zip"
     };
-    let g = painter.layout_no_wrap(msg.to_string(), egui::FontId::proportional(12.0), pal.ink_soft);
+    let g = painter.layout_no_wrap(
+        msg.to_string(),
+        egui::FontId::proportional(12.0),
+        pal.ink_soft,
+    );
     painter.galley(
         egui::pos2(rect.left() + 40.0, rect.center().y - g.size().y * 0.5),
         g,

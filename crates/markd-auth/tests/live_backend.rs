@@ -6,7 +6,7 @@
 //! 可用 `MARKD_BACKEND_URL` 指向其它后端地址（默认 http://127.0.0.1:8080）。
 
 use markd_auth::{
-    AccountClient, AuthError, LoginRequest, RegisterRequest, DEFAULT_BASE_URL, ENV_BASE_URL,
+    AccountClient, AuthError, DEFAULT_BASE_URL, ENV_BASE_URL, LoginRequest, RegisterRequest,
 };
 
 fn client() -> AccountClient {
@@ -85,7 +85,9 @@ fn live_health_and_register_login_refresh_logout_chain() {
     // 3) 资料 / 会话列表
     let me = c.me(&reg.tokens.access_token).expect("me 应成功");
     assert_eq!(me.id, reg.user.id);
-    let sessions = c.sessions(&reg.tokens.access_token).expect("sessions 应成功");
+    let sessions = c
+        .sessions(&reg.tokens.access_token)
+        .expect("sessions 应成功");
     assert!(sessions.iter().any(|s| s.current), "会话列表应包含当前会话");
 
     // 4) 刷新：轮换出新令牌，refresh 绝对过期时间不变
@@ -101,7 +103,10 @@ fn live_health_and_register_login_refresh_logout_chain() {
         "旧 refresh 重放应返回 401 TOKEN_REUSED，实际 {reused:?}"
     );
     let after = c.me(&refreshed.access_token).unwrap_err();
-    assert!(after.is_unauthorized(), "重放后新 access 也应失效，实际 {after:?}");
+    assert!(
+        after.is_unauthorized(),
+        "重放后新 access 也应失效，实际 {after:?}"
+    );
 
     // 6) 账号密码登录（用邮箱登录）
     let login = c
@@ -124,12 +129,18 @@ fn live_health_and_register_login_refresh_logout_chain() {
             ..Default::default()
         })
         .unwrap_err();
-    assert!(wrong.is_invalid_credentials(), "错误密码应返回 INVALID_CREDENTIALS，实际 {wrong:?}");
+    assert!(
+        wrong.is_invalid_credentials(),
+        "错误密码应返回 INVALID_CREDENTIALS，实际 {wrong:?}"
+    );
 
     // 8) 退出登录：当前 access 立即失效
     c.logout(&login.tokens.access_token).expect("logout 应成功");
     let after_logout = c.me(&login.tokens.access_token).unwrap_err();
-    assert!(after_logout.is_unauthorized(), "退出后 access 应失效，实际 {after_logout:?}");
+    assert!(
+        after_logout.is_unauthorized(),
+        "退出后 access 应失效，实际 {after_logout:?}"
+    );
 
     // 9) 重新登录并退出全部设备
     let login2 = c
@@ -139,10 +150,16 @@ fn live_health_and_register_login_refresh_logout_chain() {
             ..Default::default()
         })
         .expect("二次登录应成功");
-    let all = c.logout_all(&login2.tokens.access_token).expect("logout_all 应成功");
+    let all = c
+        .logout_all(&login2.tokens.access_token)
+        .expect("logout_all 应成功");
     assert!(all.ok);
     assert!(all.revoked_sessions >= 1);
-    assert!(c.me(&login2.tokens.access_token).unwrap_err().is_unauthorized());
+    assert!(
+        c.me(&login2.tokens.access_token)
+            .unwrap_err()
+            .is_unauthorized()
+    );
 }
 
 #[test]
@@ -157,7 +174,9 @@ fn live_seed_account_alice_can_login_and_see_sessions() {
         })
         .expect("种子账号 alice 应能登录");
     assert_eq!(resp.user.username, "alice");
-    let sessions = c.sessions(&resp.tokens.access_token).expect("sessions 应成功");
+    let sessions = c
+        .sessions(&resp.tokens.access_token)
+        .expect("sessions 应成功");
     assert!(!sessions.is_empty());
     // 清理本次登录产生的会话
     c.logout(&resp.tokens.access_token).expect("logout 应成功");
@@ -168,12 +187,16 @@ fn live_seed_account_alice_can_login_and_see_sessions() {
 fn live_network_error_when_backend_unreachable() {
     // 指向一个肯定没有服务在监听的本地端口，验证错误类型是 Network 而不是 panic
     let c = AccountClient::new("http://127.0.0.1:1");
-    let err = c.login(&LoginRequest {
-        identifier: "alice".into(),
-        password: "Test@1234".into(),
-        ..Default::default()
-    })
-    .unwrap_err();
-    assert!(err.is_network(), "连不上后端应是 Network 错误，实际 {err:?}");
+    let err = c
+        .login(&LoginRequest {
+            identifier: "alice".into(),
+            password: "Test@1234".into(),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(
+        err.is_network(),
+        "连不上后端应是 Network 错误，实际 {err:?}"
+    );
     assert!(err.to_string().contains("无法连接到账号服务"));
 }

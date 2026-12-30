@@ -1109,19 +1109,53 @@ fn active_first_line_hover_rail_matches_caret_height_after_two_enters() {
     state.focus_req = Some(0);
     let ctx = egui::Context::default();
     for _ in 0..3 {
-        run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        run(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
     }
-    let enter = || vec![egui::Event::Key {
-        key: egui::Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Default::default(),
-    }];
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter());
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter());
+    let enter = || {
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]
+    };
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter(),
+    );
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter(),
+    );
     for _ in 0..2 {
-        run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        run(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
     }
     assert!(doc.blocks.len() >= 2, "连续两次回车后应至少有两行");
     // 点回第一行，让活动块与光标回到首行。
@@ -1154,16 +1188,72 @@ fn active_first_line_hover_rail_matches_caret_height_after_two_enters() {
         vec![egui::Event::PointerMoved(r0.center())],
     );
     assert_eq!(state.active, 0, "点击后活动块应回到第一行");
-    assert_eq!(state.block_drag.hover, Some(0), "第一行应显示悬浮手柄与导轨");
-    let rail = state
-        .block_drag
-        .hover_rail
-        .expect("首行活动块应有悬停导轨");
+    assert_eq!(
+        state.block_drag.hover,
+        Some(0),
+        "第一行应显示悬浮手柄与导轨"
+    );
+    let rail = state.block_drag.hover_rail.expect("首行活动块应有悬停导轨");
     let caret = state.caret_anchor.expect("活动块应记录自定义光标矩形");
     assert!(
-        (rail.top() - caret.top()).abs() <= 0.5
-            && (rail.bottom() - caret.bottom()).abs() <= 0.5,
+        (rail.top() - caret.top()).abs() <= 0.5 && (rail.bottom() - caret.bottom()).abs() <= 0.5,
         "活动行导轨应与光标上下齐平：rail={rail:?}, caret={caret:?}"
     );
 }
 
+/// 回归：活动中的文档末尾紧凑空行（块矩形 9px、光标按落字后的整行居中）
+/// 悬停时，加号与六点手柄的中心必须对齐自定义光标中心，而不是贴着块矩形中心偏高。
+#[test]
+fn active_trailing_compact_blank_aligns_grip_with_caret_center() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段文字\n\n", None);
+    let blank = doc.blocks.len() - 1;
+    assert!(
+        matches!(doc.blocks.get(blank), Some(Block::Blank { .. })),
+        "文档末尾应解析出空行块: {:?}",
+        doc.blocks
+    );
+    let mut state = EditorState::default();
+    state.active = blank;
+    state.focus_req = Some(blank);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let r = block_rect(&state, blank);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(egui::pos2(
+            r.left() + 20.0,
+            r.center().y,
+        ))],
+    );
+    assert_eq!(
+        state.block_drag.hover,
+        Some(blank),
+        "末尾空行应显示悬停手柄"
+    );
+    let caret = state.caret_anchor.expect("活动空行应记录自定义光标矩形");
+    let grip = state.block_drag.hover_grip.expect("应记录悬停手柄矩形");
+    assert!(
+        (grip.center().y - caret.center().y).abs() <= 1.0,
+        "加号与六点手柄中心应对齐光标中心：grip={:?}, caret={:?}",
+        grip,
+        caret
+    );
+}

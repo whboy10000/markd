@@ -40,3 +40,29 @@ claude
 ```
 首次使用时，Claude Code 会提示您登录。对于 Claude 订阅或 Console 账户，请按照提示在浏览器中完成身份验证。如果您已设置 ANTHROPIC_API_KEY 环境变量，并且在 Claude Code 询问是否使用该密钥时予以批准，Claude Code 将跳过登录提示。
 ### 卸载
+Claude Code 的 Native 原生安装脚本，不需要 Node.js，安装位置全在当前用户的家目录下（不会写到 /usr/local 等系统目录，也不需要 sudo）：
+| 内容 | 路径（macOS / Linux / WSL） |
+|---|---|
+| 可执行文件（入口） | `~/.local/bin/claude` |
+| 程序本体 / 各版本 | `~/.local/share/claude` |
+| 运行时状态 | `~/.local/state/claude` |
+| 用户配置 | `~/.claude` 目录、`~/.claude.json` 文件 |
+| 部分环境的配置 | `~/.config/claude` |
+| 项目级配置（若有） | 项目目录下的 `.claude`、`.mcp.json` |
+
+```
+# 1. 删除程序本体
+rm -f ~/.local/bin/claude
+rm -rf ~/.local/share/claude
+
+# 2. 删除配置、缓存与状态（这步才叫"彻底"）
+rm -rf ~/.claude
+rm -f ~/.claude.json
+rm -rf ~/.local/state/claude
+rm -rf ~/.config/claude
+```
+
+```
+npm uninstall -g @anthropic-ai/claude-code   # 曾 npm 安装
+brew uninstall claude-code                   # 曾 Homebrew 安装（视 formula 名而定）
+```

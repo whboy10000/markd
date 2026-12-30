@@ -187,8 +187,7 @@ impl HostAccess for FsHost {
                 .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
         }
         let tmp = path.with_extension("md.acp-tmp");
-        std::fs::write(&tmp, content)
-            .map_err(|e| format!("写入失败 {}：{e}", tmp.display()))?;
+        std::fs::write(&tmp, content).map_err(|e| format!("写入失败 {}：{e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("写入失败 {}：{e}", path.display())

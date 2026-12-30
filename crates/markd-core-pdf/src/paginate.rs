@@ -5,8 +5,8 @@ use crate::font::FontTable;
 use crate::layout::{BlockBg, FlowBlock, FlowLine};
 use crate::style::{FamilyRole, StyleResolver};
 use crate::tree::{
-    DrawPrim, FillRect, LayoutTree, OutlineItem, PageBands, PdfPageTree, Point, Rect,
-    Rgba, StrokeLine, TextContent, TextRun, WatermarkPrim,
+    DrawPrim, FillRect, LayoutTree, OutlineItem, PageBands, PdfPageTree, Point, Rect, Rgba,
+    StrokeLine, TextContent, TextRun, WatermarkPrim,
 };
 
 pub struct PaginateResult {
@@ -153,7 +153,13 @@ fn build_pages(
 
         let page = pages.last_mut().unwrap();
         let remaining = content_bottom - page.y;
-        let needed = space_before + block_h + if block.constraints.keep_with_next { next_probe } else { 0.0 };
+        let needed = space_before
+            + block_h
+            + if block.constraints.keep_with_next {
+                next_probe
+            } else {
+                0.0
+            };
         if block.page_break_before && page.has_content {
             pages.push(new_page());
         } else if page.has_content && block.constraints.keep_together && needed > remaining {
@@ -168,7 +174,10 @@ fn build_pages(
 
         while idx < block.lines.len() {
             if pages.len() > opts.max_pages {
-                return Err(format!("超过最大页数限制（{} 页），已中止导出", opts.max_pages));
+                return Err(format!(
+                    "超过最大页数限制（{} 页），已中止导出",
+                    opts.max_pages
+                ));
             }
             if cancel() {
                 return Err("已取消导出".into());
@@ -179,7 +188,11 @@ fn build_pages(
             let line = &block.lines[idx];
             let need = line.height;
             // 块级 keep_together：若整块放不下（并且当前页非空），先换页。
-            if idx == 0 && page.has_content && block.constraints.keep_together && block_h > content_bottom - page.y - space_before {
+            if idx == 0
+                && page.has_content
+                && block.constraints.keep_together
+                && block_h > content_bottom - page.y - space_before
+            {
                 pages.push(new_page());
                 continue;
             }
@@ -189,12 +202,15 @@ fn build_pages(
                 // 简化实现：当本块仅剩 1 行而本块已排 >= orphan 行时，直接换页；
                 // 当本块换页后行数不足 widow 时，回退本块在本页的最后 (widow - remaining) 行。
                 let lines_after = block.lines.len() - idx;
-                if block.constraints.widow_lines > 1 && lines_after < block.constraints.widow_lines {
+                if block.constraints.widow_lines > 1 && lines_after < block.constraints.widow_lines
+                {
                     let want = block.constraints.widow_lines - lines_after;
                     let mut moved = 0;
                     while moved < want && emitted_on_this_page > block.constraints.orphan_lines {
                         if let Some(last_page) = pages.last_mut() {
-                            if let Some((pop_y, pop_line)) = pop_last_block_line(last_page, block, page_w, content_x) {
+                            if let Some((pop_y, pop_line)) =
+                                pop_last_block_line(last_page, block, page_w, content_x)
+                            {
                                 let _ = pop_y;
                                 let _ = pop_line;
                                 moved += 1;
@@ -212,7 +228,11 @@ fn build_pages(
                     let n = block.repeat_header_lines.min(block.lines.len());
                     for hl in &block.lines[..n] {
                         let y = page.y;
-                        let prims = hl.prims.iter().map(|p| p.shifted(content_x, y)).collect::<Vec<_>>();
+                        let prims = hl
+                            .prims
+                            .iter()
+                            .map(|p| p.shifted(content_x, y))
+                            .collect::<Vec<_>>();
                         page.prims.extend(prims);
                         page.y += hl.height;
                         page.has_content = true;
@@ -282,7 +302,8 @@ fn build_pages(
                         j >= block.lines.len(),
                         style,
                     );
-                    page.prims.splice(block_page_start..block_page_start, bg_prims);
+                    page.prims
+                        .splice(block_page_start..block_page_start, bg_prims);
                 }
             }
             let _ = bg_insert_at;
@@ -392,7 +413,11 @@ fn background_prims(
     style: &StyleResolver,
 ) -> Vec<DrawPrim> {
     let mut out = Vec::new();
-    let r = if first_chunk && last_chunk { bg.radius } else { 0.0 };
+    let r = if first_chunk && last_chunk {
+        bg.radius
+    } else {
+        0.0
+    };
     if let Some(fill) = bg.fill {
         out.push(DrawPrim::FillRect(FillRect {
             rect: Rect::new(x, y, w, h),
@@ -572,7 +597,13 @@ fn insert_watermark(
     );
 }
 
-fn expand_placeholders(t: &str, title: &str, page: usize, total: usize, _opts: &SelfPdfOptions) -> String {
+fn expand_placeholders(
+    t: &str,
+    title: &str,
+    page: usize,
+    total: usize,
+    _opts: &SelfPdfOptions,
+) -> String {
     t.replace("{title}", title)
         .replace("{page}", &page.to_string())
         .replace("{total}", &total.to_string())

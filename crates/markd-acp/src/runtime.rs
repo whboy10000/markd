@@ -8,22 +8,20 @@ use crate::convert::{
     session_update_to_acp, stop_reason_str, tool_call_update_to_info,
 };
 use crate::paths::{path_to_file_uri, slice_lines, validate_workspace_path};
+use crate::types::AgentConfig;
 use crate::types::{
     AcpCommand, AcpEvent, AcpUpdate, ConnectionState, HostReply, HostRequest, McpServerSpec,
     SessionConfigValue,
 };
-use crate::types::AgentConfig;
-use agent_client_protocol::schema::v1::{
-    CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities, HttpHeader,
-    Implementation, EnvVariable, InitializeRequest, McpServer, McpServerHttp, McpServerStdio,
-    NewSessionRequest, PromptRequest,
-    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResourceLink, SelectedPermissionOutcome,
-    SessionConfigOptionValue, SessionId, SessionNotification,
-    SetSessionConfigOptionRequest, TextContent,
-    WriteTextFileRequest, WriteTextFileResponse,
-};
 use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::schema::v1::{
+    CancelNotification, ClientCapabilities, ContentBlock, EnvVariable, FileSystemCapabilities,
+    HttpHeader, Implementation, InitializeRequest, McpServer, McpServerHttp, McpServerStdio,
+    NewSessionRequest, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
+    SelectedPermissionOutcome, SessionConfigOptionValue, SessionId, SessionNotification,
+    SetSessionConfigOptionRequest, TextContent, WriteTextFileRequest, WriteTextFileResponse,
+};
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo, Responder, on_receive_notification,
     on_receive_request,
@@ -96,10 +94,7 @@ impl AcpRuntime {
             .expect("启动 ACP 后台线程失败");
 
         Self {
-            handle: AcpHandle {
-                cmd_tx,
-                pending,
-            },
+            handle: AcpHandle { cmd_tx, pending },
             events: event_rx,
             thread: Some(thread),
         }
@@ -264,7 +259,12 @@ async fn worker_main(
 fn agent_search_path() -> String {
     let mut dirs: Vec<String> = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/bin").to_string_lossy().into_owned());
+        dirs.push(
+            PathBuf::from(home)
+                .join(".local/bin")
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     for fixed in ["/opt/homebrew/bin", "/usr/local/bin"] {
         dirs.push(fixed.to_string());

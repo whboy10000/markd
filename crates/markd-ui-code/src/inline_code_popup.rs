@@ -1264,9 +1264,9 @@ pub fn show(
                         body_top - full.top() + step,
                         "背景颜色",
                     );
-                    if let Some(new_bg) =
-                        swatch_row(ui, &p, &p_screen, theme, y1, x1, &BG_COLORS, &c.bg, true, "icp_bg")
-                    {
+                    if let Some(new_bg) = swatch_row(
+                        ui, &p, &p_screen, theme, y1, x1, &BG_COLORS, &c.bg, true, "icp_bg",
+                    ) {
                         c.bg = new_bg;
                     }
                     // 右侧 hex 徽章

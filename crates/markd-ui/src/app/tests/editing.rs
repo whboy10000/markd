@@ -1126,9 +1126,10 @@ fn quote_color_click_inside_body_keeps_span_tags_hidden() {
 /// 右半边）再按退格，必须精确删掉整段 HTML 标签源码，不能把选区错映射到正文、
 /// 把正文删掉。
 
-/// 回归：行内公式进入编辑态（部分源码模式）后，`$E = mc^2$` 的源码原样露出，
-/// 左侧 `$` 必须和公式内容一起参与拖选/删除。此前 `$` 被 `glyph_flags` 当成
-/// 隐藏标记、按 plain 坐标换算，拖选蓝底从 `E` 才开始，左侧 `$` 选不中。
+/// 回归：行内公式在光标落到首字前的边界后进入部分源码模式（`$E = mc^2$`
+/// 的定界符露出），左侧 `$` 必须和公式内容一起参与拖选/删除。此前 `$` 被
+/// `glyph_flags` 当成隐藏标记、按 plain 坐标换算，拖选蓝底从 `E` 才开始，
+/// 左侧 `$` 选不中；光标不在边界时定界符本身应保持隐藏（由 inline_job 单测钉住）。
 #[test]
 fn inline_math_left_dollar_is_selectable_and_deletable() {
     let ctx = egui::Context::default();
@@ -1140,6 +1141,12 @@ fn inline_math_left_dollar_is_selectable_and_deletable() {
     app.editor.focus_req = Some(0);
     let mut frame = eframe::Frame::_new_kittest();
     for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 默认光标不在公式首字前，`$` 定界符隐藏；先把光标落到首字前（开 `$`
+    // 之后的插入点）进入部分源码模式，再验证露出的源码可以整段拖选删除。
+    app.editor.caret_req = Some((0, 1));
+    for _ in 0..4 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -1189,6 +1196,74 @@ fn inline_math_left_dollar_is_selectable_and_deletable() {
         "",
         "退格应删除包含左侧 `$` 的整段行内公式源码，实际 {:?}",
         app.doc.source()
+    );
+}
+
+/// 行内公式与标题 / 行内代码同口径：点击公式正文（光标在正文内部）时
+/// `$` 定界符隐藏，不进入部分源码模式；只有光标落到公式首字之前的
+/// 插入点才露出 `$…$` 源码，方便改公式。
+#[test]
+fn inline_math_delimiters_reveal_only_at_first_char_boundary() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("前 $x+y$ 后", None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let visible = |shapes: &[egui::epaint::ClippedShape]| {
+        let mut out = String::new();
+        for cs in shapes {
+            if let egui::Shape::Text(t) = &cs.shape
+                && t.galley.text().contains("x+y")
+                && t.pos.y > EDITOR_TOP
+            {
+                for sec in &t.galley.job.sections {
+                    let r = sec.byte_range.start.0..sec.byte_range.end.0;
+                    if sec.format.font_id.size >= 1.0 && sec.format.color.a() > 0 {
+                        out.push_str(&t.galley.job.text[r]);
+                    }
+                }
+                break;
+            }
+        }
+        out
+    };
+    // 光标在公式正文内部（`x` 之后）：不露出 `$`，正文保持可见。
+    app.editor.caret_req = Some((0, 4));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let inside = visible(&shapes);
+    assert_eq!(
+        inside, "前 x+y 后",
+        "光标在公式正文内部时定界符应隐藏，实际可见文本 {inside:?}"
+    );
+    // 光标落在公式首字 `x` 之前的插入点（开 `$` 之后）：露出 `$…$`。
+    app.editor.caret_req = Some((0, 3));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let boundary = visible(&shapes);
+    assert_eq!(
+        boundary, "前 $x+y$ 后",
+        "光标停在公式首字前时应进入部分源码模式，实际可见文本 {boundary:?}"
+    );
+    // 回到正文内部（`y` 之后）：定界符重新隐藏。
+    app.editor.caret_req = Some((0, 6));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let back = visible(&shapes);
+    assert_eq!(
+        back, "前 x+y 后",
+        "光标离开首字前边界后应恢复隐藏定界符，实际可见文本 {back:?}"
     );
 }
 
@@ -1513,7 +1588,10 @@ fn partial_footnote_selection_keeps_footnote_definition() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     assert!(
-        matches!(app.doc.blocks.get(fi), Some(crate::ast::Block::Footnote { .. })),
+        matches!(
+            app.doc.blocks.get(fi),
+            Some(crate::ast::Block::Footnote { .. })
+        ),
         "删掉部分脚注正文后仍是脚注块: {:?}",
         app.doc.source()
     );
@@ -1612,8 +1690,7 @@ fn font_color_on_duplicate_text_after_block_ref_colors_the_selected_occurrence()
     }
     let src = app.doc.source();
     assert_eq!(
-        src,
-        "前文 [[文档#标题|文档]] 尾部的<span style=\"color:#ff0000\">文档</span>",
+        src, "前文 [[文档#标题|文档]] 尾部的<span style=\"color:#ff0000\">文档</span>",
         "颜色应只包住所选的尾部「文档」，不能改动块引用里的同名字"
     );
     assert!(
@@ -1652,7 +1729,12 @@ fn backspace_deletes_footnote_selected_after_clicking_card() {
 
     // 点击脚注卡片右侧进入编辑（此前会留下零长度 cross_sel）。
     let p = pos + egui::vec2(size.x - 2.0, size.y * 0.5);
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p)],
+    );
     run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, true)]);
     run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
     for _ in 0..4 {

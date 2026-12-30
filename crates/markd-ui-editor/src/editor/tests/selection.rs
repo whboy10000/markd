@@ -1618,16 +1618,8 @@ fn code_gutter_divider_stays_visible_when_line_numbers_hidden() {
     let cases = [
         ("代码块渲染态", "说明\n\n```rust\nfn a() {}\n```", false),
         ("代码块编辑态", "说明\n\n```rust\nfn a() {}\n```", true),
-        (
-            "代码组渲染态",
-            &format!("说明\n\n{group}"),
-            false,
-        ),
-        (
-            "代码组编辑态",
-            &format!("说明\n\n{group}"),
-            true,
-        ),
+        ("代码组渲染态", &format!("说明\n\n{group}"), false),
+        ("代码组编辑态", &format!("说明\n\n{group}"), true),
     ];
     fn collect_gutter_lines(shape: &egui::Shape, out: &mut Vec<egui::Stroke>) {
         match shape {

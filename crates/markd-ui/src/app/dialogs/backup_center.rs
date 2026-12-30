@@ -209,10 +209,7 @@ impl MarkdApp {
                 return;
             };
             if !path.exists() {
-                self.notify(
-                    ctx,
-                    format!("原文档已不存在：{}", path.display()),
-                );
+                self.notify(ctx, format!("原文档已不存在：{}", path.display()));
                 return;
             }
             self.open_file(path);
@@ -222,7 +219,13 @@ impl MarkdApp {
             }
         }
         self.backup.close_center();
-        self.apply_backup_restore(ctx, RestoreRequest { version_no, content });
+        self.apply_backup_restore(
+            ctx,
+            RestoreRequest {
+                version_no,
+                content,
+            },
+        );
     }
 }
 
@@ -234,12 +237,16 @@ fn draw_backup_center(
 ) -> BackupCenterAction {
     let pal = CenterPalette::from_theme(theme);
     let screen = ctx.content_rect();
-    let w = (screen.width() - 96.0).clamp(640.0, 1180.0).min(screen.width() - 24.0);
-    let h = (screen.height() - 88.0).clamp(460.0, 700.0).min(screen.height() - 24.0);
-    let default_pos = egui::pos2(
-        screen.center().x - w * 0.5,
-        screen.center().y - h * 0.5,
-    );
+    // 紧凑尺寸：状态栏入口打开的是轻量备份中心，不再铺满大半个编辑窗口。
+    // 宽度上限 780 仍能容纳左栏「标题 + 搜索框 + 设置链接」与两列表头；
+    // 高度上限 500 约显示 5~6 行备份记录，更多内容交给列表滚动。
+    let w = (screen.width() - 96.0)
+        .clamp(640.0, 780.0)
+        .min(screen.width() - 24.0);
+    let h = (screen.height() - 88.0)
+        .clamp(420.0, 500.0)
+        .min(screen.height() - 24.0);
+    let default_pos = egui::pos2(screen.center().x - w * 0.5, screen.center().y - h * 0.5);
     let mut pos = state.pos.unwrap_or(default_pos);
     let min_x = screen.left() + 8.0;
     let max_x = (screen.right() - 8.0 - w).max(min_x);
@@ -331,7 +338,8 @@ fn draw_backup_center(
 
             // 标题
             let title_font = FontId::proportional(14.0);
-            let title_galley = p.layout_no_wrap("备份中心".to_string(), title_font.clone(), pal.text_topbar);
+            let title_galley =
+                p.layout_no_wrap("备份中心".to_string(), title_font.clone(), pal.text_topbar);
             p.galley(
                 egui::pos2(topbar.left() + 86.0, cy - title_galley.size().y * 0.5),
                 title_galley,
@@ -418,10 +426,7 @@ fn draw_backup_center(
                 paint_sun(&p, theme_icon_center, 6.5, icon_color);
             }
             p.text(
-                egui::pos2(
-                    theme_rect.left() + 9.0 + 13.0 + 5.0,
-                    cy,
-                ),
+                egui::pos2(theme_rect.left() + 9.0 + 13.0 + 5.0, cy),
                 egui::Align2::LEFT_CENTER,
                 theme_label,
                 FontId::proportional(12.0),
@@ -462,7 +467,8 @@ fn draw_backup_center(
                     Stroke::new(1.0, pal.text_vip),
                 );
             }
-            let vip_galley = p.layout_no_wrap("开通会员".to_string(), action_font.clone(), pal.text_vip);
+            let vip_galley =
+                p.layout_no_wrap("开通会员".to_string(), action_font.clone(), pal.text_vip);
             p.galley(
                 egui::pos2(vip_rect.left(), cy - vip_galley.size().y * 0.5),
                 vip_galley,
@@ -496,10 +502,13 @@ fn draw_backup_center(
                 egui::pos2(window_rect.left() + 12.0, topbar.bottom() + 12.0),
                 egui::pos2(window_rect.right() - 12.0, window_rect.bottom() - 12.0),
             );
-            let right_w = 254.0;
+            let right_w = 190.0;
             let left_rect = egui::Rect::from_min_max(
                 main.left_top(),
-                egui::pos2((main.right() - right_w - 10.0).max(main.left() + 260.0), main.bottom()),
+                egui::pos2(
+                    (main.right() - right_w - 10.0).max(main.left() + 260.0),
+                    main.bottom(),
+                ),
             );
             let right_rect = egui::Rect::from_min_max(
                 egui::pos2(left_rect.right() + 10.0, main.top()),
@@ -517,8 +526,10 @@ fn draw_backup_center(
 
             // 右栏占位卡片（上下两块，业务暂不实现）
             let right_h = right_rect.height();
-            let top_card_h = 239.0f32.min((right_h - 10.0).max(0.0));
-            let top_card = egui::Rect::from_min_size(right_rect.min, egui::vec2(right_w, top_card_h));
+            let top_card_h =
+                ((right_h - 10.0) * 0.47).clamp(120.0, (right_h - 10.0).max(0.0));
+            let top_card =
+                egui::Rect::from_min_size(right_rect.min, egui::vec2(right_w, top_card_h));
             p.rect_filled(top_card, 10.0, pal.bg_card);
             p.rect_stroke(
                 top_card,
@@ -556,10 +567,7 @@ fn draw_backup_center(
             );
             paint_semibold_text(
                 &p,
-                egui::pos2(
-                    inner_left,
-                    head_cy - panel_title_galley.size().y * 0.5,
-                ),
+                egui::pos2(inner_left, head_cy - panel_title_galley.size().y * 0.5),
                 "本地备份",
                 panel_title_font,
                 pal.text_title,
@@ -640,8 +648,12 @@ fn draw_backup_center(
             );
             let old_weak = ui.visuals().weak_text_color;
             ui.visuals_mut().weak_text_color = Some(pal.text_placeholder);
-            ui.visuals_mut().selection.bg_fill =
-                Color32::from_rgba_unmultiplied(pal.blue_solid.r(), pal.blue_solid.g(), pal.blue_solid.b(), 90);
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgba_unmultiplied(
+                pal.blue_solid.r(),
+                pal.blue_solid.g(),
+                pal.blue_solid.b(),
+                90,
+            );
             ui.visuals_mut().selection.stroke = Stroke::new(1.0, pal.blue_solid);
             let search_resp = ui.put(
                 edit_rect,
@@ -749,9 +761,7 @@ fn draw_backup_center(
                 .docs
                 .iter()
                 .enumerate()
-                .filter(|(_, d)| {
-                    query.is_empty() || d.name.to_lowercase().contains(&query)
-                })
+                .filter(|(_, d)| query.is_empty() || d.name.to_lowercase().contains(&query))
                 .map(|(i, _)| i)
                 .collect();
             let mut rows: Vec<VisibleRow> = Vec::new();
@@ -798,10 +808,7 @@ fn draw_backup_center(
                             .clone()
                             .unwrap_or_else(|| "没有符合条件的备份文档".to_string());
                         rp.text(
-                            egui::pos2(
-                                list_rect.center().x,
-                                list_rect.top() + 48.0,
-                            ),
+                            egui::pos2(list_rect.center().x, list_rect.top() + 48.0),
                             egui::Align2::CENTER_TOP,
                             tip,
                             FontId::proportional(13.0),
@@ -815,7 +822,7 @@ fn draw_backup_center(
                         let version = row.version_idx.map(|vi| &doc.versions[vi]);
                         let version_no = version.map(|v| v.version_no).unwrap_or(0);
                         let (row_rect, row_resp) = ui.allocate_exact_size(
-                            egui::vec2(list_rect.width(), 59.0),
+                            egui::vec2(list_rect.width(), 52.0),
                             if is_sub {
                                 egui::Sense::click()
                             } else {
@@ -834,7 +841,8 @@ fn draw_backup_center(
                         let row_cy = inner_row.center().y;
                         let hovered = ui.rect_contains_pointer(row_rect)
                             && inner_row.contains(
-                                ctx.input(|i| i.pointer.hover_pos()).unwrap_or(egui::Pos2::ZERO),
+                                ctx.input(|i| i.pointer.hover_pos())
+                                    .unwrap_or(egui::Pos2::ZERO),
                             );
                         if hovered {
                             rp.rect_filled(inner_row, 0.0, pal.row_hover);
@@ -876,11 +884,7 @@ fn draw_backup_center(
                                     egui::pos2(cx, row_cy + 2.5),
                                 ]
                             };
-                            rp.add(egui::Shape::convex_polygon(
-                                pts,
-                                pal.caret,
-                                Stroke::NONE,
-                            ));
+                            rp.add(egui::Shape::convex_polygon(pts, pal.caret, Stroke::NONE));
                             if caret_resp.clicked() {
                                 toggle_collapse = Some(doc.doc_key.clone());
                             }
@@ -921,13 +925,8 @@ fn draw_backup_center(
                         let name_x = inner_row.left() + 82.0;
                         let name_max_w = ((inner_row.right() - 204.0 - 4.0) - name_x).max(24.0);
                         let name_font = FontId::proportional(13.0);
-                        let name_galley = layout_ellipsis(
-                            &rp,
-                            &doc.name,
-                            name_font,
-                            pal.text_file,
-                            name_max_w,
-                        );
+                        let name_galley =
+                            layout_ellipsis(&rp, &doc.name, name_font, pal.text_file, name_max_w);
                         rp.galley(
                             egui::pos2(name_x, row_cy - name_galley.size().y * 0.5),
                             name_galley,
@@ -964,11 +963,8 @@ fn draw_backup_center(
                         if is_sub && row_resp.clicked() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             if let Some(v) = version {
-                                restore = Some((
-                                    doc.doc_key.clone(),
-                                    v.version_no,
-                                    doc.path.clone(),
-                                ));
+                                restore =
+                                    Some((doc.doc_key.clone(), v.version_no, doc.path.clone()));
                             }
                         } else if is_sub && row_resp.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -987,8 +983,7 @@ fn draw_backup_center(
                     egui::pos2(left_rect.right() - 2.0, left_rect.bottom() - 4.0),
                 );
                 let track_h = track_rect.height();
-                let thumb_h = (track_h * viewport_h / content_h)
-                    .clamp(24.0, track_h);
+                let thumb_h = (track_h * viewport_h / content_h).clamp(24.0, track_h);
                 let travel = (track_h - thumb_h).max(1.0);
                 let frac = (state.scroll_y / max_scroll).clamp(0.0, 1.0);
                 let thumb_top = track_rect.top() + travel * frac;
@@ -1003,14 +998,13 @@ fn draw_backup_center(
                 );
                 if scroll_resp.dragged() {
                     let delta = ctx.input(|i| i.pointer.delta());
-                    state.scroll_y = (state.scroll_y + delta.y / travel * max_scroll)
-                        .clamp(0.0, max_scroll);
+                    state.scroll_y =
+                        (state.scroll_y + delta.y / travel * max_scroll).clamp(0.0, max_scroll);
                     ctx.request_repaint();
                 } else if scroll_resp.clicked()
                     && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
                 {
-                    let click_y = (pos.y - track_rect.top() - thumb_h * 0.5)
-                        .clamp(0.0, travel);
+                    let click_y = (pos.y - track_rect.top() - thumb_h * 0.5).clamp(0.0, travel);
                     state.scroll_y = (click_y / travel * max_scroll).clamp(0.0, max_scroll);
                     ctx.request_repaint();
                 }
@@ -1127,10 +1121,7 @@ fn paint_gear(p: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) 
         let angle = std::f32::consts::FRAC_PI_4 * i as f32;
         let dir = egui::vec2(angle.cos(), angle.sin());
         p.line_segment(
-            [
-                center + dir * (5.0 * s),
-                center + dir * (6.8 * s),
-            ],
+            [center + dir * (5.0 * s), center + dir * (6.8 * s)],
             Stroke::new(1.4, color),
         );
     }
@@ -1143,10 +1134,7 @@ fn paint_sun(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
         let angle = std::f32::consts::FRAC_PI_4 * i as f32;
         let dir = egui::vec2(angle.cos(), angle.sin());
         p.line_segment(
-            [
-                center + dir * (5.4 * s),
-                center + dir * (6.8 * s),
-            ],
+            [center + dir * (5.4 * s), center + dir * (6.8 * s)],
             Stroke::new(1.4, color),
         );
     }

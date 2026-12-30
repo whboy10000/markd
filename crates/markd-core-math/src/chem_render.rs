@@ -65,17 +65,9 @@ impl ChemPalette {
         // 条件胶囊与反应箭头/↑↓ 共用同一主题强调色：底与描边只是它的
         // 低透明度/浅混合，文字直接用 primary，避免蓝、靛、青几种色调混用。
         let (cond_bg, cond_line, cond_ink) = if dark {
-            (
-                alpha(primary, 0.18),
-                alpha(primary, 0.42),
-                primary,
-            )
+            (alpha(primary, 0.18), alpha(primary, 0.42), primary)
         } else {
-            (
-                mix(card, primary, 0.10),
-                alpha(primary, 0.28),
-                primary,
-            )
+            (mix(card, primary, 0.10), alpha(primary, 0.28), primary)
         };
         Self {
             dark,
@@ -1103,10 +1095,7 @@ fn shifted_ops(dst: &mut Vec<ChemOp>, src: &[ChemOp], delta: Vec2) {
 /// 源码里的换行会按行拆开，逐行排版后纵向堆叠。
 pub fn chem_layout(ctx: &Context, raw: &str, base_size: f32, pal: &ChemPalette) -> ChemLayout {
     let norm = normalize_chem(raw);
-    let mut lines = norm
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
+    let mut lines = norm.lines().map(str::trim).filter(|line| !line.is_empty());
     let Some(first_line) = lines.next() else {
         return build_layout(ctx, raw, base_size, false, pal);
     };
@@ -1535,11 +1524,9 @@ mod tests {
                 l.ops
                     .iter()
                     .find_map(|op| match op {
-                        ChemOp::Text { galley, .. } if galley.text() == needle => galley
-                            .job
-                            .sections
-                            .first()
-                            .map(|s| s.format.color),
+                        ChemOp::Text { galley, .. } if galley.text() == needle => {
+                            galley.job.sections.first().map(|s| s.format.color)
+                        }
                         _ => None,
                     })
                     .unwrap_or_else(|| panic!("找不到化学项「{needle}」"))
@@ -1618,9 +1605,7 @@ mod tests {
         );
         // 字号按最长单行计算，不应因为写了两行就把两行都缩小一档。
         assert_eq!(
-            chem_preview_font_size(
-                "CaCO3 ->[高温] CaO + CO2↑\nCaCO3 ->[高温] CaO + CO2↑"
-            ),
+            chem_preview_font_size("CaCO3 ->[高温] CaO + CO2↑\nCaCO3 ->[高温] CaO + CO2↑"),
             26.0
         );
     }

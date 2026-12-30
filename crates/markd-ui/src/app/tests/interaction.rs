@@ -2343,10 +2343,7 @@ fn table_settings_popup_shows_csv_entries() {
         })
         .collect();
     let has = |name: &str| texts.iter().any(|t| t == name);
-    assert!(
-        has("表格设置"),
-        "点击齿轮后浮层应打开；当前文字：{texts:?}"
-    );
+    assert!(has("表格设置"), "点击齿轮后浮层应打开；当前文字：{texts:?}");
     assert!(
         !has("表格快捷工具条"),
         "表格设置浮层不应再出现已被移除的顶部工具条开关；当前文字：{texts:?}"
@@ -2355,10 +2352,7 @@ fn table_settings_popup_shows_csv_entries() {
     assert!(has("导出 CSV"), "浮层里应有导出 CSV 按钮");
     assert!(has("导入 CSV"), "浮层里应有导入 CSV 按钮");
     assert!(has("折叠时保留预览"), "浮层里应有表格折叠预览设置");
-    assert!(
-        has("多列横向滚动"),
-        "浮层里应有超过 5 列时的横向滚动设置"
-    );
+    assert!(has("多列横向滚动"), "浮层里应有超过 5 列时的横向滚动设置");
     assert!(has("折叠全部表格"), "浮层里应有折叠全部表格按钮");
     assert!(has("展开全部表格"), "浮层里应有展开全部表格按钮");
     assert!(has("表格转图片"), "浮层里应有表格转图片卡片");
@@ -2419,7 +2413,12 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
         vec![egui::Event::PointerMoved(cell)],
     );
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(cell, true)]);
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(cell, false)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(cell, false)],
+    );
     let mut shapes = Vec::new();
     for _ in 0..3 {
         shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
@@ -3329,10 +3328,10 @@ fn code_block_and_group_context_menu_has_ai_section() {
     );
 }
 
-/// 代码块 / 代码组 / 数学公式 / 化学公式：右键菜单显示危险删除项，
+/// 代码块 / 代码组 / 数学公式 / 化学公式 / 内容提示：右键菜单显示危险删除项，
 /// 点击进入确认弹窗；取消保留块，确认后删除整块并可用撤销恢复。
 #[test]
-fn code_group_formula_blocks_can_be_deleted_from_context_menu() {
+fn code_group_formula_and_callout_blocks_can_be_deleted_from_context_menu() {
     let cases = [
         (
             "代码块",
@@ -3362,6 +3361,13 @@ fn code_group_formula_blocks_can_be_deleted_from_context_menu() {
             "删除化学公式",
             "H2CO3",
         ),
+        (
+            "内容提示",
+            "> [!TIP]\n> 内容提示正文\n\n普通段落",
+            "内容提示",
+            "删除内容提示",
+            "内容提示正文",
+        ),
     ];
 
     for (name, src, expected_header, delete_label, marker) in cases {
@@ -3375,12 +3381,16 @@ fn code_group_formula_blocks_can_be_deleted_from_context_menu() {
             run_real_frame(&ctx, &mut app, &mut frame, vec![]);
         }
         assert!(
-            matches!(
-                app.doc.blocks.first(),
-                Some(crate::ast::Block::Code { .. })
-                    | Some(crate::ast::Block::CodeGroup { .. })
-                    | Some(crate::ast::Block::Math { .. })
-            ),
+            app.doc.blocks.first().is_some_and(|b| matches!(
+                b,
+                crate::ast::Block::Code { .. }
+                    | crate::ast::Block::CodeGroup { .. }
+                    | crate::ast::Block::Math { .. }
+            ) || matches!(
+                b,
+                crate::ast::Block::Div { tag, .. }
+                    if crate::ast::callout_kind(tag).is_some()
+            )),
             "{name}: 块 0 类型不符：{:?}",
             app.doc.blocks.first().map(|b| b.source())
         );
@@ -3603,7 +3613,9 @@ fn inserted_table_empty_cell_caret_is_vertically_centered_and_left_aligned() {
                 if (points[0].y - points[1].y).abs() < 0.5 {
                     let x0 = points[0].x.min(points[1].x);
                     let x1 = points[0].x.max(points[1].x);
-                    (x1 - x0 > 300.0 && points[0].y > title.y + 8.0 && points[0].y < title.y + 120.0)
+                    (x1 - x0 > 300.0
+                        && points[0].y > title.y + 8.0
+                        && points[0].y < title.y + 120.0)
                         .then_some((points[0].y, x0, x1))
                 } else {
                     None
@@ -3616,7 +3628,10 @@ fn inserted_table_empty_cell_caret_is_vertically_centered_and_left_aligned() {
     hlines.dedup_by(|a, b| (a.0 - b.0).abs() < 0.6);
     let (top_y, row_left, _) = *hlines.first().expect("应找到数据行上边线");
     let (bottom_y, _, _) = *hlines.get(1).expect("应找到数据行下边线");
-    assert!(bottom_y - top_y > 18.0, "数据行高度异常：{top_y}..{bottom_y}");
+    assert!(
+        bottom_y - top_y > 18.0,
+        "数据行高度异常：{top_y}..{bottom_y}"
+    );
 
     // 点进第一行第一列的空单元格。
     let click = egui::pos2(title.x, (top_y + bottom_y) * 0.5);
@@ -3646,7 +3661,11 @@ fn inserted_table_empty_cell_caret_is_vertically_centered_and_left_aligned() {
                     && points[0].y.min(points[1].y) >= top_y - 2.0
                     && points[0].y.max(points[1].y) <= bottom_y + 2.0 =>
             {
-                Some((points[0].x, points[0].y.min(points[1].y), points[0].y.max(points[1].y)))
+                Some((
+                    points[0].x,
+                    points[0].y.min(points[1].y),
+                    points[0].y.max(points[1].y),
+                ))
             }
             _ => None,
         })
@@ -3664,10 +3683,6 @@ fn inserted_table_empty_cell_caret_is_vertically_centered_and_left_aligned() {
         "光标应靠左内边距：caret_x={caret_x:.1}，cell_left={row_left:.1}"
     );
 }
-
-
-
-
 
 /// 真实鼠标流程：在表格单元格里用「换行」拆出第二行后，点击第二行首字母时
 /// 不能被行左侧悬浮加号拦住（加号被横向 ScrollArea 夹进首列文字区时会误插一行、
@@ -3800,7 +3815,13 @@ fn table_cell_backspace_after_line_break_merges_lines() {
         })
         .expect("插入页应有「换行」盒子");
     click(&ctx, &mut app, &mut frame, line_break);
-    let draft = app.editor.table_draft.as_ref().expect("表格草稿还在").1.clone();
+    let draft = app
+        .editor
+        .table_draft
+        .as_ref()
+        .expect("表格草稿还在")
+        .1
+        .clone();
     assert_eq!(draft[1][0], "ahha\nhaha", "换行应把单元格拆成两行");
 
     // 点击第二行首字母：必须仍落在同一单元格（row=1, col=0, caret=5），
@@ -3810,13 +3831,16 @@ fn table_cell_backspace_after_line_break_merges_lines() {
     for cs in &shapes {
         text_shapes(&cs.shape, &mut ts);
     }
-    let hit = ts.iter().find_map(|t| {
-        if t.galley.text().contains("ahha") && t.galley.rows.len() >= 2 {
-            Some(t.pos + t.galley.rows[1].rect().left_center().to_vec2())
-        } else {
-            None
-        }
-    }).expect("应画出折成两行的单元格文字");
+    let hit = ts
+        .iter()
+        .find_map(|t| {
+            if t.galley.text().contains("ahha") && t.galley.rows.len() >= 2 {
+                Some(t.pos + t.galley.rows[1].rect().left_center().to_vec2())
+            } else {
+                None
+            }
+        })
+        .expect("应画出折成两行的单元格文字");
     click(&ctx, &mut app, &mut frame, hit);
     let cell = app.editor.table_cell.expect("点击后应有单元格光标");
     assert_eq!(
@@ -3824,14 +3848,26 @@ fn table_cell_backspace_after_line_break_merges_lines() {
         (1, 0, 5),
         "点第二行首字母后光标应落在第一数据格第二行行首，实际 {cell:?}"
     );
-    let draft = app.editor.table_draft.as_ref().expect("表格草稿还在").1.clone();
+    let draft = app
+        .editor
+        .table_draft
+        .as_ref()
+        .expect("表格草稿还在")
+        .1
+        .clone();
     assert_eq!(draft.len(), 4, "点击第二行首字母不应误插入新行：{draft:?}");
 
     let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![key(egui::Key::Backspace)]);
     for _ in 0..2 {
         let _ = run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    let draft = app.editor.table_draft.as_ref().expect("表格草稿还在").1.clone();
+    let draft = app
+        .editor
+        .table_draft
+        .as_ref()
+        .expect("表格草稿还在")
+        .1
+        .clone();
     assert_eq!(
         draft[1][0], "ahhahaha",
         "第二行行首退格应删掉换行、把两行合并"

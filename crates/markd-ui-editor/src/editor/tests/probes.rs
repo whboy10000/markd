@@ -10,63 +10,65 @@ fn probe_code_block_gap() {
     let mut state = EditorState::default();
     let ctx = egui::Context::default();
 
-    let mut run =
-        |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>, tag: &str| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 900.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let c = ui.ctx().clone();
-                    let _ = show_editor(
-                        ui,
-                        doc,
-                        state,
-                        &theme,
-                        &c,
-                        &mut images,
-                        None,
-                        &[],
-                        false,
-                        false,
-                        false,
-                        true,
-                        1,
-                        &mut actions,
-                    );
-                });
+    let mut run = |doc: &mut Document,
+                   state: &mut EditorState,
+                   events: Vec<egui::Event>,
+                   tag: &str| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    doc,
+                    state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    true,
+                    1,
+                    &mut actions,
+                );
             });
-            out.textures_delta.clear();
-            println!("--- [{tag}] ---");
-            for cs in &out.shapes {
-                match &cs.shape {
-                    egui::Shape::Rect(r) if r.fill == theme.code_bg_top && r.rect.width() > 200.0 => {
+        });
+        out.textures_delta.clear();
+        println!("--- [{tag}] ---");
+        for cs in &out.shapes {
+            match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == theme.code_bg_top && r.rect.width() > 200.0 => {
+                    println!(
+                        "  code_bg 盒子顶 {:.1} 底 {:.1}",
+                        r.rect.top(),
+                        r.rect.bottom()
+                    );
+                }
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text();
+                    if s.contains("前言") || s.contains("main") {
                         println!(
-                            "  code_bg 盒子顶 {:.1} 底 {:.1}",
-                            r.rect.top(),
-                            r.rect.bottom()
+                            "  文本 {:?} 顶 {:.1} 底 {:.1}",
+                            s.chars().take(6).collect::<String>(),
+                            t.pos.y + t.galley.rect.top(),
+                            t.pos.y + t.galley.rect.bottom(),
                         );
                     }
-                    egui::Shape::Text(t) => {
-                        let s = t.galley.text();
-                        if s.contains("前言") || s.contains("main") {
-                            println!(
-                                "  文本 {:?} 顶 {:.1} 底 {:.1}",
-                                s.chars().take(6).collect::<String>(),
-                                t.pos.y + t.galley.rect.top(),
-                                t.pos.y + t.galley.rect.bottom(),
-                            );
-                        }
-                    }
-                    _ => {}
                 }
+                _ => {}
             }
-        };
+        }
+    };
 
     run(&mut doc, &mut state, vec![], "渲染态");
     let click = egui::pos2(400.0, 90.0);

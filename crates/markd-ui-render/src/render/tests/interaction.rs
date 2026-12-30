@@ -372,11 +372,7 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
     let want = table_text_size(&theme, &table_display(&ctx));
     assert_eq!(want, 14.0, "正文 16px 时表格默认字号应为 14px");
     assert_eq!(size_of("名称"), Some(want), "表头字号应与表格字号一致");
-    assert_eq!(
-        size_of("内容"),
-        Some(want),
-        "表格正文字号应与表格字号一致"
-    );
+    assert_eq!(size_of("内容"), Some(want), "表格正文字号应与表格字号一致");
     let pal = table_palette(&theme);
     assert!(
         pal.line.a() > 24,
@@ -891,10 +887,7 @@ fn table_frame_and_grid_share_the_same_width() {
             if rect.height() > 100.0 && rect.width() > 100.0 && rect.width() < screen.width() {
                 card = Some(card.map_or(rect, |c| c.union(rect)));
             }
-            if (rect.height() - 28.0).abs() < 0.5
-                && rect.width() > 100.0
-                && rect.top() < 60.0
-            {
+            if (rect.height() - 28.0).abs() < 0.5 && rect.width() > 100.0 && rect.top() < 60.0 {
                 header_right = header_right.max(rect.right());
             }
         }
@@ -1089,7 +1082,10 @@ fn table_over_five_columns_shows_horizontal_scrollbar() {
         })
     };
     assert!(!has_scrollbar(5, true), "5 列不应出现横向滚动条");
-    assert!(!has_scrollbar(6, false), "关闭多列横向滚动后 6 列不应出现滚动条");
+    assert!(
+        !has_scrollbar(6, false),
+        "关闭多列横向滚动后 6 列不应出现滚动条"
+    );
     assert!(has_scrollbar(6, true), "开启后 6 列应显示横向滚动条");
 }
 

@@ -222,7 +222,11 @@ impl MarkdApp {
 
     /// 标签是否有未保存的修改（活动标签的状态在 self.doc 里）。
     pub(super) fn tab_dirty(&self, i: usize) -> bool {
-        if self.tabs.get(i).is_some_and(|t| t.kind != TabKind::Document) {
+        if self
+            .tabs
+            .get(i)
+            .is_some_and(|t| t.kind != TabKind::Document)
+        {
             return false;
         }
         if i == self.active && i < self.tabs.len() {
@@ -637,7 +641,7 @@ impl MarkdApp {
     pub(super) fn open_pandoc_export_dialog(&mut self) {
         let format = crate::pandoc::format_by_id(&self.config.pandoc_format)
             .copied()
-            .unwrap_or_else(|| *crate::pandoc::format_by_id("html5").unwrap());
+            .unwrap_or_else(|| *crate::pandoc::format_by_id("pdf").unwrap());
         let (dir, name) = match self.doc.path.as_deref() {
             Some(p) => (
                 p.parent()

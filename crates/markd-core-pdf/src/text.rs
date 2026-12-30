@@ -194,7 +194,10 @@ impl<'a> TextEngine<'a> {
                     StyleProperty::LineHeight(LineHeight::FontSizeRelative(line_height.max(1.0))),
                     range.clone(),
                 );
-                builder.push(StyleProperty::LetterSpacing(style.letter_spacing), range.clone());
+                builder.push(
+                    StyleProperty::LetterSpacing(style.letter_spacing),
+                    range.clone(),
+                );
                 builder.push(StyleProperty::Underline(false), range.clone());
                 builder.push(StyleProperty::Strikethrough(false), range.clone());
             }
@@ -238,7 +241,8 @@ impl<'a> TextEngine<'a> {
                         // 合并进同一个 GlyphRun；这里按我们的样式分段重新切分，避免把链接色/
                         // 下划线/高亮扩散到后面整段文字。
                         let run_obj = run.run();
-                        let Some(target_style) = run.glyphs().next().map(|g| g.style_index()) else {
+                        let Some(target_style) = run.glyphs().next().map(|g| g.style_index())
+                        else {
                             continue;
                         };
                         let font_index = run_obj.font().index;
@@ -264,7 +268,9 @@ impl<'a> TextEngine<'a> {
                             let r = cluster.text_range();
                             clusters.push((r.start, r.end, x, cluster.advance()));
                         }
-                        clusters.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+                        clusters.sort_by(|a, b| {
+                            a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)
+                        });
 
                         let mut ci = 0usize;
                         while ci < clusters.len() {
@@ -316,7 +322,8 @@ impl<'a> TextEngine<'a> {
                                 }));
                             }
                             if !visible.trim().is_empty() {
-                                let origin = Point::new(x, baseline_y + style.baseline_shift * size);
+                                let origin =
+                                    Point::new(x, baseline_y + style.baseline_shift * size);
                                 prims.push(DrawPrim::TextRun(TextRun {
                                     font: font_key,
                                     size,
@@ -416,4 +423,3 @@ fn style_index_at(runs: &[(Range<usize>, TextStyleSpec)], byte: usize) -> Option
         .position(|(r, _)| r.contains(&byte))
         .or_else(|| runs.iter().rposition(|(r, _)| r.start <= byte))
 }
-

@@ -109,12 +109,7 @@ pub(crate) fn mind_canvas_picker(
     if *more_open {
         let c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
         let mut rgb = [c.r(), c.g(), c.b()];
-        let out = markd_ui_color_picker::panel_body(
-            ui,
-            ("mind_canvas_bg_more",),
-            theme,
-            &mut rgb,
-        );
+        let out = markd_ui_color_picker::panel_body(ui, ("mind_canvas_bg_more",), theme, &mut rgb);
         if out.changed {
             let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             style.bg = Some(c);
@@ -246,12 +241,7 @@ pub(crate) fn mind_background_picker(
     if *more_open {
         let c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
         let mut rgb = [c.r(), c.g(), c.b()];
-        let out = markd_ui_color_picker::panel_body(
-            ui,
-            ("mind_canvas_bg_more2",),
-            theme,
-            &mut rgb,
-        );
+        let out = markd_ui_color_picker::panel_body(ui, ("mind_canvas_bg_more2",), theme, &mut rgb);
         if out.changed {
             let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             style.bg = Some(c);

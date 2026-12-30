@@ -6,8 +6,8 @@
 //! 3. 窗口居中显示阻塞式进度卡片，完成或失败才解除阻塞。
 
 use super::*;
-use markd_core_pdf::config::{ExportProgress, PaperSize, SelfPdfOptions};
 use markd_core_pdf::ExportRequest;
+use markd_core_pdf::config::{ExportProgress, PaperSize, SelfPdfOptions};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -179,7 +179,8 @@ impl SelfPdfExport {
         let cancel = Arc::clone(&self.cancel);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let cancelled = || token.load(Ordering::SeqCst) != generation_id || cancel.load(Ordering::SeqCst);
+            let cancelled =
+                || token.load(Ordering::SeqCst) != generation_id || cancel.load(Ordering::SeqCst);
             let tx_progress = tx.clone();
             let result = markd_core_pdf::export_pdf(&request, &cancel, &|p| {
                 if !cancelled() {
@@ -352,10 +353,10 @@ impl MarkdApp {
         let card_w = 392.0_f32;
         let card_h = 80.0_f32;
         let _modal = egui::Modal::new(egui::Id::unique("markd_self_pdf_progress_modal"))
-            .area(egui::Modal::default_area(egui::Id::unique(
-                "markd_self_pdf_progress_modal",
-            ))
-            .order(egui::Order::Tooltip))
+            .area(
+                egui::Modal::default_area(egui::Id::unique("markd_self_pdf_progress_modal"))
+                    .order(egui::Order::Tooltip),
+            )
             .backdrop_color(self.pdf_modal_backdrop())
             .frame(self.pdf_modal_frame(egui::Margin {
                 left: 24,
@@ -365,7 +366,8 @@ impl MarkdApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(card_w);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
                 let left = rect.left();
                 let right = rect.right();
                 let p = ui.painter();
@@ -461,10 +463,10 @@ impl MarkdApp {
         let card_h = 150.0_f32;
         let mut dismiss = false;
         let modal = egui::Modal::new(egui::Id::unique("markd_self_pdf_error_modal"))
-            .area(egui::Modal::default_area(egui::Id::unique(
-                "markd_self_pdf_error_modal",
-            ))
-            .order(egui::Order::Tooltip))
+            .area(
+                egui::Modal::default_area(egui::Id::unique("markd_self_pdf_error_modal"))
+                    .order(egui::Order::Tooltip),
+            )
             .backdrop_color(self.pdf_modal_backdrop())
             .frame(self.pdf_modal_frame(egui::Margin {
                 left: 24,
@@ -474,7 +476,8 @@ impl MarkdApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(card_w);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
                 let left = rect.left();
                 let right = rect.right();
                 let p = ui.painter();
@@ -489,9 +492,16 @@ impl MarkdApp {
                         if dark { 48 } else { 30 },
                     ),
                 );
-                let bang = p.layout_no_wrap("!".to_owned(), egui::FontId::proportional(18.0), theme.accent);
+                let bang = p.layout_no_wrap(
+                    "!".to_owned(),
+                    egui::FontId::proportional(18.0),
+                    theme.accent,
+                );
                 p.galley(
-                    egui::pos2(icon_c.x - bang.size().x * 0.5, icon_c.y - bang.size().y * 0.5),
+                    egui::pos2(
+                        icon_c.x - bang.size().x * 0.5,
+                        icon_c.y - bang.size().y * 0.5,
+                    ),
                     bang,
                     theme.accent,
                 );
@@ -502,7 +512,12 @@ impl MarkdApp {
                     egui::FontId::proportional(15.5),
                     theme.text,
                 );
-                let body = p.layout(message.clone(), egui::FontId::proportional(12.5), theme.text, card_w);
+                let body = p.layout(
+                    message.clone(),
+                    egui::FontId::proportional(12.5),
+                    theme.text,
+                    card_w,
+                );
                 p.galley(egui::pos2(left, rect.top() + 48.0), body, theme.text);
                 let btn_w = 104.0;
                 let btn_h = 34.0;
@@ -525,7 +540,11 @@ impl MarkdApp {
                 };
                 let accent2 = lighten(theme.accent, if dark { 34 } else { 42 });
                 super::paint::paint_gradient_rounded(p, r, 10, theme.accent, accent2);
-                let label = p.layout_no_wrap("知道了".to_owned(), egui::FontId::proportional(12.5), Color32::WHITE);
+                let label = p.layout_no_wrap(
+                    "知道了".to_owned(),
+                    egui::FontId::proportional(12.5),
+                    Color32::WHITE,
+                );
                 p.galley(
                     egui::pos2(
                         r.center().x - label.size().x * 0.5,
@@ -563,7 +582,6 @@ fn lighten(c: Color32, amount: u8) -> Color32 {
         c.b().saturating_add(amount),
     )
 }
-
 
 fn paper_label(paper: PaperSize) -> &'static str {
     match paper {
@@ -697,7 +715,11 @@ fn self_pdf_button(
     label: &str,
     primary: bool,
 ) -> bool {
-    let width = if label.chars().count() > 5 { 104.0 } else { 82.0 };
+    let width = if label.chars().count() > 5 {
+        104.0
+    } else {
+        82.0
+    };
     let height = 34.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let resp = ui.interact(
@@ -969,7 +991,10 @@ impl MarkdApp {
                                 });
                                 ui.add_space(8.0);
                                 self_pdf_section(ui, &theme, dark, "页面外观", |ui| {
-                                    ui.checkbox(&mut d.options.background, "使用主题背景（所见即所得）");
+                                    ui.checkbox(
+                                        &mut d.options.background,
+                                        "使用主题背景（所见即所得）",
+                                    );
                                     ui.add_space(2.0);
                                     ui.checkbox(&mut d.options.page_numbers, "页脚显示页码");
                                 });
@@ -1016,9 +1041,11 @@ impl MarkdApp {
                                         }
                                     });
                                     ui.label(
-                                        RichText::new("占位符：{title} 标题 · {page} 当前页 · {total} 总页数")
-                                            .small()
-                                            .color(theme.dim),
+                                        RichText::new(
+                                            "占位符：{title} 标题 · {page} 当前页 · {total} 总页数",
+                                        )
+                                        .small()
+                                        .color(theme.dim),
                                     );
                                 });
                                 ui.add_space(8.0);
@@ -1038,8 +1065,7 @@ impl MarkdApp {
                                     ui.add_space(2.0);
                                     ui.horizontal(|ui| {
                                         self_pdf_field(ui, &theme, "不透明度");
-                                        let mut pct =
-                                            (d.options.watermark.opacity * 100.0).round();
+                                        let mut pct = (d.options.watermark.opacity * 100.0).round();
                                         if ui
                                             .add(
                                                 egui::DragValue::new(&mut pct)
@@ -1050,7 +1076,8 @@ impl MarkdApp {
                                             )
                                             .changed()
                                         {
-                                            d.options.watermark.opacity = (pct / 100.0).clamp(0.01, 0.60);
+                                            d.options.watermark.opacity =
+                                                (pct / 100.0).clamp(0.01, 0.60);
                                         }
                                         ui.add_space(10.0);
                                         self_pdf_field(ui, &theme, "角度");
@@ -1177,7 +1204,6 @@ impl MarkdApp {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

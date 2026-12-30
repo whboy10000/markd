@@ -47,7 +47,12 @@ struct MockReply {
     body: String,
 }
 
-fn ok_reply(method: &'static str, path_prefix: &'static str, status: u16, body: impl Into<String>) -> MockReply {
+fn ok_reply(
+    method: &'static str,
+    path_prefix: &'static str,
+    status: u16,
+    body: impl Into<String>,
+) -> MockReply {
     MockReply {
         method,
         path_prefix,
@@ -308,12 +313,23 @@ fn home_login_button_opens_dialog_and_tabs_switch() {
     assert_eq!(app.account.mode, AuthMode::Login);
 
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
-    for t in ["登录 Markd", "账号", "密码", "记住账号和密码", "还没有账号？", "立即注册"] {
+    for t in [
+        "登录 Markd",
+        "账号",
+        "密码",
+        "记住账号和密码",
+        "还没有账号？",
+        "立即注册",
+    ] {
         assert!(has_text(&shapes, t), "登录弹窗应包含「{t}」");
     }
     let switch = text_pos(&shapes, "立即注册").expect("应有「立即注册」链接");
     pointer_click(&ctx, &mut app, &mut frame, switch);
-    assert_eq!(app.account.mode, AuthMode::Register, "点立即注册应切到注册页");
+    assert_eq!(
+        app.account.mode,
+        AuthMode::Register,
+        "点立即注册应切到注册页"
+    );
     assert!(app.account.dialog_open);
 
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
@@ -329,7 +345,10 @@ fn home_login_button_opens_dialog_and_tabs_switch() {
         assert!(has_text(&shapes, t), "注册弹窗应包含「{t}」");
     }
     // 注册页没有「记住账号和密码」
-    assert!(!has_text(&shapes, "记住账号和密码"), "注册页不应出现记住账号和密码选项");
+    assert!(
+        !has_text(&shapes, "记住账号和密码"),
+        "注册页不应出现记住账号和密码选项"
+    );
 
     // 点底部「去登录」切回登录页
     let back = text_pos(&shapes, "去登录").expect("应有「去登录」链接");
@@ -337,7 +356,12 @@ fn home_login_button_opens_dialog_and_tabs_switch() {
     assert_eq!(app.account.mode, AuthMode::Login);
 
     // Esc 关闭弹窗
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![key_event(egui::Key::Escape)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key_event(egui::Key::Escape)],
+    );
     assert!(!app.account.dialog_open, "Esc 应关闭登录弹窗");
 }
 
@@ -374,8 +398,14 @@ fn dialog_close_button_clears_passwords() {
     let close_pos = egui::pos2(card.right() - 26.0 - 15.0, card.top() + 24.0 + 23.0);
     pointer_click(&ctx, &mut app, &mut frame, close_pos);
     assert!(!app.account.dialog_open, "点 × 应关闭弹窗");
-    assert!(app.account.login_password.is_empty(), "关闭时应清空密码草稿");
-    assert_eq!(app.account.login_identifier, "alice", "账号可保留方便下次登录");
+    assert!(
+        app.account.login_password.is_empty(),
+        "关闭时应清空密码草稿"
+    );
+    assert_eq!(
+        app.account.login_identifier, "alice",
+        "账号可保留方便下次登录"
+    );
 }
 
 /// 注册表单的本地校验：用户名过短、密码过短、两次密码不一致都会就地报错且不发请求。
@@ -462,14 +492,21 @@ fn login_against_mock_backend_then_open_profile_and_logout() {
     pointer_click(&ctx, &mut app, &mut frame, submit);
 
     assert!(
-        pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_some()),
+        pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+            .account
+            .account
+            .is_some()),
         "mock 后端应返回登录成功"
     );
     let acc = app.account.account.clone().unwrap();
     assert_eq!(acc.user.username, "alice");
     assert_eq!(acc.tokens.access_token, "mock-access-1");
     assert!(!app.account.dialog_open, "登录成功后弹窗应关闭");
-    assert!(app.status.contains("欢迎回来，Alice"), "应弹出欢迎提示，实际：{}", app.status);
+    assert!(
+        app.status.contains("欢迎回来，Alice"),
+        "应弹出欢迎提示，实际：{}",
+        app.status
+    );
 
     // 检查发出的登录请求：路径、JSON 字段
     let reqs = server.requests();
@@ -478,21 +515,38 @@ fn login_against_mock_backend_then_open_profile_and_logout() {
         .find(|r| r.starts_with("POST /api/v1/auth/login"))
         .expect("应发出登录请求");
     let body = compact_json(login_req.split("\r\n\r\n").nth(1).unwrap_or_default());
-    assert!(body.contains(r#""identifier":"alice""#), "请求体缺 identifier：{body}");
+    assert!(
+        body.contains(r#""identifier":"alice""#),
+        "请求体缺 identifier：{body}"
+    );
     assert!(body.contains(r#""password":"Test@1234""#));
     assert!(body.contains(r#""remember_me":true"#));
 
     // 顶栏现在显示已登录昵称
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
-    assert!(!has_text(&shapes, "登录"), "已登录后顶栏不再显示「登录」胶囊");
+    assert!(
+        !has_text(&shapes, "登录"),
+        "已登录后顶栏不再显示「登录」胶囊"
+    );
     let chip = text_pos(&shapes, "Alice").expect("顶栏应显示用户昵称 Alice");
     assert!(chip.y < 100.0);
 
     // 点账号胶囊：像 WPS 一样打开「个人中心」标签页
     pointer_click(&ctx, &mut app, &mut frame, chip);
-    assert!(app.profile_page_active(), "点击已登录账号胶囊应打开个人中心标签页");
+    assert!(
+        app.profile_page_active(),
+        "点击已登录账号胶囊应打开个人中心标签页"
+    );
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
-    for t in ["个人中心", "Markd 超级会员", "会员权益", "账号与设备", "Markd 天使会员", "Markd 终身会员", "会员服务"] {
+    for t in [
+        "个人中心",
+        "Markd 超级会员",
+        "会员权益",
+        "账号与设备",
+        "Markd 天使会员",
+        "Markd 终身会员",
+        "会员服务",
+    ] {
         assert!(has_text(&shapes, t), "个人中心页应包含「{t}」");
     }
 
@@ -500,7 +554,10 @@ fn login_against_mock_backend_then_open_profile_and_logout() {
     let logout_pos = text_pos(&shapes, "退出账号").expect("个人中心顶栏应有退出账号");
     pointer_click(&ctx, &mut app, &mut frame, logout_pos);
     assert!(
-        pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_none()),
+        pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+            .account
+            .account
+            .is_none()),
         "退出登录后本地登录态应清空"
     );
     assert!(!app.profile_page_active(), "退出账号后应关闭个人中心标签页");
@@ -511,7 +568,9 @@ fn login_against_mock_backend_then_open_profile_and_logout() {
         .find(|r| r.starts_with("POST /api/v1/auth/logout"))
         .expect("应发出退出登录请求");
     assert!(
-        logout_req.to_ascii_lowercase().contains("authorization: bearer mock-access-1"),
+        logout_req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer mock-access-1"),
         "退出请求应携带 Bearer access token：{logout_req}"
     );
 
@@ -539,7 +598,10 @@ fn profile_devices_tab_loads_and_revokes_sessions() {
     app.account.login_identifier = "alice".into();
     app.account.login_password = "Test@1234".into();
     app.account.submit_login(&ctx);
-    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_some()));
+    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+        .account
+        .account
+        .is_some()));
 
     // 点首页账号胶囊 → 打开个人中心
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
@@ -551,7 +613,11 @@ fn profile_devices_tab_loads_and_revokes_sessions() {
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
     let tab = text_pos(&shapes, "账号与设备").expect("应有账号与设备页签");
     pointer_click(&ctx, &mut app, &mut frame, tab);
-    assert_eq!(app.profile.tab, crate::app::profile::ProfileTab::Devices, "点击页签应切到账号与设备");
+    assert_eq!(
+        app.profile.tab,
+        crate::app::profile::ProfileTab::Devices,
+        "点击页签应切到账号与设备"
+    );
     assert!(
         pump_until(&ctx, &mut app, &mut frame, 3000, |a| matches!(
             a.profile.sessions,
@@ -561,7 +627,17 @@ fn profile_devices_tab_loads_and_revokes_sessions() {
     );
 
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
-    for t in ["账号安全评分：", "在线设备：", "2 台", "登录设备", "MacBook Pro", "Windows PC", "当前", "本机在线", "下线"] {
+    for t in [
+        "账号安全评分：",
+        "在线设备：",
+        "2 台",
+        "登录设备",
+        "MacBook Pro",
+        "Windows PC",
+        "当前",
+        "本机在线",
+        "下线",
+    ] {
         assert!(has_text(&shapes, t), "账号与设备页应包含「{t}」");
     }
 
@@ -577,12 +653,21 @@ fn profile_devices_tab_loads_and_revokes_sessions() {
     );
     let reqs = server.requests();
     assert!(
-        reqs.iter().any(|r| r.starts_with("DELETE /api/v1/me/sessions/2")),
+        reqs.iter()
+            .any(|r| r.starts_with("DELETE /api/v1/me/sessions/2")),
         "应发出 DELETE /api/v1/me/sessions/2，实际：{:?}",
-        reqs.iter().map(|r| r.lines().next().unwrap_or("").to_string()).collect::<Vec<_>>()
+        reqs.iter()
+            .map(|r| r.lines().next().unwrap_or("").to_string())
+            .collect::<Vec<_>>()
     );
-    let del = reqs.iter().find(|r| r.starts_with("DELETE /api/v1/me/sessions/2")).unwrap();
-    assert!(del.to_ascii_lowercase().contains("authorization: bearer mock-access-1"));
+    let del = reqs
+        .iter()
+        .find(|r| r.starts_with("DELETE /api/v1/me/sessions/2"))
+        .unwrap();
+    assert!(
+        del.to_ascii_lowercase()
+            .contains("authorization: bearer mock-access-1")
+    );
     assert_eq!(app.status, "已下线该设备");
 }
 
@@ -617,14 +702,23 @@ fn remember_credentials_after_logout_prefills_login_form() {
     app.account.login_password = "Test@1234".into();
     app.account.remember_me = true;
     app.account.submit_login(&ctx);
-    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_some()));
+    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+        .account
+        .account
+        .is_some()));
     assert!(remember_path.is_file(), "登录成功后应写入 remember.json");
     let saved = std::fs::read_to_string(&remember_path).unwrap();
-    assert!(saved.contains("\"alice\"") && saved.contains("Test@1234"), "应记住账号与密码：{saved}");
+    assert!(
+        saved.contains("\"alice\"") && saved.contains("Test@1234"),
+        "应记住账号与密码：{saved}"
+    );
 
     // 退出登录：本地登录态清掉，但记住的凭据保留
     app.account.logout(&ctx);
-    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_none()));
+    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+        .account
+        .account
+        .is_none()));
     assert!(remember_path.is_file(), "退出登录不应清掉记住的账号密码");
     assert!(!account_path.exists(), "退出登录应清掉登录态文件");
 
@@ -636,20 +730,32 @@ fn remember_credentials_after_logout_prefills_login_form() {
     assert!(app.account.remember_me, "记住账号和密码保持勾选");
     // 已经有账号密码，不需要再输入直接提交就能登录
     app.account.submit_login(&ctx);
-    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_some()));
+    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+        .account
+        .account
+        .is_some()));
 
     // 取消勾选后退出再登录：不再回填密码，记忆文件被清掉
     app.account.logout(&ctx);
-    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_none()));
+    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+        .account
+        .account
+        .is_none()));
     app.account.open_login();
     app.account.remember_me = false;
     app.account.login_identifier = "alice".into();
     app.account.login_password = "Test@1234".into();
     app.account.submit_login(&ctx);
-    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a.account.account.is_some()));
+    assert!(pump_until(&ctx, &mut app, &mut frame, 3000, |a| a
+        .account
+        .account
+        .is_some()));
     assert!(!remember_path.exists(), "取消勾选后应清掉记住的账号密码");
     app.account.open_login();
-    assert!(app.account.login_password.is_empty(), "取消记住后不再回填密码");
+    assert!(
+        app.account.login_password.is_empty(),
+        "取消记住后不再回填密码"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -686,7 +792,10 @@ fn register_backend_error_is_shown_in_dialog() {
     assert_eq!(app.account.error.as_deref(), Some("用户名已被占用"));
     assert!(app.account.account.is_none());
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
-    assert!(has_text(&shapes, "用户名已被占用"), "弹窗内应展示后端错误文案");
+    assert!(
+        has_text(&shapes, "用户名已被占用"),
+        "弹窗内应展示后端错误文案"
+    );
 
     let reqs = server.requests();
     let reg_req = reqs
@@ -716,7 +825,8 @@ fn login_network_error_is_shown() {
     let submit = text_pos_max_y(&shapes, "登录").expect("应有登录主按钮");
     pointer_click(&ctx, &mut app, &mut frame, submit);
     assert!(
-        pump_until(&ctx, &mut app, &mut frame, 5000, |a| !a.account.busy && a.account.error.is_some()),
+        pump_until(&ctx, &mut app, &mut frame, 5000, |a| !a.account.busy
+            && a.account.error.is_some()),
         "连接失败应快速返回"
     );
     let err = app.account.error.clone().unwrap_or_default();
@@ -738,8 +848,9 @@ fn login_network_error_is_shown() {
 #[ignore = "需要本机 markd-backend 正在运行（127.0.0.1:8080）"]
 fn live_login_and_logout_against_real_backend() {
     let (ctx, mut app, mut frame) = setup();
-    app.account
-        .set_base_url(&std::env::var("MARKD_BACKEND_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()));
+    app.account.set_base_url(
+        &std::env::var("MARKD_BACKEND_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()),
+    );
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
     let login_pos = text_pos(&shapes, "登录").expect("首页顶栏应有「登录」按钮");
     pointer_click(&ctx, &mut app, &mut frame, login_pos);
@@ -749,7 +860,11 @@ fn live_login_and_logout_against_real_backend() {
     let submit = text_pos_max_y(&shapes, "登录").expect("应有登录主按钮");
     pointer_click(&ctx, &mut app, &mut frame, submit);
     assert!(
-        pump_until(&ctx, &mut app, &mut frame, 5000, |a| a.account.account.is_some() || a.account.error.is_some()),
+        pump_until(&ctx, &mut app, &mut frame, 5000, |a| a
+            .account
+            .account
+            .is_some()
+            || a.account.error.is_some()),
         "真实后端登录应在 5 秒内返回"
     );
     assert_eq!(app.account.error, None, "真实后端登录不应报错");
@@ -767,7 +882,10 @@ fn live_login_and_logout_against_real_backend() {
     let logout_pos = text_pos(&shapes, "退出账号").expect("个人中心顶栏应有退出账号");
     pointer_click(&ctx, &mut app, &mut frame, logout_pos);
     assert!(
-        pump_until(&ctx, &mut app, &mut frame, 5000, |a| a.account.account.is_none()),
+        pump_until(&ctx, &mut app, &mut frame, 5000, |a| a
+            .account
+            .account
+            .is_none()),
         "真实后端退出登录应在 5 秒内完成"
     );
     assert_eq!(app.status, "已退出登录");

@@ -34,7 +34,13 @@ impl FontTable {
     /// 找一个能承载该字体族的字体 key（渲染代码片段/表格等不走 shaping 的 TextRun 用）。
     pub fn key_for_role(&self, role: &FamilyRole) -> FontKey {
         let src = self.source_for(role);
-        let first = src.split(',').next().unwrap_or("").trim().trim_matches('\'').to_string();
+        let first = src
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('\'')
+            .to_string();
         if let Some(pos) = self.entries.iter().position(|e| e.family == first) {
             return pos;
         }
@@ -99,20 +105,28 @@ pub fn build_font_table() -> (FontTable, FontContext) {
         // 同一个字体字节（例如多个具名字族共享同一份）只注册一次，复用 family 名。
         if entries.iter().any(|e| {
             e.bytes.as_ptr() == bytes.as_ptr()
-                || (e.bytes.len() == bytes.len() && e.bytes.as_slice() == bytes.as_slice() && e.index == index)
+                || (e.bytes.len() == bytes.len()
+                    && e.bytes.as_slice() == bytes.as_slice()
+                    && e.index == index)
         }) {
             // 字节相同：按内容找已注册项
-            if let Some(pos) = entries.iter().position(|e| {
-                e.index == index && e.bytes.as_slice() == bytes.as_slice()
-            }) {
+            if let Some(pos) = entries
+                .iter()
+                .position(|e| e.index == index && e.bytes.as_slice() == bytes.as_slice())
+            {
                 key_to_idx.insert(key.clone(), pos);
                 key_to_family.insert(key.clone(), entries[pos].family.clone());
                 continue;
             }
         }
-        let before: Vec<String> = fcx.collection.family_names().map(|s| s.to_string()).collect();
+        let before: Vec<String> = fcx
+            .collection
+            .family_names()
+            .map(|s| s.to_string())
+            .collect();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            fcx.collection.register_fonts(Blob::from(bytes.clone()), None)
+            fcx.collection
+                .register_fonts(Blob::from(bytes.clone()), None)
         }));
         let families = match res {
             Ok(v) => v,
@@ -121,11 +135,13 @@ pub fn build_font_table() -> (FontTable, FontContext) {
                 continue;
             }
         };
-        let after: Vec<String> = fcx.collection.family_names().map(|s| s.to_string()).collect();
-        let mut new_names: Vec<String> = after
-            .into_iter()
-            .filter(|n| !before.contains(n))
+        let after: Vec<String> = fcx
+            .collection
+            .family_names()
+            .map(|s| s.to_string())
             .collect();
+        let mut new_names: Vec<String> =
+            after.into_iter().filter(|n| !before.contains(n)).collect();
         let family = families
             .first()
             .and_then(|(id, _)| fcx.collection.family_name(*id).map(|s| s.to_string()))
@@ -168,8 +184,27 @@ pub fn build_font_table() -> (FontTable, FontContext) {
     // 代码字体族：如果用户在设置里选了非默认字体，并存在具名字族就优先使用；
     // 没有具名字族时回退到 monospace（仍与编辑器代码链一致）。
     for (name, keys) in [
-        ("markd-code-bold", vec!["markd_jetbrains_mono_bold", "markd_puhuiti_bold", "markd_jetbrains_mono", "markd_pingfang", "markd_noto_sans_sc", "markd_yahei"]),
-        ("markd-bold", vec!["markd_puhuiti_bold", "markd_jetbrains_mono_bold", "markd_pingfang", "markd_noto_sans_sc", "markd_yahei"]),
+        (
+            "markd-code-bold",
+            vec![
+                "markd_jetbrains_mono_bold",
+                "markd_puhuiti_bold",
+                "markd_jetbrains_mono",
+                "markd_pingfang",
+                "markd_noto_sans_sc",
+                "markd_yahei",
+            ],
+        ),
+        (
+            "markd-bold",
+            vec![
+                "markd_puhuiti_bold",
+                "markd_jetbrains_mono_bold",
+                "markd_pingfang",
+                "markd_noto_sans_sc",
+                "markd_yahei",
+            ],
+        ),
     ] {
         let names: Vec<String> = keys
             .iter()
@@ -223,7 +258,7 @@ fn quote_family(name: &str) -> String {
 }
 
 pub fn apply_font_family(props: &mut Vec<StyleProperty<'static, ()>>, source: &str) {
-    props.push(StyleProperty::FontFamily(
-        parley::FontFamily::Source(std::borrow::Cow::Owned(source.to_string())),
-    ));
+    props.push(StyleProperty::FontFamily(parley::FontFamily::Source(
+        std::borrow::Cow::Owned(source.to_string()),
+    )));
 }

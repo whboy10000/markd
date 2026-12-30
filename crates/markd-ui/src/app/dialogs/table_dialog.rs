@@ -6,8 +6,8 @@
 use super::super::paint::{
     paint_crisp_rounded_fill, paint_crisp_rounded_stroke, paint_gradient_rounded,
 };
-use super::image_insert::{ImPalette, paint_close_button, paint_soft_shadow};
 use super::super::toolbar_reference_icons;
+use super::image_insert::{ImPalette, paint_close_button, paint_soft_shadow};
 use super::*;
 
 // 「插入表格」光标轻弹窗：10×8 快速网格 + 行列步进器 + 可选标题。
@@ -133,8 +133,7 @@ impl MarkdApp {
                 egui::vec2(1.0, 18.0),
             )
         });
-        let fits_above =
-            anchor.top() - PICKER_ANCHOR_GAP - PICKER_H_EST >= screen.top() + 8.0;
+        let fits_above = anchor.top() - PICKER_ANCHOR_GAP - PICKER_H_EST >= screen.top() + 8.0;
         let place_below = !fits_above;
         let min_cx = screen.left() + 8.0 + PICKER_W * 0.5;
         let max_cx = (screen.right() - 8.0 - PICKER_W * 0.5).max(min_cx);
@@ -151,12 +150,8 @@ impl MarkdApp {
         };
 
         let mut caption = self.table_caption_text.clone();
-        let mut rows = self
-            .table_picker_rows
-            .clamp(TABLE_MIN_ROWS, TABLE_MAX_ROWS);
-        let mut cols = self
-            .table_picker_cols
-            .clamp(TABLE_MIN_COLS, TABLE_MAX_COLS);
+        let mut rows = self.table_picker_rows.clamp(TABLE_MIN_ROWS, TABLE_MAX_ROWS);
+        let mut cols = self.table_picker_cols.clamp(TABLE_MIN_COLS, TABLE_MAX_COLS);
         let mut cancel = false;
         let mut confirm = false;
 
@@ -216,11 +211,7 @@ impl MarkdApp {
                         pal.primary,
                         "ref_table",
                     );
-                    let title = p.layout_no_wrap(
-                        "插入表格".to_owned(),
-                        bold(13.5),
-                        pal.ink,
-                    );
+                    let title = p.layout_no_wrap("插入表格".to_owned(), bold(13.5), pal.ink);
                     p.galley(
                         egui::pos2(
                             icon_rect.right() + 8.0,
@@ -263,8 +254,7 @@ impl MarkdApp {
                                 .id_salt("table_picker_caption_child"),
                         );
                         child.spacing_mut().item_spacing.x = 0.0;
-                        child.style_mut().visuals.selection.bg_fill =
-                            accent_alpha(pal.primary, 70);
+                        child.style_mut().visuals.selection.bg_fill = accent_alpha(pal.primary, 70);
                         child.style_mut().visuals.selection.stroke =
                             egui::Stroke::new(1.0, pal.primary);
                         let edit = egui::TextEdit::singleline(&mut caption)
@@ -275,9 +265,7 @@ impl MarkdApp {
                             .font(egui::FontId::proportional(12.0))
                             .text_color(pal.ink)
                             .char_limit(80)
-                            .hint_text(
-                                egui::RichText::new("表格标题（可选）").color(pal.muted),
-                            );
+                            .hint_text(egui::RichText::new("表格标题（可选）").color(pal.muted));
                         child.add(edit).on_hover_cursor(egui::CursorIcon::Text)
                     };
                     if cap_resp.changed() {
@@ -427,27 +415,18 @@ impl MarkdApp {
                             let stroke = egui::Stroke::new(1.6, color);
                             let c = btn_rect.center();
                             painter.line_segment(
-                                [
-                                    egui::pos2(c.x - 3.8, c.y),
-                                    egui::pos2(c.x + 3.8, c.y),
-                                ],
+                                [egui::pos2(c.x - 3.8, c.y), egui::pos2(c.x + 3.8, c.y)],
                                 stroke,
                             );
                             if is_plus {
                                 painter.line_segment(
-                                    [
-                                        egui::pos2(c.x, c.y - 3.8),
-                                        egui::pos2(c.x, c.y + 3.8),
-                                    ],
+                                    [egui::pos2(c.x, c.y - 3.8), egui::pos2(c.x, c.y + 3.8)],
                                     stroke,
                                 );
                             }
                         }
-                        let value_g = painter.layout_no_wrap(
-                            value.to_string(),
-                            bold(11.5),
-                            pal.ink,
-                        );
+                        let value_g =
+                            painter.layout_no_wrap(value.to_string(), bold(11.5), pal.ink);
                         painter.galley(
                             egui::pos2(
                                 ((minus_rect.right() + plus_rect.left()) * 0.5)
@@ -466,8 +445,10 @@ impl MarkdApp {
                         }
                         delta
                     };
-                    let rows_group =
-                        egui::Rect::from_min_size(step_rect.min, egui::vec2(group_w, PICKER_STEPPER_H));
+                    let rows_group = egui::Rect::from_min_size(
+                        step_rect.min,
+                        egui::vec2(group_w, PICKER_STEPPER_H),
+                    );
                     let cols_group = egui::Rect::from_min_size(
                         egui::pos2(step_rect.left() + group_w + group_gap, step_rect.top()),
                         egui::vec2(group_w, PICKER_STEPPER_H),
@@ -506,11 +487,8 @@ impl MarkdApp {
                         egui::Sense::hover(),
                     );
                     let summary = format!("{rows} 行 × {cols} 列");
-                    let sg = p.layout_no_wrap(
-                        summary,
-                        egui::FontId::proportional(11.5),
-                        pal.ink_soft,
-                    );
+                    let sg =
+                        p.layout_no_wrap(summary, egui::FontId::proportional(11.5), pal.ink_soft);
                     p.galley(
                         egui::pos2(foot.left() + 2.0, foot.center().y - sg.size().y * 0.5),
                         sg.clone(),
@@ -534,14 +512,7 @@ impl MarkdApp {
                         btn_rect
                     };
                     if btn_resp.hovered() {
-                        paint_soft_shadow(
-                            &p,
-                            br,
-                            7,
-                            accent_alpha(pal.primary, 90),
-                            6.0,
-                            14.0,
-                        );
+                        paint_soft_shadow(&p, br, 7, accent_alpha(pal.primary, 90), 6.0, 14.0);
                     }
                     paint_gradient_rounded(&p, br, 7, pal.primary, pal.primary2);
                     let ig = p.layout_no_wrap(

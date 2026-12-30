@@ -1687,11 +1687,8 @@ impl MarkdApp {
         tools_ui.horizontal_centered(|ui| {
             ui.add_space(2.0);
             // 最右侧是账号入口：未登录为渐变「登录」胶囊，已登录为头像 + 昵称胶囊。
-            let (account_rect, account_clicked) = super::account::home_account_button(
-                ui,
-                theme,
-                self.account.account.as_ref(),
-            );
+            let (account_rect, account_clicked) =
+                super::account::home_account_button(ui, theme, self.account.account.as_ref());
             account_btn = Some((account_rect, account_clicked));
             ui.add_space(2.0);
             let (sep_rect, _) =

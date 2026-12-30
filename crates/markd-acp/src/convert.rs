@@ -10,7 +10,6 @@ use agent_client_protocol::schema::v1::{
     ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
-
 fn config_category_str(category: Option<&SessionConfigOptionCategory>) -> Option<String> {
     category.map(|c| match c {
         SessionConfigOptionCategory::Mode => "mode".to_string(),
@@ -160,7 +159,17 @@ pub(crate) fn tool_call_info(call: &ToolCall) -> ToolCallInfo {
     }
 }
 
-pub(crate) fn tool_call_update_info(call: &ToolCallUpdate) -> (String, Option<String>, Option<String>, Option<String>, Option<Vec<String>>, Option<String>, Option<String>) {
+pub(crate) fn tool_call_update_info(
+    call: &ToolCallUpdate,
+) -> (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<String>,
+    Option<String>,
+) {
     let f = &call.fields;
     (
         call.tool_call_id.0.to_string(),
@@ -177,11 +186,11 @@ pub(crate) fn tool_call_update_to_info(call: &ToolCallUpdate) -> ToolCallInfo {
     let f = &call.fields;
     ToolCallInfo {
         id: call.tool_call_id.0.to_string(),
-        title: f
-            .title
-            .clone()
-            .unwrap_or_else(|| "工具调用".to_string()),
-        kind: f.kind.map(tool_kind_str).unwrap_or_else(|| "other".to_string()),
+        title: f.title.clone().unwrap_or_else(|| "工具调用".to_string()),
+        kind: f
+            .kind
+            .map(tool_kind_str)
+            .unwrap_or_else(|| "other".to_string()),
         status: f
             .status
             .map(tool_status_str)
@@ -272,13 +281,9 @@ pub(crate) fn session_update_to_acp(update: SessionUpdate) -> AcpUpdate {
         SessionUpdate::ConfigOptionUpdate(update) => {
             AcpUpdate::ConfigOptionsUpdated(session_config_options_to_info(&update.config_options))
         }
-        SessionUpdate::SessionInfoUpdate(update) => AcpUpdate::SessionInfo(
-            update
-                .title
-                .value()
-                .cloned()
-                .unwrap_or_default(),
-        ),
+        SessionUpdate::SessionInfoUpdate(update) => {
+            AcpUpdate::SessionInfo(update.title.value().cloned().unwrap_or_default())
+        }
         SessionUpdate::UsageUpdate(usage) => {
             AcpUpdate::Usage(format!("{}/{} tokens", usage.used, usage.size))
         }

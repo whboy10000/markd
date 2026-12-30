@@ -703,7 +703,7 @@ fn default_pandoc_path() -> String {
     String::new()
 }
 fn default_pandoc_format() -> String {
-    "html5".to_string()
+    "pdf".to_string()
 }
 
 /// 新配置默认的块间距：与段落默认段距保持一致。
@@ -947,16 +947,27 @@ impl Config {
         };
         if let Ok(c) = serde_json::from_str::<Config>(&text) {
             return c
+                .migrate_legacy_pandoc_format()
                 .migrate_legacy_paragraph_defaults()
                 .migrate_legacy_heading_line_heights()
                 .migrate_legacy_heading_fonts()
                 .migrate_legacy_heading_defaults();
         }
         Self::load_lenient(&text)
+            .migrate_legacy_pandoc_format()
             .migrate_legacy_paragraph_defaults()
             .migrate_legacy_heading_line_heights()
             .migrate_legacy_heading_fonts()
             .migrate_legacy_heading_defaults()
+    }
+
+    /// 旧版本的 Pandoc 默认输出格式是 HTML5；默认值调整为 PDF 后，
+    /// 仍停留在旧默认值的配置跟随升级，用户主动选过的其它格式保持不动。
+    fn migrate_legacy_pandoc_format(mut self) -> Self {
+        if self.pandoc_format.trim().is_empty() || self.pandoc_format == "html5" {
+            self.pandoc_format = default_pandoc_format();
+        }
+        self
     }
 
     /// 旧版本会把整份段落样式写进 config.json。段落默认值逐版收紧/放开：
@@ -1982,6 +1993,25 @@ mod tests {
         assert!(
             Config::default().source_wrap,
             "全新配置源码模式默认自动换行"
+        );
+    }
+
+    /// Pandoc 默认输出格式改为 PDF；旧配置里仍是旧默认值 html5 时跟随升级，
+    /// 用户主动选过的其它格式保持不动。
+    #[test]
+    fn pandoc_format_defaults_to_pdf_and_migrates_legacy_html5() {
+        assert_eq!(Config::default().pandoc_format, "pdf");
+        let legacy: Config = serde_json::from_str(r#"{"pandoc_format":"html5"}"#).unwrap();
+        assert_eq!(
+            legacy.migrate_legacy_pandoc_format().pandoc_format,
+            "pdf",
+            "旧默认值 html5 应迁移为 PDF"
+        );
+        let custom: Config = serde_json::from_str(r#"{"pandoc_format":"docx"}"#).unwrap();
+        assert_eq!(
+            custom.migrate_legacy_pandoc_format().pandoc_format,
+            "docx",
+            "用户自己选过的格式不应被改掉"
         );
     }
 

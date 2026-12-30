@@ -5390,10 +5390,7 @@ mod tests {
         let theme = Theme::get(crate::theme::ThemeKind::Light);
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0));
-        let body = Rect::from_min_size(
-            Pos2::new(100.0, 100.0),
-            Vec2::new(CODE_GUTTER_W, 90.0),
-        );
+        let body = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(CODE_GUTTER_W, 90.0));
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -5403,17 +5400,7 @@ mod tests {
                 egui::CentralPanel::default().show(root, |ui| {
                     let p = ui.painter().clone();
                     let mut actions = Vec::new();
-                    let _ = paint_code_gutter(
-                        ui,
-                        &p,
-                        &theme,
-                        0,
-                        3,
-                        body,
-                        30.0,
-                        &[],
-                        &mut actions,
-                    );
+                    let _ = paint_code_gutter(ui, &p, &theme, 0, 3, body, 30.0, &[], &mut actions);
                 });
             },
         );

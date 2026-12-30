@@ -67,11 +67,7 @@ fn quick_button(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> 
 }
 
 /// 默认字体颜色快捷按钮：同时展示默认色块与 Hex 色值，点击即恢复默认字色。
-fn default_color_button(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    default_rgb: [u8; 3],
-) -> egui::Response {
+fn default_color_button(ui: &mut egui::Ui, theme: &Theme, default_rgb: [u8; 3]) -> egui::Response {
     let w = (ui.available_width() - 6.0) * 0.5;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
     let c = markd_ui_color_picker::PickerColors::from_theme(theme);

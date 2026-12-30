@@ -2025,7 +2025,6 @@ impl S {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

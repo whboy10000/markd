@@ -90,11 +90,7 @@ pub(super) fn button(
     open: bool,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
-    let resp = ui.interact(
-        rect,
-        egui::Id::unique(BUTTON_ID),
-        egui::Sense::click(),
-    );
+    let resp = ui.interact(rect, egui::Id::unique(BUTTON_ID), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -256,9 +252,7 @@ pub(super) fn show(
                                         );
                                         ui.add_space(4.0);
                                         ui.vertical(|ui| {
-                                            ui.set_width(
-                                                ui.available_width().max(40.0),
-                                            );
+                                            ui.set_width(ui.available_width().max(40.0));
                                             ui.label(
                                                 RichText::new(&notice.text)
                                                     .size(12.0)

@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 
 use printpdf::{
-    Actions, Color, Line, LineCapStyle, LineDashPattern, LineJoinStyle, LinePoint,
-    LinkAnnotation, Mm, Op, PaintMode, ParsedFont, PdfDocument, PdfFontHandle, PdfPage,
-    PdfSaveOptions, Polygon, PolygonRing, Pt, RawImage, RawImageData, RawImageFormat, Rgb,
-    TextItem, TextMatrix, WindingOrder, XObjectId, XObjectTransform,
+    Actions, Color, Line, LineCapStyle, LineDashPattern, LineJoinStyle, LinePoint, LinkAnnotation,
+    Mm, Op, PaintMode, ParsedFont, PdfDocument, PdfFontHandle, PdfPage, PdfSaveOptions, Polygon,
+    PolygonRing, Pt, RawImage, RawImageData, RawImageFormat, Rgb, TextItem, TextMatrix,
+    WindingOrder, XObjectId, XObjectTransform,
 };
 
 use crate::assets::AssetStore;
@@ -59,35 +59,39 @@ pub fn render_pdf(
     let mut pages: Vec<PdfPage> = Vec::new();
     let (fonts_embedded, fonts_fallback, images_embedded);
     {
-    for page in tree.pages.iter() {
-        let mut ops: Vec<Op> = Vec::new();
-        // 页面背景（始终铺一层，保证主题背景/白底确定）。
-        ctx.push_fill_rect(
-            &mut ops,
-            &FillRect {
-                rect: TreeRect::new(0.0, 0.0, page.width, page.height),
-                color: page.background,
-                radius: 0.0,
-                stroke: None,
-            },
-            page.width,
-            page.height,
-            page.background,
-        );
-        for p in page
-            .bands
-            .header
-            .iter()
-            .chain(page.bands.prims.iter())
-            .chain(page.bands.footer.iter())
-        {
-            ctx.emit_prim(&mut ops, p, page.width, page.height, page.background)?;
+        for page in tree.pages.iter() {
+            let mut ops: Vec<Op> = Vec::new();
+            // 页面背景（始终铺一层，保证主题背景/白底确定）。
+            ctx.push_fill_rect(
+                &mut ops,
+                &FillRect {
+                    rect: TreeRect::new(0.0, 0.0, page.width, page.height),
+                    color: page.background,
+                    radius: 0.0,
+                    stroke: None,
+                },
+                page.width,
+                page.height,
+                page.background,
+            );
+            for p in page
+                .bands
+                .header
+                .iter()
+                .chain(page.bands.prims.iter())
+                .chain(page.bands.footer.iter())
+            {
+                ctx.emit_prim(&mut ops, p, page.width, page.height, page.background)?;
+            }
+            pages.push(PdfPage::new(
+                Mm(page.width * 25.4 / 72.0),
+                Mm(page.height * 25.4 / 72.0),
+                ops,
+            ));
         }
-        pages.push(PdfPage::new(Mm(page.width * 25.4 / 72.0), Mm(page.height * 25.4 / 72.0), ops));
-    }
-    fonts_embedded = ctx.font_cache.len();
-    fonts_fallback = ctx.fonts_fallback;
-    images_embedded = ctx.images_embedded;
+        fonts_embedded = ctx.font_cache.len();
+        fonts_fallback = ctx.fonts_fallback;
+        images_embedded = ctx.images_embedded;
     }
     doc.with_pages(pages);
     for o in &tree.outline {
@@ -179,7 +183,11 @@ impl<'a> RenderCtx<'a> {
         }
         let entry = self.fonts.entry(key)?;
         let mut parse_warn = Vec::new();
-        let parsed = match ParsedFont::from_bytes(entry.bytes.as_slice(), entry.index as usize, &mut parse_warn) {
+        let parsed = match ParsedFont::from_bytes(
+            entry.bytes.as_slice(),
+            entry.index as usize,
+            &mut parse_warn,
+        ) {
             Some(p) => p,
             None => {
                 self.warnings.push(ExportWarning {
@@ -252,19 +260,25 @@ impl<'a> RenderCtx<'a> {
                 .map(|c| if c as u32 > 0x2E80 { 1.0 } else { 0.58 })
                 .sum::<f32>()
                 * t.size;
-            let rect = TreeRect::new(t.origin.x, t.origin.y - t.size * 0.95, est_w.max(8.0), t.size * 1.35);
-            self.push_link(ops, &LinkAnnot { rect, url: link.clone() }, page_h);
+            let rect = TreeRect::new(
+                t.origin.x,
+                t.origin.y - t.size * 0.95,
+                est_w.max(8.0),
+                t.size * 1.35,
+            );
+            self.push_link(
+                ops,
+                &LinkAnnot {
+                    rect,
+                    url: link.clone(),
+                },
+                page_h,
+            );
         }
         Ok(())
     }
 
-    fn push_watermark(
-        &mut self,
-        ops: &mut Vec<Op>,
-        w: &WatermarkPrim,
-        page_h: f32,
-        page_bg: Rgba,
-    ) {
+    fn push_watermark(&mut self, ops: &mut Vec<Op>, w: &WatermarkPrim, page_h: f32, page_bg: Rgba) {
         if w.text.is_empty() {
             return;
         }
@@ -364,7 +378,9 @@ impl<'a> RenderCtx<'a> {
                 ops.push(Op::SetOutlineColor {
                     col: pdf_color(sc, page_bg),
                 });
-                ops.push(Op::SetOutlineThickness { pt: Pt(sw.max(0.2)) });
+                ops.push(Op::SetOutlineThickness {
+                    pt: Pt(sw.max(0.2)),
+                });
                 let poly = Polygon {
                     rings: vec![PolygonRing {
                         points: contour
@@ -406,7 +422,9 @@ impl<'a> RenderCtx<'a> {
             ops.push(Op::SetOutlineColor {
                 col: pdf_color(sc, page_bg),
             });
-            ops.push(Op::SetOutlineThickness { pt: Pt(sw.max(0.2)) });
+            ops.push(Op::SetOutlineThickness {
+                pt: Pt(sw.max(0.2)),
+            });
             ops.push(Op::DrawRectangle {
                 rectangle: printpdf::Rect {
                     mode: Some(PaintMode::Stroke),
@@ -507,7 +525,10 @@ impl<'a> RenderCtx<'a> {
                 },
             });
         }
-        if let Some(stroke) = p.stroke.filter(|c| !c.is_transparent() && p.stroke_width > 0.0) {
+        if let Some(stroke) = p
+            .stroke
+            .filter(|c| !c.is_transparent() && p.stroke_width > 0.0)
+        {
             ops.push(Op::SaveGraphicsState);
             ops.push(Op::SetOutlineColor {
                 col: pdf_color(stroke, page_bg),
@@ -532,7 +553,12 @@ impl<'a> RenderCtx<'a> {
         }
     }
 
-    fn push_image(&mut self, ops: &mut Vec<Op>, img: &ImagePrim, page_h: f32) -> Result<(), String> {
+    fn push_image(
+        &mut self,
+        ops: &mut Vec<Op>,
+        img: &ImagePrim,
+        page_h: f32,
+    ) -> Result<(), String> {
         let Some(asset) = self.assets.get(&img.asset) else {
             self.warnings.push(ExportWarning {
                 code: "image_missing_asset".into(),
@@ -553,8 +579,14 @@ impl<'a> RenderCtx<'a> {
             };
             let id = self.doc.add_image(&raw);
             self.images_embedded += 1;
-            self.image_cache
-                .insert(img.asset.clone(), (id.clone(), asset.width_px as usize, asset.height_px as usize));
+            self.image_cache.insert(
+                img.asset.clone(),
+                (
+                    id.clone(),
+                    asset.width_px as usize,
+                    asset.height_px as usize,
+                ),
+            );
             Some((id, asset.width_px as usize, asset.height_px as usize))
         };
         let Some((id, w_px, h_px)) = entry else {
@@ -600,10 +632,30 @@ fn rounded_rect_contour(rect: TreeRect, radius: f32) -> Vec<TreePoint> {
     let steps = 6usize;
     let mut pts = Vec::new();
     let corners = [
-        (rect.x + r, rect.y + r, std::f32::consts::PI, 1.5 * std::f32::consts::PI),
-        (rect.right() - r, rect.y + r, 1.5 * std::f32::consts::PI, 2.0 * std::f32::consts::PI),
-        (rect.right() - r, rect.bottom() - r, 0.0, 0.5 * std::f32::consts::PI),
-        (rect.x + r, rect.bottom() - r, 0.5 * std::f32::consts::PI, std::f32::consts::PI),
+        (
+            rect.x + r,
+            rect.y + r,
+            std::f32::consts::PI,
+            1.5 * std::f32::consts::PI,
+        ),
+        (
+            rect.right() - r,
+            rect.y + r,
+            1.5 * std::f32::consts::PI,
+            2.0 * std::f32::consts::PI,
+        ),
+        (
+            rect.right() - r,
+            rect.bottom() - r,
+            0.0,
+            0.5 * std::f32::consts::PI,
+        ),
+        (
+            rect.x + r,
+            rect.bottom() - r,
+            0.5 * std::f32::consts::PI,
+            std::f32::consts::PI,
+        ),
     ];
     for (cx, cy, a0, a1) in corners {
         for k in 0..=steps {

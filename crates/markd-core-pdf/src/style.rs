@@ -2,9 +2,7 @@
 //!
 //! 优先级：frontmatter 导出预设 < 文档配置 < 导出面板（SelfPdfOptions）。
 
-use markd_core::theme::{
-    HeadingAlign, Theme, heading_family_name,
-};
+use markd_core::theme::{HeadingAlign, Theme, heading_family_name};
 use markd_core::workspace::Config;
 use markd_core_ast::html_style;
 use serde::{Deserialize, Serialize};
@@ -112,15 +110,13 @@ impl StyleResolver {
 
     /// 与 `MarkdApp::rebuild_theme` 完全同口径：颜色覆盖 + 字号/行距/标题/段落/引用/列表。
     pub fn build_theme(config: &Config) -> Theme {
-        let mut theme =
-            Theme::get_with_overrides(config.theme, &config.color_overrides);
+        let mut theme = Theme::get_with_overrides(config.theme, &config.color_overrides);
         theme.body = config.font_size;
         theme.mono = config.font_size;
         theme.line_height = config.line_height.clamp(1.0, 2.4);
         theme.heading_styles = config.heading_styles.clone();
         theme.paragraph = config.paragraph.clone();
-        theme.paragraph.spacing =
-            markd_core::workspace::clamp_block_spacing(config.block_spacing);
+        theme.paragraph.spacing = markd_core::workspace::clamp_block_spacing(config.block_spacing);
         theme.paragraph.lh =
             markd_core::workspace::clamp_block_inner_spacing(config.block_inner_spacing);
         theme.apply_quote_style(&config.quote_style);

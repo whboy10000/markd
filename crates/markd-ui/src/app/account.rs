@@ -115,8 +115,14 @@ impl AccountUi {
         Self {
             dialog_open: false,
             mode: AuthMode::Login,
-            login_identifier: saved.as_ref().map(|r| r.identifier.clone()).unwrap_or_default(),
-            login_password: saved.as_ref().map(|r| r.password.clone()).unwrap_or_default(),
+            login_identifier: saved
+                .as_ref()
+                .map(|r| r.identifier.clone())
+                .unwrap_or_default(),
+            login_password: saved
+                .as_ref()
+                .map(|r| r.password.clone())
+                .unwrap_or_default(),
             remember_me: true,
             reg_username: String::new(),
             reg_email: String::new(),
@@ -272,15 +278,26 @@ impl AccountUi {
         }
     }
 
-    fn finish_auth(&mut self, registered: bool, res: Result<AuthResponse, AuthError>, ctx: &egui::Context) {
+    fn finish_auth(
+        &mut self,
+        registered: bool,
+        res: Result<AuthResponse, AuthError>,
+        ctx: &egui::Context,
+    ) {
         self.busy = false;
         match res {
             Ok(resp) => {
                 // 记住这次登录用的账号和密码（注册成功则记住新注册的账号），退出后可一键回填。
                 let (remember_id, remember_pwd) = if registered {
-                    (self.reg_username.trim().to_string(), self.reg_password.clone())
+                    (
+                        self.reg_username.trim().to_string(),
+                        self.reg_password.clone(),
+                    )
                 } else {
-                    (self.login_identifier.trim().to_string(), self.login_password.clone())
+                    (
+                        self.login_identifier.trim().to_string(),
+                        self.login_password.clone(),
+                    )
                 };
                 if self.remember_me && !remember_id.is_empty() {
                     let _ = self.remember.save(&RememberedLogin {
@@ -429,7 +446,10 @@ fn spawn_task(
 
 /// 恢复登录态：access 过期先刷新；`/me` 返回 401 时（且本轮没刷新过）再用 refresh 换一次。
 /// 注意已经轮换过的 refresh 绝不能再用第二次，否则后端会按「重放」吊销整条登录链。
-fn resume_session(client: &AccountClient, cached: &StoredAccount) -> Result<StoredAccount, AuthError> {
+fn resume_session(
+    client: &AccountClient,
+    cached: &StoredAccount,
+) -> Result<StoredAccount, AuthError> {
     let mut tokens: TokenDto = cached.tokens.clone();
     if tokens.access_expired() {
         if tokens.refresh_expired() {
@@ -589,17 +609,11 @@ fn paint_close_x(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     let c = rect.center();
     let s = 4.5;
     painter.add(egui::Shape::line(
-        vec![
-            egui::pos2(c.x - s, c.y - s),
-            egui::pos2(c.x + s, c.y + s),
-        ],
+        vec![egui::pos2(c.x - s, c.y - s), egui::pos2(c.x + s, c.y + s)],
         egui::Stroke::new(1.6, color),
     ));
     painter.add(egui::Shape::line(
-        vec![
-            egui::pos2(c.x + s, c.y - s),
-            egui::pos2(c.x - s, c.y + s),
-        ],
+        vec![egui::pos2(c.x + s, c.y - s), egui::pos2(c.x - s, c.y + s)],
         egui::Stroke::new(1.6, color),
     ));
 }
@@ -639,8 +653,7 @@ pub(super) fn home_account_button(
     let painter = ui.painter().clone();
     match account {
         None => {
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(76.0, 34.0), egui::Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(76.0, 34.0), egui::Sense::click());
             if ui.is_rect_visible(rect) {
                 let hovered = resp.hovered();
                 if hovered {
@@ -689,9 +702,11 @@ pub(super) fn home_account_button(
         }
         Some(acc) => {
             let name = truncate_chars(acc.user.display_name(), 8);
-            let g = ui
-                .painter()
-                .layout_no_wrap(name.clone(), egui::FontId::proportional(13.0), pal.ink);
+            let g = ui.painter().layout_no_wrap(
+                name.clone(),
+                egui::FontId::proportional(13.0),
+                pal.ink,
+            );
             let name_w = g.size().x;
             let width = 8.0 + 24.0 + 7.0 + name_w + 17.0;
             let (rect, resp) =
@@ -708,7 +723,11 @@ pub(super) fn home_account_button(
                     rect,
                     17,
                     1.0,
-                    if hovered { pal.field_border } else { pal.hairline() },
+                    if hovered {
+                        pal.field_border
+                    } else {
+                        pal.hairline()
+                    },
                 );
                 let av = egui::Rect::from_min_size(
                     egui::pos2(rect.left() + 5.0, rect.center().y - 12.0),
@@ -879,7 +898,11 @@ impl MarkdApp {
         paint_close_x(
             ui.painter(),
             close_rect,
-            if close_resp.hovered() { pal.ink } else { pal.muted },
+            if close_resp.hovered() {
+                pal.ink
+            } else {
+                pal.muted
+            },
         );
         if !busy
             && close_resp
@@ -1050,10 +1073,8 @@ impl MarkdApp {
                 .show(ui, |ui| {
                     ui.set_min_width(CONTENT_W - 24.0);
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(err).size(12.5).color(pal.danger),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Wrap),
+                        egui::Label::new(egui::RichText::new(err).size(12.5).color(pal.danger))
+                            .wrap_mode(egui::TextWrapMode::Wrap),
                     );
                 });
         }
@@ -1178,7 +1199,11 @@ fn account_field(
             egui::FontId::proportional(11.5),
             color,
         );
-        if enabled && tresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if enabled
+            && tresp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
             *show = !*show;
         }
     }
@@ -1238,7 +1263,11 @@ fn remember_row(ui: &mut egui::Ui, checked: &mut bool, enabled: bool, pal: &Acco
         egui::FontId::proportional(11.5),
         pal.muted,
     );
-    if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if enabled
+        && resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
         *checked = !*checked;
     }
 }
@@ -1308,7 +1337,8 @@ fn primary_button(
         color,
     );
     if active {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
     } else {
         false
     }
@@ -1327,9 +1357,11 @@ fn switch_mode_footer(
         AuthMode::Login => ("还没有账号？", "立即注册", AuthMode::Register),
         AuthMode::Register => ("已有账号？", "去登录", AuthMode::Login),
     };
-    let pg = ui
-        .painter()
-        .layout_no_wrap(prefix.to_string(), egui::FontId::proportional(12.5), pal.muted);
+    let pg = ui.painter().layout_no_wrap(
+        prefix.to_string(),
+        egui::FontId::proportional(12.5),
+        pal.muted,
+    );
     let lg = ui
         .painter()
         .layout_no_wrap(link.to_string(), bold_font(12.5), pal.primary);
@@ -1358,11 +1390,18 @@ fn switch_mode_footer(
     if resp.hovered() && enabled {
         let y = row.center().y + 8.0;
         ui.painter().line_segment(
-            [egui::pos2(link_rect.left(), y), egui::pos2(link_rect.right(), y)],
+            [
+                egui::pos2(link_rect.left(), y),
+                egui::pos2(link_rect.right(), y),
+            ],
             egui::Stroke::new(1.0, pal.primary),
         );
     }
-    if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if enabled
+        && resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
         Some(next)
     } else {
         None

@@ -648,6 +648,95 @@ fn inline_code_pills_match_scheme_b_and_c() {
     }
 }
 
+/// 行内公式 `$…$` / `\(…\)` / `^…^`：定界符默认隐藏，只留公式正文；
+/// 只有光标落在公式正文首字之前的插入点才露出两侧定界符，进入部分源码模式，
+/// 与标题 / 行内代码 / 加粗同一口径；点在公式正文内部任意位置都不摊开源码。
+#[test]
+fn inline_job_reveals_math_delimiters_only_before_first_char() {
+    let theme = Theme::get(ThemeKind::Light);
+    let cases = [
+        ("前 $x+y$ 后", '$', 1usize),
+        (r"前 \(x+y\) 后", '\\', 2usize),
+        ("^x+y^", '^', 1usize),
+    ];
+    for (src, open_ch, close_len) in cases {
+        let chars: Vec<char> = src.chars().collect();
+        let open_start = chars.iter().position(|&c| c == open_ch).expect("开定界符");
+        let body_start = chars.iter().position(|&c| c == 'x').expect("公式首字");
+        let body_end = chars.iter().rposition(|&c| c == open_ch || (open_ch == '\\' && c == '('))
+            .filter(|_| open_ch != '\\')
+            .unwrap_or_else(|| chars.iter().rposition(|&c| c == '\\').expect("闭定界符"));
+        let span_end = body_end + if open_ch == '\\' { close_len } else { 1 };
+        let delim_visible = |job: &egui::text::LayoutJob| {
+            job.sections.iter().any(|sec| {
+                if sec.format.font_id.size < 15.0 {
+                    return false;
+                }
+                let a = src[..sec.byte_range.start.0].chars().count();
+                let b = src[..sec.byte_range.end.0].chars().count();
+                (a..b).any(|k| {
+                    (open_start..body_start).contains(&k) || (body_end..span_end).contains(&k)
+                })
+            })
+        };
+
+        let job_none = inline_job(src, &theme, 16.0, theme.text, 400.0, None, None);
+        assert_eq!(job_none.text, src, "排版文本必须保持与缓冲区一致");
+        assert!(!delim_visible(&job_none), "{src:?} 无光标时定界符应隐藏：{job_none:?}");
+        // 正文始终可见（不能被当成标记藏掉）。
+        for sec in &job_none.sections {
+            if sec.format.font_id.size < 15.0 {
+                continue;
+            }
+            let a = src[..sec.byte_range.start.0].chars().count();
+            let b = src[..sec.byte_range.end.0].chars().count();
+            assert!(
+                (a..b).all(|k| !(open_start..body_start).contains(&k)
+                    && !(body_end..span_end).contains(&k)),
+                "{src:?} 隐藏的只能是定界符，不能藏正文"
+            );
+        }
+        // 没有光标 / 光标在公式外 / 开定界符后正文首字前以外 / 正文内部 / 尾部：
+        // 定界符都隐藏。
+        for cursor in [
+            None,
+            Some(0),
+            Some(open_start),
+            Some(body_start + 1),
+            Some(body_end),
+            Some(span_end),
+            Some(chars.len()),
+        ] {
+            let job = inline_job(src, &theme, 16.0, theme.text, 400.0, cursor, None);
+            assert!(
+                !delim_visible(&job),
+                "{src:?} cursor={cursor:?} 时定界符应隐藏：{job:?}"
+            );
+        }
+        // 边界：光标恰好落在开定界符之后、正文首字之前 → 两侧定界符露出。
+        let job = inline_job(
+            src,
+            &theme,
+            16.0,
+            theme.text,
+            400.0,
+            Some(body_start),
+            None,
+        );
+        assert!(
+            delim_visible(&job),
+            "{src:?} 光标停在正文首字前时应露出定界符：{job:?}"
+        );
+    }
+    // 金额写法不是公式，不能被拆成定界符 / 正文两套字号。
+    let money = "价格 $5 和 $10";
+    let job = inline_job(money, &theme, 16.0, theme.text, 400.0, None, None);
+    assert!(
+        job.sections.iter().all(|s| s.format.font_id.size >= 15.0),
+        "金额里的 `$` 不应被当成公式定界符隐藏：{job:?}"
+    );
+}
+
 /// 高亮 `==文字==` 与加粗 / 删除线同口径：只有光标落在 `==` 之后、正文首字
 /// 之前的那个插入点才露出一对 `==`（部分源码模式）；点在正文内部任意位置都
 /// 保持富文本显示。露出的标记本身不带高亮底色，否则看着像多涂了两个等号。

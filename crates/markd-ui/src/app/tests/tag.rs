@@ -55,10 +55,7 @@ fn blank_click_right_of_tag_moves_caret_outside_with_trailing_space() {
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let (origin, g) = editor_galley(&shapes, "#哈哈哈哈", EDITOR_TOP);
-    let p = egui::pos2(
-        origin.x + g.size().x + 40.0,
-        origin.y + g.size().y * 0.5,
-    );
+    let p = egui::pos2(origin.x + g.size().x + 40.0, origin.y + g.size().y * 0.5);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
         vec![pointer_button(p, true)],
@@ -69,7 +66,11 @@ fn blank_click_right_of_tag_moves_caret_outside_with_trailing_space() {
     for _ in 0..4 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert_eq!(app.doc.source(), "#哈哈哈哈 ", "点标签右侧空白应提交 tag 并补一个尾随空格");
+    assert_eq!(
+        app.doc.source(),
+        "#哈哈哈哈 ",
+        "点标签右侧空白应提交 tag 并补一个尾随空格"
+    );
     assert_eq!(
         app.editor.last_cursor,
         "#哈哈哈哈 ".chars().count(),

@@ -480,9 +480,7 @@ mod tests {
         assert!(!svg.contains("gutterClip"));
         // 隐藏行号时只去掉行号栏底色，行号栏右侧的主题色分隔竖线仍要保留。
         let (gl_hex, gl_a) = rgba_hex_alpha(palette(&theme).gutter_line);
-        let line = format!(
-            "stroke=\"{gl_hex}\" stroke-opacity=\"{gl_a:.3}\" stroke-width=\"1\""
-        );
+        let line = format!("stroke=\"{gl_hex}\" stroke-opacity=\"{gl_a:.3}\" stroke-width=\"1\"");
         assert!(
             svg.contains(&line),
             "隐藏行号时导出的代码图仍应保留行号栏分隔竖线"

@@ -697,7 +697,12 @@ fn inline_job_impl(
     if !text.is_empty()
         && !text
             .bytes()
-            .any(|b| matches!(b, b'<' | b'`' | b'*' | b'~' | b'=' | b'#' | b'['))
+            .any(|b| {
+                matches!(
+                    b,
+                    b'<' | b'`' | b'*' | b'~' | b'=' | b'#' | b'[' | b'$' | b'\\' | b'^'
+                )
+            })
     {
         let f = TextFormat {
             font_id: FontId::new(size, FontFamily::Proportional),
@@ -1174,6 +1179,35 @@ fn inline_job_impl(
             continue;
         }
 
+        // 行内公式 `$…$` / `\(…\)` / `^…^`：编辑态与标题 / 行内代码同口径，
+        // 定界符默认用透明标记藏起来，只留公式正文；只有光标落在公式首字
+        // 之前（开定界符之后、正文第一个字符的插入点）才露出两侧定界符，
+        // 进入部分源码模式。正文内部点击一律保持隐藏，避免点公式时版式跳动。
+        // 整段一次吃掉，公式里的 `*`、`~` 等字符不再被下方的行内标记分支拆散。
+        if !code
+            && matches!(c, '$' | '\\' | '^')
+            && let Some(m) = markd_core_math::scan_inline_math_chars(&chars, i)
+        {
+            let revealed = cursor == Some(m.content_start);
+            let delim_f = if revealed {
+                fmt_now(false, false, false, false, false, None)
+            } else {
+                marker.clone()
+            };
+            let body_f = fmt_now(code, italic, bold, strike, highlight, underline);
+            for k in i..m.content_start {
+                push(&mut job, chars[k], &delim_f);
+            }
+            for k in m.content_start..m.content_end {
+                push(&mut job, chars[k], &body_f);
+            }
+            for k in m.content_end..m.end {
+                push(&mut job, chars[k], &delim_f);
+            }
+            i = m.end;
+            continue;
+        }
+
         // 书签标签：隐藏源码、压成一个 24px 透明槽位（字形仍留在 galley 里，
         // 保证 TextEdit 的光标/选区下标与缓冲区一一对应），标记由视图层叠画。
         if c == '<'
@@ -1602,7 +1636,12 @@ fn inline_job_impl(
         let fmt = fmt_now(code, italic, bold, strike, highlight, underline);
         // 普通字符按连续 run 一次 append，避免逐字构造 TextFormat / 调 append。
         let mut end = i + 1;
-        while end < chars.len() && !matches!(chars[end], '<' | '`' | '*' | '~' | '=' | '#' | '[') {
+        while end < chars.len()
+            && !matches!(
+                chars[end],
+                '<' | '`' | '*' | '~' | '=' | '#' | '[' | '$' | '\\' | '^'
+            )
+        {
             end += 1;
         }
         if end == i + 1 {

@@ -99,8 +99,7 @@ pub(in crate::editor) fn note_scrollbar_activity(
                         && p.y <= rect.bottom()
                         && p.x >= card_right - SCROLLBAR_WIDTH
                         && p.x <= card_right;
-                    vertical
-                        || (rect.contains(p) && p.y >= rect.bottom() - SCROLLBAR_WIDTH)
+                    vertical || (rect.contains(p) && p.y >= rect.bottom() - SCROLLBAR_WIDTH)
                 })
         });
     if wheeled || dragging_bar {
@@ -213,11 +212,7 @@ pub(in crate::editor) fn paint_scrollbar_marks(
         egui::pos2(strip.left() + SCROLLBAR_THUMB_INSET, start),
         egui::pos2(strip.right() - SCROLLBAR_THUMB_INSET, start + len),
     );
-    let pointer = ui.input(|i| {
-        i.pointer
-            .hover_pos()
-            .or_else(|| i.pointer.interact_pos())
-    });
+    let pointer = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
     let pressed = ui.input(|i| i.pointer.any_down());
     let dragging = pressed && pointer.is_some_and(|p| strip.contains(p));
     let hover = pointer.is_some_and(|p| thumb.contains(p)) || dragging;
@@ -329,11 +324,7 @@ pub(in crate::editor) fn scrollbar_drag_offset(
     min_len: f32,
 ) -> Option<f32> {
     let id = scrollbar_drag_grab_id();
-    let pointer = ctx.input(|i| {
-        i.pointer
-            .interact_pos()
-            .or_else(|| i.pointer.hover_pos())
-    });
+    let pointer = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
     let pressed = ctx.input(|i| i.pointer.primary_pressed());
     let down = ctx.input(|i| i.pointer.primary_down());
     let viewport_h = state.scroll_viewport_h.max(1.0);
@@ -361,7 +352,11 @@ pub(in crate::editor) fn scrollbar_drag_offset(
         egui::pos2(strip.left() + SCROLLBAR_THUMB_INSET, start),
         egui::pos2(strip.right() - SCROLLBAR_THUMB_INSET, start + len),
     );
-    if pressed && visible && let Some(p) = pointer && strip.contains(p) {
+    if pressed
+        && visible
+        && let Some(p) = pointer
+        && strip.contains(p)
+    {
         let grab = if thumb.contains(p) {
             (p.y - thumb.top()).clamp(0.0, len)
         } else {

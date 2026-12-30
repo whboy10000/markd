@@ -464,7 +464,11 @@ fn revealed_inline_code_keeps_layout_stable_during_drag() {
     // 点进段落，把光标放到开反引号之后、代码正文首字之前（真实点击，不直接改
     // `last_cursor`，否则下一帧会被 TextEdit 自己的光标状态覆盖回去）。
     let click_cursor_at = |rig: &mut Rig, doc: &mut Document, st: &mut EditorState, pos| {
-        rig.frame(doc, st, vec![egui::Event::PointerMoved(pos), btn(pos, true)]);
+        rig.frame(
+            doc,
+            st,
+            vec![egui::Event::PointerMoved(pos), btn(pos, true)],
+        );
         rig.frame(doc, st, vec![btn(pos, false)]);
         for _ in 0..3 {
             rig.frame(doc, st, vec![]);

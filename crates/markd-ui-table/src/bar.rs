@@ -74,7 +74,6 @@ fn paint_table_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.line_segment([gp(o, s, 10.0, 10.0), gp(o, s, 10.0, 19.0)], sw);
 }
 
-
 fn paint_pen_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height());
     let o = rect.center() - Vec2::splat(s / 2.0);
@@ -614,12 +613,11 @@ pub fn table_float_bar(ui: &mut Ui, theme: &Theme, params: TableFloatParams) -> 
     let del_w = btn_w("删除");
     let fold_w = btn_w(fold_label);
     // 盒内左右各 3；按钮间隔 1，分隔线占 1 + 两侧各 2（与代码块操作盒同口径）。
-    let inner_w =
-        copy_w + BTN_GAP + del_w + BTN_GAP + SEP_GAP + 1.0 + fold_w + BTN_GAP + SET_W;
+    let inner_w = copy_w + BTN_GAP + del_w + BTN_GAP + SEP_GAP + 1.0 + fold_w + BTN_GAP + SET_W;
     let box_w = inner_w + BOX_PAD_X * 2.0;
     // 表格外框是 16px 圆角，操作盒再往里缩一点（右 10、上 2–4），避免被圆角遮罩切角。
-    let top = params.header_rect.top()
-        + ((params.header_rect.height() - BOX_H) * 0.5).clamp(2.0, 4.0);
+    let top =
+        params.header_rect.top() + ((params.header_rect.height() - BOX_H) * 0.5).clamp(2.0, 4.0);
     let right = params.table_rect.right() - 10.0;
     let left = (right - box_w).max(params.table_rect.left() + 4.0);
     let act_box = Rect::from_min_size(Pos2::new(left, top), Vec2::new(box_w, BOX_H));
@@ -646,10 +644,7 @@ pub fn table_float_bar(ui: &mut Ui, theme: &Theme, params: TableFloatParams) -> 
     p.rect_stroke(
         act_box,
         radius,
-        Stroke::new(
-            1.0,
-            mix(pal.line, pal.alpha(pal.primary, 0.24), 0.55),
-        ),
+        Stroke::new(1.0, mix(pal.line, pal.alpha(pal.primary, 0.24), 0.55)),
         StrokeKind::Inside,
     );
     let hl = if pal.dark {
@@ -714,17 +709,8 @@ pub fn table_float_bar(ui: &mut Ui, theme: &Theme, params: TableFloatParams) -> 
 
     // 删除
     let del_id = Id::unique(("tbl_float_del", params.idx));
-    let (del_click, del_fg) = float_btn_frame(
-        ui,
-        &p,
-        &pal,
-        del_r,
-        del_id,
-        false,
-        true,
-        false,
-        "删除表格",
-    );
+    let (del_click, del_fg) =
+        float_btn_frame(ui, &p, &pal, del_r, del_id, false, true, false, "删除表格");
     float_btn_label(
         &p,
         del_r,
@@ -851,7 +837,11 @@ fn float_btn_frame(
     let down = resp.is_pointer_button_down_on();
     let radius = CornerRadius::same(8);
     let (bg, border, fg) = if success {
-        (pal.green_soft, Some(Stroke::new(1.0, pal.green_line)), pal.green)
+        (
+            pal.green_soft,
+            Some(Stroke::new(1.0, pal.green_line)),
+            pal.green,
+        )
     } else if active {
         (
             pal.primary_soft,
@@ -1192,7 +1182,8 @@ fn table_settings_pop(
 
                 // ---------- 多列横向滚动（列数超过 5 列时显示滚动条） ----------
                 let hscroll_on = display_cfg.hscroll_over_five;
-                let (hscroll_card, _) = ui.allocate_exact_size(Vec2::new(274.0, 58.0), Sense::hover());
+                let (hscroll_card, _) =
+                    ui.allocate_exact_size(Vec2::new(274.0, 58.0), Sense::hover());
                 let sp = ui.painter().clone();
                 sp.rect_filled(hscroll_card, 11.0, pal.pill);
                 sp.rect_stroke(
@@ -1463,13 +1454,7 @@ fn table_settings_pop(
                     Vec2::new(link_w, 26.0),
                 );
                 let link_id = Id::unique(("tbl_pop_manage", idx));
-                let (lhov, lclick) = interact_btn(
-                    ui,
-                    link_rect,
-                    link_id,
-                    true,
-                    "打开设置的表格页",
-                );
+                let (lhov, lclick) = interact_btn(ui, link_rect, link_id, true, "打开设置的表格页");
                 if lhov {
                     fp.rect_filled(link_rect, 8.0, pal.hover);
                 }
@@ -1742,7 +1727,15 @@ mod tests {
             assert!(has(label), "悬浮操作盒应包含「{label}」：{texts:?}");
         }
         for removed in [
-            "表格", "+ 行", "− 行", "+ 列", "− 列", "左对齐", "居中", "右对齐", "标题",
+            "表格",
+            "+ 行",
+            "− 行",
+            "+ 列",
+            "− 列",
+            "左对齐",
+            "居中",
+            "右对齐",
+            "标题",
         ] {
             assert!(
                 !texts.iter().any(|t| t == removed || t.contains(removed)),
@@ -1800,14 +1793,16 @@ mod tests {
         );
         // 操作盒贴表格右缘、且完整落在表头行高度内，齿轮留在折叠右侧的盒内空间。
         let bar = bar_rect.expect("应返回悬浮操作盒矩形");
-        assert!((bar.height() - 28.0).abs() < 0.5, "操作盒高度应为 28：{bar:?}");
+        assert!(
+            (bar.height() - 28.0).abs() < 0.5,
+            "操作盒高度应为 28：{bar:?}"
+        );
         assert!(
             (bar.right() - (table_rect.right() - 10.0)).abs() < 1.0,
             "操作盒右缘应贴表格右侧内缘：bar={bar:?} table={table_rect:?}"
         );
         assert!(
-            bar.top() >= header_rect.top() - 0.1
-                && bar.bottom() <= header_rect.bottom() + 0.1,
+            bar.top() >= header_rect.top() - 0.1 && bar.bottom() <= header_rect.bottom() + 0.1,
             "操作盒应落在表头行内：bar={bar:?} header={header_rect:?}"
         );
         assert!(

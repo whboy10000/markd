@@ -283,7 +283,10 @@ pub struct PageBands {
 
 impl PageBands {
     pub fn all_prims(&self) -> impl Iterator<Item = &DrawPrim> {
-        self.header.iter().chain(self.prims.iter()).chain(self.footer.iter())
+        self.header
+            .iter()
+            .chain(self.prims.iter())
+            .chain(self.footer.iter())
     }
 }
 

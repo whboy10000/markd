@@ -421,7 +421,7 @@ pub fn manual_install_hint() -> String {
     format!(
         "1. 打开 {TYPST_DOWNLOAD_PAGE} 下载 Typst {TYPST_VERSION}（或到 {TYPST_RELEASES_PAGE} 选对应平台包）。\n\
          2. 解压得到 typst（Windows 为 typst.exe），放到任意固定目录，不要依赖 PATH 刷新。\n\
-         3. 在「偏好设置 → 导出 → PDF 排版引擎路径」选择该可执行文件，或在下方直接指定。\n\
+         3. 在「Pandoc 导出」弹窗里选 PDF 后指定该可执行文件，或在下方直接指定。\n\
          也支持系统已安装的 XeLaTeX / WeasyPrint；优先级为 Typst > XeLaTeX > WeasyPrint。"
     )
 }

@@ -477,7 +477,10 @@ mod tests {
 
     #[test]
     fn append_writes_to_current_document_and_can_be_undone() {
-        let mut doc = Document::new("旧标题\n\n旧正文", Some(PathBuf::from("/tmp/markd-acp-test.md")));
+        let mut doc = Document::new(
+            "旧标题\n\n旧正文",
+            Some(PathBuf::from("/tmp/markd-acp-test.md")),
+        );
         let mut editor = EditorState::default();
         let mut outline = Vec::new();
         let mut stats = Stats::default();
@@ -499,16 +502,24 @@ mod tests {
 
     #[test]
     fn cursor_insert_adds_block_after_active_and_selection_replaces_text() {
-        let mut doc = Document::new("第一段\n\n第二段", Some(PathBuf::from("/tmp/markd-acp-test.md")));
+        let mut doc = Document::new(
+            "第一段\n\n第二段",
+            Some(PathBuf::from("/tmp/markd-acp-test.md")),
+        );
         let mut editor = EditorState::default();
         editor.active = 0;
         let mut outline = Vec::new();
         let mut stats = Stats::default();
         {
             let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
-            host.write_markdown(WriteTarget::Cursor, "# 插入的新块").unwrap();
+            host.write_markdown(WriteTarget::Cursor, "# 插入的新块")
+                .unwrap();
         }
-        assert!(doc.blocks.iter().any(|b| b.source().contains("# 插入的新块")));
+        assert!(
+            doc.blocks
+                .iter()
+                .any(|b| b.source().contains("# 插入的新块"))
+        );
         assert_eq!(editor.active, 1);
 
         let mut doc2 = Document::new("你好世界", Some(PathBuf::from("/tmp/markd-acp-test.md")));
@@ -520,7 +531,8 @@ mod tests {
         {
             let mut host = host_for(&mut doc2, &mut editor2, &mut outline2, &mut stats2);
             assert!(host.editor_context().has_selection);
-            host.write_markdown(WriteTarget::Selection, "Markdown").unwrap();
+            host.write_markdown(WriteTarget::Selection, "Markdown")
+                .unwrap();
         }
         assert_eq!(doc2.source(), "你好Markdown");
     }
@@ -528,26 +540,22 @@ mod tests {
     #[test]
     fn planned_editor_writes_match_direct_write_markdown() {
         for (target, initial, content) in [
-            (WriteTarget::Append, "# 旧标题\n\n旧正文", "# 新章\n\n第一段"),
+            (
+                WriteTarget::Append,
+                "# 旧标题\n\n旧正文",
+                "# 新章\n\n第一段",
+            ),
             (WriteTarget::Append, "# 旧标题\n\n", "# 新章"),
             (WriteTarget::Cursor, "第一段\n\n第二段", "# 插入块\n\n正文"),
             (WriteTarget::ReplaceAll, "# 旧\n\n正文", "# 全新\n\n段落"),
         ] {
-            let mut doc_a = Document::new(
-                initial,
-                Some(PathBuf::from("/tmp/markd-acp-plan.md")),
-            );
+            let mut doc_a = Document::new(initial, Some(PathBuf::from("/tmp/markd-acp-plan.md")));
             let mut editor_a = EditorState::default();
             editor_a.active = 0;
             let mut outline_a = Vec::new();
             let mut stats_a = Stats::default();
             let planned = {
-                let mut host = host_for(
-                    &mut doc_a,
-                    &mut editor_a,
-                    &mut outline_a,
-                    &mut stats_a,
-                );
+                let mut host = host_for(&mut doc_a, &mut editor_a, &mut outline_a, &mut stats_a);
                 host.plan_write_target(target, content)
                     .unwrap()
                     .expect("应给出源码区间")
@@ -556,24 +564,20 @@ mod tests {
             next.replace_range(planned.0..planned.1, &planned.2);
             doc_a.set_source(&next);
 
-            let mut doc_b = Document::new(
-                initial,
-                Some(PathBuf::from("/tmp/markd-acp-plan.md")),
-            );
+            let mut doc_b = Document::new(initial, Some(PathBuf::from("/tmp/markd-acp-plan.md")));
             let mut editor_b = EditorState::default();
             editor_b.active = 0;
             let mut outline_b = Vec::new();
             let mut stats_b = Stats::default();
             {
-                let mut host = host_for(
-                    &mut doc_b,
-                    &mut editor_b,
-                    &mut outline_b,
-                    &mut stats_b,
-                );
+                let mut host = host_for(&mut doc_b, &mut editor_b, &mut outline_b, &mut stats_b);
                 host.write_markdown(target, content).unwrap();
             }
-            assert_eq!(doc_a.source(), doc_b.source(), "计划区间与直接写入应一致: {target:?}");
+            assert_eq!(
+                doc_a.source(),
+                doc_b.source(),
+                "计划区间与直接写入应一致: {target:?}"
+            );
         }
     }
 
@@ -666,7 +670,10 @@ mod tests {
         let expected = original.replace("旧句子。", "新句子。");
         assert_eq!(doc.source(), expected, "流式写入应只改目标句子");
         assert_eq!(doc.undo_depth(), depth + 1, "整段流式写入只记一步撤销");
-        let hl = editor.ai_write_highlight.as_ref().expect("写入后应有主题色高亮");
+        let hl = editor
+            .ai_write_highlight
+            .as_ref()
+            .expect("写入后应有主题色高亮");
         assert!(!hl.blocks.is_empty(), "高亮应覆盖写入所在块");
         assert!(doc.undo());
         assert_eq!(doc.source(), original, "一次撤销回到写入前");
@@ -698,7 +705,9 @@ mod tests {
         assert_eq!(doc.source(), original, "取消流式写入应恢复原文");
         assert_eq!(doc.undo_depth(), depth, "取消不应留下撤销记录");
         assert!(!doc.undo(), "不应多出可撤销的一步");
-        assert!(editor.ai_write_highlight.is_none(), "回滚后不应保留完成高亮");
+        assert!(
+            editor.ai_write_highlight.is_none(),
+            "回滚后不应保留完成高亮"
+        );
     }
-
 }

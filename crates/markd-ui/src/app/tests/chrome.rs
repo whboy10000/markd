@@ -564,7 +564,11 @@ fn opening_non_markdown_file_is_rejected_with_tip() {
     let tabs_before = app.tabs.len();
     let doc_before = app.doc.source();
     app.open_file(path.clone());
-    assert_eq!(app.tabs.len(), tabs_before, "不应为非 Markdown 文件新开标签");
+    assert_eq!(
+        app.tabs.len(),
+        tabs_before,
+        "不应为非 Markdown 文件新开标签"
+    );
     assert_eq!(app.doc.source(), doc_before, "当前文档不应被替换");
     assert!(
         app.status.contains("仅支持 .md 和 .markdown"),
@@ -589,15 +593,21 @@ fn opening_non_markdown_file_is_rejected_with_tip() {
 /// `.markdown` 扩展名与 `.md` 一样允许打开。
 #[test]
 fn opening_markdown_extension_file_is_allowed() {
-    let path =
-        std::env::temp_dir().join(format!("markd-open-markdown-{}.markdown", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "markd-open-markdown-{}.markdown",
+        std::process::id()
+    ));
     std::fs::write(&path, "# 标题\n\n正文").expect("临时文件应可写");
     let mut app = test_app();
     app.home = true;
     app.open_file(path.clone());
     assert!(!app.home, "打开 .markdown 应进入编辑视图");
     assert!(app.status.is_empty() || !app.status.contains("仅支持"));
-    assert!(app.tabs.iter().any(|t| t.path.as_deref() == Some(path.as_path())));
+    assert!(
+        app.tabs
+            .iter()
+            .any(|t| t.path.as_deref() == Some(path.as_path()))
+    );
     let _ = std::fs::remove_file(&path);
 }
 
@@ -1035,8 +1045,8 @@ fn statusbar_stats_is_one_button_with_upward_popup() {
         ("行数", status_stats::fmt_stat_num(app.stats_cache.lines)),
     ];
     for (label, value) in expected {
-        let label_pos = bottom_text(&shapes, label)
-            .unwrap_or_else(|| panic!("统计小窗应显示「{label}」"));
+        let label_pos =
+            bottom_text(&shapes, label).unwrap_or_else(|| panic!("统计小窗应显示「{label}」"));
         assert!(
             label_pos.y < btn.y,
             "统计小窗应出现在按钮上方：label.y={:.1}, button.y={:.1}",
@@ -1144,13 +1154,18 @@ fn statusbar_bell_replaces_encoding_and_opens_recent_messages() {
         "清空后应显示空状态"
     );
 
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Default::default(),
-    }]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
     assert!(!app.status_notify.open, "Esc 应关闭消息弹窗");
 }
 
@@ -2896,10 +2911,7 @@ fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility
             vec![egui::Event::PointerMoved(zone)],
         );
     }
-    assert!(
-        !app.jump_buttons.visible(),
-        "设置关闭后右下角按钮不应出现"
-    );
+    assert!(!app.jump_buttons.visible(), "设置关闭后右下角按钮不应出现");
     app.config.show_jump_button = true;
     for _ in 0..3 {
         run_real_frame_ext(
@@ -3643,7 +3655,10 @@ fn open_dialog_remembers_last_directory_and_falls_back_when_missing() {
 
     // 上次目录被删掉时回落到命令面板路径，再回落到工作区根目录。
     std::fs::remove_dir_all(&other).unwrap();
-    assert_eq!(app.open_dialog_start_dir().as_deref(), Some(palette.as_path()));
+    assert_eq!(
+        app.open_dialog_start_dir().as_deref(),
+        Some(palette.as_path())
+    );
     std::fs::remove_dir_all(&palette).unwrap();
     assert_eq!(app.open_dialog_start_dir(), Some(root));
     app.root = None;

@@ -374,10 +374,18 @@ fn inline_underline() {
 #[test]
 fn empty_task_item_parses_as_list() {
     for src in [
-        "- [ ]", "- [ ] ", "- [x]", "- [X]", // 任务项
-        "- ", "* ", "+ ", // 带空格的空无序项
-        "1. ", "1) ", "12. ", // 带空格的有序项
-        "1.:cn ", "12):circled ", // 带空格的自定义有序样式
+        "- [ ]",
+        "- [ ] ",
+        "- [x]",
+        "- [X]", // 任务项
+        "- ",
+        "* ",
+        "+ ", // 带空格的空无序项
+        "1. ",
+        "1) ",
+        "12. ", // 带空格的有序项
+        "1.:cn ",
+        "12):circled ", // 带空格的自定义有序样式
     ] {
         let blocks = parse(src);
         assert!(
@@ -386,9 +394,18 @@ fn empty_task_item_parses_as_list() {
         );
     }
     for src in [
-        "-", "*", "+", "--", "---", // 未敲空格的孤立无序标记
-        "1.", "1)", "12.", "1.:cn", "12):circled", // 未敲空格的有序标记
-        "1.1", "1.2.3 章节编号", // 正文里的章节号 / 小数不能被当成列表
+        "-",
+        "*",
+        "+",
+        "--",
+        "---", // 未敲空格的孤立无序标记
+        "1.",
+        "1)",
+        "12.",
+        "1.:cn",
+        "12):circled", // 未敲空格的有序标记
+        "1.1",
+        "1.2.3 章节编号", // 正文里的章节号 / 小数不能被当成列表
     ] {
         let blocks = parse(src);
         if src == "---" {
@@ -1895,11 +1912,7 @@ fn fence_indent_limit_is_three_spaces() {
 /// `\` 后面的反引号是字面字符，不该被高亮成行内代码片。
 #[test]
 fn inline_code_full_spans_respect_backslash_escapes() {
-    for src in [
-        r"\`a`",
-        r"`a` \`b`",
-        r"`` `a` `` 和 \`b`",
-    ] {
+    for src in [r"\`a`", r"`a` \`b`", r"`` `a` `` 和 \`b`"] {
         let inlines = parse_inline(src);
         let codes: Vec<String> = inlines
             .iter()
@@ -1915,7 +1928,10 @@ fn inline_code_full_spans_respect_backslash_escapes() {
             .collect();
         assert_eq!(codes, span_texts, "行内代码区间应与渲染态一致：{src}");
     }
-    assert_eq!(inline_code_full_spans_in_source(r"`a`"), vec![(0, 1, 2, 3, crate::inline_code::InlineCodeStyle::Legacy)]);
+    assert_eq!(
+        inline_code_full_spans_in_source(r"`a`"),
+        vec![(0, 1, 2, 3, crate::inline_code::InlineCodeStyle::Legacy)]
+    );
 }
 
 /// `plain_inline_offsets` 必须与行内树同口径（含 `[[文档#目标]]` 块引用）：
@@ -1926,13 +1942,19 @@ fn plain_inline_offsets_map_block_ref_display_to_its_source_bytes() {
     let cases = [
         ("前缀 [[文档#^blk-1]] 同名 文档", "文档#^blk-1"),
         ("见 [[文档#标题|别名]] 与 别名", "别名"),
-        ("块 [[ doc # target | Two Words ]] 与 Two Words", "Two Words"),
+        (
+            "块 [[ doc # target | Two Words ]] 与 Two Words",
+            "Two Words",
+        ),
         ("任务 [[文档#^blk]] 文档 [[文档#标题|别名]] 别名", "别名"),
     ];
     for (src, needle) in cases {
         let ast_plain = inline_plain(&parse_inline(src));
         let (mapped, offsets) = crate::ast::plain_inline_offsets(src);
-        assert_eq!(mapped, ast_plain, "plain_inline_offsets({src:?}) 应与行内树一致");
+        assert_eq!(
+            mapped, ast_plain,
+            "plain_inline_offsets({src:?}) 应与行内树一致"
+        );
         assert_eq!(offsets.len(), mapped.chars().count());
         // 找最靠后的 needle（第二个/尾部出现的位置）：它必须映射到源码里
         // 同一段文字，而不是前一个块引用里的同名字符。

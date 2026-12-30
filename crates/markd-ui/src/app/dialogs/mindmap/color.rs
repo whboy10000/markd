@@ -299,12 +299,7 @@ pub(crate) fn mind_color_picker(
     if *more_open {
         let c = style.fill.unwrap_or_else(|| color_of(0x337AC9));
         let mut rgb = [c.r(), c.g(), c.b()];
-        let out = markd_ui_color_picker::panel_body(
-            ui,
-            ("mind_fill_more",),
-            theme,
-            &mut rgb,
-        );
+        let out = markd_ui_color_picker::panel_body(ui, ("mind_fill_more",), theme, &mut rgb);
         if out.changed {
             apply_fill(
                 style,
@@ -441,12 +436,7 @@ pub(crate) fn mind_style_color_picker(
     if *more_open {
         let c = current.unwrap_or_else(|| color_of(0x808080));
         let mut rgb = [c.r(), c.g(), c.b()];
-        let out = markd_ui_color_picker::panel_body(
-            ui,
-            ("mind_style_more",),
-            theme,
-            &mut rgb,
-        );
+        let out = markd_ui_color_picker::panel_body(ui, ("mind_style_more",), theme, &mut rgb);
         if out.changed {
             apply_style_color(
                 current,

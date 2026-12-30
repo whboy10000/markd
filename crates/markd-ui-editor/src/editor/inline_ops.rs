@@ -1763,12 +1763,21 @@ mod wiki_tag_tests {
         let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
         assert!(!info.wrapped);
         assert_eq!(doc.source(), "正文#");
-        assert_eq!(wiki_tag_info(&doc, 0, info.ordinal), Some((String::new(), None)));
+        assert_eq!(
+            wiki_tag_info(&doc, 0, info.ordinal),
+            Some((String::new(), None))
+        );
         // 正式解析仍不把孤立的 # 当标签（Markdown 标题/普通井号不受影响）。
         let chars: Vec<char> = doc.source().chars().collect();
         assert!(crate::ast::wiki_spans(&chars).is_empty());
         // 在弹窗里选蓝色：把颜色后缀补到孤立 # 后面，仍然认得出这枚空标签。
-        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, info.ordinal, "{blue}"));
+        assert!(set_wiki_tag_color(
+            &mut doc,
+            &mut st,
+            0,
+            info.ordinal,
+            "{blue}"
+        ));
         assert_eq!(doc.source(), "正文#{blue}");
         assert_eq!(
             wiki_tag_info(&doc, 0, info.ordinal),

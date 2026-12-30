@@ -689,7 +689,6 @@ pub fn paint_table_rounded_frame(
     painter.rect_stroke(rect, r, stroke, StrokeKind::Inside);
 }
 
-
 #[cfg(test)]
 mod hscroll_tests {
     use super::*;
@@ -701,6 +700,9 @@ mod hscroll_tests {
         let six = table_scroll_content_width(800.0, 6, true);
         assert!(six > 800.0, "6 列开启滚动后内容应比视口更宽：{six}");
         let eight = table_scroll_content_width(800.0, 8, true);
-        assert!(eight > six, "列数越多内容应越宽，保证每列仍可读：six={six} eight={eight}");
+        assert!(
+            eight > six,
+            "列数越多内容应越宽，保证每列仍可读：six={six} eight={eight}"
+        );
     }
 }

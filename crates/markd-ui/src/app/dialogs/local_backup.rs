@@ -471,11 +471,7 @@ impl LocalBackupDialog {
                 // 手动立即备份：保留为右下角蓝色文字链接，不改变原型弹窗高度。
                 let manual_text = "立即备份";
                 let manual_w = p
-                    .layout_no_wrap(
-                        manual_text.to_string(),
-                        FontId::proportional(12.0),
-                        blue,
-                    )
+                    .layout_no_wrap(manual_text.to_string(), FontId::proportional(12.0), blue)
                     .size()
                     .x;
                 let manual_rect = egui::Rect::from_min_max(

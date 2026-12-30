@@ -18,19 +18,19 @@ pub mod image;
 pub mod ops;
 
 pub use bar::{
-    TABLE_BAR_RECT_KEY, TableBarIcon, TableBarOut, TableFloatParams, dismiss_table_settings_pop, table_float_bar,
-    table_bar_rect_id, table_caption_ui, table_edge_plus_menu, table_tsv,
+    TABLE_BAR_RECT_KEY, TableBarIcon, TableBarOut, TableFloatParams, dismiss_table_settings_pop,
+    table_bar_rect_id, table_caption_ui, table_edge_plus_menu, table_float_bar, table_tsv,
 };
 pub use config::{
-    TableDisplayConfig, TablePalette, apply_table_scroll_style, set_table_bar_visible, set_table_display, table_bar_visible,
-    table_cell_fill, table_display, table_fold_is_partial, table_palette, table_text_size,
-    table_visible_data_rows_for,
+    TableDisplayConfig, TablePalette, apply_table_scroll_style, set_table_bar_visible,
+    set_table_display, table_bar_visible, table_cell_fill, table_display, table_fold_is_partial,
+    table_palette, table_text_size, table_visible_data_rows_for,
 };
 pub use geometry::{
     TABLE_HSCROLL_COL_THRESHOLD, TABLE_MIN_COL_WIDTH, TableColDrag, TableResizeOutcome,
-    normalize_table_row_rects, table_scroll_content_width,
-    paint_table_grid_lines, paint_table_rounded_frame, paint_table_sticky_header,
-    table_col_drag_widths, table_col_resize_busy, table_column_resize_ui, table_column_widths,
-    table_column_widths_weighted, table_partial_footer,
+    normalize_table_row_rects, paint_table_grid_lines, paint_table_rounded_frame,
+    paint_table_sticky_header, table_col_drag_widths, table_col_resize_busy,
+    table_column_resize_ui, table_column_widths, table_column_widths_weighted,
+    table_partial_footer, table_scroll_content_width,
 };
 pub use image::table_image_svg;

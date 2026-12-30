@@ -20,7 +20,7 @@ pub mod tree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use markd_core::workspace::Config;
@@ -29,7 +29,7 @@ use markd_core_ast::ast::{Block, DiagramKind};
 use crate::assets::AssetStore;
 use crate::config::{ExportProgress, ExportReport, ExportWarning, SelfPdfOptions};
 use crate::extensions::ExtensionRegistry;
-use crate::font::{build_font_table, FontTable};
+use crate::font::{FontTable, build_font_table};
 use crate::layout::LayoutEngine;
 use crate::paginate::paginate;
 use crate::render::render_pdf;
@@ -195,7 +195,12 @@ pub fn export_pdf(
     let extra: Vec<_> = assets
         .warnings
         .iter()
-        .filter(|w| !report.warnings.iter().any(|r| r.code == w.code && r.message == w.message))
+        .filter(|w| {
+            !report
+                .warnings
+                .iter()
+                .any(|r| r.code == w.code && r.message == w.message)
+        })
         .cloned()
         .collect();
     report.warnings.extend(extra);
@@ -237,8 +242,7 @@ pub fn spawn_export(
 pub fn write_result(path: &Path, result: &ExportResult) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建目录：{e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录：{e}"))?;
         }
     }
     std::fs::write(path, &result.bytes).map_err(|e| format!("写入 PDF 失败：{e}"))
@@ -549,7 +553,13 @@ graph LR
         .expect("sample export");
         let path = std::env::temp_dir().join("markd_self_pdf_sample.pdf");
         std::fs::write(&path, &res.bytes).expect("write sample");
-        eprintln!("sample written to {} ({} bytes, {} pages, {} fonts)", path.display(), res.bytes.len(), res.report.pages, res.report.fonts_embedded);
+        eprintln!(
+            "sample written to {} ({} bytes, {} pages, {} fonts)",
+            path.display(),
+            res.bytes.len(),
+            res.report.pages,
+            res.report.fonts_embedded
+        );
     }
 
     #[test]
@@ -570,13 +580,8 @@ graph LR
         assert_eq!(tree.outline[1].level, 1);
     }
     fn export_tree(md: &str, config: Config) -> (ExportResult, LayoutTree) {
-        let mut req = ExportRequest::from_markdown(
-            md,
-            config,
-            SelfPdfOptions::default(),
-            "Test",
-            None,
-        );
+        let mut req =
+            ExportRequest::from_markdown(md, config, SelfPdfOptions::default(), "Test", None);
         req.return_tree = true;
         let cancel = AtomicBool::new(false);
         let res = export_pdf(&req, &cancel, &|_| {}).expect("export should succeed");
@@ -586,8 +591,9 @@ graph LR
 
     fn run_text(t: &crate::tree::TextRun) -> String {
         match &t.content {
-            crate::tree::TextContent::Literal(s)
-            | crate::tree::TextContent::Deferred(s) => s.clone(),
+            crate::tree::TextContent::Literal(s) | crate::tree::TextContent::Deferred(s) => {
+                s.clone()
+            }
             crate::tree::TextContent::Glyphs(g) => g.iter().map(|x| x.cid.clone()).collect(),
         }
     }
@@ -614,7 +620,10 @@ graph LR
         ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
         assert!(ys.len() >= 3, "应至少换行成 3 行，实际基线: {ys:?}");
         let spread = ys.last().unwrap() - ys.first().unwrap();
-        assert!(spread < 70.0, "多行基线不应逐行累计下移，实际 spread={spread}");
+        assert!(
+            spread < 70.0,
+            "多行基线不应逐行累计下移，实际 spread={spread}"
+        );
     }
 
     #[test]
@@ -641,7 +650,11 @@ graph LR
             .collect();
         assert!(!fills.is_empty(), "高亮应生成底色矩形");
         for f in fills {
-            assert!(f.rect.w < 40.0, "高亮底色不应扩散到后面整段文字: {:?}", f.rect);
+            assert!(
+                f.rect.w < 40.0,
+                "高亮底色不应扩散到后面整段文字: {:?}",
+                f.rect
+            );
         }
     }
 
@@ -656,7 +669,11 @@ graph LR
                 _ => None,
             })
             .collect();
-        assert_eq!(text.matches("自定义提示").count(), 1, "自定义标题只能出现一次: {text}");
+        assert_eq!(
+            text.matches("自定义提示").count(),
+            1,
+            "自定义标题只能出现一次: {text}"
+        );
         assert!(text.contains("正文内容"));
     }
 
@@ -673,7 +690,11 @@ graph LR
             })
             .collect();
         assert_eq!(numbered.len(), 1);
-        assert!(numbered[0].size <= 13.5, "有序列表标记不应被放大: {}", numbered[0].size);
+        assert!(
+            numbered[0].size <= 13.5,
+            "有序列表标记不应被放大: {}",
+            numbered[0].size
+        );
         let bullets = ps
             .iter()
             .filter(|p| matches!(p, DrawPrim::VectorPath(v) if v.fill.is_some() || (v.closed && v.stroke.is_some())))
@@ -701,7 +722,9 @@ graph LR
         assert!(text.contains("季度报告.pdf"), "应显示真实文件名: {text}");
         assert!(text.contains("PDF 文档"), "应显示文件类型说明: {text}");
         assert!(
-            prims(&tree).iter().any(|p| matches!(p, DrawPrim::LinkAnnot(l) if l.url.contains("季度报告.pdf"))),
+            prims(&tree)
+                .iter()
+                .any(|p| matches!(p, DrawPrim::LinkAnnot(l) if l.url.contains("季度报告.pdf"))),
             "文件卡片整块应可点击跳转"
         );
     }
@@ -764,7 +787,11 @@ graph LR
             .collect();
         assert!(!code_runs.is_empty());
         for run in &code_runs {
-            assert!(run.size <= 10.0, "代码字号应贴近编辑区 9.75pt: {}", run.size);
+            assert!(
+                run.size <= 10.0,
+                "代码字号应贴近编辑区 9.75pt: {}",
+                run.size
+            );
         }
 
         // 中文必须切到 CJK 兜底字体，不能继续用 JetBrains Mono 出方框。
@@ -783,8 +810,14 @@ graph LR
                 _ => None,
             })
             .expect("ASCII code run");
-        let cjk_family = fonts.entry(cjk_run.font).map(|e| e.family.clone()).unwrap_or_default();
-        let ascii_family = fonts.entry(ascii_run.font).map(|e| e.family.clone()).unwrap_or_default();
+        let cjk_family = fonts
+            .entry(cjk_run.font)
+            .map(|e| e.family.clone())
+            .unwrap_or_default();
+        let ascii_family = fonts
+            .entry(ascii_run.font)
+            .map(|e| e.family.clone())
+            .unwrap_or_default();
         assert_ne!(
             cjk_family, ascii_family,
             "中文应回退到 CJK 字体（cjk={cjk_family}, ascii={ascii_family}）"
@@ -828,11 +861,8 @@ graph LR
     fn chemistry_formula_embeds_rendered_image() {
         let md = "$$\n\\ce{2H2 + O2 -> 2H2O}\n$$\n";
         let (res, tree) = export_tree(md, test_config());
-        let has_image = prims(&tree)
-            .iter()
-            .any(|p| matches!(p, DrawPrim::Image(_)));
+        let has_image = prims(&tree).iter().any(|p| matches!(p, DrawPrim::Image(_)));
         assert!(has_image, "化学公式应作为自绘位图嵌入，而不是退回代码块");
         assert!(res.report.images_embedded >= 1);
     }
-
 }

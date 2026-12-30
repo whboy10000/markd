@@ -134,16 +134,19 @@ fn paint_titlebar_vip(painter: &egui::Painter, rect: egui::Rect, hovered: bool) 
         c,
         egui::Align2::CENTER_CENTER,
         "VIP",
-        egui::FontId::new(
-            8.0,
-            egui::FontFamily::Name("markd-bold".into()),
-        ),
+        egui::FontId::new(8.0, egui::FontFamily::Name("markd-bold".into())),
         Color32::from_rgb(0x5A, 0x36, 0x00),
     );
 }
 
 /// 画标题栏的占位头像：靛紫圆形底 + 白色人像剪影 + 浅色描边（悬停亮起强调色环）。
-fn paint_titlebar_avatar(painter: &egui::Painter, center: egui::Pos2, radius: f32, theme: &crate::theme::Theme, hovered: bool) {
+fn paint_titlebar_avatar(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    theme: &crate::theme::Theme,
+    hovered: bool,
+) {
     let base = Color32::from_rgb(0x63, 0x66, 0xF1);
     let top = Color32::from_rgb(0x8B, 0x8D, 0xFF);
     painter.circle_filled(center, radius, base);
@@ -169,7 +172,11 @@ fn paint_titlebar_avatar(painter: &egui::Painter, center: egui::Pos2, radius: f3
             center.y + radius * 0.48 + radius * 0.38 * a.sin(),
         ));
     }
-    painter.add(egui::Shape::convex_polygon(shoulders, fg, egui::Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(
+        shoulders,
+        fg,
+        egui::Stroke::NONE,
+    ));
     let ring = if hovered {
         theme.accent
     } else {
@@ -294,8 +301,8 @@ impl MarkdApp {
                 let mut to_switch: Option<usize> = None;
                 let mut to_close: Option<usize> = None;
                 // 给右侧的「+ 新建」和终端图标留够位置；标签多时等宽收缩而不是直接隐藏。
-                let budget = (ui.available_width() - NEW_TAB_BUTTON_WIDTH - TITLEBAR_RIGHT_RESERVE)
-                    .max(0.0);
+                let budget =
+                    (ui.available_width() - NEW_TAB_BUTTON_WIDTH - TITLEBAR_RIGHT_RESERVE).max(0.0);
                 let count = self.tabs.len();
                 let min_needed = count as f32 * (TAB_CHIP_MIN_WIDTH + TAB_CHIP_GAP) - TAB_CHIP_GAP;
                 // 极端情况下连最小宽度都放不下：可见标签数按最小宽度算，剩余仍用省略号兜底。
@@ -518,11 +525,8 @@ impl MarkdApp {
                     egui::Sense::click(),
                 );
                 if avatar_resp.hovered() {
-                    ui.painter().rect_filled(
-                        avatar_rect,
-                        egui::CornerRadius::same(7),
-                        hover_bg,
-                    );
+                    ui.painter()
+                        .rect_filled(avatar_rect, egui::CornerRadius::same(7), hover_bg);
                 }
                 let avatar_painter = ui.painter().clone();
                 paint_titlebar_avatar(
@@ -556,16 +560,11 @@ impl MarkdApp {
                     egui::Sense::click(),
                 );
                 if vip_resp.hovered() {
-                    ui.painter().rect_filled(
-                        vip_rect,
-                        egui::CornerRadius::same(6),
-                        hover_bg,
-                    );
+                    ui.painter()
+                        .rect_filled(vip_rect, egui::CornerRadius::same(6), hover_bg);
                 }
-                let vip_badge = egui::Rect::from_center_size(
-                    vip_rect.center(),
-                    egui::vec2(24.0, 16.0),
-                );
+                let vip_badge =
+                    egui::Rect::from_center_size(vip_rect.center(), egui::vec2(24.0, 16.0));
                 paint_titlebar_vip(ui.painter(), vip_badge, vip_resp.hovered());
                 if vip_resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -597,11 +596,8 @@ impl MarkdApp {
                     egui::Sense::click(),
                 );
                 if icon_resp.hovered() {
-                    ui.painter().rect_filled(
-                        icon_rect,
-                        egui::CornerRadius::same(5),
-                        hover_bg,
-                    );
+                    ui.painter()
+                        .rect_filled(icon_rect, egui::CornerRadius::same(5), hover_bg);
                 }
                 let icon_tint = if icon_resp.hovered() {
                     self.theme.text.lerp_to_gamma(egui::Color32::WHITE, 0.3)
@@ -737,10 +733,8 @@ impl MarkdApp {
             fallback_dir,
             wrote_current: false,
         };
-        self.acp.cancel_streaming(
-            &mut host,
-            "切换或关闭文档，写入已取消，当前文档已恢复",
-        );
+        self.acp
+            .cancel_streaming(&mut host, "切换或关闭文档，写入已取消，当前文档已恢复");
         self.status = "已取消 AI 写入并恢复文档".to_string();
     }
 
@@ -782,10 +776,8 @@ impl MarkdApp {
                 &self.theme,
             );
             if outcome.close_requested && self.acp.has_streaming_work() {
-                self.acp.cancel_streaming(
-                    &mut host,
-                    "已关闭 AI 面板，写入已取消，当前文档已恢复",
-                );
+                self.acp
+                    .cancel_streaming(&mut host, "已关闭 AI 面板，写入已取消，当前文档已恢复");
                 self.status = "已取消 AI 写入并恢复文档".to_string();
             }
             if host.wrote_current {
@@ -2646,12 +2638,8 @@ impl MarkdApp {
                 );
                 status_vsep(ui, &pal);
                 // 写作统计收成一个「统计」按钮，点击后在上方弹出小窗展示三项数字。
-                let stats_resp = status_stats::button(
-                    ui,
-                    &self.theme,
-                    &pal,
-                    self.status_stats.open,
-                );
+                let stats_resp =
+                    status_stats::button(ui, &self.theme, &pal, self.status_stats.open);
                 stats_anchor = Some(stats_resp.rect);
                 if stats_resp.clicked() {
                     stats_clicked = true;
@@ -2705,26 +2693,13 @@ impl MarkdApp {
             self.status_stats.toggle();
         }
         if let Some(anchor) = stats_anchor {
-            status_stats::show(
-                ctx,
-                &mut self.status_stats,
-                anchor,
-                &self.theme,
-                &pal,
-                &st,
-            );
+            status_stats::show(ctx, &mut self.status_stats, anchor, &self.theme, &pal, &st);
         }
         if notify_clicked {
             self.status_notify.toggle();
         }
         if let Some(anchor) = notify_anchor {
-            super::status_notify::show(
-                ctx,
-                &mut self.status_notify,
-                anchor,
-                &self.theme,
-                &pal,
-            );
+            super::status_notify::show(ctx, &mut self.status_notify, anchor, &self.theme, &pal);
         }
         if let Some(c) = chosen {
             self.execute(c, ctx);
@@ -2740,7 +2715,11 @@ fn local_backup_pill(
     pal: &ToolbarPalette,
     on: bool,
 ) -> egui::Response {
-    let label = if on { "本地备份开" } else { "本地备份关" };
+    let label = if on {
+        "本地备份开"
+    } else {
+        "本地备份关"
+    };
     let font = egui::FontId::proportional(12.0);
     let text_w = ui
         .painter()

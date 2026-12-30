@@ -118,7 +118,9 @@ pub mod examples {
             };
             let class = tag_attr(tag, "class").unwrap_or_default();
             let kind = tag_attr(tag, "data-export-kind").unwrap_or_default();
-            if !(class.split_whitespace().any(|c| c == "note-card" || c == "export-card")
+            if !(class
+                .split_whitespace()
+                .any(|c| c == "note-card" || c == "export-card")
                 || kind == "note-card")
             {
                 return None;
@@ -131,9 +133,7 @@ pub mod examples {
                 attrs.insert("class", c.clone());
             }
             let mut style = ExtensionStyle::default();
-            if let Some([r, g, b]) = tag_attr(tag, "style")
-                .and_then(|s| extract_css_color(&s))
-            {
+            if let Some([r, g, b]) = tag_attr(tag, "style").and_then(|s| extract_css_color(&s)) {
                 style.fill = Some(Rgba::rgb(r, g, b));
             }
             Some(ExtensionSpec {
@@ -164,7 +164,9 @@ pub mod examples {
             };
             let class = tag_attr(tag, "class").unwrap_or_default();
             let kind = tag_attr(tag, "data-export-kind").unwrap_or_default();
-            if !(class.split_whitespace().any(|c| c == "badge" || c == "inline-badge")
+            if !(class
+                .split_whitespace()
+                .any(|c| c == "badge" || c == "inline-badge")
                 || kind == "badge")
             {
                 return None;
@@ -184,9 +186,10 @@ pub mod examples {
             let mut style = ExtensionStyle::default();
             style.radius = 9.0;
             style.padding = 4.0;
-            if let Some(c) = attrs.get("data-color").and_then(|s| {
-                markd_core_ast::html_style::css_color(s)
-            }) {
+            if let Some(c) = attrs
+                .get("data-color")
+                .and_then(|s| markd_core_ast::html_style::css_color(s))
+            {
                 style.accent = Some(Rgba::rgb(c[0], c[1], c[2]));
                 style.fill = Some(Rgba::rgba(c[0], c[1], c[2], 36));
             }

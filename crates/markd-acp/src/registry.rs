@@ -14,7 +14,8 @@ use std::time::Duration;
 const REGISTRY_JSON: &str = include_str!("../assets/acp_registry.json");
 
 /// ACP 官方注册表实时地址（客户端启动/设置页刷新时拉取并缓存）。
-pub const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+pub const REGISTRY_URL: &str =
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// 官方注册表里的分发方式（用于界面标签与安装引导）。
@@ -87,11 +88,7 @@ impl RegistryAgent {
     pub fn to_agent_config(&self, detected_command: Option<&str>) -> AgentConfig {
         let (command, args, env) = if let Some(cmd) = detected_command {
             if let Some(args) = &self.binary_args {
-                (
-                    cmd.to_string(),
-                    args.clone(),
-                    self.binary_env.clone(),
-                )
+                (cmd.to_string(), args.clone(), self.binary_env.clone())
             } else if let Some(args) = &self.npx_args {
                 (cmd.to_string(), args.clone(), self.npx_env.clone())
             } else if let Some(args) = &self.uvx_args {
@@ -332,7 +329,7 @@ pub fn registry_status() -> RegistryStatus {
 /// 构造 HTTP 客户端：8 秒超时；环境变量没有代理时在 macOS 上补读系统代理，
 /// 与字体下载同一口径，避免从 Dock 启动拿不到 shell 代理变量。
 fn build_http_agent() -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder().timeout_global(Some(FETCH_TIMEOUT));
+    let mut builder = markd_core_net::dual_stack_builder!().timeout_global(Some(FETCH_TIMEOUT));
     if ureq::Proxy::try_from_env().is_none()
         && let Some(uri) = system_proxy_uri()
         && let Ok(proxy) = ureq::Proxy::new(&uri)
@@ -392,8 +389,8 @@ pub fn refresh_registry() -> Result<RegistryStatus, String> {
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("读取响应失败：{e}"))?;
-    let (agents, version) =
-        parse_registry_json(&text).ok_or_else(|| "返回的注册表不是有效 JSON 或没有智能体条目".to_string())?;
+    let (agents, version) = parse_registry_json(&text)
+        .ok_or_else(|| "返回的注册表不是有效 JSON 或没有智能体条目".to_string())?;
     let path = cache_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败：{e}"))?;
@@ -469,21 +466,11 @@ fn build_agent(raw: &RawAgent) -> RegistryAgent {
     }
 
     let npx_args = dist.npx.as_ref().map(|n| n.args.clone());
-    let npx_env = dist
-        .npx
-        .as_ref()
-        .map(|n| n.env.clone())
-        .unwrap_or_default();
+    let npx_env = dist.npx.as_ref().map(|n| n.env.clone()).unwrap_or_default();
     let uvx_args = dist.uvx.as_ref().map(|u| u.args.clone());
-    let uvx_env = dist
-        .uvx
-        .as_ref()
-        .map(|u| u.env.clone())
-        .unwrap_or_default();
+    let uvx_env = dist.uvx.as_ref().map(|u| u.env.clone()).unwrap_or_default();
     let binary_args = binary.map(|b| b.args.clone());
-    let binary_env = binary
-        .map(|b| b.env.clone())
-        .unwrap_or_default();
+    let binary_env = binary.map(|b| b.env.clone()).unwrap_or_default();
 
     let (kind, command, args, env, install_hint) = if let Some(n) = &dist.npx {
         let args = n.args.clone();
@@ -615,7 +602,10 @@ pub fn registry_agents() -> Vec<RegistryAgent> {
 
 /// 不含旧版/归档条目的可安装候选。
 pub fn installable_registry_agents() -> Vec<RegistryAgent> {
-    registry_agents().into_iter().filter(|a| !a.legacy).collect()
+    registry_agents()
+        .into_iter()
+        .filter(|a| !a.legacy)
+        .collect()
 }
 
 /// 按 id 查一个注册表条目。
@@ -653,10 +643,7 @@ mod tests {
             "goose",
             "Auggie CLI",
         ] {
-            assert!(
-                agents.iter().any(|a| a.name == want),
-                "注册表应包含 {want}"
-            );
+            assert!(agents.iter().any(|a| a.name == want), "注册表应包含 {want}");
         }
     }
 
@@ -664,14 +651,9 @@ mod tests {
     fn every_bundled_registry_agent_has_official_icon() {
         let (agents, _) = builtin_registry();
         for agent in &agents {
-            let svg = icon_svg(&agent.id)
-                .unwrap_or_else(|| panic!("缺少 {} 的官方图标", agent.id));
+            let svg = icon_svg(&agent.id).unwrap_or_else(|| panic!("缺少 {} 的官方图标", agent.id));
             let text = String::from_utf8_lossy(svg);
-            assert!(
-                text.contains("<svg"),
-                "{} 的图标不是合法 SVG",
-                agent.id
-            );
+            assert!(text.contains("<svg"), "{} 的图标不是合法 SVG", agent.id);
         }
         // 别名 id 也能映射到对应官方图标（Copilot 配置 id 为 copilot）。
         let copilot = crate::types::AgentConfig::copilot();
@@ -691,7 +673,11 @@ mod tests {
                 "--acp".to_string()
             ]
         );
-        assert!(gemini.install_hint.starts_with("npx -y @google/gemini-cli@"));
+        assert!(
+            gemini
+                .install_hint
+                .starts_with("npx -y @google/gemini-cli@")
+        );
         assert!(gemini.detect_commands.iter().any(|c| c == "gemini"));
 
         // 本机已安装 gemini 命令时，生成配置应直接走该命令而不是 npx。
@@ -727,7 +713,11 @@ mod tests {
     fn live_refresh_registry_fetches_official_registry() {
         let status = refresh_registry().expect("应能从官方 CDN 拉取注册表");
         assert_eq!(status.source, RegistrySource::Remote);
-        assert!(status.agent_count >= 40, "条目数异常：{}", status.agent_count);
+        assert!(
+            status.agent_count >= 40,
+            "条目数异常：{}",
+            status.agent_count
+        );
         assert!(status.updated_at.is_some());
         assert!(registry_agent("gemini").is_some());
     }

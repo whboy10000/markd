@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use markd_core::theme::Theme;
-use markd_core_ast::ast::{
-    self, Block, CalloutKind, DiagramKind, Inline, ListItem,
-};
+use markd_core_ast::ast::{self, Block, CalloutKind, DiagramKind, Inline, ListItem};
 use parley::{FontContext, LayoutContext};
 
 use crate::assets::AssetStore;
@@ -110,21 +108,36 @@ impl<'a> LayoutEngine<'a> {
                 }
                 Block::Paragraph { content, .. } => {
                     if let Some(img) = standalone_image(content) {
-                        out.push(self.layout_image_block(idx, img.0, img.1, img.2, None, AlignSpec::Left));
+                        out.push(self.layout_image_block(
+                            idx,
+                            img.0,
+                            img.1,
+                            img.2,
+                            None,
+                            AlignSpec::Left,
+                        ));
                     } else if let Some((url, label, kind)) = standalone_attachment(content) {
                         out.push(self.layout_file_card(idx, url, &label, kind));
                     } else {
                         out.push(self.layout_paragraph_block(idx, content, None));
                     }
                 }
-                Block::Div { tag, content, source } => {
+                Block::Div {
+                    tag,
+                    content,
+                    source,
+                } => {
                     if let Some(fig) = ast::figure_info(source.as_str()) {
                         out.push(self.layout_image_block(
                             idx,
                             &fig.url,
                             &fig.alt,
                             fig.width,
-                            if fig.caption.is_empty() { None } else { Some(&fig.caption) },
+                            if fig.caption.is_empty() {
+                                None
+                            } else {
+                                Some(&fig.caption)
+                            },
                             fig.align.into(),
                         ));
                     } else if let Some(kind) = ast::callout_kind(tag) {
@@ -155,10 +168,7 @@ impl<'a> LayoutEngine<'a> {
                     out.push(self.layout_table(idx, caption, head, rows, align));
                 }
                 Block::LiveTable {
-                    head,
-                    rows,
-                    align,
-                    ..
+                    head, rows, align, ..
                 } => {
                     out.push(self.layout_table(idx, "", head, rows, align));
                 }
@@ -186,7 +196,14 @@ impl<'a> LayoutEngine<'a> {
         self.style.block_spacing_pt().max(4.0)
     }
 
-    fn layout_pieces(&mut self, pieces: &[Piece], width: f32, lh: f32, align: AlignSpec, indent: f32) -> RichTextLayout {
+    fn layout_pieces(
+        &mut self,
+        pieces: &[Piece],
+        width: f32,
+        lh: f32,
+        align: AlignSpec,
+        indent: f32,
+    ) -> RichTextLayout {
         let mut te = TextEngine::new(self.fcx, self.lcx, self.fonts);
         te.layout_pieces(pieces, width, lh, align, indent, true)
     }
@@ -286,7 +303,10 @@ impl<'a> LayoutEngine<'a> {
         header_style.size = body.size * 0.9;
         let header_text = format!("附件 · {}", kind.label());
         let mut header_layout = self.layout_pieces(
-            &[Piece::Text { text: header_text, style: header_style }],
+            &[Piece::Text {
+                text: header_text,
+                style: header_style,
+            }],
             card_w - pad * 2.0,
             1.25,
             AlignSpec::Left,
@@ -307,14 +327,22 @@ impl<'a> LayoutEngine<'a> {
                 t.to_string()
             }
         };
-        let name = if name.is_empty() { url.to_string() } else { name };
+        let name = if name.is_empty() {
+            url.to_string()
+        } else {
+            name
+        };
 
         let located = self
             .base_dir
             .and_then(|dir| attachment::local_path(Some(dir), url))
             .and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
         let status = match located {
-            Some((_, bytes)) => format!("{} · {} · 本地文件", kind.describe(), attachment::size_text(bytes)),
+            Some((_, bytes)) => format!(
+                "{} · {} · 本地文件",
+                kind.describe(),
+                attachment::size_text(bytes)
+            ),
             None => {
                 if markd_core::image_host::is_remote(url) {
                     format!("{} · 远程文件", kind.describe())
@@ -343,10 +371,17 @@ impl<'a> LayoutEngine<'a> {
         }));
         let badge_label = kind.label().to_string();
         let mut badge_style = body.clone();
-        badge_style.size = if badge_label.is_ascii() { body.size * 0.82 } else { body.size * 0.72 };
+        badge_style.size = if badge_label.is_ascii() {
+            body.size * 0.82
+        } else {
+            body.size * 0.72
+        };
         badge_style.color = Rgba::rgb(0xff, 0xff, 0xff);
         let mut badge_layout = self.layout_pieces(
-            &[Piece::Text { text: badge_label, style: badge_style }],
+            &[Piece::Text {
+                text: badge_label,
+                style: badge_style,
+            }],
             badge - 4.0,
             1.2,
             AlignSpec::Center,
@@ -366,7 +401,10 @@ impl<'a> LayoutEngine<'a> {
         name_style.color = StyleResolver::rgb(theme.text);
         let name_lh = body.size * 1.32;
         let mut name_layout = self.layout_pieces(
-            &[Piece::Text { text: name.clone(), style: name_style }],
+            &[Piece::Text {
+                text: name.clone(),
+                style: name_style,
+            }],
             text_w,
             1.32,
             AlignSpec::Left,
@@ -382,7 +420,10 @@ impl<'a> LayoutEngine<'a> {
         status_style.size = body.size * 0.85;
         status_style.color = StyleResolver::rgb(theme.dim);
         let mut status_layout = self.layout_pieces(
-            &[Piece::Text { text: status, style: status_style }],
+            &[Piece::Text {
+                text: status,
+                style: status_style,
+            }],
             text_w,
             1.4,
             AlignSpec::Left,
@@ -404,7 +445,10 @@ impl<'a> LayoutEngine<'a> {
         }));
         FlowBlock {
             id,
-            lines: vec![FlowLine { height: card_h + 2.0, prims }],
+            lines: vec![FlowLine {
+                height: card_h + 2.0,
+                prims,
+            }],
             width: self.content_width,
             space_before: 2.0,
             space_after: self.space_pt(),
@@ -419,13 +463,24 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    fn layout_paragraph_block(&mut self, id: usize, content: &[Inline], css_bg: Option<Rgba>) -> FlowBlock {
+    fn layout_paragraph_block(
+        &mut self,
+        id: usize,
+        content: &[Inline],
+        css_bg: Option<Rgba>,
+    ) -> FlowBlock {
         let base = self.style.body_style();
         let pieces = self.inline_pieces(content, &base);
         let p = &self.style.config.paragraph;
         let indent = self.style.pt(p.indent * p.size);
         let w = self.content_width;
-        let layout = self.layout_pieces(&pieces, w, self.style.body_lh(), align_from_paragraph(&self.style.config.paragraph), indent);
+        let layout = self.layout_pieces(
+            &pieces,
+            w,
+            self.style.body_lh(),
+            align_from_paragraph(&self.style.config.paragraph),
+            indent,
+        );
         let bg = css_bg.map(|fill| BlockBg {
             fill: Some(fill),
             border: None,
@@ -455,7 +510,8 @@ impl<'a> LayoutEngine<'a> {
         let pad = 10.0;
         let bar_w = q.quote_bar_width.max(2.0);
         let inner_w = (self.content_width - pad * 2.0 - bar_w).max(40.0);
-        let layout = self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
+        let layout =
+            self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
         let lines = Self::pad_lines(Self::lines_from_layout(layout), pad + bar_w, pad, pad);
         let fill = StyleResolver::rgb(q.quote_bg);
         let bar_color = StyleResolver::rgb(q.quote_bar);
@@ -506,7 +562,8 @@ impl<'a> LayoutEngine<'a> {
         let pad = 11.0;
         let bar_w = 3.5;
         let inner_w = (self.content_width - pad * 2.0 - bar_w).max(40.0);
-        let layout = self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
+        let layout =
+            self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
         let mut lines = Self::pad_lines(Self::lines_from_layout(layout), pad + bar_w, pad, pad);
         // 标题行（icon 圆点 + 标题文字）。
         let mut title_prims = Vec::new();
@@ -517,7 +574,9 @@ impl<'a> LayoutEngine<'a> {
             stroke_width: 0.0,
             closed: true,
         }));
-        let title_font = self.fonts.key_for_role(&FamilyRole::Named("markd-bold".into()));
+        let title_font = self
+            .fonts
+            .key_for_role(&FamilyRole::Named("markd-bold".into()));
         title_prims.push(DrawPrim::TextRun(TextRun {
             font: title_font,
             size: base.size,
@@ -568,7 +627,8 @@ impl<'a> LayoutEngine<'a> {
         let pad = css.padding_px.map(|p| self.style.pt(p)).unwrap_or(8.0);
         let pieces = self.inline_pieces(content, &styled);
         let inner_w = (self.content_width - pad * 2.0).max(40.0);
-        let layout = self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
+        let layout =
+            self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
         let mut lines = Self::pad_lines(Self::lines_from_layout(layout), pad, pad, pad);
         // 若 tag 带标题属性 data-title，补一行粗体标题。
         if let Some(title) = markd_core_ast::html_style::tag_attr(tag, "data-title") {
@@ -581,7 +641,13 @@ impl<'a> LayoutEngine<'a> {
                     text: title,
                     style: ts.clone(),
                 }];
-                let tl = self.layout_pieces(&tpieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
+                let tl = self.layout_pieces(
+                    &tpieces,
+                    inner_w,
+                    self.style.body_lh(),
+                    AlignSpec::Left,
+                    0.0,
+                );
                 let mut tlines = Self::pad_lines(Self::lines_from_layout(tl), pad, pad, 0.0);
                 lines.splice(0..0, tlines.drain(..));
             }
@@ -624,10 +690,15 @@ impl<'a> LayoutEngine<'a> {
         let pieces = self.inline_pieces(content, &base);
         let pad = ext.style.padding.max(4.0);
         let inner_w = (self.content_width - pad * 2.0).max(40.0);
-        let layout = self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
+        let layout =
+            self.layout_pieces(&pieces, inner_w, self.style.body_lh(), AlignSpec::Left, 0.0);
         let mut lines = Self::pad_lines(Self::lines_from_layout(layout), pad, pad, pad);
         // 模板头：FramedBlock / Figure / Grid / Tabular / CodeSurface 给出统一外框。
-        if let Some(title) = ext.attrs.get("title").or_else(|| ext.attrs.get("data-title")) {
+        if let Some(title) = ext
+            .attrs
+            .get("title")
+            .or_else(|| ext.attrs.get("data-title"))
+        {
             let ts = TextStyleSpec {
                 bold: true,
                 color: ext.style.accent.unwrap_or(base.color),
@@ -757,7 +828,11 @@ impl<'a> LayoutEngine<'a> {
             } else {
                 let trimmed = item.marker.trim();
                 let ordered = !trimmed.is_empty()
-                    && (trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    && (trimmed
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_digit())
+                        .unwrap_or(false)
                         || trimmed.ends_with('.'));
                 if ordered {
                     let ms = base.size * marker_scale;
@@ -865,7 +940,8 @@ impl<'a> LayoutEngine<'a> {
         let font_key = self.fonts.key_for_role(&FamilyRole::Monospace);
         for (i, tab) in tabs.iter().enumerate() {
             let label = tab.clone();
-            let w = (label.chars().count() as f32 * self.style.mono_font_size_pt() * 0.62 + 16.0).max(36.0);
+            let w = (label.chars().count() as f32 * self.style.mono_font_size_pt() * 0.62 + 16.0)
+                .max(36.0);
             if x + w > blk.width - pad {
                 break;
             }
@@ -912,12 +988,8 @@ impl<'a> LayoutEngine<'a> {
         let job = markd_ui_code::syntax::code_job(code, lang, theme);
         // 与编辑器 code_fmt 完全同口径：代码字号 13/16 正文、行高 22/16 正文，
         // 再按 PDF 的 CSS px → pt 换算，避免导出结果比编辑区大一圈。
-        let size = self
-            .style
-            .pt(theme.code_font_size().max(8.0));
-        let line_h = self
-            .style
-            .pt(theme.code_line_height().max(14.0));
+        let size = self.style.pt(theme.code_font_size().max(8.0));
+        let line_h = self.style.pt(theme.code_line_height().max(14.0));
         let dark = theme.kind.is_dark();
 
         // 将 LayoutJob 拆成按行的 (文本, 颜色, 是否粗体) 片段。
@@ -1047,10 +1119,7 @@ impl<'a> LayoutEngine<'a> {
                         font: mono_key,
                         size: size * 0.9,
                         color: dim.with_alpha(190),
-                        origin: Point::new(
-                            (gutter_right - label_w).max(shell_pad + 2.0),
-                            baseline,
-                        ),
+                        origin: Point::new((gutter_right - label_w).max(shell_pad + 2.0), baseline),
                         content: TextContent::Literal(label),
                         underline: false,
                         strike: false,
@@ -1136,7 +1205,10 @@ impl<'a> LayoutEngine<'a> {
         let theme = &self.style.theme;
         let base = self.style.body_style();
         let pad = 8.0;
-        let ncols = head.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(0)).max(1);
+        let ncols = head
+            .len()
+            .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
+            .max(1);
         // 列宽：按每列最大可见字符数加权，限幅后归一化。
         let mut weights = vec![1.0f32; ncols];
         for (ci, w) in weights.iter_mut().enumerate() {
@@ -1199,7 +1271,11 @@ impl<'a> LayoutEngine<'a> {
                 });
             }
         }
-        let make_row = |cells: &[Vec<Inline>], is_head: bool, row_idx: usize, out: &mut Vec<FlowLine>, eng: &mut Self| {
+        let make_row = |cells: &[Vec<Inline>],
+                        is_head: bool,
+                        row_idx: usize,
+                        out: &mut Vec<FlowLine>,
+                        eng: &mut Self| {
             let mut cell_lines: Vec<Vec<FlowLine>> = Vec::new();
             let mut row_h = 0.0f32;
             for ci in 0..ncols {
@@ -1302,7 +1378,11 @@ impl<'a> LayoutEngine<'a> {
         // 表格底部边框（最后一行之外补一条，保证视觉闭合）。
         let btop: f32 = out_lines.iter().map(|l| l.height).sum();
         let _ = btop;
-        let repeat_header_lines = if caption.trim().is_empty() && header_count > 0 { header_count } else { 0 };
+        let repeat_header_lines = if caption.trim().is_empty() && header_count > 0 {
+            header_count
+        } else {
+            0
+        };
         FlowBlock {
             id,
             lines: out_lines,
@@ -1375,7 +1455,10 @@ impl<'a> LayoutEngine<'a> {
                     space_after: self.space_pt(),
                     bg: Some(BlockBg {
                         fill: Some(StyleResolver::rgb(self.style.theme.code_bg)),
-                        border: Some((StyleResolver::rgb(self.style.theme.border).with_alpha(140), 0.8)),
+                        border: Some((
+                            StyleResolver::rgb(self.style.theme.border).with_alpha(140),
+                            0.8,
+                        )),
                         radius: 9.0,
                         bar: None,
                         bar_inset: 0.0,
@@ -1420,7 +1503,10 @@ impl<'a> LayoutEngine<'a> {
                     space_after: self.space_pt(),
                     bg: Some(BlockBg {
                         fill: Some(StyleResolver::rgb(self.style.theme.code_bg)),
-                        border: Some((StyleResolver::rgb(self.style.theme.border).with_alpha(140), 0.8)),
+                        border: Some((
+                            StyleResolver::rgb(self.style.theme.border).with_alpha(140),
+                            0.8,
+                        )),
                         radius: 9.0,
                         bar: None,
                         bar_inset: 0.0,
@@ -1457,7 +1543,13 @@ impl<'a> LayoutEngine<'a> {
             }
         };
         let scale = 2.0;
-        match raster::rasterize_diagram(&kind_str, render_code, self.content_width - 4.0, &self.style.theme, scale) {
+        match raster::rasterize_diagram(
+            &kind_str,
+            render_code,
+            self.content_width - 4.0,
+            &self.style.theme,
+            scale,
+        ) {
             Some(img) => {
                 let mut w = img.width_pt.min(self.content_width);
                 let mut h = img.height_pt;
@@ -1522,9 +1614,7 @@ impl<'a> LayoutEngine<'a> {
     ) -> FlowBlock {
         let mut lines: Vec<FlowLine> = Vec::new();
         let lines_width = self.content_width;
-        let loaded = self
-            .assets
-            .load(url, self.base_dir, self.opts, Some(id));
+        let loaded = self.assets.load(url, self.base_dir, self.opts, Some(id));
         let (key, iw, ih) = match loaded {
             Some(v) => v,
             None => {
@@ -1612,7 +1702,13 @@ impl<'a> LayoutEngine<'a> {
             style: small,
         }];
         pieces.extend(self.inline_pieces(content, &base));
-        let layout = self.layout_pieces(&pieces, self.content_width - 12.0, 1.45, AlignSpec::Left, 0.0);
+        let layout = self.layout_pieces(
+            &pieces,
+            self.content_width - 12.0,
+            1.45,
+            AlignSpec::Left,
+            0.0,
+        );
         let mut lines = Self::pad_lines(Self::lines_from_layout(layout), 12.0, 2.0, 2.0);
         // 左侧细分隔线（页脚脚注区常见样式）。
         if let Some(first) = lines.first_mut() {
@@ -1703,7 +1799,10 @@ impl<'a> LayoutEngine<'a> {
             space_after: self.space_pt(),
             bg: Some(BlockBg {
                 fill: Some(StyleResolver::rgb(self.style.theme.panel)),
-                border: Some((StyleResolver::rgb(self.style.theme.border).with_alpha(140), 0.7)),
+                border: Some((
+                    StyleResolver::rgb(self.style.theme.border).with_alpha(140),
+                    0.7,
+                )),
                 radius: 8.0,
                 bar: None,
                 bar_inset: 0.0,
@@ -1856,7 +1955,11 @@ impl<'a> LayoutEngine<'a> {
             }
             Inline::Math(tex) => {
                 let size = style.size;
-                match markd_core_math::render_formula(tex, size, markd_core_math::MathDisplay::Inline) {
+                match markd_core_math::render_formula(
+                    tex,
+                    size,
+                    markd_core_math::MathDisplay::Inline,
+                ) {
                     Some(rm) => {
                         let prims = raster::shapes_to_prims(&rm.shapes, 0.0, 0.0);
                         let w = rm.size.x.max(3.0);
@@ -1914,9 +2017,16 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    fn push_extension_inline(&mut self, ext: &ExtensionInline, style: &TextStyleSpec, out: &mut Vec<Piece>) {
+    fn push_extension_inline(
+        &mut self,
+        ext: &ExtensionInline,
+        style: &TextStyleSpec,
+        out: &mut Vec<Piece>,
+    ) {
         let mut s = style.clone();
-        s.background = ext.style.fill.or(Some(StyleResolver::rgb(self.style.theme.accent).with_alpha(28)));
+        s.background = ext.style.fill.or(Some(
+            StyleResolver::rgb(self.style.theme.accent).with_alpha(28),
+        ));
         if let Some(c) = ext.style.accent {
             s.color = c;
         }
@@ -1937,7 +2047,10 @@ impl<'a> LayoutEngine<'a> {
             let mut emoji = String::new();
             emoji.push(c);
             while let Some(&next) = chars.peek() {
-                if next == '\u{FE0F}' || next == '\u{200D}' || (0x1F3FB..=0x1F3FF).contains(&(next as u32)) {
+                if next == '\u{FE0F}'
+                    || next == '\u{200D}'
+                    || (0x1F3FB..=0x1F3FF).contains(&(next as u32))
+                {
                     emoji.push(chars.next().unwrap());
                     if next == '\u{200D}' {
                         if let Some(after) = chars.next() {
@@ -2008,7 +2121,9 @@ impl<'a> LayoutEngine<'a> {
 
 // ---------- 辅助 ----------
 
-fn standalone_attachment(inlines: &[Inline]) -> Option<(&str, String, markd_core::attachment::Kind)> {
+fn standalone_attachment(
+    inlines: &[Inline],
+) -> Option<(&str, String, markd_core::attachment::Kind)> {
     if inlines.len() != 1 {
         return None;
     }
@@ -2057,7 +2172,9 @@ fn bold_family_for(style: &TextStyleSpec, config: &markd_core::workspace::Config
         FamilyRole::Monospace => FamilyRole::Named("markd-code-bold".into()),
         _ => {
             let p = &config.paragraph;
-            FamilyRole::Named(markd_core::theme::heading_family_name(&p.cjk, &p.latin, true))
+            FamilyRole::Named(markd_core::theme::heading_family_name(
+                &p.cjk, &p.latin, true,
+            ))
         }
     }
 }
@@ -2099,7 +2216,9 @@ fn title_of_inlines(inlines: &[Inline]) -> String {
 fn collect_plain(inlines: &[Inline], out: &mut String) {
     for i in inlines {
         match i {
-            Inline::Text(t) | Inline::Code(t) | Inline::Math(t) | Inline::Wiki(t) => out.push_str(t),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math(t) | Inline::Wiki(t) => {
+                out.push_str(t)
+            }
             Inline::Strong(c)
             | Inline::Emph(c)
             | Inline::Strike(c)
@@ -2126,7 +2245,9 @@ fn inline_plain_len(inlines: &[Inline]) -> usize {
     let mut s = String::new();
     collect_plain(inlines, &mut s);
     // 中日韩字符宽度约 2 个西文字符。
-    s.chars().map(|c| if c as u32 > 0x2E80 { 2 } else { 1 }).sum()
+    s.chars()
+        .map(|c| if c as u32 > 0x2E80 { 2 } else { 1 })
+        .sum()
 }
 
 fn circle_points_n(cx: f32, cy: f32, r: f32, n: usize) -> Vec<Point> {

@@ -160,7 +160,11 @@ impl EditorBridgeServer {
 
     /// 取出自上次调用以来积压的工具调用（不会阻塞）。
     pub fn drain(&self) -> Vec<BridgeRequest> {
-        let mut queue = self.shared.incoming.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = self
+            .shared
+            .incoming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
     }
 }
@@ -228,7 +232,11 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, token: String) 
 }
 
 /// 把编辑器工具调用排进 UI 线程队列并等待结果（覆盖整篇时要等用户确认，给足等待时间）。
-fn enqueue_and_wait(shared: &Arc<Shared>, name: String, arguments: Value) -> Result<String, String> {
+fn enqueue_and_wait(
+    shared: &Arc<Shared>,
+    name: String,
+    arguments: Value,
+) -> Result<String, String> {
     let (tx, rx) = mpsc::channel();
     shared
         .incoming
@@ -241,9 +249,9 @@ fn enqueue_and_wait(shared: &Arc<Shared>, name: String, arguments: Value) -> Res
         });
     match rx.recv_timeout(Duration::from_secs(1800)) {
         Ok(result) => result,
-        Err(_) => Err(
-            "Markd 编辑器没有响应写入请求（面板可能已关闭，或用户长时间未确认）".to_string(),
-        ),
+        Err(_) => {
+            Err("Markd 编辑器没有响应写入请求（面板可能已关闭，或用户长时间未确认）".to_string())
+        }
     }
 }
 
@@ -444,19 +452,22 @@ fn handle_mcp_message_with(
         }
         "prompts/list" => Some(rpc_result(id?, json!({ "prompts": [] }))),
         "resources/list" => Some(rpc_result(id?, json!({ "resources": [] }))),
-        "resources/templates/list" => {
-            Some(rpc_result(id?, json!({ "resourceTemplates": [] })))
-        }
+        "resources/templates/list" => Some(rpc_result(id?, json!({ "resourceTemplates": [] }))),
         "logging/setLevel" => id.map(|id| rpc_result(id, json!({}))),
         other => id.map(|id| rpc_error(id, -32601, format!("Method not found: {other}"))),
     }
 }
 
-pub(crate) fn call_via_registry(registry: &Path, name: &str, arguments: &Value) -> Result<String, String> {
-    let text = std::fs::read_to_string(registry)
-        .map_err(|_| "无法找到 Markd 编辑器桥（请确认 Markd 正在运行并已打开 AI 面板）".to_string())?;
-    let info: Value = serde_json::from_str(&text)
-        .map_err(|_| "Markd 编辑器桥注册文件已损坏".to_string())?;
+pub(crate) fn call_via_registry(
+    registry: &Path,
+    name: &str,
+    arguments: &Value,
+) -> Result<String, String> {
+    let text = std::fs::read_to_string(registry).map_err(|_| {
+        "无法找到 Markd 编辑器桥（请确认 Markd 正在运行并已打开 AI 面板）".to_string()
+    })?;
+    let info: Value =
+        serde_json::from_str(&text).map_err(|_| "Markd 编辑器桥注册文件已损坏".to_string())?;
     let port = info
         .get("port")
         .and_then(Value::as_u64)
@@ -484,8 +495,8 @@ pub(crate) fn call_via_registry(registry: &Path, name: &str, arguments: &Value) 
     reader
         .read_line(&mut line)
         .map_err(|e| format!("读取写入结果失败：{e}"))?;
-    let response: Value = serde_json::from_str(&line)
-        .map_err(|e| format!("写入结果格式错误：{e}"))?;
+    let response: Value =
+        serde_json::from_str(&line).map_err(|e| format!("写入结果格式错误：{e}"))?;
     if response.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(response
             .get("text")
@@ -626,7 +637,8 @@ mod tests {
         });
         let resp = handle_mcp_message(&msg, std::env::temp_dir().as_path()).unwrap();
         assert_eq!(
-            resp.pointer("/result/protocolVersion").and_then(Value::as_str),
+            resp.pointer("/result/protocolVersion")
+                .and_then(Value::as_str),
             Some("2025-06-18")
         );
         assert!(resp.pointer("/result/capabilities/tools").is_some());

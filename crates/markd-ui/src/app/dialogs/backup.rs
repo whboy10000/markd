@@ -305,9 +305,9 @@ impl BackupUi {
             .collect();
         for p in known_paths {
             let key = doc_key_for_path(p);
-            paths.entry(key).or_insert_with(|| {
-                std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())
-            });
+            paths
+                .entry(key)
+                .or_insert_with(|| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
         }
 
         let mut grouped: HashMap<String, Vec<VersionMeta>> = HashMap::new();
@@ -317,9 +317,8 @@ impl BackupUi {
         let mut docs: Vec<BackupDocument> = grouped
             .into_iter()
             .map(|(key, mut versions)| {
-                versions.sort_by(|a, b| {
-                    (b.timestamp, b.version_no).cmp(&(a.timestamp, a.version_no))
-                });
+                versions
+                    .sort_by(|a, b| (b.timestamp, b.version_no).cmp(&(a.timestamp, a.version_no)));
                 let path = paths.get(&key).cloned();
                 let name = path
                     .as_ref()

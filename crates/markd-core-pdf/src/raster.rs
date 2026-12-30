@@ -45,7 +45,10 @@ fn rasterize_egui(
     ctx.set_pixels_per_point(scale);
 
     let raw = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width_pt, screen_h))),
+        screen_rect: Some(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(width_pt, screen_h),
+        )),
         ..Default::default()
     };
     let mut used_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width_pt, 80.0));
@@ -107,10 +110,9 @@ fn rasterize_egui(
             continue;
         };
         let tex = textures.get(&mesh.texture_id);
-        let clip = cp.clip_rect.intersect(Rect::from_min_size(
-            Pos2::ZERO,
-            Vec2::new(width_pt, used_h),
-        ));
+        let clip = cp
+            .clip_rect
+            .intersect(Rect::from_min_size(Pos2::ZERO, Vec2::new(width_pt, used_h)));
         if !clip.is_positive() {
             continue;
         }
@@ -171,15 +173,12 @@ fn rasterize_egui(
                     let mut src = [r, g, b, a];
                     if let Some((tw, th, buf)) = tex {
                         if *tw > 0 && *th > 0 {
-                            let tx = ((u * *tw as f32).floor() as isize).clamp(0, *tw as isize - 1) as usize;
-                            let ty = ((v * *th as f32).floor() as isize).clamp(0, *th as isize - 1) as usize;
+                            let tx = ((u * *tw as f32).floor() as isize).clamp(0, *tw as isize - 1)
+                                as usize;
+                            let ty = ((v * *th as f32).floor() as isize).clamp(0, *th as isize - 1)
+                                as usize;
                             let tc = buf[ty * *tw + tx];
-                            let tf = [
-                                tc.r() as f32,
-                                tc.g() as f32,
-                                tc.b() as f32,
-                                tc.a() as f32,
-                            ];
+                            let tf = [tc.r() as f32, tc.g() as f32, tc.b() as f32, tc.a() as f32];
                             // 顶点色 * 纹理色（都是 premultiplied alpha）。
                             src = [
                                 src[0] * tf[0] / 255.0,
@@ -245,12 +244,7 @@ fn premul(c: Color32) -> [u8; 4] {
 }
 
 fn color_f32(c: Color32) -> [f32; 4] {
-    [
-        c.r() as f32,
-        c.g() as f32,
-        c.b() as f32,
-        c.a() as f32,
-    ]
+    [c.r() as f32, c.g() as f32, c.b() as f32, c.a() as f32]
 }
 
 /// 识别 Mermaid 图表类型（与编辑器相同的首个非空行前缀分类）。
@@ -453,7 +447,11 @@ pub fn is_wide_emoji_base(c: char) -> bool {
 }
 
 /// 把公式渲染出的 epaint Shape 列表转换为 PDF 矢量原语（左上原点相对坐标）。
-pub fn shapes_to_prims(shapes: &[egui::Shape], offset_x: f32, offset_y: f32) -> Vec<crate::tree::DrawPrim> {
+pub fn shapes_to_prims(
+    shapes: &[egui::Shape],
+    offset_x: f32,
+    offset_y: f32,
+) -> Vec<crate::tree::DrawPrim> {
     let mut prims = Vec::new();
     for shape in shapes {
         shape_to_prims(shape, offset_x, offset_y, &mut prims);
@@ -461,13 +459,8 @@ pub fn shapes_to_prims(shapes: &[egui::Shape], offset_x: f32, offset_y: f32) -> 
     prims
 }
 
-fn shape_to_prims(
-    shape: &egui::Shape,
-    ox: f32,
-    oy: f32,
-    out: &mut Vec<crate::tree::DrawPrim>,
-) {
-    use crate::tree::{FillRect, Rgba, Rect, StrokeLine, VectorPath, Point};
+fn shape_to_prims(shape: &egui::Shape, ox: f32, oy: f32, out: &mut Vec<crate::tree::DrawPrim>) {
+    use crate::tree::{FillRect, Point, Rect, Rgba, StrokeLine, VectorPath};
     match shape {
         egui::Shape::Rect(r) => {
             let fill = Rgba::from_color32(r.fill);
@@ -479,7 +472,12 @@ fn shape_to_prims(
             };
             if !fill.is_transparent() || stroke.is_some() {
                 out.push(crate::tree::DrawPrim::FillRect(FillRect {
-                    rect: Rect::new(r.rect.min.x + ox, r.rect.min.y + oy, r.rect.width(), r.rect.height()),
+                    rect: Rect::new(
+                        r.rect.min.x + ox,
+                        r.rect.min.y + oy,
+                        r.rect.width(),
+                        r.rect.height(),
+                    ),
                     color: fill,
                     radius: 0.0,
                     stroke,

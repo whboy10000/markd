@@ -30,6 +30,7 @@ enum EditorMenuKind {
     CodeGroup,
     Math,
     Chem,
+    Callout,
 }
 
 /// 判断数学公式块是否为化学公式（`\ce{...}`）：与渲染层使用同一份源码提取口径。
@@ -633,13 +634,12 @@ impl MarkdApp {
             }
             Some(TableMenuChoice::EditCaption) => {
                 if let Some(Block::Table { caption, .. }) = self.doc.blocks.get(block) {
-                    self.table_caption_dialog = Some(
-                        crate::app::dialogs::table_dialog::TableCaptionDialogState {
+                    self.table_caption_dialog =
+                        Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
                             idx: block,
                             text: caption.clone(),
                             focus: true,
-                        },
-                    );
+                        });
                     ctx.request_repaint();
                 }
             }
@@ -963,6 +963,11 @@ impl MarkdApp {
                     "公式块快捷操作".to_string(),
                 )
             }
+            Some(Block::Div { tag, .. }) if crate::ast::callout_kind(tag).is_some() => (
+                EditorMenuKind::Callout,
+                "内容提示".to_string(),
+                "内容提示框快捷操作".to_string(),
+            ),
             _ => (
                 EditorMenuKind::General,
                 "编辑".to_string(),
@@ -1290,6 +1295,7 @@ impl MarkdApp {
                             (EditorMenuKind::CodeGroup, Some(i)) => Some((i, "删除代码组")),
                             (EditorMenuKind::Math, Some(i)) => Some((i, "删除数学公式")),
                             (EditorMenuKind::Chem, Some(i)) => Some((i, "删除化学公式")),
+                            (EditorMenuKind::Callout, Some(i)) => Some((i, "删除内容提示")),
                             _ => None,
                         };
                         if let Some((idx, label)) = delete_block {
@@ -3332,6 +3338,21 @@ fn paint_editor_menu_header_glyph(
                 ],
                 Stroke::new(1.2, color),
             );
+        }
+        EditorMenuKind::Callout => {
+            // 内容提示：圆角框里的感叹号，与工具栏「内容提示」图标的语义一致。
+            let r = Rect::from_center_size(c, Vec2::new(13.0, 12.0));
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(3),
+                Stroke::new(1.35, color),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - 3.4), Pos2::new(c.x, c.y + 0.8)],
+                Stroke::new(1.6, color),
+            );
+            painter.circle_filled(Pos2::new(c.x, c.y + 3.4), 0.95, color);
         }
         EditorMenuKind::General => {
             let s = Stroke::new(1.6, color);

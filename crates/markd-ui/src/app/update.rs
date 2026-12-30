@@ -1431,6 +1431,14 @@ impl eframe::App for MarkdApp {
                         "删除数学公式",
                         "确定要删除这个数学公式吗？删除后可以用撤销找回。",
                     ),
+                    Some(crate::ast::Block::Div { tag, .. })
+                        if crate::ast::callout_kind(tag).is_some() =>
+                    {
+                        (
+                            "删除内容提示",
+                            "确定要删除这个内容提示吗？删除后可以用撤销找回。",
+                        )
+                    }
                     _ => (
                         "删除代码块",
                         "确定要删除这个代码块吗？删除后可以用撤销找回。",

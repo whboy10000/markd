@@ -386,16 +386,6 @@ const SEARCH: &[(&str, &str, Page)] = &[
         Page::Export,
     ),
     (
-        "PDF 排版引擎路径",
-        "pandoc pdf 引擎 typst xelatex weasyprint 一键安装",
-        Page::Export,
-    ),
-    (
-        "PDF 打印浏览器路径",
-        "pdf 浏览器 chrome edge chromium 打印",
-        Page::Export,
-    ),
-    (
         "阿里巴巴普惠体 3.0",
         "字体 普惠体 正文 下载 安装",
         Page::Fonts,
@@ -10540,6 +10530,7 @@ impl Settings {
                 });
             }
             Page::Export => {
+                section(ui, theme, "导出选项", "导出 HTML 与导出结束后的通用行为。");
                 changed |= setting_group(ui, theme, |ui| {
                     let mut group_changed = false;
                     group_changed |= bool_row(
@@ -10564,7 +10555,7 @@ impl Settings {
                     ui,
                     theme,
                     "Pandoc 导出",
-                    "后台转换，不阻塞编辑；点工具条按钮后在弹窗里选本次格式。",
+                    "使用 Pandoc 转换文档；默认输出 PDF，可在下方更换格式。",
                 );
                 changed |= setting_group(ui, theme, |ui| {
                     let mut group_changed = false;
@@ -10572,12 +10563,12 @@ impl Settings {
                         ui,
                         theme,
                         "Pandoc 输出格式",
-                        "弹窗里的默认格式；每次导出仍可单独改，不写回这里。",
+                        "导出弹窗里的默认格式；每次导出仍可单独更换，不写回这里。",
                         focus,
                         |ui| {
                             let current = crate::pandoc::format_by_id(&cfg.pandoc_format)
                                 .copied()
-                                .unwrap_or_else(|| *crate::pandoc::format_by_id("html5").unwrap());
+                                .unwrap_or_else(|| *crate::pandoc::format_by_id("pdf").unwrap());
                             let mut picked = false;
                             egui::ComboBox::from_id_salt("settings_pandoc_format")
                                 .selected_text(current.label)
@@ -10606,76 +10597,38 @@ impl Settings {
                             picked
                         },
                     );
-                    group_changed |= host_row(
+                    group_changed |= row(
                         ui,
+                        theme,
                         "Pandoc 可执行文件路径",
-                        &mut cfg.pandoc_path,
-                        260.0,
-                        "留空：优先用内置 Pandoc",
-                        false,
-                    );
-                    group_changed |= host_row(
-                        ui,
-                        "Pandoc 额外参数",
-                        &mut cfg.pandoc_extra_args,
-                        260.0,
-                        "如 --number-sections；PDF 引擎请用下方路径字段",
-                        false,
-                    );
-                    group_changed |= host_row(
-                        ui,
-                        "PDF 排版引擎路径",
-                        &mut cfg.pdf_engine_path,
-                        260.0,
-                        "留空自动检测 Typst > XeLaTeX > WeasyPrint",
-                        false,
-                    );
-                    match markd_core::engine::detect_engine(&cfg.pdf_engine_path) {
-                        Some(engine) => ui.label(
-                            RichText::new(format!(
-                                "当前 PDF 引擎：{}（{}）{}",
-                                engine.kind.label(),
-                                engine.path,
-                                engine
-                                    .version
-                                    .as_deref()
-                                    .map(|v| format!(" · {v}"))
-                                    .unwrap_or_default()
-                            ))
-                            .small()
-                            .color(theme.dim),
-                        ),
-                        None => ui.label(
-                            RichText::new(
-                                "未检测到排版引擎：从工具页「Pandoc 导出」选 PDF 时可一键安装 Typst。",
+                        "留空时优先使用内置 Pandoc，找不到再回退系统 PATH。",
+                        focus,
+                        |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut cfg.pandoc_path)
+                                    .desired_width(230.0)
+                                    .hint_text("留空：优先用内置 Pandoc"),
                             )
-                            .small()
-                            .color(theme.accent),
-                        ),
-                    };
-                    group_changed |= host_row(
-                        ui,
-                        "PDF 打印浏览器路径",
-                        &mut cfg.pdf_browser_path,
-                        260.0,
-                        "留空自动检测 Chrome / Edge / Chromium",
-                        false,
+                            .changed()
+                        },
                     );
-                    if let Some(f) = crate::pandoc::format_by_id(&cfg.pandoc_format) {
-                        if !f.hint.is_empty() {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(f.hint).small().color(theme.dim));
-                        }
-                    }
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "Pandoc 额外参数",
+                        "追加到 Pandoc 命令行，例如 --number-sections。",
+                        focus,
+                        |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut cfg.pandoc_extra_args)
+                                    .desired_width(230.0)
+                                    .hint_text("如 --number-sections"),
+                            )
+                            .changed()
+                        },
+                    );
                     group_changed
                 });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "工具页「PDF 导出」走浏览器无头打印；「Pandoc 导出」选 PDF 则用上面的排版引擎，缺失时可一键安装 Typst 并记住绝对路径。",
-                    )
-                    .small(),
-                );
             }
         }
         changed

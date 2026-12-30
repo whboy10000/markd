@@ -1952,12 +1952,15 @@ mod tests {
         assert!(d.replace_source_range(start, start, "新"));
         assert!(d.replace_source_range(start + "新".len(), start + "新".len(), "内容"));
         d.record();
-        assert_eq!(d.undo_depth(), before_depth + 1, "整段流式写入应只记一步撤销");
+        assert_eq!(
+            d.undo_depth(),
+            before_depth + 1,
+            "整段流式写入应只记一步撤销"
+        );
         let committed = d.source();
         assert!(d.undo());
         assert_eq!(d.source(), src, "一次撤销恢复写入前");
         assert!(d.redo());
         assert_eq!(d.source(), committed);
     }
-
 }

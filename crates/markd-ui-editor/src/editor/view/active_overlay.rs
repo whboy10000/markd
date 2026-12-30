@@ -717,21 +717,17 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     {
         let chars: Vec<char> = active_buf.chars().collect();
         let spans = crate::ast::wiki_spans(&chars);
-        let at_line_end = |at: usize| -> bool {
-            at >= chars.len() || chars.get(at) == Some(&'\n')
-        };
+        let at_line_end = |at: usize| -> bool { at >= chars.len() || chars.get(at) == Some(&'\n') };
         if let Some(sp) = spans.iter().find(|sp| {
-            cursor_idx == sp.end
-                && at_line_end(sp.end)
-                && {
-                    let end_x = out.galley_pos.x
-                        + out
-                            .galley
-                            .pos_from_cursor(egui::text::CCursor::new(sp.end))
-                            .left();
-                    // 点在标签右缘外侧的空白（留 1px 容差，点胶囊本身不触发）。
-                    p.x > end_x + 1.0
-                }
+            cursor_idx == sp.end && at_line_end(sp.end) && {
+                let end_x = out.galley_pos.x
+                    + out
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(sp.end))
+                        .left();
+                // 点在标签右缘外侧的空白（留 1px 容差，点胶囊本身不触发）。
+                p.x > end_x + 1.0
+            }
         }) {
             let insert_at = sp.end;
             let mut next: String = chars[..insert_at].iter().collect();

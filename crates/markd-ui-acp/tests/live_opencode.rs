@@ -55,7 +55,10 @@ fn panel_connects_opencode_and_writes_file_through_host() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
-        content.as_deref().map(|c| c.contains("Hello from Markd UI")).unwrap_or(false),
+        content
+            .as_deref()
+            .map(|c| c.contains("Hello from Markd UI"))
+            .unwrap_or(false),
         "opencode 应通过面板的 fs 桥接写出 ui_hello.md，实际：{content:?}"
     );
     assert!(panel.timeline_len() >= 2, "时间线应包含用户与 Agent 消息");
@@ -63,7 +66,10 @@ fn panel_connects_opencode_and_writes_file_through_host() {
     // 会话 JSONL 记录应已落盘。
     let sessions_dir = tmp.join("sessions");
     let has_jsonl = std::fs::read_dir(&sessions_dir)
-        .map(|it| it.flatten().any(|e| e.path().extension().is_some_and(|x| x == "jsonl")))
+        .map(|it| {
+            it.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        })
         .unwrap_or(false);
     assert!(has_jsonl, "会话记录应写入 sessions/*.jsonl");
 

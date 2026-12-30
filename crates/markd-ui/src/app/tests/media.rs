@@ -927,7 +927,8 @@ fn attachment_dialog_renders_themed_card_and_inline_error() {
         all = texts(&shapes);
     }
     assert!(
-        all.iter().any(|t| t == "认不出文件类型，请确认地址带 .pdf / .docx 等扩展名"),
+        all.iter()
+            .any(|t| t == "认不出文件类型，请确认地址带 .pdf / .docx 等扩展名"),
         "弹窗内应完整显示错误提示：{all:?}"
     );
 
@@ -2395,8 +2396,15 @@ fn dropped_non_markdown_files_event_shows_unsupported_tip() {
     out.textures_delta.clear();
 
     let src = app.doc.source();
-    assert_eq!(src, "# 原文档\n\n正文", "非 Markdown 文件不应写入文档：{src}");
-    assert_eq!(app.tabs.len(), tabs_before, "不应为非 Markdown 文件新开标签");
+    assert_eq!(
+        src, "# 原文档\n\n正文",
+        "非 Markdown 文件不应写入文档：{src}"
+    );
+    assert_eq!(
+        app.tabs.len(),
+        tabs_before,
+        "不应为非 Markdown 文件新开标签"
+    );
     assert!(
         app.status.contains("仅支持 .md 和 .markdown"),
         "状态栏应提示仅支持两种格式：{}",

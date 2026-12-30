@@ -132,11 +132,11 @@ fn write_secure(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// 只用于 macOS 正式启动；其它平台是空实现（不会构造 `Encrypted` 后端）。
 mod crypto {
     #[cfg(target_os = "macos")]
-    use base64::engine::general_purpose::STANDARD as B64;
-    #[cfg(target_os = "macos")]
     use base64::Engine as _;
     #[cfg(target_os = "macos")]
-    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+    use base64::engine::general_purpose::STANDARD as B64;
+    #[cfg(target_os = "macos")]
+    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
     #[cfg(target_os = "macos")]
     use ring::rand::{SecureRandom, SystemRandom};
     #[cfg(target_os = "macos")]
@@ -237,9 +237,7 @@ mod crypto {
         let mut in_out = B64.decode(env.data).ok()?;
         let key = sealing_key().ok()?;
         let nonce = Nonce::assume_unique_for_key(nonce_bytes);
-        let plain = key
-            .open_in_place(nonce, Aad::from(AAD), &mut in_out)
-            .ok()?;
+        let plain = key.open_in_place(nonce, Aad::from(AAD), &mut in_out).ok()?;
         String::from_utf8(plain.to_vec()).ok()
     }
 
@@ -324,7 +322,9 @@ impl AccountStore {
             Backend::Encrypted { path, legacy_file } => RememberStore {
                 backend: Backend::Encrypted {
                     path: path.with_file_name("remember.enc"),
-                    legacy_file: legacy_file.as_ref().map(|p| p.with_file_name("remember.json")),
+                    legacy_file: legacy_file
+                        .as_ref()
+                        .map(|p| p.with_file_name("remember.json")),
                 },
             },
         }
@@ -555,7 +555,10 @@ mod tests {
         let path = temp_path("colocated");
         let account = AccountStore::new(&path);
         let remember = account.remember_store();
-        assert_eq!(remember.path(), Some(path.with_file_name("remember.json").as_path()));
+        assert_eq!(
+            remember.path(),
+            Some(path.with_file_name("remember.json").as_path())
+        );
         // 内存介质：配套的 remember 也是内存版（不落盘）。
         let mem = AccountStore::in_memory();
         let mem_remember = mem.remember_store();
@@ -636,7 +639,11 @@ mod tests {
     #[test]
     fn macos_legacy_plaintext_files_are_migrated_and_removed() {
         let plain_path = temp_path("migrate");
-        std::fs::write(&plain_path, serde_json::to_string_pretty(&sample()).unwrap()).unwrap();
+        std::fs::write(
+            &plain_path,
+            serde_json::to_string_pretty(&sample()).unwrap(),
+        )
+        .unwrap();
         let store = AccountStore::secure(&plain_path);
         assert_eq!(store.load().unwrap(), sample(), "应从旧明文文件读回登录态");
         let enc_path = plain_path.with_extension("enc");
@@ -651,12 +658,20 @@ mod tests {
             identifier: "bob".into(),
             password: "Passw0rd!".into(),
         };
-        std::fs::write(&remember_plain, serde_json::to_string_pretty(&login).unwrap()).unwrap();
+        std::fs::write(
+            &remember_plain,
+            serde_json::to_string_pretty(&login).unwrap(),
+        )
+        .unwrap();
         let remember = RememberStore::secure(&remember_plain);
         assert_eq!(remember.load().unwrap(), login);
         let remember_enc = remember_plain.with_extension("enc");
         assert!(remember_enc.is_file() && !remember_plain.exists());
-        assert!(!std::fs::read_to_string(&remember_enc).unwrap().contains("Passw0rd!"));
+        assert!(
+            !std::fs::read_to_string(&remember_enc)
+                .unwrap()
+                .contains("Passw0rd!")
+        );
         let _ = std::fs::remove_dir_all(plain_path.parent().unwrap());
     }
 
@@ -673,7 +688,9 @@ mod tests {
         // 改掉 ciphertext 的一个字符。
         let mut env: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let data = env["data"].as_str().unwrap().to_string();
-        let mut bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        let mut bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
         let last = bytes.len() - 1;
         bytes[last] ^= 0x01;
         env["data"] =

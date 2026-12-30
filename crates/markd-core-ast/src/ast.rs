@@ -1623,11 +1623,7 @@ pub fn tag_at_chars(chars: &[char], i: usize) -> Option<(usize, usize)> {
 /// `allow_empty_bare`：孤立 `#`（后面没有正文也没有颜色后缀）也当成空标签。
 /// 只供编辑器的标签弹窗 / 配色改写使用——默认紫罗兰标签刚插入时就是孤立 `#`，
 /// 用户还没输入文字，弹窗不能因为它暂时不构成完整标签就自动关掉。
-fn tag_at_chars_impl(
-    chars: &[char],
-    i: usize,
-    allow_empty_bare: bool,
-) -> Option<(usize, usize)> {
+fn tag_at_chars_impl(chars: &[char], i: usize, allow_empty_bare: bool) -> Option<(usize, usize)> {
     if chars.get(i) != Some(&'#') {
         return None;
     }

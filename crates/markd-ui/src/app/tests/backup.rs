@@ -254,7 +254,9 @@ fn backup_center_shows_documents_and_collapsible_history() {
         "父行 + 两条历史版本默认展开，应显示 3 行文件名：{texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "1 KB" || t.ends_with(" B") || t.ends_with(" KB")),
+        texts
+            .iter()
+            .any(|t| t == "1 KB" || t.ends_with(" B") || t.ends_with(" KB")),
         "历史版本行应显示大小：{texts:?}"
     );
     assert!(
@@ -266,11 +268,7 @@ fn backup_center_shows_documents_and_collapsible_history() {
     let caret = first_caret_center(&shapes).expect("应绘制折叠箭头");
     click_at(&ctx, &mut app, &mut frame, caret);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert_eq!(
-        occurrences(&shapes, "doc.md"),
-        1,
-        "点击箭头后应只显示父行"
-    );
+    assert_eq!(occurrences(&shapes, "doc.md"), 1, "点击箭头后应只显示父行");
     assert!(!app.backup.center.collapsed.is_empty());
 
     // 搜索过滤：关键字不匹配时显示空态提示。
@@ -345,7 +343,10 @@ fn backup_center_settings_link_opens_modal_and_switches_off() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let link = all_text_center(&shapes, "本地备份设置").expect("备份中心应有本地备份设置入口");
     click_at(&ctx, &mut app, &mut frame, link);
-    assert!(app.local_backup_settings.open, "点击链接应打开本地备份设置模态");
+    assert!(
+        app.local_backup_settings.open,
+        "点击链接应打开本地备份设置模态"
+    );
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in [
@@ -542,8 +543,14 @@ fn local_backup_dialog_timed_interval_and_retention_fields_are_editable() {
     assert!(all_text_center(&shapes, "小时").is_some());
     assert!(all_text_center(&shapes, "分钟（小于12小时）").is_some());
     assert!(all_text_center(&shapes, "天（范围7~120）").is_some());
-    assert!(all_text_center(&shapes, "10").is_some(), "定时 610 分钟应拆成 10 小时 10 分钟");
-    assert!(all_text_center(&shapes, "90").is_some(), "保存周期应显示 90 天");
+    assert!(
+        all_text_center(&shapes, "10").is_some(),
+        "定时 610 分钟应拆成 10 小时 10 分钟"
+    );
+    assert!(
+        all_text_center(&shapes, "90").is_some(),
+        "保存周期应显示 90 天"
+    );
 }
 
 /// 回归：在本地备份设置弹窗里真实点击「立即备份」，已保存文档要立刻写入一个新版本并显示反馈。
@@ -568,7 +575,11 @@ fn local_backup_dialog_immediate_backup_button_creates_version() {
     click_at(&ctx, &mut app, &mut frame, btn);
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     app.backup.open_for_doc(&app.doc);
-    assert_eq!(app.backup.version_numbers_for_test(), vec![1], "点击立即备份应生成版本 #1");
+    assert_eq!(
+        app.backup.version_numbers_for_test(),
+        vec![1],
+        "点击立即备份应生成版本 #1"
+    );
     assert!(
         app.toast
             .as_ref()
@@ -634,7 +645,11 @@ fn local_backup_dialog_three_modes_work_after_ui_clicks() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let auto_pos = all_text_center(&shapes, "自动备份").expect("自动备份选项");
     click_at(&ctx, &mut app, &mut frame, auto_pos);
-    assert_eq!(app.config.backup_mode, BackupMode::Auto, "点自动备份应切到 Auto");
+    assert_eq!(
+        app.config.backup_mode,
+        BackupMode::Auto,
+        "点自动备份应切到 Auto"
+    );
     app.backup_seen_rev = app.doc.rev;
     app.backup_pending_at = 0;
     app.backup_last_auto_at = 0;
@@ -658,7 +673,11 @@ fn local_backup_dialog_three_modes_work_after_ui_clicks() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let timed_pos = all_text_center(&shapes, "定时备份").expect("定时备份选项");
     click_at(&ctx, &mut app, &mut frame, timed_pos);
-    assert_eq!(app.config.backup_mode, BackupMode::Timed, "点定时备份应切到 Timed");
+    assert_eq!(
+        app.config.backup_mode,
+        BackupMode::Timed,
+        "点定时备份应切到 Timed"
+    );
     assert!(
         app.config.backup_interval_mins >= 1,
         "从 0 分钟切到定时备份应补成可用间隔"
@@ -684,7 +703,11 @@ fn local_backup_dialog_three_modes_work_after_ui_clicks() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let off_pos = all_text_center(&shapes, "关闭备份").expect("关闭备份选项");
     click_at(&ctx, &mut app, &mut frame, off_pos);
-    assert_eq!(app.config.backup_mode, BackupMode::Off, "点关闭备份应切到 Off");
+    assert_eq!(
+        app.config.backup_mode,
+        BackupMode::Off,
+        "点关闭备份应切到 Off"
+    );
     app.doc.set_source("关闭后的修改\n");
     app.backup_seen_rev = app.doc.rev;
     app.backup_pending_at = now_secs().saturating_sub(30);

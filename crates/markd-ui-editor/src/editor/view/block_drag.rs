@@ -436,9 +436,7 @@ pub(super) fn handle(
                 // 根据当前块矩形重新计算手柄 / 导轨位置（随滚动与块高即时贴合）。
                 if let Some(hb) = st.hover {
                     let rect = block_rects.iter().find(|(i, _)| *i == hb).map(|(_, r)| *r);
-                    let caret = (Some(hb) == active_edit)
-                        .then_some(active_caret)
-                        .flatten();
+                    let caret = (Some(hb) == active_edit).then_some(active_caret).flatten();
                     let geom = rect.and_then(|r| hover_geometry(r, viewport, content_left, caret));
                     match geom {
                         Some((grip, rail)) => {
@@ -791,7 +789,9 @@ fn hover_geometry(
     }
     // 竖向固定在块的垂直中心（块很高时也不会跟着鼠标上下走动）；块中心
     // 滚出视口时贴到视口内缘，保证控件仍然可见。只有悬停块切换时才由动画
-    // `grip_anim` 平滑过渡到新块中心。
+    // `grip_anim` 平滑过渡到新块中心。正在编辑的块改以自定义光标中心对齐：
+    // 空行/段落尾空行的块矩形是紧凑占位（9px），与落字后的整行光标中心
+    // 并不重合，继续取块矩形中心会让加号与六点手柄整体偏高。
     // 注意：这里按「实际绘制的视觉盒」而不是 32px 点击区贴边。点击区比
     // 加号视觉盒（26px）上下各多出 3px；**加号视觉盒允许比视口上缘多露出 1px**，
     // 这样首行空块（块高 9px、光标中心在 top + 24/2 = top+12）的手柄中心
@@ -799,7 +799,10 @@ fn hover_geometry(
     // 若强行把视觉盒完全钳在视口内，首行手柄会被推低 2px。
     let grip_min_top = viewport.top() - 1.0 - GRIP_PAINT_INSET;
     let grip_max_top = (viewport.bottom() - 1.0 - (GRIP_H - GRIP_PAINT_INSET)).max(grip_min_top);
-    let top = (block.center().y - GRIP_H * 0.5).clamp(grip_min_top, grip_max_top);
+    let center_y = active_caret
+        .map(|c| c.center().y)
+        .unwrap_or_else(|| block.center().y);
+    let top = (center_y - GRIP_H * 0.5).clamp(grip_min_top, grip_max_top);
     let grip = Rect::from_min_size(
         Pos2::new(grip_left.round(), top.round()),
         Vec2::new(GRIP_RECT_W, GRIP_H),
@@ -811,7 +814,10 @@ fn hover_geometry(
             caret.bottom().min(viewport.bottom()),
         )
     } else {
-        ((block.top() + 2.0).max(view_top), (block.bottom() - 2.0).min(view_bottom))
+        (
+            (block.top() + 2.0).max(view_top),
+            (block.bottom() - 2.0).min(view_bottom),
+        )
     };
     let rail = if rail_bottom - rail_top >= 14.0 {
         Some(Rect::from_min_size(
@@ -1875,7 +1881,8 @@ mod hover_center_tests {
         // hover_geometry 本身已不接收鼠标 y，同块任意鼠标位置自然得到同一矩形；
         // 再确认短块也使用块中心而不是贴块顶。
         let short = Rect::from_min_size(Pos2::new(120.0, 300.0), Vec2::new(560.0, 24.0));
-        let (short_grip, _) = hover_geometry(short, viewport, content_left, None).expect("应有手柄");
+        let (short_grip, _) =
+            hover_geometry(short, viewport, content_left, None).expect("应有手柄");
         assert!(
             (short_grip.center().y - short.center().y).abs() < 1.0,
             "短块手柄也应对齐块中心"
@@ -1895,6 +1902,35 @@ mod hover_center_tests {
             (rail.top() - caret.top()).abs() < 0.01
                 && (rail.bottom() - caret.bottom()).abs() < 0.01,
             "导轨应与光标同高同位置：rail={rail:?}, caret={caret:?}"
+        );
+    }
+
+    /// 活动中的紧凑空行（块矩形只有 9px 高）必须让加号与六点手柄的中心
+    /// 对齐自定义光标中心（落字后的整行中心），不能取块矩形中心而偏高。
+    #[test]
+    fn active_caret_center_aligns_plus_and_grip() {
+        let viewport = Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(800.0, 700.0));
+        let blank = Rect::from_min_size(Pos2::new(120.0, 300.0), Vec2::new(560.0, 9.0));
+        let caret_cy = blank.top() + 12.0;
+        let caret = Rect::from_min_max(
+            Pos2::new(120.0, caret_cy - 10.0),
+            Pos2::new(122.0, caret_cy + 10.0),
+        );
+        let (grip, _) = hover_geometry(blank, viewport, 120.0, Some(caret)).expect("应有手柄");
+        assert!(
+            (grip.center().y - caret.center().y).abs() <= 0.51,
+            "手柄中心应对齐光标中心：grip={}, caret={}",
+            grip.center().y,
+            caret.center().y
+        );
+        let (plus, handle) = grip_visual_rects(grip);
+        assert!(
+            (plus.center().y - caret.center().y).abs() <= 0.51
+                && (handle.center().y - caret.center().y).abs() <= 0.51,
+            "加号与六点手柄都应和光标中心对齐：plus={}, handle={}, caret={}",
+            plus.center().y,
+            handle.center().y,
+            caret.center().y
         );
     }
 

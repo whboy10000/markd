@@ -1589,8 +1589,7 @@ pub fn render_block(
                 let saved_weights = crate::ast::table_width_weights(source.as_str());
                 // 列数超过 5 且开启「多列横向滚动」时，表格内容比视口更宽，
                 // 由内层横向 ScrollArea 承载滚动条；外框与工具条仍保持视口宽度。
-                let content_w =
-                    table_scroll_content_width(avail, cols, display.hscroll_over_five);
+                let content_w = table_scroll_content_width(avail, cols, display.hscroll_over_five);
                 let col_widths = table_column_widths_weighted(
                     ui,
                     theme,
@@ -1683,51 +1682,283 @@ pub fn render_block(
                                 egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
                             })
                             .show(ui, |ui| {
-                        ui.set_min_width(content_w);
-                        ui.set_max_width(content_w);
-                        egui::Grid::new(("md_table", idx))
-                            .spacing(Vec2::new(0.0, 0.0))
-                            .min_col_width(0.0)
-                            .max_col_width(content_w)
-                            .show(ui, |ui| {
-                                // ---- 表头行 ----
-                                let mut rects = Vec::new();
-                                for ci in 0..cols {
-                                    let cell_w = col_widths[ci];
-                                    let inner = (cell_w - 26.0).max(2.0);
-                                    let cell = head.get(ci).cloned().unwrap_or_default();
-                                    let a =
-                                        align.get(ci).copied().unwrap_or(crate::ast::Align::Left);
-                                    let active_col = active_cell.map(|(_, c)| c) == Some(ci);
-                                    let active_here = active_cell == Some((0, ci));
-                                    let fill = table_cell_fill(
-                                        &pal,
-                                        display.zebra,
-                                        true,
-                                        0,
-                                        active_here,
-                                        false,
-                                        active_col,
-                                    );
-                                    let fr = egui::Frame::NONE
-                                        .fill(fill)
-                                        .inner_margin(egui::Margin {
-                                            left: 13,
-                                            right: 13,
-                                            top: 4,
-                                            bottom: 4,
-                                        })
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(inner);
-                                            ui.set_max_width(inner);
-                                            let row_body_h = (row_heights
-                                                .first()
+                                ui.set_min_width(content_w);
+                                ui.set_max_width(content_w);
+                                egui::Grid::new(("md_table", idx))
+                                    .spacing(Vec2::new(0.0, 0.0))
+                                    .min_col_width(0.0)
+                                    .max_col_width(content_w)
+                                    .show(ui, |ui| {
+                                        // ---- 表头行 ----
+                                        let mut rects = Vec::new();
+                                        for ci in 0..cols {
+                                            let cell_w = col_widths[ci];
+                                            let inner = (cell_w - 26.0).max(2.0);
+                                            let cell = head.get(ci).cloned().unwrap_or_default();
+                                            let a = align
+                                                .get(ci)
                                                 .copied()
-                                                .unwrap_or(min_content_h + CELL_MARGIN_Y)
-                                                - CELL_MARGIN_Y)
-                                                .max(min_content_h);
-                                            ui.set_min_height(row_body_h);
-                                            if crate::ast::inline_plain(&cell).trim().is_empty() {
+                                                .unwrap_or(crate::ast::Align::Left);
+                                            let active_col =
+                                                active_cell.map(|(_, c)| c) == Some(ci);
+                                            let active_here = active_cell == Some((0, ci));
+                                            let fill = table_cell_fill(
+                                                &pal,
+                                                display.zebra,
+                                                true,
+                                                0,
+                                                active_here,
+                                                false,
+                                                active_col,
+                                            );
+                                            let fr = egui::Frame::NONE
+                                                .fill(fill)
+                                                .inner_margin(egui::Margin {
+                                                    left: 13,
+                                                    right: 13,
+                                                    top: 4,
+                                                    bottom: 4,
+                                                })
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(inner);
+                                                    ui.set_max_width(inner);
+                                                    let row_body_h =
+                                                        (row_heights.first().copied().unwrap_or(
+                                                            min_content_h + CELL_MARGIN_Y,
+                                                        ) - CELL_MARGIN_Y)
+                                                            .max(min_content_h);
+                                                    ui.set_min_height(row_body_h);
+                                                    if crate::ast::inline_plain(&cell)
+                                                        .trim()
+                                                        .is_empty()
+                                                    {
+                                                        let mut job = LayoutJob::default();
+                                                        job.append(
+                                                            "—",
+                                                            0.0,
+                                                            egui::text::TextFormat {
+                                                                font_id: FontId::proportional(
+                                                                    head_size,
+                                                                ),
+                                                                color: pal.alpha(pal.muted, 0.5),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        align_cell_label(
+                                                            ui,
+                                                            job,
+                                                            inner,
+                                                            a,
+                                                            theme,
+                                                            &[],
+                                                            &[],
+                                                        );
+                                                    } else {
+                                                        let styles =
+                                                            crate::ast::inline_code_styles(&cell);
+                                                        align_cell_label(
+                                                            ui,
+                                                            build_layout(
+                                                                &cell,
+                                                                theme,
+                                                                head_size,
+                                                                pal.head_ink(),
+                                                                true,
+                                                            ),
+                                                            inner,
+                                                            a,
+                                                            theme,
+                                                            &styles,
+                                                            &cell,
+                                                        );
+                                                    }
+                                                });
+                                            rects.push(fr.response.rect);
+                                        }
+                                        row_rects.push(rects);
+                                        ui.end_row();
+
+                                        // ---- 数据行（长表格折叠时只画前 N 行） ----
+                                        for (row_i, row) in
+                                            rows.iter().take(visible_data_rows).enumerate()
+                                        {
+                                            let ri = row_i + 1;
+                                            let mut rects = Vec::new();
+                                            for ci in 0..cols {
+                                                let cell_w = col_widths[ci];
+                                                let inner = (cell_w - 26.0).max(2.0);
+                                                let cell = row.get(ci).cloned().unwrap_or_default();
+                                                let a = align
+                                                    .get(ci)
+                                                    .copied()
+                                                    .unwrap_or(crate::ast::Align::Left);
+                                                let active_here = active_cell == Some((ri, ci));
+                                                let active_row =
+                                                    active_cell.map(|(r, _)| r) == Some(ri);
+                                                let active_col =
+                                                    active_cell.map(|(_, c)| c) == Some(ci);
+                                                let fill = table_cell_fill(
+                                                    &pal,
+                                                    display.zebra,
+                                                    false,
+                                                    row_i,
+                                                    active_here,
+                                                    active_row,
+                                                    active_col,
+                                                );
+                                                let text_color =
+                                                    if ci == 0 { pal.ink } else { pal.ink_soft };
+                                                let plain = crate::ast::inline_plain(&cell);
+                                                let empty = plain.trim().is_empty();
+                                                let fr = egui::Frame::NONE
+                                                    .fill(fill)
+                                                    .inner_margin(egui::Margin {
+                                                        left: 13,
+                                                        right: 13,
+                                                        top: 4,
+                                                        bottom: 4,
+                                                    })
+                                                    .show(ui, |ui| {
+                                                        ui.set_min_width(inner);
+                                                        ui.set_max_width(inner);
+                                                        let row_body_h = (row_heights
+                                                            .get(ri)
+                                                            .copied()
+                                                            .unwrap_or(
+                                                                min_content_h + CELL_MARGIN_Y,
+                                                            )
+                                                            - CELL_MARGIN_Y)
+                                                            .max(min_content_h);
+                                                        ui.set_min_height(row_body_h);
+                                                        if empty {
+                                                            let mut job = LayoutJob::default();
+                                                            job.append(
+                                                                "—",
+                                                                0.0,
+                                                                egui::text::TextFormat {
+                                                                    font_id: FontId::proportional(
+                                                                        text_size,
+                                                                    ),
+                                                                    color: pal
+                                                                        .alpha(pal.muted, 0.5),
+                                                                    ..Default::default()
+                                                                },
+                                                            );
+                                                            align_cell_label(
+                                                                ui,
+                                                                job,
+                                                                inner,
+                                                                a,
+                                                                theme,
+                                                                &[],
+                                                                &[],
+                                                            );
+                                                        } else {
+                                                            let styles =
+                                                                crate::ast::inline_code_styles(
+                                                                    &cell,
+                                                                );
+                                                            align_cell_label(
+                                                                ui,
+                                                                build_layout(
+                                                                    &cell,
+                                                                    theme,
+                                                                    text_size,
+                                                                    text_color,
+                                                                    ci == 0,
+                                                                ),
+                                                                inner,
+                                                                a,
+                                                                theme,
+                                                                &styles,
+                                                                &cell,
+                                                            );
+                                                        }
+                                                    });
+                                                rects.push(fr.response.rect);
+                                            }
+                                            row_rects.push(rects);
+                                            ui.end_row();
+                                        }
+                                    });
+                                normalize_table_row_rects(&mut row_rects);
+
+                                // 单线分隔 + 活动单元格描边：按「框线样式」决定是否画列线/行线。
+                                let p = ui.painter().clone();
+                                let grid_top = row_rects
+                                    .first()
+                                    .and_then(|r| r.first())
+                                    .map(|r| r.top())
+                                    .unwrap_or(0.0);
+                                let grid_bottom = row_rects
+                                    .last()
+                                    .and_then(|r| r.first())
+                                    .map(|r| r.bottom())
+                                    .unwrap_or(0.0);
+                                paint_table_grid_lines(
+                                    &p,
+                                    &pal,
+                                    display.border,
+                                    &row_rects,
+                                    active_cell,
+                                );
+
+                                // 表头冻结：表头滚出视口上沿时，在可视区顶部重画一条表头覆盖层。
+                                // 这里只画静态表头，不接管点击（点它不会误选被盖住的正文行）。
+                                if display.freeze_header
+                                    && !row_rects.is_empty()
+                                    && grid_top < ui.clip_rect().top() - 0.5
+                                    && ui.clip_rect().top() < grid_bottom
+                                {
+                                    let clip_top = ui.clip_rect().top();
+                                    let first = &row_rects[0];
+                                    if let (Some(left_rect), Some(right_rect)) =
+                                        (first.first(), first.last())
+                                    {
+                                        let full_w = right_rect.right() - left_rect.left();
+                                        let header_h = left_rect.height();
+                                        let sticky_rect = egui::Rect::from_min_size(
+                                            Pos2::new(left_rect.left(), clip_top),
+                                            Vec2::new(full_w, header_h),
+                                        );
+                                        // 不透明底先盖住从下面滚过去的行。
+                                        p.rect_filled(sticky_rect, 0.0, pal.paper);
+                                        let mut x = left_rect.left();
+                                        let mut galleys: Vec<(
+                                            std::sync::Arc<egui::Galley>,
+                                            Pos2,
+                                            Color32,
+                                        )> = Vec::new();
+                                        for ci in 0..cols {
+                                            let w = col_widths[ci];
+                                            let cell_rect = egui::Rect::from_min_size(
+                                                Pos2::new(x, clip_top),
+                                                Vec2::new(w, header_h),
+                                            );
+                                            let active_col =
+                                                active_cell.map(|(_, c)| c) == Some(ci);
+                                            let active_here = active_cell == Some((0, ci));
+                                            let fill = table_cell_fill(
+                                                &pal,
+                                                display.zebra,
+                                                true,
+                                                0,
+                                                active_here,
+                                                false,
+                                                active_col,
+                                            );
+                                            p.rect_filled(cell_rect, 0.0, fill);
+                                            let inner = (w - 26.0).max(2.0);
+                                            let cell = head.get(ci).cloned().unwrap_or_default();
+                                            let a = align
+                                                .get(ci)
+                                                .copied()
+                                                .unwrap_or(crate::ast::Align::Left);
+                                            let ink = pal.head_ink();
+                                            let mut job = if crate::ast::inline_plain(&cell)
+                                                .trim()
+                                                .is_empty()
+                                            {
                                                 let mut job = LayoutJob::default();
                                                 job.append(
                                                     "—",
@@ -1738,255 +1969,52 @@ pub fn render_block(
                                                         ..Default::default()
                                                     },
                                                 );
-                                                align_cell_label(
-                                                    ui,
-                                                    job,
-                                                    inner,
-                                                    a,
-                                                    theme,
-                                                    &[],
-                                                    &[],
-                                                );
+                                                job
                                             } else {
-                                                let styles = crate::ast::inline_code_styles(&cell);
-                                                align_cell_label(
-                                                    ui,
-                                                    build_layout(
-                                                        &cell,
-                                                        theme,
-                                                        head_size,
-                                                        pal.head_ink(),
-                                                        true,
-                                                    ),
-                                                    inner,
-                                                    a,
-                                                    theme,
-                                                    &styles,
-                                                    &cell,
+                                                build_layout(&cell, theme, head_size, ink, true)
+                                            };
+                                            job.wrap.max_width = inner;
+                                            job.wrap.break_anywhere = true;
+                                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            let gx = match a {
+                                                crate::ast::Align::Left => cell_rect.left() + 13.0,
+                                                crate::ast::Align::Center => {
+                                                    cell_rect.center().x - galley.size().x / 2.0
+                                                }
+                                                crate::ast::Align::Right => {
+                                                    cell_rect.right() - 13.0 - galley.size().x
+                                                }
+                                            };
+                                            let gy = cell_rect.center().y - galley.size().y / 2.0;
+                                            galleys.push((galley, Pos2::new(gx, gy), ink));
+                                            x += w;
+                                        }
+                                        for (galley, pos, color) in galleys {
+                                            p.galley(pos, galley, color);
+                                        }
+                                        // 顶部表头的底边用强分隔线；列线沿用框线设置。
+                                        p.line_segment(
+                                            [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
+                                            Stroke::new(1.0, pal.line_strong),
+                                        );
+                                        if display.border == crate::workspace::TableBorderStyle::All
+                                        {
+                                            let mut vx = left_rect.left();
+                                            for w in col_widths.iter().take(cols.saturating_sub(1))
+                                            {
+                                                vx += *w;
+                                                p.line_segment(
+                                                    [
+                                                        Pos2::new(vx, sticky_rect.top()),
+                                                        Pos2::new(vx, sticky_rect.bottom()),
+                                                    ],
+                                                    Stroke::new(1.0, pal.line),
                                                 );
                                             }
-                                        });
-                                    rects.push(fr.response.rect);
-                                }
-                                row_rects.push(rects);
-                                ui.end_row();
-
-                                // ---- 数据行（长表格折叠时只画前 N 行） ----
-                                for (row_i, row) in rows.iter().take(visible_data_rows).enumerate()
-                                {
-                                    let ri = row_i + 1;
-                                    let mut rects = Vec::new();
-                                    for ci in 0..cols {
-                                        let cell_w = col_widths[ci];
-                                        let inner = (cell_w - 26.0).max(2.0);
-                                        let cell = row.get(ci).cloned().unwrap_or_default();
-                                        let a = align
-                                            .get(ci)
-                                            .copied()
-                                            .unwrap_or(crate::ast::Align::Left);
-                                        let active_here = active_cell == Some((ri, ci));
-                                        let active_row = active_cell.map(|(r, _)| r) == Some(ri);
-                                        let active_col = active_cell.map(|(_, c)| c) == Some(ci);
-                                        let fill = table_cell_fill(
-                                            &pal,
-                                            display.zebra,
-                                            false,
-                                            row_i,
-                                            active_here,
-                                            active_row,
-                                            active_col,
-                                        );
-                                        let text_color =
-                                            if ci == 0 { pal.ink } else { pal.ink_soft };
-                                        let plain = crate::ast::inline_plain(&cell);
-                                        let empty = plain.trim().is_empty();
-                                        let fr = egui::Frame::NONE
-                                            .fill(fill)
-                                            .inner_margin(egui::Margin {
-                                                left: 13,
-                                                right: 13,
-                                                top: 4,
-                                                bottom: 4,
-                                            })
-                                            .show(ui, |ui| {
-                                                ui.set_min_width(inner);
-                                                ui.set_max_width(inner);
-                                                let row_body_h = (row_heights
-                                                    .get(ri)
-                                                    .copied()
-                                                    .unwrap_or(min_content_h + CELL_MARGIN_Y)
-                                                    - CELL_MARGIN_Y)
-                                                    .max(min_content_h);
-                                                ui.set_min_height(row_body_h);
-                                                if empty {
-                                                    let mut job = LayoutJob::default();
-                                                    job.append(
-                                                        "—",
-                                                        0.0,
-                                                        egui::text::TextFormat {
-                                                            font_id: FontId::proportional(
-                                                                text_size,
-                                                            ),
-                                                            color: pal.alpha(pal.muted, 0.5),
-                                                            ..Default::default()
-                                                        },
-                                                    );
-                                                    align_cell_label(
-                                                        ui,
-                                                        job,
-                                                        inner,
-                                                        a,
-                                                        theme,
-                                                        &[],
-                                                        &[],
-                                                    );
-                                                } else {
-                                                    let styles =
-                                                        crate::ast::inline_code_styles(&cell);
-                                                    align_cell_label(
-                                                        ui,
-                                                        build_layout(
-                                                            &cell,
-                                                            theme,
-                                                            text_size,
-                                                            text_color,
-                                                            ci == 0,
-                                                        ),
-                                                        inner,
-                                                        a,
-                                                        theme,
-                                                        &styles,
-                                                        &cell,
-                                                    );
-                                                }
-                                            });
-                                        rects.push(fr.response.rect);
-                                    }
-                                    row_rects.push(rects);
-                                    ui.end_row();
-                                }
-                            });
-                        normalize_table_row_rects(&mut row_rects);
-
-                        // 单线分隔 + 活动单元格描边：按「框线样式」决定是否画列线/行线。
-                        let p = ui.painter().clone();
-                        let grid_top = row_rects
-                            .first()
-                            .and_then(|r| r.first())
-                            .map(|r| r.top())
-                            .unwrap_or(0.0);
-                        let grid_bottom = row_rects
-                            .last()
-                            .and_then(|r| r.first())
-                            .map(|r| r.bottom())
-                            .unwrap_or(0.0);
-                        paint_table_grid_lines(&p, &pal, display.border, &row_rects, active_cell);
-
-                        // 表头冻结：表头滚出视口上沿时，在可视区顶部重画一条表头覆盖层。
-                        // 这里只画静态表头，不接管点击（点它不会误选被盖住的正文行）。
-                        if display.freeze_header
-                            && !row_rects.is_empty()
-                            && grid_top < ui.clip_rect().top() - 0.5
-                            && ui.clip_rect().top() < grid_bottom
-                        {
-                            let clip_top = ui.clip_rect().top();
-                            let first = &row_rects[0];
-                            if let (Some(left_rect), Some(right_rect)) =
-                                (first.first(), first.last())
-                            {
-                                let full_w = right_rect.right() - left_rect.left();
-                                let header_h = left_rect.height();
-                                let sticky_rect = egui::Rect::from_min_size(
-                                    Pos2::new(left_rect.left(), clip_top),
-                                    Vec2::new(full_w, header_h),
-                                );
-                                // 不透明底先盖住从下面滚过去的行。
-                                p.rect_filled(sticky_rect, 0.0, pal.paper);
-                                let mut x = left_rect.left();
-                                let mut galleys: Vec<(
-                                    std::sync::Arc<egui::Galley>,
-                                    Pos2,
-                                    Color32,
-                                )> = Vec::new();
-                                for ci in 0..cols {
-                                    let w = col_widths[ci];
-                                    let cell_rect = egui::Rect::from_min_size(
-                                        Pos2::new(x, clip_top),
-                                        Vec2::new(w, header_h),
-                                    );
-                                    let active_col = active_cell.map(|(_, c)| c) == Some(ci);
-                                    let active_here = active_cell == Some((0, ci));
-                                    let fill = table_cell_fill(
-                                        &pal,
-                                        display.zebra,
-                                        true,
-                                        0,
-                                        active_here,
-                                        false,
-                                        active_col,
-                                    );
-                                    p.rect_filled(cell_rect, 0.0, fill);
-                                    let inner = (w - 26.0).max(2.0);
-                                    let cell = head.get(ci).cloned().unwrap_or_default();
-                                    let a =
-                                        align.get(ci).copied().unwrap_or(crate::ast::Align::Left);
-                                    let ink = pal.head_ink();
-                                    let mut job =
-                                        if crate::ast::inline_plain(&cell).trim().is_empty() {
-                                            let mut job = LayoutJob::default();
-                                            job.append(
-                                                "—",
-                                                0.0,
-                                                egui::text::TextFormat {
-                                                    font_id: FontId::proportional(head_size),
-                                                    color: pal.alpha(pal.muted, 0.5),
-                                                    ..Default::default()
-                                                },
-                                            );
-                                            job
-                                        } else {
-                                            build_layout(&cell, theme, head_size, ink, true)
-                                        };
-                                    job.wrap.max_width = inner;
-                                    job.wrap.break_anywhere = true;
-                                    let galley = ui.fonts_mut(|f| f.layout_job(job));
-                                    let gx = match a {
-                                        crate::ast::Align::Left => cell_rect.left() + 13.0,
-                                        crate::ast::Align::Center => {
-                                            cell_rect.center().x - galley.size().x / 2.0
                                         }
-                                        crate::ast::Align::Right => {
-                                            cell_rect.right() - 13.0 - galley.size().x
-                                        }
-                                    };
-                                    let gy = cell_rect.center().y - galley.size().y / 2.0;
-                                    galleys.push((galley, Pos2::new(gx, gy), ink));
-                                    x += w;
-                                }
-                                for (galley, pos, color) in galleys {
-                                    p.galley(pos, galley, color);
-                                }
-                                // 顶部表头的底边用强分隔线；列线沿用框线设置。
-                                p.line_segment(
-                                    [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
-                                    Stroke::new(1.0, pal.line_strong),
-                                );
-                                if display.border == crate::workspace::TableBorderStyle::All {
-                                    let mut vx = left_rect.left();
-                                    for w in col_widths.iter().take(cols.saturating_sub(1)) {
-                                        vx += *w;
-                                        p.line_segment(
-                                            [
-                                                Pos2::new(vx, sticky_rect.top()),
-                                                Pos2::new(vx, sticky_rect.bottom()),
-                                            ],
-                                            Stroke::new(1.0, pal.line),
-                                        );
+                                        sticky_header_rect = Some(sticky_rect);
                                     }
                                 }
-                                sticky_header_rect = Some(sticky_rect);
-                            }
-                        }
                             });
                         // 长表格折叠入口：固定在视口宽度内，不随横向滚动移动。
                         if folded {

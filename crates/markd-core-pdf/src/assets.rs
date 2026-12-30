@@ -88,11 +88,7 @@ impl AssetStore {
                 PathBuf::from(url.trim_start_matches("file://"))
             } else {
                 markd_core::workspace::resolve(base_dir, url)
-                    .or_else(|| {
-                        base_dir
-                            .map(|b| b.join(url))
-                            .filter(|p| p.exists())
-                    })
+                    .or_else(|| base_dir.map(|b| b.join(url)).filter(|p| p.exists()))
                     .unwrap_or_else(|| PathBuf::from(url))
             };
             let data = std::fs::read(&path);
@@ -127,12 +123,8 @@ impl AssetStore {
             let ratio = opts.max_image_px as f32 / w.max(h) as f32;
             let nw = ((w as f32 * ratio).round() as u32).max(1);
             let nh = ((h as f32 * ratio).round() as u32).max(1);
-            rgba_img = image::imageops::resize(
-                &rgba_img,
-                nw,
-                nh,
-                image::imageops::FilterType::Lanczos3,
-            );
+            rgba_img =
+                image::imageops::resize(&rgba_img, nw, nh, image::imageops::FilterType::Lanczos3);
             w = nw;
             h = nh;
         }

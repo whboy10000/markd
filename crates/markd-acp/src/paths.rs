@@ -12,7 +12,10 @@ pub(crate) fn validate_workspace_path(cwd: &Path, requested: &Path) -> Result<Pa
     if !requested.is_absolute() {
         return Err(format!("路径必须是绝对路径：{}", requested.display()));
     }
-    if requested.components().any(|c| matches!(c, Component::ParentDir)) {
+    if requested
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
         return Err(format!("路径不允许包含 ..：{}", requested.display()));
     }
     let cwd_canon = std::fs::canonicalize(cwd)

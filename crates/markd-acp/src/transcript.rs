@@ -17,7 +17,13 @@ impl TranscriptWriter {
         std::fs::create_dir_all(dir)?;
         let safe: String = session_id
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let safe = if safe.is_empty() {
             "session".to_string()
@@ -58,7 +64,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let writer = TranscriptWriter::open(&dir, "sess/../../x y").unwrap();
         assert!(writer.path().starts_with(&dir));
-        assert_eq!(writer.path().file_name().unwrap().to_str(), Some("sess_______x_y.jsonl"));
+        assert_eq!(
+            writer.path().file_name().unwrap().to_str(),
+            Some("sess_______x_y.jsonl")
+        );
         writer.append("user", json!({"text": "你好"})).unwrap();
         writer.append("agent", json!({"text": "hello"})).unwrap();
         let text = std::fs::read_to_string(writer.path()).unwrap();
