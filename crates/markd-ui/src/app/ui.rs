@@ -706,6 +706,44 @@ impl MarkdApp {
         }
     }
 
+    /// 切换标签页 / 关闭文档 / 收起 AI 面板前，若流式写入仍在进行则先回滚当前文档，
+    /// 避免动画把文字写到切换后的另一篇文档里。
+    pub(super) fn cancel_acp_stream_if_active(&mut self) {
+        if !self.acp.has_streaming_work() {
+            return;
+        }
+        let fallback_dir = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.config
+                    .workspace
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut host = acp::MarkdHost {
+            doc: &mut self.doc,
+            editor: &mut self.editor,
+            outline: &mut self.outline,
+            stats: &mut self.stats_cache,
+            fallback_dir,
+            wrote_current: false,
+        };
+        self.acp.cancel_streaming(
+            &mut host,
+            "切换或关闭文档，写入已取消，当前文档已恢复",
+        );
+        self.status = "已取消 AI 写入并恢复文档".to_string();
+    }
+
     /// 右侧 ACP Agent 面板：连接外部编码 Agent、流式会话、权限确认与输入框。
     pub(super) fn ai_panel(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -743,6 +781,13 @@ impl MarkdApp {
                 &mut self.ai_focus,
                 &self.theme,
             );
+            if outcome.close_requested && self.acp.has_streaming_work() {
+                self.acp.cancel_streaming(
+                    &mut host,
+                    "已关闭 AI 面板，写入已取消，当前文档已恢复",
+                );
+                self.status = "已取消 AI 写入并恢复文档".to_string();
+            }
             if host.wrote_current {
                 self.status = "AI 已更新当前文档".to_string();
             }

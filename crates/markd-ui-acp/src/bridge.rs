@@ -538,8 +538,55 @@ fn tools_schema() -> Value {
             "inputSchema": content_schema()
         },
         {
+            "name": "markd_edit_document",
+            "description": "对 Markd 当前文档做局部修改：replace_text 用 new_string 替换 old_string（可选 occurrence 指定第几处，从 1 开始；省略时 old_string 必须唯一匹配）；insert_after / insert_before 在 anchor 前后插入 content；insert_at_heading_end 在指定 heading（标题文本）的章节末尾追加 content。定位失败或匹配多处会返回错误，应先调用 markd_get_document 重新读取文档。大幅删除会弹窗请用户确认。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["replace_text", "insert_after", "insert_before", "insert_at_heading_end"],
+                        "description": "局部修改类型"
+                    },
+                    "old_string": { "type": "string", "description": "replace_text：要被替换的原文字（需包含足够上下文，默认必须唯一匹配）" },
+                    "new_string": { "type": "string", "description": "replace_text：替换后的新文字，可为空字符串表示删除" },
+                    "anchor": { "type": "string", "description": "insert_after / insert_before：定位用的原文字，默认必须唯一匹配" },
+                    "content": { "type": "string", "description": "insert_after / insert_before / insert_at_heading_end：要插入的 Markdown 内容" },
+                    "heading": { "type": "string", "description": "insert_at_heading_end：目标章节的标题文本（不含 # 号，需唯一）" },
+                    "occurrence": { "type": "integer", "minimum": 1, "description": "可选，从 1 开始：明确指定匹配第几处" }
+                },
+                "required": ["operation"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_insert_after_many",
+            "description": "批量在多个 anchor 文本之后插入内容（等价于多次 insert_after，但整批校验、一次提交、整批成功或整批失败，统一走写入动画与一步撤销）。适合整篇中英双语翻译：每个英文段落作为 anchor，content 写对应中文译文；工具会自动用空行分隔段落，无需自己加前导换行。anchor 必须在文档中唯一匹配（可用 occurrence 指定第几处），不同条目不能重复定位同一位置或相互重叠；任何一项失败整批不写入。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "description": "按原文顺序排列的插入条目；整篇双语翻译时每个英文段落一项",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "anchor": { "type": "string", "description": "定位用的原文字（如英文段落，默认必须唯一匹配）" },
+                                "content": { "type": "string", "description": "要插入在该段落后面的 Markdown 内容（如中文译文，不要加前导空行）" },
+                                "occurrence": { "type": "integer", "minimum": 1, "description": "可选，从 1 开始：明确指定匹配第几处" }
+                            },
+                            "required": ["anchor", "content"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["items"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "markd_get_document",
-            "description": "读取 Markd 当前打开文档的 Markdown 源码、保存路径以及是否已保存。",
+            "description": "读取 Markd 当前打开文档的 Markdown 源码、保存路径、是否已保存，以及文档结构快照：outline 标题大纲（level/title/line/char_offset/block）、cursor 光标位置（active_block/line/col）、selection 选区（块内起止与选中文本或 null）、total_lines/total_chars/block_count。修改文档前应先调用它确认结构。",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }
     ])
@@ -564,7 +611,9 @@ mod tests {
         assert!(names.contains(&"markd_insert_markdown"));
         assert!(names.contains(&"markd_replace_selection"));
         assert!(names.contains(&"markd_replace_document"));
+        assert!(names.contains(&"markd_insert_after_many"));
         assert!(names.contains(&"markd_get_document"));
+        assert!(names.contains(&"markd_edit_document"));
     }
 
     #[test]

@@ -3114,3 +3114,102 @@ fn list_page_shows_defaults_and_theme_preview() {
         "自定义颜色后预览应使用固定颜色"
     );
 }
+
+/// 智能体页应包含默认智能体、权限、已安装（可启用/检测）和官方注册表可安装列表。
+#[test]
+fn agents_page_renders_default_permission_installed_and_installable() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.acp_config = Some(markd_acp::AcpConfig::default());
+    s.acp_detected = Some(Default::default());
+    let ts = texts(&render_whole_page_with(&mut s, Page::Agents, &mut cfg));
+    for expected in [
+        "默认智能体",
+        "权限",
+        "已安装",
+        "可安装",
+        "OpenCode",
+        "GitHub Copilot",
+        "CodeBuddy",
+        "Qoder CLI",
+        "Claude Agent",
+        "Codex",
+        "Gemini CLI",
+    ] {
+        assert!(
+            ts.iter().any(|t| t == expected || t.contains(expected)),
+            "智能体页应显示「{expected}」: {ts:?}"
+        );
+    }
+    let cfg_default = markd_acp::AcpConfig::default();
+    let expected_installable = markd_acp::registry::installable_registry_agents()
+        .iter()
+        .filter(|reg| !cfg_default.agents.iter().any(|a| reg.matches_config(a)))
+        .count();
+    let expected_count = format!("{expected_installable} 智能体");
+    assert!(
+        ts.iter().any(|t| t == &expected_count),
+        "智能体页应显示动态可安装数量「{expected_count}」: {ts:?}"
+    );
+    let keys: Vec<&String> = s.acp_icons.keys().collect();
+    assert!(
+        keys.iter().any(|k| k.as_str() == "cfg:opencode")
+            && keys.iter().any(|k| k.as_str() == "cfg:copilot")
+            && keys.iter().any(|k| k.as_str() == "reg:amp-acp"),
+        "智能体页应为官方彩色图标生成并缓存纹理: {keys:?}"
+    );
+    assert!(
+        keys.iter().all(|k| !k.contains('#')),
+        "彩色图标与主题无关，纹理缓存键不应再拼接文字颜色: {keys:?}"
+    );
+    // 左侧导航出现「智能体」分组。
+    let nav = texts(&render(Page::General, &mut cfg));
+    assert!(
+        nav.iter().any(|t| t == "智能体"),
+        "左侧导航应新增「智能体」分组: {nav:?}"
+    );
+}
+
+/// 每个内置官方注册表图标都应编译期写死品牌色、能栅格化成可见像素，
+/// 且主流品牌必须真正呈现彩色（不是单色文字色渲染）。
+#[test]
+fn acp_official_icons_rasterize_to_visible_pixels() {
+    let mut all = markd_acp::registry::installable_registry_agents();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    for agent in &all {
+        let svg = markd_acp::registry::icon_svg(&agent.id)
+            .unwrap_or_else(|| panic!("{} 缺少官方图标", agent.id));
+        let text = String::from_utf8_lossy(svg);
+        assert!(
+            !text.contains("currentColor") && !text.contains("currentcolor"),
+            "{} 的图标仍依赖 currentColor，会跟随主题变成黑白",
+            agent.id
+        );
+        let img = markd_ui_icons::icons::rasterize_svg_bytes(svg, 96)
+            .unwrap_or_else(|| panic!("{} 的官方图标无法栅格化", agent.id));
+        assert_eq!(img.size, [96, 96]);
+        assert!(
+            img.pixels.iter().any(|p| p.a() > 0),
+            "{} 的官方图标渲染结果是全透明的",
+            agent.id
+        );
+    }
+    // 多色/品牌色官方图标代表：渲染后必须出现有饱和度的彩色像素。
+    for id in [
+        "github-copilot-cli",
+        "codebuddy-code",
+        "gemini",
+        "antigravity-acp",
+        "minimax-code",
+        "mistral-vibe",
+        "qoder",
+    ] {
+        let svg = markd_acp::registry::icon_svg(id).unwrap_or_else(|| panic!("{id} 缺少图标"));
+        let img = markd_ui_icons::icons::rasterize_svg_bytes(svg, 96)
+            .unwrap_or_else(|| panic!("{id} 无法栅格化"));
+        let chromatic = img.pixels.iter().any(|p| {
+            p.a() > 40 && (p.r().abs_diff(p.g()) > 24 || p.g().abs_diff(p.b()) > 24)
+        });
+        assert!(chromatic, "{id} 的官方图标应为彩色，而不是黑白");
+    }
+}

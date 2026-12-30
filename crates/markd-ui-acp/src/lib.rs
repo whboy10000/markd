@@ -6,8 +6,11 @@
 //! 写入当前编辑器。
 
 pub mod bridge;
+mod edit;
 pub mod host;
 mod panel;
 
-pub use host::{EditorContext, FsHost, HostAccess, WriteTarget};
+pub use host::{
+    DocumentSnapshot, EditorContext, FsHost, HeadingInfo, HostAccess, SelectionInfo, WriteTarget,
+};
 pub use panel::{AcpPanel, ShowOutcome};

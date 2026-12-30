@@ -41,6 +41,41 @@ impl EditorContext {
     }
 }
 
+/// 文档大纲中的一条标题（带行号与全局字符偏移，供 Agent 定位）。
+#[derive(Clone, Debug, Default)]
+pub struct HeadingInfo {
+    pub level: u8,
+    pub title: String,
+    /// 1 起的行号。
+    pub line: usize,
+    /// 全局字符偏移（0 起）。
+    pub char_offset: usize,
+    /// 所在块下标。
+    pub block: usize,
+}
+
+/// 当前选区信息（块内字符下标为 0 起）。
+#[derive(Clone, Debug, Default)]
+pub struct SelectionInfo {
+    pub block: usize,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// 编辑器当前文档结构快照，随 `markd_get_document` 返回给 Agent。
+#[derive(Clone, Debug, Default)]
+pub struct DocumentSnapshot {
+    pub outline: Vec<HeadingInfo>,
+    pub active_block: usize,
+    pub cursor_line: usize,
+    pub cursor_col: usize,
+    pub selection: Option<SelectionInfo>,
+    pub total_lines: usize,
+    pub total_chars: usize,
+    pub block_count: usize,
+}
+
 /// 宿主（Markd 主应用）提供给 ACP Agent 的能力。
 pub trait HostAccess {
     /// 读取文本文件；当前打开的文档应返回编辑器里的实时源码（含未保存修改）。
@@ -62,11 +97,72 @@ pub trait HostAccess {
         EditorContext::default()
     }
 
+    /// 计算某个写入目标对应的源码区间与替换文本，供面板按盒子做流式写入动画。
+    /// 返回 `Ok(None)` 时调用方回退到 `write_markdown` 直接写入。
+    fn plan_write_target(
+        &mut self,
+        target: WriteTarget,
+        content: &str,
+    ) -> Result<Option<(usize, usize, String)>, String> {
+        let _ = (target, content);
+        Ok(None)
+    }
+
     /// 把 Markdown 写入当前编辑器文档；所有写入都应进入文档撤销栈。
     /// 未保存的新文档必须返回可读错误提示，由面板提示用户先保存。
     fn write_markdown(&mut self, _target: WriteTarget, _content: &str) -> Result<(), String> {
         Err("当前宿主不支持写入编辑器".to_string())
     }
+
+    /// 文档结构快照（大纲、光标、选区、规模）。默认返回空快照。
+    fn document_snapshot(&mut self) -> DocumentSnapshot {
+        DocumentSnapshot::default()
+    }
+
+    /// 对当前编辑器文档做一次局部源码替换（字节区间 `start..end`，`replacement` 为 UTF-8 文本）。
+    /// 必须进入文档撤销栈，并刷新大纲/统计。
+    fn apply_source_edit(
+        &mut self,
+        _start: usize,
+        _end: usize,
+        _replacement: &str,
+    ) -> Result<(), String> {
+        Err("当前宿主不支持局部编辑".to_string())
+    }
+
+    /// 是否支持编辑器内的流式写入动画（逐帧替换、单步撤销、可取消回滚）。
+    fn supports_stream_edit(&self) -> bool {
+        false
+    }
+
+    /// 开始一段流式写入事务：闭合此前尚未提交的用户编辑，后续 `stream_replace`
+    /// 累积在同一撤销组里，直到 `commit_stream_edit` 提交或 `rollback_stream_edit` 回滚。
+    fn begin_stream_edit(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 流式事务中的一个局部替换：不单独闭合撤销组，动画期间累计为一步撤销。
+    fn stream_replace(
+        &mut self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) -> Result<(), String> {
+        self.apply_source_edit(start, end, replacement)
+    }
+
+    /// 提交流式事务：把动画期间的编辑收拢为一步撤销。
+    fn commit_stream_edit(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 取消流式事务：回滚到事务开始前，且不留下撤销记录。
+    fn rollback_stream_edit(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 给刚写入的字节区间加一层短暂的主题色高亮（几秒内淡出）。
+    fn highlight_written_range(&mut self, _start: usize, _end: usize) {}
 }
 
 /// 测试或独立使用时什么都不做的宿主：只允许在指定目录内读写真实文件。

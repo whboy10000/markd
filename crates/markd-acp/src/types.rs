@@ -7,6 +7,41 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// 智能体执行操作时的权限策略。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    /// 每次需要权限时都弹出确认卡片。
+    #[default]
+    Ask,
+    /// 自动替用户批准（优先 allow_once）。
+    AutoApprove,
+    /// 完全访问：自动批准并优先选择 allow_always。
+    FullAccess,
+    /// 按各智能体自己的权限设置，未单独设置时回退为请求批准。
+    PerAgent,
+}
+
+impl PermissionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            PermissionMode::Ask => "请求批准",
+            PermissionMode::AutoApprove => "替我批准",
+            PermissionMode::FullAccess => "完全访问",
+            PermissionMode::PerAgent => "各智能体自己的设置",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            PermissionMode::Ask => "智能体每执行需要授权操作前都会询问你。",
+            PermissionMode::AutoApprove => "自动替用户批准单次操作，不再逐条询问。",
+            PermissionMode::FullAccess => "智能体无需询问即可执行操作，请谨慎使用。",
+            PermissionMode::PerAgent => "在下方为单个智能体单独设置权限。",
+        }
+    }
+}
+
 /// 一个可连接的 ACP Agent 配置。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -23,6 +58,9 @@ pub struct AgentConfig {
     pub default_cwd: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// 单个智能体的权限覆盖；为空时跟随全局设置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 fn default_true() -> bool {
@@ -40,6 +78,7 @@ impl AgentConfig {
             env: BTreeMap::new(),
             default_cwd: None,
             enabled: true,
+            permission_mode: None,
         }
     }
 
@@ -53,6 +92,7 @@ impl AgentConfig {
             env: BTreeMap::new(),
             default_cwd: None,
             enabled: true,
+            permission_mode: None,
         }
     }
 
@@ -66,6 +106,7 @@ impl AgentConfig {
             env: BTreeMap::new(),
             default_cwd: None,
             enabled: true,
+            permission_mode: None,
         }
     }
 
@@ -79,6 +120,7 @@ impl AgentConfig {
             env: BTreeMap::new(),
             default_cwd: None,
             enabled: true,
+            permission_mode: None,
         }
     }
 
@@ -102,6 +144,12 @@ pub struct AcpConfig {
     pub agents: Vec<AgentConfig>,
     #[serde(default)]
     pub last_agent_id: Option<String>,
+    /// 用户明确设置的默认智能体。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent_id: Option<String>,
+    /// 全局权限策略。
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
 }
 
 fn default_version() -> u32 {
@@ -114,6 +162,8 @@ impl Default for AcpConfig {
             version: 1,
             agents: AgentConfig::builtin_presets(),
             last_agent_id: Some("opencode".to_string()),
+            default_agent_id: Some("opencode".to_string()),
+            permission_mode: PermissionMode::Ask,
         }
     }
 }
@@ -151,15 +201,40 @@ impl AcpConfig {
         std::fs::rename(&tmp, path)
     }
 
+    /// 扫描本机 PATH，把已安装的官方注册表智能体并入配置（已存在/已配置的跳过）。
+    /// 返回是否新增了条目；应用启动、打开设置或点刷新时调用。
+    pub fn merge_detected_registry_agents(&mut self) -> bool {
+        let mut added = false;
+        for reg in crate::registry::installable_registry_agents() {
+            if self.agents.iter().any(|a| reg.matches_config(a)) {
+                continue;
+            }
+            if let Some(cmd) = reg
+                .detect_commands
+                .iter()
+                .find(|cmd| crate::registry::command_on_path(cmd))
+            {
+                self.agents.push(reg.to_agent_config(Some(cmd.as_str())));
+                added = true;
+            }
+        }
+        added
+    }
+
     pub fn agent(&self, id: &str) -> Option<&AgentConfig> {
         self.agents.iter().find(|a| a.enabled && a.id == id)
     }
 
-    /// 默认选中的 Agent：上次使用的（仍需启用）或第一个启用的。
+    /// 默认选中的 Agent：优先用户设置的默认值，其次上次使用的，最后第一个启用的。
     pub fn default_agent_id(&self) -> Option<String> {
-        self.last_agent_id
+        self.default_agent_id
             .as_deref()
             .and_then(|id| self.agent(id).map(|a| a.id.clone()))
+            .or_else(|| {
+                self.last_agent_id
+                    .as_deref()
+                    .and_then(|id| self.agent(id).map(|a| a.id.clone()))
+            })
             .or_else(|| self.agents.iter().find(|a| a.enabled).map(|a| a.id.clone()))
     }
 }

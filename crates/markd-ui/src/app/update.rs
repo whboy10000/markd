@@ -452,6 +452,9 @@ impl eframe::App for MarkdApp {
 
         // 右侧 AI 助手面板：由工具条「AI助手」按钮开关，
         // 左缘自绘可拖动分隔条（内置 resizable 在 0.37 不持久化尺寸，每帧会弹回）。
+        if !self.ai_panel_open && self.acp.has_streaming_work() {
+            self.cancel_acp_stream_if_active();
+        }
         if self.ai_panel_open && !fullscreen {
             const AI_PANEL_MIN_WIDTH: f32 = 240.0;
             const AI_PANEL_MAX_WIDTH: f32 = 800.0;
@@ -528,7 +531,8 @@ impl eframe::App for MarkdApp {
             || self.pdf_browser_prompt
             || self.self_pdf_modal_active()
             || self.self_pdf.dialog_open()
-            || self.pdf_export_dialog.open;
+            || self.pdf_export_dialog.open
+            || self.acp.is_streaming();
         let show_home = self.home;
         let show_profile = profile_page;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：

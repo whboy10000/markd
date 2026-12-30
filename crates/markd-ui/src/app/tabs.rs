@@ -139,6 +139,8 @@ impl MarkdApp {
         if self.active >= self.tabs.len() {
             return;
         }
+        // 流式写入动画期间切换 / 关闭标签前先回滚当前文档，避免把文字写到另一篇文档。
+        self.cancel_acp_stream_if_active();
         // 个人中心这类内置页面没有文档状态，占位 doc 不需要（也不能）暂存回标签。
         if self.tabs[self.active].kind != TabKind::Document {
             return;
@@ -354,6 +356,7 @@ impl MarkdApp {
             self.recovery_at.remove(&tab_key);
         }
         if was_active && self.tabs.len() == 1 {
+            self.cancel_acp_stream_if_active();
             self.tabs.clear();
             self.doc = Document::new("", None);
             self.editor = EditorState::default();

@@ -257,6 +257,9 @@ impl MarkdApp {
         if self.config.reading_view {
             self.status = "阅读视图为只读模式，退出阅读视图后可编辑".to_string();
             true
+        } else if self.acp.is_streaming() {
+            self.status = "AI 正在写入文档，请稍候或点击「停止写入」".to_string();
+            true
         } else {
             false
         }

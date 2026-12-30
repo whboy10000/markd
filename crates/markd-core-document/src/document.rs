@@ -1078,6 +1078,21 @@ impl Document {
         }
     }
 
+    /// 回滚自上次 `record()` 以来尚未闭合的编辑段，且不写入撤销 / 重做栈。
+    ///
+    /// 用于流式写入动画被中途取消：动画期间每一步都直接进入 `pending`，
+    /// 取消时逆序回放这些操作即可恢复原文，不会给用户留下「按 Ctrl+Z 才恢复」的残渣。
+    pub fn rollback_pending(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let group = std::mem::take(&mut self.pending);
+        for op in group.iter().rev() {
+            self.apply_op(op, false);
+        }
+        self.last_record = Instant::now();
+    }
+
     /// 撤销/重做栈深度与占用字符数，供压力测试与诊断用。
     pub fn undo_depth(&self) -> usize {
         self.undo.len()
@@ -1908,4 +1923,41 @@ mod tests {
         assert_eq!(d.block_ids.len(), d.blocks.len());
         assert_eq!(d.block_id(3), id_p1);
     }
+    #[test]
+    fn rollback_pending_restores_source_without_undo_entry() {
+        let mut d = Document::new("# 标题\n\n原文内容", None);
+        d.record();
+        let before_depth = d.undo_depth();
+        let src = d.source();
+        let start = src.find("原文内容").unwrap();
+        // 模拟流式写入：删旧 + 逐段插入，全部先进入 pending，不闭合撤销组。
+        assert!(d.replace_source_range(start, start + "原文内容".len(), ""));
+        assert!(d.replace_source_range(start, start, "新"));
+        assert!(d.replace_source_range(start + "新".len(), start + "新".len(), "内容"));
+        assert_ne!(d.source(), src);
+        d.rollback_pending();
+        assert_eq!(d.source(), src, "取消流式写入应回滚到写入前");
+        assert_eq!(d.undo_depth(), before_depth, "取消不应留下撤销记录");
+        assert!(!d.undo(), "撤销栈里不应多出空组");
+    }
+
+    #[test]
+    fn streaming_edits_commit_as_single_undo_group() {
+        let mut d = Document::new("# 标题\n\n原文内容", None);
+        d.record();
+        let before_depth = d.undo_depth();
+        let src = d.source();
+        let start = src.find("原文内容").unwrap();
+        assert!(d.replace_source_range(start, start + "原文内容".len(), ""));
+        assert!(d.replace_source_range(start, start, "新"));
+        assert!(d.replace_source_range(start + "新".len(), start + "新".len(), "内容"));
+        d.record();
+        assert_eq!(d.undo_depth(), before_depth + 1, "整段流式写入应只记一步撤销");
+        let committed = d.source();
+        assert!(d.undo());
+        assert_eq!(d.source(), src, "一次撤销恢复写入前");
+        assert!(d.redo());
+        assert_eq!(d.source(), committed);
+    }
+
 }

@@ -187,6 +187,12 @@ fn rasterize(bytes: &[u8], px: u32) -> ColorImage {
     ColorImage::from_rgba_premultiplied([px as usize, px as usize], pixmap.data())
 }
 
+/// 把任意 SVG 字节栅格化为方形图标，按内容包围盒归一化并支持 currentColor 占位符替换后的着色。
+pub fn rasterize_svg_bytes(bytes: &[u8], px: u32) -> Option<ColorImage> {
+    resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
+    Some(rasterize(bytes, px))
+}
+
 /// 把磁盘上的 SVG 文件按原始纵横比栅格化成预览图（用于「插入图片」弹窗）。
 /// 输出最长边不超过 `max_dim`，像素为预乘 RGBA。
 pub fn rasterize_svg_file(path: &Path, max_dim: u32) -> Option<ColorImage> {

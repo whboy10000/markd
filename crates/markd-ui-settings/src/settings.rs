@@ -10,6 +10,8 @@ use crate::theme::{
     default_quote_style, heading_family_name,
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
+use markd_acp::registry::{RegistryAgent, RegistryStatus};
+use markd_acp::{AcpConfig, PermissionMode, default_config_path};
 use egui::{Color32, RichText};
 use markd_core::inline_code::{
     InlineCodeBorder, InlineCodeCustom, InlineCodePreset, InlineCodeStyle,
@@ -39,6 +41,8 @@ enum Page {
     Images,
     Markdown,
     Export,
+    /// 智能体：默认智能体、权限、已安装与可安装（官方注册表）。
+    Agents,
 }
 
 /// 导航分组。
@@ -47,9 +51,10 @@ enum Group {
     General,
     Features,
     Content,
+    Agents,
 }
 
-const GROUPS: [Group; 3] = [Group::General, Group::Features, Group::Content];
+const GROUPS: [Group; 4] = [Group::General, Group::Features, Group::Content, Group::Agents];
 
 impl Group {
     fn title(self) -> &'static str {
@@ -57,6 +62,7 @@ impl Group {
             Group::General => "通用",
             Group::Features => "功能",
             Group::Content => "内容",
+            Group::Agents => "智能体",
         }
     }
 
@@ -65,11 +71,12 @@ impl Group {
             Group::General => 0,
             Group::Features => 1,
             Group::Content => 2,
+            Group::Agents => 3,
         }
     }
 }
 
-const PAGES: [Page; 16] = [
+const PAGES: [Page; 17] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
@@ -86,6 +93,7 @@ const PAGES: [Page; 16] = [
     Page::Images,
     Page::Markdown,
     Page::Export,
+    Page::Agents,
 ];
 
 impl Page {
@@ -108,6 +116,7 @@ impl Page {
             Page::Images => "图像",
             Page::Markdown => "Markdown",
             Page::Export => "导出",
+            Page::Agents => "智能体",
         }
     }
 
@@ -125,6 +134,7 @@ impl Page {
             | Page::Images
             | Page::Markdown
             | Page::Export => Group::Content,
+            Page::Agents => Group::Agents,
         }
     }
 
@@ -149,6 +159,7 @@ impl Page {
             Page::Images => "ui:settings-images",
             Page::Markdown => "ui:settings-markdown",
             Page::Export => "ui:settings-export",
+            Page::Agents => "ui:settings-advanced",
         }
     }
 }
@@ -388,6 +399,27 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "字体 fira code 等宽 代码 下载 开源 OFL",
         Page::Fonts,
     ),
+    (
+        "默认智能体",
+        "智能体 agent 默认 ACP opencode copilot codebuddy qoder",
+        Page::Agents,
+    ),
+    (
+        "权限",
+        "智能体 权限 请求批准 替我批准 完全访问 各智能体自己的设置 ACP",
+        Page::Agents,
+    ),
+    (
+        "已安装",
+        "智能体 已装 安装 检测 启用 禁用 刷新 ACP",
+        Page::Agents,
+    ),
+    (
+        "可安装",
+        "智能体 可安装 安装 引导 ACP 注册表 官方",
+        Page::Agents,
+    ),
+
 ];
 
 /// 主题下拉的三档视图。「跟随系统」不是一个配色档，所以不塞进 `ThemeKind`，
@@ -5032,8 +5064,25 @@ pub struct Settings {
     profile_draft: Option<(String, String, u8)>,
     /// 本次编辑是否已点「完成」保存。
     profile_saved: bool,
-    /// 左侧导航三个分组的折叠状态（false = 展开）。仅在本次运行内保留。
-    collapsed_groups: [bool; 3],
+    /// 左侧导航分组的折叠状态（false = 展开）。仅在本次运行内保留。
+    collapsed_groups: [bool; 4],
+    /// 智能体页从 `~/.markd/acp/config.json` 读出的配置缓存（打开设置/进入页面时重读）。
+    acp_config: Option<AcpConfig>,
+    /// 已安装智能体命令检测缓存（command -> 是否在 PATH 中找到）。
+    acp_detected: Option<std::collections::BTreeMap<String, bool>>,
+    /// 已安装列表中展开详情的智能体 id。
+    acp_expanded: Option<String>,
+    /// 智能体页的提示条（复制安装命令等）。
+    acp_notice: Option<String>,
+    /// 智能体官方图标纹理缓存（key -> 已栅格化的图标）。
+    acp_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    /// 本次设置窗口里是否改过 ACP 配置，供主应用通知 ACP 面板重新加载。
+    acp_changed: bool,
+    /// 官方注册表在线刷新结果通道（网络请求放后台线程，不卡设置界面）。
+    acp_registry_rx:
+        Option<std::sync::mpsc::Receiver<Result<RegistryStatus, String>>>,
+    /// 本次打开设置是否已经自动检查过一次官方注册表更新。
+    acp_registry_auto_fetched: bool,
 }
 
 impl Settings {
@@ -5058,6 +5107,12 @@ impl Settings {
             // 跳转到某个页面时把所在分组展开，避免选中项被折叠藏起来。
             self.collapsed_groups[p.group().index()] = false;
         }
+        // 每次从外部打开设置都重新读取 ACP 配置，避免面板里改过配置后这里显示旧值。
+        self.acp_config = None;
+        self.acp_detected = None;
+        self.acp_expanded = None;
+        self.acp_notice = None;
+        self.acp_registry_auto_fetched = false;
         if self.open {
             // 已经开着（比如又按了一次 Cmd+,）：把它带到前面就够了。
             ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
@@ -5067,6 +5122,26 @@ impl Settings {
         if self.page.is_none() {
             self.page = Some(Page::General);
         }
+    }
+
+    /// 主应用在设置关闭/改动后调用：若本次改过智能体配置则返回 true（随后重载 ACP 面板）。
+    pub fn take_acp_changed(&mut self) -> bool {
+        let changed = self.acp_changed;
+        self.acp_changed = false;
+        changed
+    }
+
+    /// 在后台线程拉取 ACP 官方注册表；已有请求在跑时不重复发。
+    fn start_acp_registry_refresh(&mut self) {
+        if self.acp_registry_rx.is_some() {
+            return;
+        }
+        self.acp_registry_auto_fetched = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(markd_acp::registry::refresh_registry());
+        });
+        self.acp_registry_rx = Some(rx);
     }
 
     /// 画设置窗口。返回 (是否有改动, 是否点了「恢复默认」)。
@@ -7111,6 +7186,294 @@ impl Settings {
     ///
     /// 字体都不随安装包分发；下载在后台线程进行，校验通过后由 `markd-core-font`
     /// 重新注册进 egui，本页只负责展示与触发。
+    /// 「智能体」页：默认智能体、权限、已安装列表（可启用/禁用、单智能体权限）与可安装预留位。
+    fn show_agents_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+        // 先收取后台注册表更新结果，再决定本帧列表内容。
+        let mut registry_updated = false;
+        if let Some(rx) = self.acp_registry_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(status)) => {
+                    self.acp_registry_rx = None;
+                    self.acp_notice = Some(format!(
+                        "官方注册表已更新：{} 个智能体（v{}）",
+                        status.agent_count, status.version
+                    ));
+                    registry_updated = true;
+                }
+                Ok(Err(err)) => {
+                    self.acp_registry_rx = None;
+                    self.acp_notice = Some(format!(
+                        "更新官方注册表失败：{err}；继续使用当前版本。"
+                    ));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.acp_registry_rx = None;
+                }
+            }
+        }
+        if registry_updated {
+            // 目录可能新增了本机已安装的条目，重新检测并并入配置。
+            self.acp_detected = None;
+        }
+        if !self.acp_registry_auto_fetched && self.acp_detected.is_none() {
+            self.start_acp_registry_refresh();
+        }
+        let pal = settings_palette(theme);
+        ui.label(RichText::new("智能体").size(17.0).strong().color(pal.ink));
+        ui.add_space(12.0);
+        let width = ui.available_width();
+        let (line_rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+        ui.add_space(8.0);
+
+        let mut config = self
+            .acp_config
+            .take()
+            .unwrap_or_else(|| AcpConfig::load(&default_config_path()));
+        let mut changed = false;
+        let mut refresh = false;
+        let mut clicked_notice: Option<String> = None;
+        // 首次进入本页（或点刷新后）把本机已安装的官方注册表智能体自动并入配置，
+        // 这样用户装过的智能体会直接出现在「已安装」与对话框的智能体列表里。
+        if self.acp_detected.is_none() && sync_detected_registry_agents(&mut config) {
+            changed = true;
+        }
+
+        // ---------- 默认智能体 + 权限 ----------
+        changed |= setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            group_changed |= row(
+                ui,
+                theme,
+                "默认智能体",
+                "新对话默认使用的智能体。",
+                None,
+                |ui| {
+                    let current_id = config.default_agent_id();
+                    let current_label = current_id
+                        .as_deref()
+                        .and_then(|id| config.agents.iter().find(|a| a.id == id))
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| "未选择".to_string());
+                    let mut picked = false;
+                    let choices: Vec<(String, String)> = config
+                        .agents
+                        .iter()
+                        .filter(|a| a.enabled)
+                        .map(|a| (a.id.clone(), a.name.clone()))
+                        .collect();
+                    egui::ComboBox::from_id_salt("settings_acp_default_agent")
+                        .selected_text(current_label)
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for (id, name) in choices {
+                                if ui
+                                    .selectable_label(
+                                        current_id.as_deref() == Some(id.as_str()),
+                                        name,
+                                    )
+                                    .clicked()
+                                {
+                                    config.default_agent_id = Some(id.clone());
+                                    config.last_agent_id = Some(id);
+                                    picked = true;
+                                }
+                            }
+                        });
+                    picked
+                },
+            );
+            group_changed |= row(
+                ui,
+                theme,
+                "权限",
+                "设置智能体无需询问即可执行的操作。可在下方为单个智能体单独设置。",
+                None,
+                |ui| {
+                    let mut picked = false;
+                    let current = config.permission_mode;
+                    egui::ComboBox::from_id_salt("settings_acp_permission_mode")
+                        .selected_text(current.label())
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                PermissionMode::Ask,
+                                PermissionMode::AutoApprove,
+                                PermissionMode::FullAccess,
+                                PermissionMode::PerAgent,
+                            ] {
+                                if ui.selectable_label(current == mode, mode.label()).clicked() {
+                                    config.permission_mode = mode;
+                                    picked = true;
+                                }
+                            }
+                        });
+                    picked
+                },
+            );
+            group_changed
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "当前权限：{}。{}",
+                config.permission_mode.label(),
+                config.permission_mode.description()
+            ))
+            .size(11.5)
+            .color(pal.muted),
+        );
+
+        if let Some(notice) = self.acp_notice.clone() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(notice).size(11.5).color(pal.primary));
+        }
+
+        // ---------- 已安装 ----------
+        if self.acp_detected.is_none() {
+            self.acp_detected = Some(detect_acp_commands(&config.agents));
+        }
+        let detected = self.acp_detected.clone().unwrap_or_default();
+        let detected_count = config
+            .agents
+            .iter()
+            .filter(|a| detected.get(&a.command).copied().unwrap_or(false))
+            .count();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("已安装").size(15.0).strong().color(pal.ink));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("{} 已检测", detected_count))
+                    .size(11.0)
+                    .color(pal.muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let refresh_label = if self.acp_registry_rx.is_some() {
+                    "刷新中…"
+                } else {
+                    "刷新"
+                };
+                let refresh_btn = egui::Button::new(
+                    RichText::new(refresh_label).size(11.5).color(pal.primary),
+                )
+                .frame(false);
+                if ui.add(refresh_btn).clicked() {
+                    refresh = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let mut expanded = self.acp_expanded.clone();
+        let mut icons = self.acp_icons.clone();
+        changed |= setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            for (idx, agent) in config.agents.iter_mut().enumerate() {
+                let is_detected = detected.get(&agent.command).copied().unwrap_or(false);
+                group_changed |= acp_agent_row(
+                    ui,
+                    theme,
+                    agent,
+                    is_detected,
+                    idx,
+                    &mut expanded,
+                    &mut icons,
+                );
+            }
+            ui.add_space(6.0);
+            group_changed
+        });
+
+        // ---------- 可安装（ACP 官方注册表） ----------
+        let installable: Vec<RegistryAgent> = markd_acp::registry::installable_registry_agents()
+            .into_iter()
+            .filter(|reg| !config.agents.iter().any(|a| reg.matches_config(a)))
+            .collect();
+        let npx_available = command_on_path("npx");
+        let uvx_available = command_on_path("uvx");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("可安装").size(15.0).strong().color(pal.ink));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("{} 智能体", installable.len()))
+                    .size(11.0)
+                    .color(pal.muted),
+            );
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("来自 ACP 官方注册表；本机已安装的会自动出现在「已安装」，其余点击条目查看安装/运行命令。")
+                .size(11.5)
+                .color(pal.muted),
+        );
+        let status = markd_acp::registry::registry_status();
+        let mut status_text = format!(
+            "注册表 v{} · 共 {} 个条目 · 来源：{}",
+            if status.version.is_empty() { "未知" } else { status.version.as_str() },
+            status.agent_count,
+            status.source.label()
+        );
+        if let Some(at) = &status.updated_at {
+            status_text.push_str(&format!(" · 同步于 {at}"));
+        }
+        if self.acp_registry_rx.is_some() {
+            status_text.push_str(" · 正在检查官方更新…");
+        }
+        ui.add_space(2.0);
+        ui.label(RichText::new(status_text).size(10.5).color(pal.muted));
+        ui.add_space(4.0);
+        setting_group(ui, theme, |ui| {
+            for (idx, reg) in installable.iter().enumerate() {
+                acp_registry_row(
+                    ui,
+                    theme,
+                    reg,
+                    idx,
+                    &mut expanded,
+                    &mut clicked_notice,
+                    npx_available,
+                    uvx_available,
+                    &mut icons,
+                );
+            }
+            ui.add_space(6.0);
+            false
+        });
+        self.acp_expanded = expanded;
+        if clicked_notice.is_some() {
+            self.acp_notice = clicked_notice;
+        }
+        if refresh {
+            if sync_detected_registry_agents(&mut config) {
+                changed = true;
+            }
+            self.acp_detected = Some(detect_acp_commands(&config.agents));
+            self.start_acp_registry_refresh();
+        }
+        if changed {
+            match config.save(&default_config_path()) {
+                Ok(()) => {
+                    self.acp_changed = true;
+                }
+                Err(err) => {
+                    self.acp_notice = Some(format!("保存智能体配置失败：{err}"));
+                }
+            }
+        }
+        self.acp_icons = icons;
+        self.acp_config = Some(config);
+        changed
+    }
+
     fn show_fonts_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
         use markd_core_font::font_download;
 
@@ -7723,6 +8086,9 @@ impl Settings {
         if page == Page::Table {
             return self.show_table_page(ui, theme, cfg, focus);
         }
+        if page == Page::Agents {
+            return self.show_agents_page(ui, theme);
+        }
         let mut changed = false;
         // 页名只在内容区顶部写一次，各页里不再重复。
         let pal = settings_palette(theme);
@@ -7749,7 +8115,7 @@ impl Settings {
         ui.add_space(if compact_header { 4.0 } else { 8.0 });
         match page {
             // 个人资料页与字体库页已在上方提前返回。
-            Page::Profile | Page::Fonts => {}
+            Page::Profile | Page::Fonts | Page::Agents => {}
             Page::General => {
                 let lang = cfg.language;
                 let mut picked = lang;
@@ -9445,6 +9811,384 @@ fn paint_table_preview_stage(ui: &mut egui::Ui, theme: &Theme, cfg: &Config) {
         egui::StrokeKind::Inside,
     );
 }
+
+
+/// 扫描 PATH 上已安装的官方注册表智能体，自动加入 ACP 配置（缺的才补）。
+fn sync_detected_registry_agents(config: &mut AcpConfig) -> bool {
+    config.merge_detected_registry_agents()
+}
+
+fn command_on_path(command: &str) -> bool {
+    markd_acp::registry::command_on_path(command)
+}
+
+fn detect_acp_commands(
+    agents: &[markd_acp::AgentConfig],
+) -> std::collections::BTreeMap<String, bool> {
+    let mut out = std::collections::BTreeMap::new();
+    for agent in agents {
+        out.entry(agent.command.clone())
+            .or_insert_with(|| command_on_path(&agent.command));
+    }
+    out
+}
+
+/// 取（或首次栅格化）官方智能体彩色图标纹理。
+///
+/// 素材在编译期已写入各品牌原生配色（多色渐变/品牌色），与主题无关，
+/// 不再用 `currentColor` 跟随文字色渲染。纹理按图标 id 缓存。
+fn acp_icon_texture(
+    ctx: &egui::Context,
+    cache: &mut std::collections::HashMap<String, egui::TextureHandle>,
+    key: &str,
+    svg: Option<&[u8]>,
+) -> Option<egui::TextureHandle> {
+    if let Some(handle) = cache.get(key) {
+        return Some(handle.clone());
+    }
+    let image = markd_ui_icons::icons::rasterize_svg_bytes(svg?, 128)?;
+    let handle = ctx.load_texture(
+        format!("acp-icon:{key}"),
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    cache.insert(key.to_string(), handle.clone());
+    Some(handle)
+}
+
+fn paint_agent_badge(
+    ui: &egui::Ui,
+    _pal: &SettingsPalette,
+    rect: egui::Rect,
+    name: &str,
+    _index: usize,
+    icon: Option<&egui::TextureHandle>,
+) {
+    // 官方图标按 SVG 原生 currentColor 显示：不画自造彩色底块，直接使用已按主题前景色
+    // 栅格化好的纹理。只有没有内置图标的未知条目才回退到首字母徽标。
+    if let Some(texture) = icon {
+        let icon_rect = rect.shrink(3.0);
+        ui.painter().image(
+            texture.id(),
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        return;
+    }
+    let colors = [
+        Color32::from_rgb(99, 102, 241),
+        Color32::from_rgb(20, 184, 166),
+        Color32::from_rgb(245, 158, 11),
+    ];
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let fill = colors[hash % colors.len()];
+    ui.painter().rect_filled(rect, 8.0, fill);
+    let initial = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "A".to_string());
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        initial,
+        egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into())),
+        Color32::WHITE,
+    );
+}
+
+/// 已安装智能体行：徽标 + 名称/命令 + 启用开关 + 展开箭头；展开后可设置该智能体权限。
+fn acp_agent_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    agent: &mut markd_acp::AgentConfig,
+    detected: bool,
+    index: usize,
+    expanded: &mut Option<String>,
+    icons: &mut std::collections::HashMap<String, egui::TextureHandle>,
+) -> bool {
+    let pal = settings_palette(theme);
+    let full_w = ui.available_width();
+    let agent_id = agent.id.clone();
+    let mut changed = false;
+    let mut toggle_expand = false;
+    let icon = acp_icon_texture(
+        ui.ctx(),
+        icons,
+        &format!("cfg:{}", agent.id),
+        markd_acp::registry::icon_svg_for_agent(agent),
+    );
+    ui.add_space(8.0);
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (badge_rect, _) =
+                ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+            paint_agent_badge(ui, &pal, badge_rect, &agent.name, index, icon.as_ref());
+            ui.add_space(10.0);
+            let left_w = (ui.available_width() - 140.0).max(120.0);
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                ui.spacing_mut().item_spacing.y = 1.5;
+                ui.label(RichText::new(&agent.name).size(12.5).strong().color(pal.ink));
+                let cmd = if agent.args.is_empty() {
+                    agent.command.clone()
+                } else {
+                    format!("{} {}", agent.command, agent.args.join(" "))
+                };
+                ui.label(RichText::new(cmd).size(10.5).color(pal.muted));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let is_open = expanded.as_deref() == Some(agent_id.as_str());
+                let arrow = egui::Button::new(
+                    RichText::new(if is_open { "⌄" } else { "›" })
+                        .size(15.0)
+                        .color(pal.muted),
+                )
+                .frame(false);
+                if ui.add(arrow).clicked() {
+                    toggle_expand = true;
+                }
+                ui.add_space(4.0);
+                let switch_id = ui.make_persistent_id(("settings_acp_agent_toggle", &agent_id));
+                let mut enabled = agent.enabled;
+                if toggle_switch(ui, theme, switch_id, &mut enabled) {
+                    agent.enabled = enabled;
+                    changed = true;
+                }
+                ui.add_space(8.0);
+                if !detected {
+                    ui.label(RichText::new("未检测到").size(10.0).color(pal.muted));
+                }
+            });
+        })
+        .response;
+    if toggle_expand {
+        if expanded.as_deref() == Some(agent_id.as_str()) {
+            *expanded = None;
+        } else {
+            *expanded = Some(agent_id.clone());
+        }
+    }
+    let is_open = expanded.as_deref() == Some(agent_id.as_str());
+    if is_open {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(40.0);
+            ui.label(RichText::new("权限").size(11.5).color(pal.ink_soft));
+            ui.add_space(8.0);
+            let current = agent.permission_mode;
+            let mut picked = false;
+            let selected_text = current.map(|m| m.label()).unwrap_or("跟随全局");
+            egui::ComboBox::from_id_salt(("settings_acp_agent_perm", &agent_id))
+                .selected_text(selected_text)
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(current.is_none(), "跟随全局").clicked() {
+                        agent.permission_mode = None;
+                        picked = true;
+                    }
+                    for mode in [
+                        PermissionMode::Ask,
+                        PermissionMode::AutoApprove,
+                        PermissionMode::FullAccess,
+                    ] {
+                        if ui
+                            .selectable_label(current == Some(mode), mode.label())
+                            .clicked()
+                        {
+                            agent.permission_mode = Some(mode);
+                            picked = true;
+                        }
+                    }
+                });
+            if picked {
+                changed = true;
+            }
+        });
+        ui.add_space(4.0);
+    }
+    let line_y = resp.rect.bottom() + 8.0;
+    let cur = ui.cursor().top();
+    if line_y > cur {
+        ui.add_space(line_y - cur);
+    }
+    setting_row_line(
+        ui,
+        resp.rect.left(),
+        resp.rect.left() + full_w,
+        line_y,
+        egui::Stroke::new(1.0, pal.line),
+    );
+    changed
+}
+
+/// 可安装条目行：名称/说明 + 分发方式标签 + 箭头；点击展开安装/运行引导。
+fn acp_registry_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    agent: &RegistryAgent,
+    index: usize,
+    expanded: &mut Option<String>,
+    notice: &mut Option<String>,
+    npx_available: bool,
+    uvx_available: bool,
+    icons: &mut std::collections::HashMap<String, egui::TextureHandle>,
+) {
+    let pal = settings_palette(theme);
+    let full_w = ui.available_width();
+    let key = format!("reg:{}", agent.id);
+    let is_open = expanded.as_deref() == Some(key.as_str());
+    let icon = acp_icon_texture(
+        ui.ctx(),
+        icons,
+        &format!("reg:{}", agent.id),
+        markd_acp::registry::icon_svg(&agent.id),
+    );
+    ui.add_space(8.0);
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (badge_rect, _) =
+                ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+            paint_agent_badge(ui, &pal, badge_rect, &agent.name, index, icon.as_ref());
+            ui.add_space(10.0);
+            let left_w = (ui.available_width() - 150.0).max(120.0);
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                ui.spacing_mut().item_spacing.y = 1.5;
+                ui.label(
+                    RichText::new(&agent.name)
+                        .size(12.5)
+                        .strong()
+                        .color(pal.ink_soft),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(&agent.description).size(10.5).color(pal.muted))
+                        .truncate(),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(if is_open { "⌄" } else { "›" })
+                        .size(15.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new(agent.kind.label()).size(10.0).color(pal.primary));
+            });
+        })
+        .response
+        .interact(egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        if is_open {
+            *expanded = None;
+        } else {
+            *expanded = Some(key);
+        }
+    }
+    if is_open {
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(pal.pill)
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width((full_w - 20.0).max(120.0));
+                ui.label(
+                    RichText::new(&agent.description)
+                        .size(11.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(4.0);
+                let is_binary = agent.kind == markd_acp::registry::RegistryInstallKind::Binary;
+                let hint = if is_binary {
+                    "官方下载地址（下载后解压并把可执行文件放到 PATH）："
+                } else if agent.kind == markd_acp::registry::RegistryInstallKind::Npx {
+                    "安装 / 运行命令（需要 Node.js 与 npx）："
+                } else {
+                    "安装 / 运行命令（需要 Python 与 uv）："
+                };
+                ui.label(RichText::new(hint).size(11.0).color(pal.muted));
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&agent.install_hint)
+                                .size(11.0)
+                                .monospace()
+                                .color(pal.ink_soft),
+                        )
+                        .wrap(),
+                    );
+                    let copy_label = if is_binary { "复制链接" } else { "复制命令" };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(copy_label).size(10.5).color(pal.primary),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(agent.install_hint.clone());
+                        *notice = Some(format!(
+                            "已复制「{}」{}",
+                            agent.name,
+                            if is_binary { "下载链接" } else { "安装命令" }
+                        ));
+                    }
+                });
+                if let Some(url) = &agent.install_url {
+                    if url != &agent.install_hint && !url.is_empty() {
+                        ui.label(
+                            RichText::new(format!("官网 / 仓库：{url}"))
+                                .size(10.5)
+                                .color(pal.muted),
+                        );
+                    }
+                }
+                if agent.kind == markd_acp::registry::RegistryInstallKind::Npx && !npx_available {
+                    ui.label(
+                        RichText::new("当前未检测到 npx，请先安装 Node.js。")
+                            .size(10.5)
+                            .color(pal.primary),
+                    );
+                }
+                if agent.kind == markd_acp::registry::RegistryInstallKind::Uvx && !uvx_available {
+                    ui.label(
+                        RichText::new("当前未检测到 uvx，请先安装 uv。")
+                            .size(10.5)
+                            .color(pal.primary),
+                    );
+                }
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("安装完成后点击「已安装」右侧的刷新，会自动检测并加入可用列表。")
+                        .size(10.5)
+                        .color(pal.muted),
+                );
+            });
+    }
+    let line_y = (ui.cursor().top()).max(resp.rect.bottom() + 8.0);
+    let cur = ui.cursor().top();
+    if line_y > cur {
+        ui.add_space(line_y - cur);
+    }
+    setting_row_line(
+        ui,
+        resp.rect.left(),
+        resp.rect.left() + full_w,
+        line_y,
+        egui::Stroke::new(1.0, pal.line),
+    );
+}
+
 
 #[cfg(test)]
 mod tests;

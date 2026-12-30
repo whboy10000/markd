@@ -1487,7 +1487,10 @@ pub fn show_editor(
             if state.scroll_req.take().is_some() {
                 if let Some(r) = active_rect {
                     // 换行/新建块只做「最小滚动」：上面的文字保持不动，只有超出视口才滚。
-                    let align = if state.scroll_top {
+                    // AI 流式写入跟随（scroll_follow）把刚写下的盒子放在视口中央，滚动条同步跟随。
+                    let align = if state.scroll_follow {
+                        Some(egui::Align::Center)
+                    } else if state.scroll_top {
                         Some(egui::Align::TOP)
                     } else {
                         None
@@ -1495,6 +1498,7 @@ pub fn show_editor(
                     ui.scroll_to_rect(r, align);
                 }
                 state.scroll_top = false;
+                state.scroll_follow = false;
             }
 
             #[cfg(any(test, feature = "test-support"))]
@@ -1505,6 +1509,32 @@ pub fn show_editor(
                     .iter()
                     .map(|(i, r)| (*i, (r.left(), r.top(), r.right(), r.bottom())))
                     .collect();
+            }
+            // AI 流式写入完成后的新写入区域高亮：主题色半透明叠一层，几秒内淡出。
+            if let Some(hl) = state.ai_write_highlight.clone() {
+                let elapsed = hl.started.elapsed().as_secs_f32();
+                if elapsed >= hl.duration {
+                    state.ai_write_highlight = None;
+                } else {
+                    let p = (elapsed / hl.duration.max(0.01)).clamp(0.0, 1.0);
+                    let alpha = ((1.0 - p) * 0.22 * 255.0) as u8;
+                    let color = egui::Color32::from_rgba_unmultiplied(
+                        theme.accent.r(),
+                        theme.accent.g(),
+                        theme.accent.b(),
+                        alpha,
+                    );
+                    for (idx, rect) in &block_rects {
+                        if hl.blocks.contains(idx) {
+                            ui.painter().rect_filled(
+                                rect.expand2(egui::vec2(4.0, 2.0)),
+                                4.0,
+                                color,
+                            );
+                        }
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
             }
             selection_frame::handle_selection_frame(
                 ui,

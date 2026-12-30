@@ -92,6 +92,14 @@ impl PressHit {
     }
 }
 
+/// 流式写入刚落地时的主题色高亮：几秒内淡出。
+#[derive(Clone, Debug)]
+pub struct AiWriteHighlight {
+    pub blocks: Vec<usize>,
+    pub started: std::time::Instant,
+    pub duration: f32,
+}
+
 #[derive(Default)]
 pub struct EditorState {
     pub active: usize,
@@ -107,6 +115,8 @@ pub struct EditorState {
     pub scroll_req: Option<usize>,
     /// true = 把目标块对齐到视口顶部（大纲跳转）；false = 只做最小滚动（新建/换行）。
     pub scroll_top: bool,
+    /// true = 把目标块对齐到视口中央（AI 流式写入跟随）；优先于 `scroll_top`，用一次就清。
+    pub scroll_follow: bool,
     /// 一键回到文档开头：由主编辑区右下角按钮置位，下一帧滚动区开始一段平滑滚动把
     /// 纵向偏移归零。不改 `active` / 光标，只动视口；用一次就清。
     pub scroll_to_top_req: bool,
@@ -159,6 +169,8 @@ pub struct EditorState {
     pub caret_blink_key: Option<(usize, usize)>,
     /// 终端持有键盘焦点时置 true：编辑区不渲染可编辑控件，避免把焦点抢回来。
     pub read_only: bool,
+    /// AI 流式写入完成后给新写入区域叠加的主题色高亮（自动淡出）。
+    pub ai_write_highlight: Option<AiWriteHighlight>,
     /// 本帧是否点击了某个块（app 用它把焦点从终端交还给编辑区）。
     pub clicked: bool,
     /// 用户是否点进过编辑区里的某个块。加粗/换行这类工具条按钮靠它区分

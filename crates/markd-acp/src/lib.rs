@@ -9,6 +9,8 @@
 //! UI 侧（`markd-ui-acp`）只通过 [`AcpRuntime`]、[`AcpHandle`] 与 [`types`] 交互。
 
 pub mod paths;
+pub mod registry;
+mod registry_icons;
 pub mod transcript;
 pub mod types;
 mod convert;
@@ -18,7 +20,7 @@ pub use runtime::{AcpHandle, AcpRuntime};
 pub use transcript::TranscriptWriter;
 pub use types::{
     AcpCommand, AcpConfig, AcpEvent, AcpUpdate, AgentConfig, AuthMethodInfo, ConnectionState,
-    HostReply, HostRequest, McpServerSpec, PermissionOptionInfo, PlanItem, SessionConfigKindInfo,
+    HostReply, HostRequest, McpServerSpec, PermissionMode, PermissionOptionInfo, PlanItem, SessionConfigKindInfo,
     SessionConfigOptionInfo, SessionConfigSelectOptionInfo, SessionConfigValue, ToolCallInfo,
     default_config_path, default_sessions_dir,
 };
@@ -55,6 +57,29 @@ mod tests {
         assert!(loaded.agent("codebuddy").is_some());
         assert!(loaded.agent("qoder").is_some());
         assert!(loaded.agent("missing").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preferences_roundtrip_and_drive_default_agent_and_permissions() {
+        let dir = std::env::temp_dir().join(format!("markd-acp-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        let mut cfg = AcpConfig::default();
+        cfg.default_agent_id = Some("codebuddy".to_string());
+        cfg.permission_mode = PermissionMode::FullAccess;
+        cfg.agents[0].permission_mode = Some(PermissionMode::AutoApprove);
+        cfg.agents[0].enabled = false;
+        cfg.save(&path).unwrap();
+        let loaded = AcpConfig::load(&path);
+        assert_eq!(loaded.default_agent_id().as_deref(), Some("codebuddy"));
+        assert_eq!(loaded.permission_mode, PermissionMode::FullAccess);
+        assert_eq!(loaded.agents[0].permission_mode, Some(PermissionMode::AutoApprove));
+        assert!(!loaded.agents[0].enabled);
+        // 默认智能体被禁用后回落到上次使用或第一个启用的。
+        let mut fallback = loaded.clone();
+        fallback.agents.iter_mut().find(|a| a.id == "codebuddy").unwrap().enabled = false;
+        assert_ne!(fallback.default_agent_id().as_deref(), Some("codebuddy"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

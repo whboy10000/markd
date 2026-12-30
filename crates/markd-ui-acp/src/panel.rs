@@ -4,15 +4,22 @@
 //! [`AcpPanel::show`]（内部会先 [`AcpPanel::poll`] 收事件）。
 
 use crate::bridge::{self, BridgeReply, BridgeRequest, EditorBridgeServer};
+use crate::edit::{
+    EditRequest, ResolvedEdit, change_notice, diff_preview, parse_tool_request,
+    parse_insert_after_many, request_section_label, resolve_diff, resolve_edit,
+    resolve_insert_after_many, section_label, split_markdown_boxes, InsertAfterItem,
+    ResolvedBatchEdit, TypedBox,
+};
 use crate::host::{EditorContext, HostAccess, WriteTarget};
 use egui::{Color32, RichText, Stroke};
 use markd_acp::{
     AcpConfig, AcpEvent, AcpHandle, AcpRuntime, AcpUpdate, AgentConfig, AuthMethodInfo,
-    ConnectionState, HostReply, HostRequest, PlanItem, SessionConfigKindInfo,
-    SessionConfigOptionInfo, SessionConfigValue, ToolCallInfo, TranscriptWriter,
-    default_config_path, default_sessions_dir,
+    ConnectionState, HostReply, HostRequest, PermissionMode, PlanItem,
+    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigValue, ToolCallInfo,
+    TranscriptWriter, default_config_path, default_sessions_dir,
 };
 use markd_core_theme::theme::Theme;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 const INPUT_ID: &str = "markd_acp_input";
@@ -66,12 +73,129 @@ enum WriteOrigin {
     AcpFile { request_id: u64 },
 }
 
-/// 等待用户确认的整篇覆盖/修改请求。
+/// 等待用户确认的写入动作：覆盖整篇、风险局部编辑或文件级重写。
+enum PendingAction {
+    Write {
+        target: WriteTarget,
+        content: String,
+    },
+    Edit {
+        request: EditRequest,
+    },
+    FileRewrite {
+        path: PathBuf,
+        content: String,
+    },
+}
+
+/// 等待用户确认的高风险写入请求。
 struct PendingEditorWrite {
-    content: String,
-    target: WriteTarget,
+    action: PendingAction,
     origin: WriteOrigin,
+    title: String,
     preview: String,
+    hint: String,
+    confirm_label: String,
+}
+
+/// 流式写入动画的最大字数：超过这个规模的整篇替换走快速落地，避免逐帧重排卡 UI。
+const STREAM_MAX_CHARS: usize = 12_000;
+
+/// 首个盒子出现前的短暂停顿、最后一个盒子落定后的停留时间（秒）。
+const STREAM_INITIAL_DELAY: f32 = 0.22;
+const STREAM_FINAL_HOLD: f32 = 0.50;
+
+/// 两个盒子之间的短间隔：盒子越多间隔越紧凑，避免整次写入拖太久。
+fn box_gap(box_count: usize) -> f32 {
+    (0.22 - box_count as f32 * 0.012).clamp(0.07, 0.18)
+}
+
+/// 盒子内逐字打字速度（字符/秒）：短内容约 42 字/秒（每个字都能看清地蹦出来），
+/// 长内容自适应加速，整次写入控制在约 8 秒左右。
+fn type_chars_per_sec(total_chars: usize) -> f32 {
+    let total = total_chars.max(1) as f32;
+    (total / 8.0).max(42.0).min(160.0)
+}
+
+/// 删除动画的逐字折叠速度（字符/秒）。
+fn stream_chars_per_sec(total_chars: usize) -> f32 {
+    let total = total_chars.max(1) as f32;
+    let base = 80.0_f32;
+    if total <= 280.0 {
+        base
+    } else {
+        (total / 3.5).max(base)
+    }
+}
+
+/// 一次流式写入的模式：按 Markdown 盒子逐个出现，或从尾部折叠删除旧内容。
+enum StreamMode {
+    Boxes {
+        boxes: Vec<TypedBox>,
+        /// 每个盒子在原始文档里的插入字节位置（与 `boxes` 一一对应）：
+        /// 单次编辑全部相同；批量插入时是各条目各自的锚点结束位置。
+        anchors: Vec<usize>,
+        next_box: usize,
+        /// 已经写入文档的字节总数：当前盒子的实际位置 = anchor + inserted_total。
+        inserted_total: usize,
+        /// 当前盒子已经显示的字节数。
+        box_len: usize,
+        /// 当前盒子是否已经铺出结构骨架。
+        started: bool,
+        /// 当前盒子已经打出的字符数（浮点累积，实现稳定的逐字节奏）。
+        typed: f32,
+        /// 当前盒子的打字进度 0..1，用于面板进度条平滑推进。
+        box_progress: f32,
+    },
+    Delete {
+        text: String,
+        prefix_bytes: usize,
+    },
+}
+
+/// 正在编辑器里逐帧推进的流式写入事务。
+struct StreamingWrite {
+    start: usize,
+    replacement_len: usize,
+    mode: StreamMode,
+    /// 总进度单位：盒子个数（Boxes）或字符数（Delete）。
+    total_units: usize,
+    done_units: usize,
+    /// 替换文本总字符数，用于盒子等待时间自适应。
+    total_chars: usize,
+    /// 删除动画的逐字累积器。
+    carry_chars: f32,
+    /// 盒子动画等待计时器（秒）。
+    wait: f32,
+    /// 当前盒子内的打字进度 0..1（Delete 模式恒为 0）。
+    box_progress: f32,
+    /// 是否批量多位置插入（完成时不再把 `start..start+replacement_len` 当成一整段高亮）。
+    batch: bool,
+    origin: WriteOrigin,
+    label: String,
+    success_message: String,
+}
+
+/// 流式动画 / 确认卡片占用期间，后续写入请求排队顺序执行。
+enum QueuedWrite {
+    Write {
+        target: WriteTarget,
+        content: String,
+        origin: WriteOrigin,
+    },
+    Edit {
+        request: EditRequest,
+        origin: WriteOrigin,
+    },
+    BatchInsert {
+        items: Vec<InsertAfterItem>,
+        origin: WriteOrigin,
+    },
+    FileWrite {
+        path: PathBuf,
+        content: String,
+        request_id: u64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +269,7 @@ impl AgentDraft {
                 Some(default_cwd.to_string())
             },
             enabled: true,
+            permission_mode: None,
         })
     }
 }
@@ -218,6 +343,8 @@ pub struct AcpPanel {
     bridge_registry_path: PathBuf,
     bridge_server: Option<EditorBridgeServer>,
     pending_editor_write: Option<PendingEditorWrite>,
+    streaming: Option<StreamingWrite>,
+    stream_queue: VecDeque<QueuedWrite>,
 }
 
 impl Default for AcpPanel {
@@ -253,13 +380,67 @@ impl AcpPanel {
         self.bridge_server = None;
     }
 
+    /// 系统偏好设置里改了默认智能体 / 权限 / 启用列表后，从磁盘同步最新配置。
+    pub fn sync_preferences_from_disk(&mut self) {
+        let mut fresh = AcpConfig::load(&self.config_path);
+        if fresh.merge_detected_registry_agents() {
+            let _ = fresh.save(&self.config_path);
+        }
+        self.config = fresh;
+        let selected_valid = self
+            .selected_agent_id
+            .as_deref()
+            .and_then(|id| self.config.agent(id))
+            .is_some();
+        if !self.is_connected() || !selected_valid {
+            self.selected_agent_id = self.config.default_agent_id();
+        }
+    }
+
+    /// 当前生效的权限策略：全局模式为「各智能体自己的设置」时读取当前智能体的覆盖值。
+    fn effective_permission_mode(&self) -> PermissionMode {
+        let base = self.config.permission_mode;
+        if base != PermissionMode::PerAgent {
+            return base;
+        }
+        self.selected_agent_id
+            .as_deref()
+            .and_then(|id| self.config.agent(id))
+            .and_then(|a| a.permission_mode)
+            .unwrap_or(PermissionMode::Ask)
+    }
+
+    /// 按权限模式自动挑选一个允许选项；没有允许选项时返回 None（仍弹确认卡片）。
+    fn auto_permission_option(
+        &self,
+        mode: PermissionMode,
+        options: &[markd_acp::PermissionOptionInfo],
+    ) -> Option<String> {
+        let pick = |kinds: &[&str]| {
+            kinds.iter().find_map(|kind| {
+                options
+                    .iter()
+                    .find(|o| o.kind == *kind)
+                    .map(|o| o.option_id.clone())
+            })
+        };
+        match mode {
+            PermissionMode::FullAccess => pick(&["allow_always", "allow_once"]),
+            PermissionMode::AutoApprove => pick(&["allow_once", "allow_always"]),
+            PermissionMode::Ask | PermissionMode::PerAgent => None,
+        }
+    }
+
     fn build(
         config_path: PathBuf,
         sessions_dir: PathBuf,
         bridge_registry_path: PathBuf,
         bridge_command: Option<Vec<String>>,
     ) -> Self {
-        let config = AcpConfig::load(&config_path);
+        let mut config = AcpConfig::load(&config_path);
+        if config.merge_detected_registry_agents() {
+            let _ = config.save(&config_path);
+        }
         let selected_agent_id = config.default_agent_id();
         Self {
             runtime: None,
@@ -294,6 +475,8 @@ impl AcpPanel {
             bridge_registry_path,
             bridge_server: None,
             pending_editor_write: None,
+            streaming: None,
+            stream_queue: VecDeque::new(),
         }
     }
 
@@ -412,8 +595,54 @@ impl AcpPanel {
                 }
                 Err(err) => reply.send(Err(err)),
             },
+            "markd_edit_document" => match parse_tool_request(&arguments) {
+                Ok(request) => {
+                    self.start_editor_edit(request, host, WriteOrigin::Bridge(reply));
+                }
+                Err(err) => reply.send(Err(err)),
+            },
+            "markd_insert_after_many" => match parse_insert_after_many(&arguments) {
+                Ok(items) => {
+                    self.start_editor_batch_insert(items, host, WriteOrigin::Bridge(reply));
+                }
+                Err(err) => reply.send(Err(err)),
+            },
             "markd_get_document" => {
                 let ctx = host.editor_context();
+                let snapshot = host.document_snapshot();
+                let outline: Vec<serde_json::Value> = snapshot
+                    .outline
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "level": h.level,
+                            "title": h.title,
+                            "line": h.line,
+                            "char_offset": h.char_offset,
+                            "block": h.block,
+                        })
+                    })
+                    .collect();
+                let selection = snapshot.selection.as_ref().map(|sel| {
+                    serde_json::json!({
+                        "block": sel.block,
+                        "start": sel.start,
+                        "end": sel.end,
+                        "text": sel.text,
+                    })
+                });
+                let structure = serde_json::json!({
+                    "outline": outline,
+                    "cursor": {
+                        "active_block": snapshot.active_block,
+                        "line": snapshot.cursor_line,
+                        "col": snapshot.cursor_col,
+                    },
+                    "selection": selection,
+                    "total_lines": snapshot.total_lines,
+                    "total_chars": snapshot.total_chars,
+                    "block_count": snapshot.block_count,
+                });
                 let text = match ctx.saved_path {
                     Some(path) => match host.read_file(&path) {
                         Ok(source) => {
@@ -430,6 +659,12 @@ impl AcpPanel {
                                 "length_chars": total,
                                 "truncated": truncated,
                                 "content": content,
+                                "outline": structure["outline"],
+                                "cursor": structure["cursor"],
+                                "selection": structure["selection"],
+                                "total_lines": structure["total_lines"],
+                                "total_chars": structure["total_chars"],
+                                "block_count": structure["block_count"],
                             })
                             .to_string()
                         }
@@ -437,6 +672,9 @@ impl AcpPanel {
                             "saved": true,
                             "path": path.display().to_string(),
                             "error": err,
+                            "outline": structure["outline"],
+                            "cursor": structure["cursor"],
+                            "selection": structure["selection"],
                         })
                         .to_string(),
                     },
@@ -444,6 +682,9 @@ impl AcpPanel {
                         "saved": false,
                         "content": "",
                         "message": "当前文档尚未保存，请提示用户先保存文档再写入",
+                        "outline": [],
+                        "cursor": structure["cursor"],
+                        "selection": structure["selection"],
                     })
                     .to_string(),
                 };
@@ -469,6 +710,609 @@ impl AcpPanel {
         }
     }
 
+    /// 是否有流式写入动画正在推进。
+    pub fn is_streaming(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// 是否还有流式写入或排队中的写入未完成。
+    pub fn has_streaming_work(&self) -> bool {
+        self.streaming.is_some() || !self.stream_queue.is_empty()
+    }
+
+    /// 流式写入进度：返回 (写入位置说明, 0.0..=1.0)，供面板进度卡片与只读控制使用。
+    pub fn streaming_status(&self) -> Option<(String, f32)> {
+        let stream = self.streaming.as_ref()?;
+        let p = if stream.total_units == 0 {
+            1.0
+        } else {
+            ((stream.done_units as f32 + stream.box_progress) / stream.total_units as f32)
+                .clamp(0.0, 1.0)
+        };
+        Some((stream.label.clone(), p))
+    }
+
+    /// 盒子动画的块进度：(已写入盒子数, 总盒子数)；删除模式返回 None。
+    pub fn streaming_box_status(&self) -> Option<(usize, usize)> {
+        let stream = self.streaming.as_ref()?;
+        if matches!(stream.mode, StreamMode::Boxes { .. }) {
+            Some((stream.done_units, stream.total_units))
+        } else {
+            None
+        }
+    }
+
+    /// 取消当前流式写入并回滚到写入前；排队中的请求也一并报错取消。
+    pub fn cancel_streaming(&mut self, host: &mut dyn HostAccess, reason: &str) {
+        let had_active = self.streaming.is_some();
+        if let Some(stream) = self.streaming.take() {
+            let _ = host.rollback_stream_edit();
+            self.respond_origin(stream.origin, Err(reason.to_string()));
+        }
+        let queued = std::mem::take(&mut self.stream_queue);
+        for item in queued {
+            let origin = match item {
+                QueuedWrite::Write { origin, .. }
+                | QueuedWrite::Edit { origin, .. }
+                | QueuedWrite::BatchInsert { origin, .. } => origin,
+                QueuedWrite::FileWrite { request_id, .. } => {
+                    WriteOrigin::AcpFile { request_id }
+                }
+            };
+            self.respond_origin(origin, Err(reason.to_string()));
+        }
+        if had_active {
+            self.notice = Some(reason.to_string());
+        }
+    }
+
+    fn is_write_busy(&self) -> bool {
+        self.streaming.is_some() || self.pending_editor_write.is_some()
+    }
+
+    fn enqueue_write(&mut self, item: QueuedWrite) {
+        self.stream_queue.push_back(item);
+        self.notice = Some(format!(
+            "已有写入正在进行，已排队等待（前方还有 {} 个）",
+            self.stream_queue.len()
+        ));
+    }
+
+    fn drain_queue(&mut self, host: &mut dyn HostAccess) {
+        while !self.is_write_busy() {
+            let Some(item) = self.stream_queue.pop_front() else {
+                break;
+            };
+            match item {
+                QueuedWrite::Write {
+                    target,
+                    content,
+                    origin,
+                } => self.start_editor_write(target, content, host, origin),
+                QueuedWrite::Edit { request, origin } => {
+                    self.start_editor_edit(request, host, origin)
+                }
+                QueuedWrite::BatchInsert { items, origin } => {
+                    self.start_editor_batch_insert(items, host, origin)
+                }
+                QueuedWrite::FileWrite {
+                    path,
+                    content,
+                    request_id,
+                } => self.handle_editor_file_write(path, content, request_id, host),
+            }
+        }
+    }
+
+    fn can_stream(&self, host: &dyn HostAccess, deleted_chars: usize, added_chars: usize) -> bool {
+        let scale = deleted_chars.max(added_chars);
+        host.supports_stream_edit() && scale > 0 && scale <= STREAM_MAX_CHARS
+    }
+
+    /// 启动一次流式写入事务：调用前已确保当前没有别的写入在进行。
+    #[allow(clippy::too_many_arguments)]
+    fn begin_streaming(
+        &mut self,
+        start: usize,
+        end: usize,
+        deleted_text: String,
+        replacement: String,
+        label: String,
+        success_message: String,
+        origin: WriteOrigin,
+        host: &mut dyn HostAccess,
+    ) -> bool {
+        if let Err(err) = host.begin_stream_edit() {
+            let msg = format!("写入失败：{err}");
+            self.notice = Some(msg);
+            self.respond_origin(origin, Err(err));
+            return false;
+        }
+        let (mode, total_units, total_chars, replacement_len, wait) = if replacement.is_empty() {
+            let total = deleted_text.chars().count();
+            let prefix = deleted_text.len();
+            (
+                StreamMode::Delete {
+                    text: deleted_text,
+                    prefix_bytes: prefix,
+                },
+                total,
+                total,
+                0,
+                0.0,
+            )
+        } else {
+            let boxes = split_markdown_boxes(&replacement);
+            let boxes = if boxes.is_empty() {
+                vec![replacement.clone()]
+            } else {
+                boxes
+            };
+            let boxes: Vec<TypedBox> = boxes.iter().map(|b| TypedBox::parse(b)).collect();
+            let anchors = vec![start; boxes.len()];
+            let total_chars: usize = boxes.iter().map(|b| b.total_chars()).sum();
+            let total_units = boxes.len();
+            if end > start {
+                if let Err(err) = host.stream_replace(start, end, "") {
+                    let _ = host.rollback_stream_edit();
+                    let msg = format!("写入失败：{err}");
+                    self.notice = Some(msg);
+                    self.respond_origin(origin, Err(err));
+                    return false;
+                }
+            }
+            let len = replacement.len();
+            (
+                StreamMode::Boxes {
+                    boxes,
+                    anchors,
+                    next_box: 0,
+                    inserted_total: 0,
+                    box_len: 0,
+                    started: false,
+                    typed: 0.0,
+                    box_progress: 0.0,
+                },
+                total_units,
+                total_chars,
+                len,
+                STREAM_INITIAL_DELAY,
+            )
+        };
+        self.streaming = Some(StreamingWrite {
+            start,
+            replacement_len,
+            mode,
+            total_units,
+            done_units: 0,
+            total_chars,
+            carry_chars: 0.0,
+            wait,
+            box_progress: 0.0,
+            batch: false,
+            origin,
+            label,
+            success_message,
+        });
+        true
+    }
+
+    /// 启动批量局部插入的流式事务：多个锚点一次性提交，各条目按原文顺序逐个盒子
+    /// 打字写入，整批只产生一步撤销；任何一步失败则整批回滚。
+    fn begin_streaming_batch(
+        &mut self,
+        batch: ResolvedBatchEdit,
+        label: String,
+        success_message: String,
+        origin: WriteOrigin,
+        host: &mut dyn HostAccess,
+    ) -> bool {
+        if let Err(err) = host.begin_stream_edit() {
+            let msg = format!("写入失败：{err}");
+            self.notice = Some(msg);
+            self.respond_origin(origin, Err(err));
+            return false;
+        }
+        let mut boxes: Vec<TypedBox> = Vec::new();
+        let mut anchors: Vec<usize> = Vec::new();
+        let mut total_chars = 0usize;
+        for edit in &batch.edits {
+            let raw_boxes = split_markdown_boxes(&edit.replacement);
+            let raw_boxes = if raw_boxes.is_empty() {
+                vec![edit.replacement.clone()]
+            } else {
+                raw_boxes
+            };
+            for raw in raw_boxes {
+                let typed = TypedBox::parse(&raw);
+                total_chars += typed.total_chars();
+                boxes.push(typed);
+                anchors.push(edit.start);
+            }
+        }
+        if boxes.is_empty() {
+            let _ = host.rollback_stream_edit();
+            let err = "没有可插入的内容".to_string();
+            self.notice = Some(err.clone());
+            self.respond_origin(origin, Err(err));
+            return false;
+        }
+        let total_units = boxes.len();
+        let start = batch.edits.first().map(|e| e.start).unwrap_or(0);
+        self.streaming = Some(StreamingWrite {
+            start,
+            replacement_len: 0,
+            mode: StreamMode::Boxes {
+                boxes,
+                anchors,
+                next_box: 0,
+                inserted_total: 0,
+                box_len: 0,
+                started: false,
+                typed: 0.0,
+                box_progress: 0.0,
+            },
+            total_units,
+            done_units: 0,
+            total_chars,
+            carry_chars: 0.0,
+            wait: STREAM_INITIAL_DELAY,
+            box_progress: 0.0,
+            batch: true,
+            origin,
+            label,
+            success_message,
+        });
+        true
+    }
+
+    /// 推进流式写入：盒子模式下先铺结构骨架（代码围栏 / 表格框 / 列表符号 / 引用符号），
+    /// 再在骨架里逐字打字；每打出一个字都实时写进文档并滚动跟随。
+    /// 删除模式从尾部逐字折叠。
+    pub fn advance_streaming(&mut self, dt: f32, host: &mut dyn HostAccess) {
+        let Some(is_delete) = self
+            .streaming
+            .as_ref()
+            .map(|s| matches!(s.mode, StreamMode::Delete { .. }))
+        else {
+            return;
+        };
+        if is_delete {
+            self.advance_streaming_delete(dt, host);
+            return;
+        }
+        let mut remaining = dt.max(0.0);
+        let mut touched: Option<(usize, usize)> = None;
+        let mut finish_now = false;
+        let mut error: Option<String> = None;
+        loop {
+            let Some(stream) = self.streaming.as_mut() else {
+                break;
+            };
+            if stream.wait > remaining {
+                stream.wait -= remaining;
+                break;
+            }
+            remaining -= stream.wait;
+            stream.wait = 0.0;
+            let cps = type_chars_per_sec(stream.total_chars);
+            let mut next_wait: Option<f32> = None;
+            let mut next_done: Option<usize> = None;
+            let mut continue_loop = false;
+            {
+                let StreamMode::Boxes {
+                    boxes,
+                    anchors,
+                    next_box,
+                    inserted_total,
+                    box_len,
+                    started,
+                    typed,
+                    box_progress,
+                } = &mut stream.mode
+                else {
+                    break;
+                };
+                if *next_box >= boxes.len() {
+                    finish_now = true;
+                    break;
+                }
+                let total_units = boxes.len();
+                if !*started {
+                    // 先放盒子骨架：普通段落为空串（随后逐字出现），代码/表格/列表/引用
+                    // 在这里先把围栏、表格框或符号铺好。
+                    let skeleton = boxes[*next_box].render(0);
+                    let pos = anchors[*next_box] + *inserted_total;
+                    match host.stream_replace(pos, pos, &skeleton) {
+                        Ok(()) => {
+                            *box_len = skeleton.len();
+                            *started = true;
+                            *typed = 0.0;
+                            *box_progress = 0.0;
+                            touched = Some((pos, pos + skeleton.len()));
+                            let chars = boxes[*next_box].total_chars();
+                            if chars == 0 {
+                                *inserted_total += *box_len;
+                                *next_box += 1;
+                                *box_len = 0;
+                                *started = false;
+                                *typed = 0.0;
+                                *box_progress = 0.0;
+                                next_done = Some(*next_box);
+                                next_wait = Some(if *next_box >= total_units {
+                                    STREAM_FINAL_HOLD
+                                } else {
+                                    box_gap(total_units)
+                                });
+                                continue_loop = remaining > 0.0;
+                            } else if remaining > 0.0 {
+                                next_wait = Some(0.0);
+                                continue_loop = true;
+                            }
+                        }
+                        Err(err) => {
+                            error = Some(err);
+                            break;
+                        }
+                    }
+                } else {
+                    let chars = boxes[*next_box].total_chars();
+                    let typed_before = typed.floor() as usize;
+                    let need = chars as f32 - *typed;
+                    let secs_needed = need / cps;
+                    let done_box = remaining >= secs_needed;
+                    if done_box {
+                        *typed = chars as f32;
+                        remaining -= secs_needed;
+                    } else {
+                        *typed += cps * remaining;
+                        remaining = 0.0;
+                    }
+                    let typed_now = (typed.floor() as usize).min(chars);
+                    let render = boxes[*next_box].render(typed_now);
+                    let pos = anchors[*next_box] + *inserted_total;
+                    let old_len = *box_len;
+                    let changed = done_box || typed_now != typed_before;
+                    if changed || render.len() != old_len {
+                        if let Err(err) = host.stream_replace(pos, pos + old_len, &render) {
+                            error = Some(err);
+                            break;
+                        }
+                        *box_len = render.len();
+                    }
+                    *box_progress = (*typed / chars.max(1) as f32).clamp(0.0, 1.0);
+                    touched = Some((pos, pos + render.len()));
+                    if done_box {
+                        *inserted_total += render.len();
+                        *next_box += 1;
+                        *box_len = 0;
+                        *started = false;
+                        *typed = 0.0;
+                        *box_progress = 0.0;
+                        next_done = Some(*next_box);
+                        next_wait = Some(if *next_box >= total_units {
+                            STREAM_FINAL_HOLD
+                        } else {
+                            box_gap(total_units)
+                        });
+                        continue_loop = remaining > 0.0;
+                    }
+                }
+            }
+            if let Some(stream) = self.streaming.as_mut() {
+                if let Some(w) = next_wait {
+                    stream.wait = w;
+                }
+                if let Some(d) = next_done {
+                    stream.done_units = d;
+                }
+                stream.box_progress = match &stream.mode {
+                    StreamMode::Boxes { box_progress, .. } => *box_progress,
+                    StreamMode::Delete { .. } => 0.0,
+                };
+            }
+            if !continue_loop {
+                break;
+            }
+        }
+        if let Some((s, e)) = touched {
+            host.highlight_written_range(s, e);
+        }
+        if let Some(err) = error {
+            let _ = host.rollback_stream_edit();
+            let Some(stream) = self.streaming.take() else {
+                return;
+            };
+            let msg = format!("写入失败：{err}");
+            self.notice = Some(msg);
+            self.respond_origin(stream.origin, Err(err));
+            self.drain_queue(host);
+            return;
+        }
+        if finish_now {
+            self.finish_streaming(host);
+        }
+    }
+
+    fn advance_streaming_delete(&mut self, dt: f32, host: &mut dyn HostAccess) {
+        let Some(stream) = self.streaming.as_mut() else {
+            return;
+        };
+        let cps = stream_chars_per_sec(stream.total_units);
+        stream.carry_chars += cps * dt.max(0.0);
+        let step = stream.carry_chars.floor() as usize;
+        if step == 0 {
+            return;
+        }
+        stream.carry_chars -= step as f32;
+        let target = (stream.done_units + step).min(stream.total_units);
+        if target <= stream.done_units {
+            return;
+        }
+        let result = match &mut stream.mode {
+            StreamMode::Delete { text, prefix_bytes } => {
+                let keep_chars = stream.total_units - target;
+                let new_prefix = text
+                    .char_indices()
+                    .nth(keep_chars)
+                    .map(|(i, _)| i)
+                    .unwrap_or(text.len());
+                let old_prefix = *prefix_bytes;
+                let res = host.stream_replace(
+                    stream.start + new_prefix,
+                    stream.start + old_prefix,
+                    "",
+                );
+                if res.is_ok() {
+                    *prefix_bytes = new_prefix;
+                }
+                res
+            }
+            StreamMode::Boxes { .. } => return,
+        };
+        match result {
+            Ok(()) => {
+                if let Some(stream) = self.streaming.as_mut() {
+                    stream.done_units = target;
+                }
+                let finished = self
+                    .streaming
+                    .as_ref()
+                    .is_some_and(|s| s.done_units >= s.total_units);
+                if finished {
+                    self.finish_streaming(host);
+                }
+            }
+            Err(err) => {
+                let _ = host.rollback_stream_edit();
+                let Some(stream) = self.streaming.take() else {
+                    return;
+                };
+                let msg = format!("写入失败：{err}");
+                self.notice = Some(msg);
+                self.respond_origin(stream.origin, Err(err));
+                self.drain_queue(host);
+            }
+        }
+    }
+
+    fn finish_streaming(&mut self, host: &mut dyn HostAccess) {
+        let Some(stream) = self.streaming.take() else {
+            return;
+        };
+        match host.commit_stream_edit() {
+            Ok(()) => {
+                if !stream.batch && !matches!(stream.mode, StreamMode::Delete { .. }) {
+                    host.highlight_written_range(
+                        stream.start,
+                        stream.start + stream.replacement_len,
+                    );
+                }
+                let msg = stream.success_message;
+                self.notice = Some(msg.clone());
+                self.respond_origin(stream.origin, Ok(msg));
+            }
+            Err(err) => {
+                let _ = host.rollback_stream_edit();
+                let msg = format!("写入失败：{err}");
+                self.notice = Some(msg);
+                self.respond_origin(stream.origin, Err(err));
+            }
+        }
+        self.drain_queue(host);
+    }
+
+    /// 按写入目标执行实际写入：当前宿主能给出源码区间时走盒子流式动画，
+    /// 不能给出的目标（如复杂选区）回退到 `write_markdown` 直接写入。
+    fn apply_target_write(
+        &mut self,
+        target: WriteTarget,
+        content: String,
+        host: &mut dyn HostAccess,
+        origin: WriteOrigin,
+    ) {
+        let msg = format!(
+            "已{}（{} 字）",
+            target.action_label(),
+            content.chars().count()
+        );
+        let ctx = host.editor_context();
+        let Some(path) = ctx.saved_path else {
+            let err = "当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string();
+            self.notice = Some(err.clone());
+            self.respond_origin(origin, Err(err));
+            return;
+        };
+        let plan = match host.plan_write_target(target, &content) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.notice = Some(format!("写入失败：{err}"));
+                self.respond_origin(origin, Err(err));
+                return;
+            }
+        };
+        let Some((start, end, replacement)) = plan else {
+            let result = host.write_markdown(target, &content);
+            let response = match result {
+                Ok(()) => {
+                    self.notice = Some(msg.clone());
+                    Ok(msg)
+                }
+                Err(err) => {
+                    self.notice = Some(format!("写入失败：{err}"));
+                    Err(err)
+                }
+            };
+            self.respond_origin(origin, response);
+            return;
+        };
+        let source = match host.read_file(&path) {
+            Ok(source) => source,
+            Err(err) => {
+                let msg = format!("读取文档失败：{err}");
+                self.notice = Some(msg.clone());
+                self.respond_origin(origin, Err(msg));
+                return;
+            }
+        };
+        let deleted = source.get(start..end).unwrap_or("").to_string();
+        let label = match target {
+            WriteTarget::Append => "文末".to_string(),
+            WriteTarget::ReplaceAll => "全文".to_string(),
+            _ => section_label(&source, start),
+        };
+        if self.can_stream(
+            &*host,
+            deleted.chars().count(),
+            replacement.chars().count(),
+        ) {
+            self.begin_streaming(
+                start,
+                end,
+                deleted,
+                replacement,
+                label,
+                msg,
+                origin,
+                host,
+            );
+            return;
+        }
+        // 宿主不支持流式或规模过大时，沿用原来的直接写入语义。
+        let result = host.write_markdown(target, &content);
+        let response = match result {
+            Ok(()) => {
+                self.notice = Some(msg.clone());
+                Ok(msg)
+            }
+            Err(err) => {
+                self.notice = Some(format!("写入失败：{err}"));
+                Err(err)
+            }
+        };
+        self.respond_origin(origin, response);
+    }
+
     /// 所有「写入编辑器」的入口都汇聚到这里：检查保存状态/选区，覆盖整篇先挂起确认，
     /// 其余写入立即执行并进入文档撤销栈。
     fn start_editor_write(
@@ -478,6 +1322,14 @@ impl AcpPanel {
         host: &mut dyn HostAccess,
         origin: WriteOrigin,
     ) {
+        if self.is_write_busy() {
+            self.enqueue_write(QueuedWrite::Write {
+                target,
+                content,
+                origin,
+            });
+            return;
+        }
         let ctx = host.editor_context();
         if !ctx.is_saved() {
             let err = "当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string();
@@ -492,39 +1344,442 @@ impl AcpPanel {
             return;
         }
         if target == WriteTarget::ReplaceAll {
-            if self.pending_editor_write.is_some() {
-                let err = "已有待确认的写入请求，请先处理".to_string();
-                self.notice = Some(err.clone());
-                self.respond_origin(origin, Err(err));
-                return;
-            }
             let preview = write_preview(&content);
             self.pending_editor_write = Some(PendingEditorWrite {
-                content,
-                target,
+                action: PendingAction::Write { target, content },
                 origin,
+                title: "确认覆盖当前文档？".to_string(),
                 preview,
+                hint: "确认后将用新内容替换当前文档全文；原内容可通过撤销（Ctrl/Cmd+Z）恢复。"
+                    .to_string(),
+                confirm_label: "确认覆盖".to_string(),
             });
             self.notice = Some("Agent 请求覆盖当前文档，请在下方确认".to_string());
             return;
         }
-        let result = host.write_markdown(target, &content);
+        self.apply_target_write(target, content, host, origin);
+    }
+
+    /// `markd_insert_after_many` 的统一入口：解析并校验全部锚点后整批插入。
+    /// 支持流式时按锚点顺序逐盒打字写入，整批只记一步撤销；否则一次性批量写入。
+    fn start_editor_batch_insert(
+        &mut self,
+        items: Vec<InsertAfterItem>,
+        host: &mut dyn HostAccess,
+        origin: WriteOrigin,
+    ) {
+        if self.is_write_busy() {
+            self.enqueue_write(QueuedWrite::BatchInsert { items, origin });
+            return;
+        }
+        let ctx = host.editor_context();
+        let Some(path) = ctx.saved_path else {
+            let err = "当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string();
+            self.notice = Some(err.clone());
+            self.respond_origin(origin, Err(err));
+            return;
+        };
+        let source = match host.read_file(&path) {
+            Ok(source) => source,
+            Err(err) => {
+                let msg = format!("读取文档失败：{err}");
+                self.notice = Some(msg.clone());
+                self.respond_origin(origin, Err(msg));
+                return;
+            }
+        };
+        let batch = match resolve_insert_after_many(&source, &items) {
+            Ok(batch) => batch,
+            Err(err) => {
+                self.notice = Some(format!("批量插入失败：{err}"));
+                self.respond_origin(origin, Err(err));
+                return;
+            }
+        };
+        let count = batch.edits.len();
+        let msg = format!("已插入 {} 处内容（共 {} 字）", count, batch.added_chars);
+        let label = format!("{} 处", count);
+        if self.can_stream(&*host, 0, batch.added_chars) {
+            self.begin_streaming_batch(batch, label, msg, origin, host);
+            return;
+        }
+        // 宿主不支持流式或内容过大：一次性应用整批，同样收成一步撤销。
+        if let Err(err) = host.begin_stream_edit() {
+            let msg = format!("写入失败：{err}");
+            self.notice = Some(msg);
+            self.respond_origin(origin, Err(err));
+            return;
+        }
+        let mut delta = 0usize;
+        for edit in &batch.edits {
+            let start = edit.start + delta;
+            let end = edit.end + delta;
+            if let Err(err) = host.stream_replace(start, end, &edit.replacement) {
+                let _ = host.rollback_stream_edit();
+                let msg = format!("写入失败：{err}");
+                self.notice = Some(msg);
+                self.respond_origin(origin, Err(err));
+                return;
+            }
+            delta += edit.replacement.len();
+        }
+        match host.commit_stream_edit() {
+            Ok(()) => {
+                self.notice = Some(msg.clone());
+                self.respond_origin(origin, Ok(msg));
+            }
+            Err(err) => {
+                let _ = host.rollback_stream_edit();
+                let msg = format!("写入失败：{err}");
+                self.notice = Some(msg);
+                self.respond_origin(origin, Err(err));
+            }
+        }
+        self.drain_queue(host);
+    }
+
+    /// `markd_edit_document` 的统一入口：解析定位 → 风险检查（大量删除先确认）→ 应用局部编辑。
+    fn start_editor_edit(
+        &mut self,
+        request: EditRequest,
+        host: &mut dyn HostAccess,
+        origin: WriteOrigin,
+    ) {
+        if self.is_write_busy() {
+            self.enqueue_write(QueuedWrite::Edit { request, origin });
+            return;
+        }
+        let ctx = host.editor_context();
+        let Some(path) = ctx.saved_path else {
+            let err = "当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string();
+            self.notice = Some(err.clone());
+            self.respond_origin(origin, Err(err));
+            return;
+        };
+        let source = match host.read_file(&path) {
+            Ok(source) => source,
+            Err(err) => {
+                let msg = format!("读取文档失败：{err}");
+                self.notice = Some(msg.clone());
+                self.respond_origin(origin, Err(msg));
+                return;
+            }
+        };
+        let resolved = match resolve_edit(&source, &request) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                self.notice = Some(format!("编辑失败：{err}"));
+                self.respond_origin(origin, Err(err));
+                return;
+            }
+        };
+        if resolved.risky {
+            let section = request_section_label(&source, &request, &resolved);
+            let preview = format!(
+                "{}：{}删除 {} 字{}",
+                section,
+                if resolved.added_chars > 0 { "替换并" } else { "" },
+                resolved.deleted_chars,
+                if resolved.added_chars > 0 {
+                    format!("，新增 {} 字", resolved.added_chars)
+                } else {
+                    String::new()
+                }
+            );
+            self.pending_editor_write = Some(PendingEditorWrite {
+                action: PendingAction::Edit { request },
+                origin,
+                title: "确认删除大量内容？".to_string(),
+                preview,
+                hint: "确认后将按请求修改当前文档；原内容可通过撤销（Ctrl/Cmd+Z）恢复。"
+                    .to_string(),
+                confirm_label: "确认修改".to_string(),
+            });
+            self.notice = Some("Agent 请求删除大量内容，请在下方确认".to_string());
+            return;
+        }
+        self.apply_resolved_edit(&source, &request, resolved, host, origin);
+    }
+
+    fn apply_resolved_edit(
+        &mut self,
+        source: &str,
+        request: &EditRequest,
+        resolved: ResolvedEdit,
+        host: &mut dyn HostAccess,
+        origin: WriteOrigin,
+    ) {
+        let mutation = if request.kind_label() == "替换文本" && resolved.replacement.is_empty() {
+            "删除"
+        } else {
+            "修改"
+        };
+        let section = request_section_label(source, request, &resolved);
+        let msg = format!("已{mutation}{section}，共 1 处");
+        if self.can_stream(&*host, resolved.deleted_chars, resolved.added_chars) {
+            let deleted = source
+                .get(resolved.start..resolved.end)
+                .unwrap_or("")
+                .to_string();
+            let label = section.clone();
+            self.begin_streaming(
+                resolved.start,
+                resolved.end,
+                deleted,
+                resolved.replacement.clone(),
+                label,
+                msg,
+                origin,
+                host,
+            );
+            return;
+        }
+        let result = host.apply_source_edit(resolved.start, resolved.end, &resolved.replacement);
         let response = match result {
             Ok(()) => {
-                let msg = format!(
-                    "已{}（{} 字）",
-                    target.action_label(),
-                    content.chars().count()
-                );
                 self.notice = Some(msg.clone());
                 Ok(msg)
             }
             Err(err) => {
-                self.notice = Some(format!("写入失败：{err}"));
+                self.notice = Some(format!("编辑失败：{err}"));
                 Err(err)
             }
         };
         self.respond_origin(origin, response);
+    }
+
+    /// 确认卡片点击「确认」后执行之前挂起的风险动作。
+    fn execute_pending_action(
+        &mut self,
+        action: PendingAction,
+        origin: WriteOrigin,
+        host: &mut dyn HostAccess,
+    ) {
+        match action {
+            PendingAction::Write { target, content } => {
+                self.apply_target_write(target, content, host, origin);
+            }
+            PendingAction::Edit { request } => {
+                let ctx = host.editor_context();
+                let Some(path) = ctx.saved_path else {
+                    let err = "当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string();
+                    self.notice = Some(err.clone());
+                    self.respond_origin(origin, Err(err));
+                    return;
+                };
+                let source = match host.read_file(&path) {
+                    Ok(source) => source,
+                    Err(err) => {
+                        self.notice = Some(format!("读取文档失败：{err}"));
+                        self.respond_origin(origin, Err(err));
+                        return;
+                    }
+                };
+                let resolved = match resolve_edit(&source, &request) {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        self.notice = Some(format!("编辑失败：{err}"));
+                        self.respond_origin(origin, Err(err));
+                        return;
+                    }
+                };
+                let mutation =
+                    if request.kind_label() == "替换文本" && resolved.replacement.is_empty() {
+                        "删除"
+                    } else {
+                        "修改"
+                    };
+                let section = request_section_label(&source, &request, &resolved);
+                let msg = format!("已{mutation}{section}，共 1 处");
+                if self.can_stream(&*host, resolved.deleted_chars, resolved.added_chars) {
+                    let deleted = source
+                        .get(resolved.start..resolved.end)
+                        .unwrap_or("")
+                        .to_string();
+                    self.begin_streaming(
+                        resolved.start,
+                        resolved.end,
+                        deleted,
+                        resolved.replacement.clone(),
+                        section,
+                        msg,
+                        origin,
+                        host,
+                    );
+                    return;
+                }
+                let response = match host.apply_source_edit(
+                    resolved.start,
+                    resolved.end,
+                    &resolved.replacement,
+                ) {
+                    Ok(()) => {
+                        self.notice = Some(msg.clone());
+                        Ok(msg)
+                    }
+                    Err(err) => {
+                        self.notice = Some(format!("编辑失败：{err}"));
+                        Err(err)
+                    }
+                };
+                self.respond_origin(origin, response);
+            }
+            PendingAction::FileRewrite { path, content } => {
+                let ctx = host.editor_context();
+                let still_current = ctx
+                    .saved_path
+                    .as_deref()
+                    .is_some_and(|current| same_path(current, &path));
+                if still_current {
+                    let old = host.read_file(&path).unwrap_or_default();
+                    let resolved = resolve_diff(&old, &content);
+                    let msg = if old == content {
+                        format!("已修改当前文档，共 1 处（{} 字）", content.chars().count())
+                    } else {
+                        change_notice(&old, resolved.start)
+                    };
+                    if old != content {
+                        if self.can_stream(&*host, resolved.deleted_chars, resolved.added_chars) {
+                            let deleted = old
+                                .get(resolved.start..resolved.end)
+                                .unwrap_or("")
+                                .to_string();
+                            let label = section_label(&old, resolved.start);
+                            self.begin_streaming(
+                                resolved.start,
+                                resolved.end,
+                                deleted,
+                                resolved.replacement.clone(),
+                                label,
+                                msg,
+                                origin,
+                                host,
+                            );
+                            return;
+                        }
+                    }
+                    let response = match host.write_markdown(WriteTarget::ReplaceAll, &content) {
+                        Ok(()) => {
+                            self.notice = Some(msg.clone());
+                            Ok(msg)
+                        }
+                        Err(err) => {
+                            self.notice = Some(format!("写入失败：{err}"));
+                            Err(err)
+                        }
+                    };
+                    self.respond_origin(origin, response);
+                    return;
+                }
+                let response = match host.write_file(&path, &content) {
+                    Ok(()) => {
+                        let msg = format!(
+                            "已修改当前文档，共 1 处（{} 字）",
+                            content.chars().count()
+                        );
+                        self.notice = Some(msg.clone());
+                        Ok(msg)
+                    }
+                    Err(err) => {
+                        self.notice = Some(format!("写入失败：{err}"));
+                        Err(err)
+                    }
+                };
+                self.respond_origin(origin, response);
+            }
+        }
+    }
+
+    /// Agent 自带文件写入工具（fs.writeTextFile）落到当前文档时：
+    /// 折算最小差量，安全差量走流式写入，覆盖整篇 / 大量删除先挂确认；其它文件直接原子写盘。
+    fn handle_editor_file_write(
+        &mut self,
+        path: PathBuf,
+        content: String,
+        request_id: u64,
+        host: &mut dyn HostAccess,
+    ) {
+        if self.is_write_busy() {
+            self.enqueue_write(QueuedWrite::FileWrite {
+                path,
+                content,
+                request_id,
+            });
+            return;
+        }
+        let ctx = host.editor_context();
+        let is_current_doc = ctx
+            .saved_path
+            .as_deref()
+            .is_some_and(|current| same_path(current, &path));
+        if is_current_doc {
+            let old = host.read_file(&path).unwrap_or_default();
+            if old == content {
+                self.reply_host(request_id, HostReply::WriteFile(Ok(())));
+            } else {
+                // 整篇写入升级为最小差量：纯追加 / 局部修改走流式动画；
+                // 整篇重写、清空或大量删除先让用户确认。
+                let resolved = resolve_diff(&old, &content);
+                if resolved.risky {
+                    let preview = diff_preview(&old, &resolved);
+                    self.pending_editor_write = Some(PendingEditorWrite {
+                        action: PendingAction::FileRewrite {
+                            path: path.clone(),
+                            content,
+                        },
+                        origin: WriteOrigin::AcpFile { request_id },
+                        title: "确认修改当前文档？".to_string(),
+                        preview,
+                        hint: "确认后将按新内容修改当前文档；原内容可通过撤销（Ctrl/Cmd+Z）恢复。"
+                            .to_string(),
+                        confirm_label: "确认修改".to_string(),
+                    });
+                    self.notice = Some("Agent 请求大幅修改当前文档，请在下方确认".to_string());
+                    return;
+                }
+                let notice = change_notice(&old, resolved.start);
+                if self.can_stream(&*host, resolved.deleted_chars, resolved.added_chars) {
+                    let deleted = old
+                        .get(resolved.start..resolved.end)
+                        .unwrap_or("")
+                        .to_string();
+                    let label = section_label(&old, resolved.start);
+                    self.begin_streaming(
+                        resolved.start,
+                        resolved.end,
+                        deleted,
+                        resolved.replacement.clone(),
+                        label,
+                        notice,
+                        WriteOrigin::AcpFile { request_id },
+                        host,
+                    );
+                    return;
+                }
+                let reply =
+                    host.apply_source_edit(resolved.start, resolved.end, &resolved.replacement);
+                match &reply {
+                    Ok(()) => {
+                        self.notice = Some(notice);
+                    }
+                    Err(err) => {
+                        self.notice = Some(format!("写入失败：{err}"));
+                    }
+                }
+                self.reply_host(request_id, HostReply::WriteFile(reply));
+            }
+            return;
+        }
+        let reply = host.write_file(&path, &content);
+        match &reply {
+            Ok(()) => {
+                self.notice = Some(format!("Agent 已写入：{}", path.display()));
+            }
+            Err(err) => {
+                self.notice = Some(format!("写入失败：{err}"));
+            }
+        }
+        self.reply_host(request_id, HostReply::WriteFile(reply));
     }
 
     fn apply_event(&mut self, event: AcpEvent, host: &mut dyn HostAccess) {
@@ -540,6 +1795,9 @@ impl AcpPanel {
                         self.conn_message = "已断开".to_string();
                     }
                     self.cancel_pending_editor_write("连接已断开，写入请求已取消");
+                    if self.streaming.is_some() || !self.stream_queue.is_empty() {
+                        self.cancel_streaming(host, "连接已断开，写入已取消，当前文档已恢复");
+                    }
                     let pending = std::mem::take(&mut self.pending);
                     for perm in pending {
                         self.reply_host(perm.request_id, HostReply::Cancelled);
@@ -576,6 +1834,9 @@ impl AcpPanel {
                 self.notice = None;
                 // 新进程意味着旧 session_id 全部失效，清掉旧会话视图。
                 self.cancel_pending_editor_write("会话已重建，写入请求已取消");
+                if self.streaming.is_some() || !self.stream_queue.is_empty() {
+                    self.cancel_streaming(host, "会话已重建，写入已取消，当前文档已恢复");
+                }
                 self.pending.clear();
                 self.sessions.clear();
                 self.current = None;
@@ -626,73 +1887,37 @@ impl AcpPanel {
                     self.reply_host(request_id, HostReply::ReadFile(reply));
                 }
                 HostRequest::WriteTextFile { path, content, .. } => {
-                    let ctx = host.editor_context();
-                    let is_current_doc = ctx
-                        .saved_path
-                        .as_deref()
-                        .is_some_and(|current| same_path(current, &path));
-                    if is_current_doc {
-                        let old = host.read_file(&path).unwrap_or_default();
-                        if old == content {
-                            self.reply_host(request_id, HostReply::WriteFile(Ok(())));
-                        } else if content.starts_with(&old) {
-                            // 在原文基础上追加：默认写入方式，直接应用且可撤销。
-                            let reply = host.write_file(&path, &content);
-                            match &reply {
-                                Ok(()) => {
-                                    self.notice =
-                                        Some("Agent 已把内容追加到当前文档".to_string());
-                                }
-                                Err(err) => {
-                                    self.notice = Some(format!("写入失败：{err}"));
-                                }
-                            }
-                            self.reply_host(request_id, HostReply::WriteFile(reply));
-                        } else if self.pending_editor_write.is_some() {
-                            self.notice =
-                                Some("已有待确认的写入请求，请先处理".to_string());
-                            self.reply_host(
-                                request_id,
-                                HostReply::WriteFile(Err(
-                                    "已有待确认的写入请求，请先处理".to_string(),
-                                )),
-                            );
-                        } else {
-                            // 非追加修改（覆盖/改写）：先让用户确认，确认后再真正写回。
-                            let preview = write_preview(&content);
-                            self.pending_editor_write = Some(PendingEditorWrite {
-                                content,
-                                target: WriteTarget::ReplaceAll,
-                                origin: WriteOrigin::AcpFile { request_id },
-                                preview,
-                            });
-                            self.notice =
-                                Some("Agent 请求修改当前文档，请在下方确认".to_string());
-                        }
-                        return;
-                    }
-                    let reply = host.write_file(&path, &content);
-                    match &reply {
-                        Ok(()) => {
-                            self.notice = Some(format!("Agent 已写入：{}", path.display()));
-                        }
-                        Err(err) => {
-                            self.notice = Some(format!("写入失败：{err}"));
-                        }
-                    }
-                    self.reply_host(request_id, HostReply::WriteFile(reply));
+                    self.handle_editor_file_write(path, content, request_id, host);
                 }
                 HostRequest::Permission {
                     session_id,
                     tool_call,
                     options,
                 } => {
-                    self.pending.push(PendingPermission {
-                        request_id,
-                        session_id,
-                        tool_call,
-                        options,
-                    });
+                    let mode = self.effective_permission_mode();
+                    if let Some(option_id) = self.auto_permission_option(mode, &options) {
+                        let title = tool_call.title.clone();
+                        self.reply_host(
+                            request_id,
+                            HostReply::Permission(Some(option_id)),
+                        );
+                        if let Some(session) =
+                            self.sessions.iter_mut().find(|s| s.id == session_id)
+                        {
+                            session.items.push(Item::System(format!(
+                                "已按「{}」自动批准权限请求：{}",
+                                mode.label(),
+                                title
+                            )));
+                        }
+                    } else {
+                        self.pending.push(PendingPermission {
+                            request_id,
+                            session_id,
+                            tool_call,
+                            options,
+                        });
+                    }
                 }
             },
             AcpEvent::TurnFinished {
@@ -982,8 +2207,16 @@ impl AcpPanel {
     /// 处理权限卡片按钮与头部按钮等延迟动作。
     fn apply_action(&mut self, action: UiAction, host: &mut dyn HostAccess) {
         match action {
-            UiAction::Connect => self.connect_selected(),
+            UiAction::Connect => {
+                if self.streaming.is_some() || !self.stream_queue.is_empty() {
+                    self.cancel_streaming(host, "正在重新连接，写入已取消，当前文档已恢复");
+                }
+                self.connect_selected();
+            }
             UiAction::Disconnect => {
+                if self.streaming.is_some() || !self.stream_queue.is_empty() {
+                    self.cancel_streaming(host, "已断开连接，写入已取消，当前文档已恢复");
+                }
                 self.notice = Some("正在断开…".to_string());
                 if let Some(handle) = &self.handle {
                     if !handle.disconnect() {
@@ -1057,6 +2290,9 @@ impl AcpPanel {
             }
             UiAction::Stop => {
                 self.cancel_pending_editor_write("本轮生成已停止，写入请求已取消");
+                if self.streaming.is_some() {
+                    self.cancel_streaming(host, "本轮生成已停止，写入已取消，当前文档已恢复");
+                }
                 let Some(idx) = self.current else {
                     return;
                 };
@@ -1091,22 +2327,13 @@ impl AcpPanel {
                     return;
                 };
                 if confirm {
-                    let result = host.write_markdown(pending.target, &pending.content);
-                    let message = match &result {
-                        Ok(()) => format!(
-                            "已{}（{} 字）",
-                            pending.target.action_label(),
-                            pending.content.chars().count()
-                        ),
-                        Err(err) => format!("写入失败：{err}"),
-                    };
-                    self.notice = Some(message.clone());
-                    self.respond_origin(pending.origin, result.map(|_| message));
+                    self.execute_pending_action(pending.action, pending.origin, host);
                 } else {
                     let reason = "用户取消了写入，当前文档未改动".to_string();
                     self.notice = Some(reason.clone());
                     self.respond_origin(pending.origin, Err(reason));
                 }
+                self.drain_queue(host);
             }
         }
     }
@@ -1450,6 +2677,15 @@ impl AcpPanel {
         theme: &Theme,
     ) -> ShowOutcome {
         self.poll(ctx, host);
+        // 流式写入动画：每帧按自适应速度推进一点，并请求下一帧持续刷新。
+        let stream_dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.08);
+        self.advance_streaming(stream_dt, host);
+        if self.streaming.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            if !self.model_picker_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.cancel_streaming(host, "已停止写入，当前文档已恢复");
+            }
+        }
         // 编辑器 MCP 桥的请求由独立线程排进队列；Agent 思考期间没有 ACP 流式事件时
         // 也要定期唤醒一帧，才能及时执行自动写入 / 覆盖确认。
         if self.conn == ConnectionState::Ready {
@@ -1627,7 +2863,8 @@ impl AcpPanel {
         } else {
             0.0
         };
-        let footer_reserve = 148.0 + permission_height + write_confirm_height;
+        let stream_height = if self.streaming.is_some() { 62.0 } else { 0.0 };
+        let footer_reserve = 148.0 + permission_height + write_confirm_height + stream_height;
         let scroll_height = (ui.available_height() - footer_reserve).max(96.0);
         let has_session = self.current.is_some();
         egui::ScrollArea::vertical()
@@ -1664,9 +2901,18 @@ impl AcpPanel {
                         render_item(ui, item, theme);
                         if !session_busy && Some(i) == last_assistant {
                             if let Item::Assistant(text) = item {
+                                let last_prompt = session.items[..i]
+                                    .iter()
+                                    .rev()
+                                    .find_map(|it| match it {
+                                        Item::User(text) => Some(text.as_str()),
+                                        _ => None,
+                                    })
+                                    .unwrap_or("");
                                 render_write_actions(
                                     ui,
                                     theme,
+                                    last_prompt,
                                     text,
                                     &editor_ctx,
                                     &mut actions,
@@ -1692,6 +2938,56 @@ impl AcpPanel {
         // ---------- 覆盖全文确认卡片 ----------
         if let Some(pending) = &self.pending_editor_write {
             render_write_confirm(ui, theme, pending, &mut actions);
+            ui.add_space(4.0);
+        }
+
+        // ---------- 流式写入进度卡片 ----------
+        let mut stop_write_clicked = false;
+        if let Some((label, progress)) = self.streaming_status() {
+            let box_status = self.streaming_box_status();
+            egui::Frame::new()
+                .fill(if theme.kind.is_dark() {
+                    blend_color(theme.panel, Color32::WHITE, 0.04)
+                } else {
+                    blend_color(theme.bg, theme.accent, 0.06)
+                })
+                .stroke(Stroke::new(1.0, theme.accent.gamma_multiply(0.45)))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let pct = (progress * 100.0).round() as u32;
+                        let mut text = if label.is_empty() || label == "当前文档" {
+                            format!("正在写入… {pct}%")
+                        } else {
+                            format!("正在写入{label}… {pct}%")
+                        };
+                        if let Some((done, total)) = box_status {
+                            text.push_str(&format!("（{done}/{total} 块）"));
+                        }
+                        ui.label(RichText::new(text).size(11.5).strong().color(theme.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let btn = egui::Button::new(
+                                RichText::new("停止写入").size(11.0).color(error_color(theme)),
+                            )
+                            .frame(false);
+                            if ui.add(btn).clicked() {
+                                stop_write_clicked = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let bar = egui::ProgressBar::new(progress)
+                        .desired_width(ui.available_width())
+                        .desired_height(5.0)
+                        .fill(theme.accent)
+                        .corner_radius(egui::CornerRadius::same(3));
+                    ui.add(bar);
+                });
+            if stop_write_clicked {
+                self.cancel_streaming(host, "已停止写入，当前文档已恢复");
+            }
             ui.add_space(4.0);
         }
 
@@ -2850,14 +4146,129 @@ fn editor_context_suffix(ctx: &EditorContext) -> String {
         out.push_str("当前没有选中文字。\n");
     }
     out.push_str(
-        "当用户要求你写文章、生成内容或写入文档时，请直接把 Markdown 写入 Markd 编辑器，而不是只在对话里回复全文。优先调用可用的工具：markd_append_markdown（默认：追加到文末，保留原有内容）、markd_insert_markdown（插入到光标所在块之后）、markd_replace_selection（替换选中的文字）、markd_replace_document（覆盖整篇，会弹窗请用户确认，仅在用户明确要求覆盖全文时使用）、markd_get_document（读取当前文档）。写入完成后只需简短说明已写入。若当前文档尚未保存，不要写入，要提示用户先保存文档（Ctrl/Cmd+S）。如果没有 markd_* 工具但可以使用文件读写工具，请直接操作上面的当前文档路径：追加时在读取到的原文后面追加再写回；非追加修改会触发用户确认。\n---\n",
+        "当用户要求你写文章、生成内容或写入文档时，请直接把 Markdown 写入 Markd 编辑器，而不是只在对话里回复全文。\n\
+写入前可先调用 markd_get_document 读取当前文档内容与结构（outline 标题大纲、cursor 光标、selection 选区）。\n\
+• 修改某节/某段/某句：优先用 markd_edit_document 做局部修改，操作有 replace_text（替换 old_string 为 new_string，可用 occurrence 指定第几处，省略时必须唯一匹配）、insert_after / insert_before（在 anchor 前后插入 content）、insert_at_heading_end（在指定 heading 章节末尾追加 content）。找不到或不唯一时会报错，请重新读取文档，不要猜测。\n\
+• 整篇生成/续写：markd_append_markdown（默认追加到文末）、markd_insert_markdown（插入到光标所在块之后）、markd_replace_selection（替换选中文字）、markd_replace_document（覆盖整篇，会弹窗确认，仅在用户明确要求覆盖全文时使用）。\n\
+• 如果使用文件读写工具（fs.readTextFile/fs.writeTextFile）操作当前文档：普通追加或局部小改动会直接应用且可撤销；整篇重写、清空或大量删除会弹窗请用户确认。\n\
+• 翻译任务：如果用户只说要“翻译”文档/段落，但没有说明是覆盖原文还是保留原文，先用一句话确认：“要覆盖原文，还是保留英文并在每段下方加中文译文（中英双语）？”不要自行猜测。\n\
+  - 覆盖原文：用 markd_edit_document（replace_text）或 markd_replace_selection 把英文替换成中文，一次定位一段；整篇覆盖需用户明确要求。\n\
+  - 中英双语：用 markd_insert_after_many 一次性传入所有段落的 {\"anchor\":\"英文原段落\",\"content\":\"对应中文译文\"}；content 只写译文，不要自己加前导空行（工具会自动用空行分隔），同一段不要重复传或重复调用，否则会产生重复译文。anchor 需能在文档中唯一匹配；长文档可分批调用，但已插入译文的段落不要再次放进 items。\n\
+写入完成后只需简短说明改了哪里，不要复述全文。若当前文档尚未保存，不要写入，要提示用户先保存文档（Ctrl/Cmd+S）。\n---\n",
     );
     out
+}
+
+/// 根据用户这一轮的指令、AI 回复内容与编辑器上下文，智能决定写入位置。
+/// 覆盖全文等破坏性动作仍需确认，其余动作可直接执行并一步撤销。
+fn choose_write_target(prompt: &str, _reply: &str, ctx: &EditorContext) -> (WriteTarget, String) {
+    let p = prompt.trim();
+    let has_any = |words: &[&str]| words.iter().any(|w| p.contains(w));
+
+    if has_any(&[
+        "覆盖全文",
+        "覆盖整篇",
+        "重写整篇",
+        "重写全文",
+        "重新生成全文",
+        "替换整篇",
+        "替换全文",
+        "整篇重写",
+        "全文重写",
+        "全部替换",
+    ]) {
+        return (
+            WriteTarget::ReplaceAll,
+            "你明确要求覆盖或重写整篇文档".to_string(),
+        );
+    }
+
+    let selection_words = [
+        "替换选中",
+        "替换选区",
+        "改写选中",
+        "改写选区",
+        "把选中",
+        "选中的内容",
+        "选中内容",
+        "替换这段",
+        "改写这段",
+        "润色这段",
+        "修改这段",
+        "优化这段",
+        "替换这句",
+        "改写这句",
+        "替换它",
+    ];
+    if ctx.has_selection && has_any(&selection_words) {
+        return (
+            WriteTarget::Selection,
+            "当前有选区，且你要求改写或替换选中的文字".to_string(),
+        );
+    }
+    let selection_verbs = ["改写", "润色", "修改", "优化", "替换", "更正", "纠错"];
+    if ctx.has_selection && has_any(&selection_verbs) {
+        return (
+            WriteTarget::Selection,
+            "当前有选区，且你的指令属于改写类操作".to_string(),
+        );
+    }
+
+    let cursor_words = [
+        "光标",
+        "当前位置",
+        "此处",
+        "这里写",
+        "写在这里",
+        "插入到",
+        "插入这里",
+        "之后插入",
+        "后面插入",
+        "后面加",
+        "在后面写",
+        "这段后面",
+        "这里插入",
+        "在下面插入",
+    ];
+    if has_any(&cursor_words) {
+        return (
+            WriteTarget::Cursor,
+            "你指定了光标或具体位置，按新块插入到当前活动块之后".to_string(),
+        );
+    }
+
+    let append_words = [
+        "续写",
+        "继续写",
+        "接着写",
+        "追加",
+        "补到",
+        "补充到",
+        "添加到文末",
+        "结尾",
+        "文末",
+        "末尾",
+        "再加一段",
+        "再来一段",
+        "继续补",
+    ];
+    if has_any(&append_words) {
+        return (
+            WriteTarget::Append,
+            "你要求续写或追加到文档末尾".to_string(),
+        );
+    }
+
+    (
+        WriteTarget::Append,
+        "没有明确的局部位置要求，默认安全追加到文末".to_string(),
+    )
 }
 
 fn render_write_actions(
     ui: &mut egui::Ui,
     theme: &Theme,
+    prompt: &str,
     text: &str,
     ctx: &EditorContext,
     actions: &mut Vec<UiAction>,
@@ -2867,43 +4278,37 @@ fn render_write_actions(
     if extract_write_content(text).is_empty() {
         return;
     }
+    let (target, reason) = choose_write_target(prompt, text, ctx);
+    let target_label = match target {
+        WriteTarget::Append => "追加到文末",
+        WriteTarget::Cursor => "插入光标",
+        WriteTarget::Selection => "替换选区",
+        WriteTarget::ReplaceAll => "覆盖全文（会先确认）",
+    };
+    let label = "写入编辑器";
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        ui.label(RichText::new("写入编辑器").size(10.5).color(theme.dim));
-        let buttons = [
-            (WriteTarget::Append, "追加到文末", "把这条回复追加到当前文档末尾（默认）"),
-            (WriteTarget::Cursor, "插入光标", "把这条回复作为新块插入到当前活动块之后"),
-            (WriteTarget::Selection, "替换选区", "用这条回复替换当前选中的文字"),
-            (WriteTarget::ReplaceAll, "覆盖全文", "覆盖整篇文档（会先请你确认）"),
-        ];
-        for (target, label, tip) in buttons {
-            let primary = target == WriteTarget::Append;
-            let fg = if primary { theme.accent } else { theme.text };
-            let bg = if primary {
-                blend_color(theme.panel, theme.accent, if theme.kind.is_dark() { 0.18 } else { 0.10 })
-            } else {
-                theme.code_bg
-            };
-            let btn = egui::Button::new(RichText::new(label).size(10.5).color(fg))
-                .fill(bg)
-                .stroke(Stroke::new(1.0, theme.border))
-                .corner_radius(6)
-                .min_size(egui::vec2(0.0, 22.0));
-            let hover = if !ctx.is_saved() {
-                format!("{tip}（当前文档未保存，点击后会提示先保存）")
-            } else if target == WriteTarget::Selection && !ctx.has_selection {
-                format!("{tip}（当前没有选中文字）")
-            } else {
-                tip.to_string()
-            };
-            if ui.add(btn).on_hover_text(hover).clicked() {
-                actions.push(UiAction::WriteAssistant {
-                    session,
-                    item,
-                    target,
-                });
-            }
+        let btn = egui::Button::new(RichText::new(label).size(10.5).color(theme.accent))
+            .fill(blend_color(
+                theme.panel,
+                theme.accent,
+                if theme.kind.is_dark() { 0.18 } else { 0.10 },
+            ))
+            .stroke(Stroke::new(1.0, theme.border))
+            .corner_radius(6)
+            .min_size(egui::vec2(0.0, 22.0));
+        let hover = if !ctx.is_saved() {
+            format!("智能判断：{target_label}\n{reason}\n（当前文档未保存，点击后会提示先保存）")
+        } else {
+            format!("智能判断：{target_label}\n{reason}")
+        };
+        if ui.add(btn).on_hover_text(hover).clicked() {
+            actions.push(UiAction::WriteAssistant {
+                session,
+                item,
+                target,
+            });
         }
     });
 }
@@ -2927,7 +4332,7 @@ fn render_write_confirm(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("确认覆盖当前文档？")
+                RichText::new(&pending.title)
                     .strong()
                     .size(12.0)
                     .color(theme.text),
@@ -2938,14 +4343,16 @@ fn render_write_confirm(
                     .color(theme.dim),
             );
             ui.label(
-                RichText::new("确认后将用新内容替换当前文档全文；原内容可通过撤销（Ctrl/Cmd+Z）恢复。")
+                RichText::new(&pending.hint)
                     .size(10.5)
                     .color(theme.dim),
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let confirm = egui::Button::new(
-                    RichText::new("确认覆盖").size(11.0).color(Color32::WHITE),
+                    RichText::new(&pending.confirm_label)
+                        .size(11.0)
+                        .color(Color32::WHITE),
                 )
                 .fill(accent)
                 .stroke(Stroke::NONE)
@@ -3217,11 +4624,17 @@ mod tests {
         assert!(panel.current_session_id().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    use crate::host::DocumentSnapshot;
     struct MemoryHost {
         saved: Option<PathBuf>,
         has_selection: bool,
         source: String,
         writes: Vec<(WriteTarget, String)>,
+        edits: Vec<(usize, usize, String)>,
+        stream_enabled: bool,
+        stream_original: Option<String>,
+        stream_commits: usize,
+        stream_rollbacks: usize,
     }
 
     impl MemoryHost {
@@ -3231,11 +4644,152 @@ mod tests {
                 has_selection: false,
                 source: source.to_string(),
                 writes: Vec::new(),
+                edits: Vec::new(),
+                stream_enabled: false,
+                stream_original: None,
+                stream_commits: 0,
+                stream_rollbacks: 0,
             }
+        }
+
+        fn streaming(path: PathBuf, source: &str) -> Self {
+            let mut host = Self::saved(path, source);
+            host.stream_enabled = true;
+            host
         }
     }
 
     impl HostAccess for MemoryHost {
+        fn apply_source_edit(
+            &mut self,
+            start: usize,
+            end: usize,
+            replacement: &str,
+        ) -> Result<(), String> {
+            if self.saved.is_none() {
+                return Err("当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string());
+            }
+            self.source.replace_range(start..end, replacement);
+            self.edits.push((start, end, replacement.to_string()));
+            Ok(())
+        }
+        fn supports_stream_edit(&self) -> bool {
+            self.stream_enabled
+        }
+        fn begin_stream_edit(&mut self) -> Result<(), String> {
+            if self.saved.is_none() {
+                return Err("当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string());
+            }
+            self.stream_original = Some(self.source.clone());
+            Ok(())
+        }
+        fn stream_replace(
+            &mut self,
+            start: usize,
+            end: usize,
+            replacement: &str,
+        ) -> Result<(), String> {
+            if !self.stream_enabled {
+                return self.apply_source_edit(start, end, replacement);
+            }
+            if start > end || end > self.source.len() {
+                return Err("编辑区间无效".to_string());
+            }
+            self.source.replace_range(start..end, replacement);
+            self.edits.push((start, end, replacement.to_string()));
+            Ok(())
+        }
+        fn commit_stream_edit(&mut self) -> Result<(), String> {
+            self.stream_original = None;
+            self.stream_commits += 1;
+            Ok(())
+        }
+        fn rollback_stream_edit(&mut self) -> Result<(), String> {
+            if let Some(original) = self.stream_original.take() {
+                self.source = original;
+                self.edits.clear();
+            }
+            self.stream_rollbacks += 1;
+            Ok(())
+        }
+        fn document_snapshot(&mut self) -> DocumentSnapshot {
+            use crate::host::{HeadingInfo, SelectionInfo};
+            let mut outline = Vec::new();
+            let mut byte = 0usize;
+            let mut char_offset = 0usize;
+            let mut line_no = 1usize;
+            for line in self.source.split_inclusive('\n') {
+                let trimmed = line.trim_start();
+                let level = trimmed.chars().take_while(|c| *c == '#').count();
+                if (1..=6).contains(&level) {
+                    let rest = &trimmed[level..];
+                    if rest.starts_with(' ') || rest.starts_with('\t') {
+                        let title = rest.trim().trim_end_matches('#').trim().to_string();
+                        if !title.is_empty() {
+                            outline.push(HeadingInfo {
+                                level: level as u8,
+                                title,
+                                line: line_no,
+                                char_offset,
+                                block: outline.len(),
+                            });
+                        }
+                    }
+                }
+                byte += line.len();
+                char_offset += line.chars().count();
+                line_no += 1;
+            }
+            let _ = byte;
+            let selection = self
+                .has_selection
+                .then(|| SelectionInfo {
+                    block: 0,
+                    start: 0,
+                    end: 0,
+                    text: String::new(),
+                });
+            DocumentSnapshot {
+                outline,
+                active_block: 0,
+                cursor_line: 1,
+                cursor_col: 1,
+                selection,
+                total_lines: self.source.lines().count().max(1),
+                total_chars: self.source.chars().count(),
+                block_count: self.source.lines().count().max(1),
+            }
+        }
+        fn plan_write_target(
+            &mut self,
+            target: WriteTarget,
+            content: &str,
+        ) -> Result<Option<(usize, usize, String)>, String> {
+            let content = content.trim_end();
+            if content.trim().is_empty() {
+                return Err("写入内容为空".to_string());
+            }
+            let src = self.source.clone();
+            match target {
+                WriteTarget::Append => {
+                    let mut insert = String::new();
+                    if !src.is_empty() {
+                        if !src.ends_with('\n') {
+                            insert.push('\n');
+                        }
+                        if !src.ends_with("\n\n") {
+                            insert.push('\n');
+                        }
+                    }
+                    insert.push_str(content);
+                    insert.push('\n');
+                    let len = src.len();
+                    Ok(Some((len, len, insert)))
+                }
+                WriteTarget::ReplaceAll => Ok(Some((0, src.len(), content.to_string()))),
+                WriteTarget::Cursor | WriteTarget::Selection => Ok(None),
+            }
+        }
         fn read_file(&mut self, _path: &std::path::Path) -> Result<String, String> {
             Ok(self.source.clone())
         }
@@ -3332,6 +4886,11 @@ mod tests {
             has_selection: false,
             source: String::new(),
             writes: Vec::new(),
+            edits: Vec::new(),
+            stream_enabled: false,
+            stream_original: None,
+            stream_commits: 0,
+            stream_rollbacks: 0,
         };
         panel.apply_action(
             UiAction::WriteAssistant {
@@ -3664,6 +5223,110 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要本机安装并登录 opencode，且已构建 target/debug/markd，手动运行"]
+    fn live_opencode_edits_document_locally_through_mcp_bridge() {
+        let bin = std::env::var("MARKD_BIN").unwrap_or_else(|_| {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug/markd");
+            format!("{}", path.display())
+        });
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let work = repo.join("test_docs/acp_editor_edit_live");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let doc_path = work.join("note.md");
+        let original = "# 第一章\n\n旧句子。\n\n# 第二章\n\n其他内容。\n";
+        std::fs::write(&doc_path, original).unwrap();
+        let tmp = std::env::temp_dir().join(format!("markd-acp-edit-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut panel = AcpPanel::with_paths(tmp.join("config.json"), tmp.join("sessions"));
+        panel.enable_editor_bridge(vec![bin, "mcp-bridge".into()], tmp.join("bridge.json"));
+        let mut host = MemoryHost::saved(doc_path.clone(), original);
+        let ctx = egui::Context::default();
+        panel.connect_selected();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            panel.poll(&ctx, &mut host);
+            if panel.is_connected() && panel.current_session_id().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(panel.is_connected(), "应在 60s 内连接 opencode");
+        assert!(panel.current_session_id().is_some(), "应自动创建会话");
+        let model_option = panel.sessions[0]
+            .config_options
+            .iter()
+            .find(|o| o.category.as_deref() == Some("model") || o.id == "model")
+            .cloned();
+        if let Some(opt) = model_option {
+            if let SessionConfigKindInfo::Select { options, .. } = &opt.kind {
+                let wanted = "opencode/deepseek-v4.1-flash-free";
+                if options.iter().any(|o| o.value == wanted) {
+                    if let Some(handle) = &panel.handle {
+                        handle.set_config_option(
+                            panel.sessions[0].id.clone(),
+                            opt.id.clone(),
+                            SessionConfigValue::ValueId(wanted.to_string()),
+                        );
+                    }
+                    let switch_deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    while std::time::Instant::now() < switch_deadline {
+                        panel.poll(&ctx, &mut host);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+            }
+        }
+        let prompt = "请先调用 markd_get_document 查看当前文档结构，然后调用 markd_edit_document（operation=replace_text）把第一章里的“旧句子。”替换为“新句子。”，不要使用其它写入工具，也不要改第二节；完成后只回复“已完成”。";
+        assert!(panel.send_message(prompt, &mut host), "应能提交问题");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        let mut finished = false;
+        while std::time::Instant::now() < deadline {
+            panel.poll(&ctx, &mut host);
+            for perm in panel.pending.clone() {
+                if let Some(option) = perm.options.iter().find(|o| o.kind.starts_with("allow")) {
+                    panel.apply_action(
+                        UiAction::Permission {
+                            request_id: perm.request_id,
+                            option_id: option.option_id.clone(),
+                        },
+                        &mut host,
+                    );
+                }
+            }
+            if host.source.contains("新句子。") && !panel.is_busy() {
+                finished = true;
+                break;
+            }
+            if !panel.is_busy() && panel.notice.as_deref().is_some_and(|n| n.contains("失败")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        if !finished {
+            eprintln!("notice={:?} source={:?} edits={:?}", panel.notice, host.source, host.edits);
+            if let Some(session) = panel.sessions.first() {
+                for item in &session.items {
+                    eprintln!("ITEM: {item:?}");
+                }
+            }
+        }
+        assert!(finished, "opencode 应通过 markd_edit_document 局部替换正文");
+        assert!(host.source.contains("# 第二章\n\n其他内容。"), "其余内容应保持不变: {}", host.source);
+        assert!(host.edits.len() == 1, "应只产生一次局部编辑: {:?}", host.edits);
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            "应显示细粒度章节提示: {:?}",
+            panel.notice
+        );
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     #[ignore = "需要本机已登录 GitHub Copilot CLI（或设置 COPILOT_GITHUB_TOKEN），且已构建 target/debug/markd，手动运行"]
     fn live_copilot_auto_appends_through_editor_mcp_bridge() {
         let bin = std::env::var("MARKD_BIN").unwrap_or_else(|_| {
@@ -3947,7 +5610,8 @@ mod tests {
             &mut host,
         );
         assert_eq!(host.source, "原文\n\n追加内容");
-        assert_eq!(host.writes.len(), 1, "纯追加无需确认");
+        assert_eq!(host.edits.len(), 1, "纯追加走局部编辑、无需确认");
+        assert!(host.writes.is_empty());
         assert!(panel.pending_editor_write.is_none());
 
         panel.apply_event(
@@ -3961,12 +5625,59 @@ mod tests {
             },
             &mut host,
         );
-        assert!(panel.pending_editor_write.is_some(), "非追加修改必须先确认");
-        assert_eq!(host.writes.len(), 1, "确认前不应改文档");
+        assert!(panel.pending_editor_write.is_some(), "整篇重写必须先确认");
+        assert_eq!(host.source, "原文\n\n追加内容", "确认前不应改文档");
+        assert_eq!(host.edits.len(), 1);
         panel.apply_action(UiAction::ConfirmEditorWrite(true), &mut host);
-        assert_eq!(host.writes.len(), 2);
-        assert_eq!(host.writes[1], (WriteTarget::ReplaceAll, "完全不同的全文".into()));
+        assert_eq!(host.writes.len(), 1);
+        assert_eq!(host.writes[0], (WriteTarget::ReplaceAll, "完全不同的全文".into()));
+        assert_eq!(host.source, "完全不同的全文");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn choose_write_target_uses_prompt_and_selection_context() {
+        use crate::host::EditorContext;
+        use std::path::PathBuf;
+        let ctx_no_sel = EditorContext {
+            saved_path: Some(PathBuf::from("/tmp/a.md")),
+            has_selection: false,
+        };
+        let ctx_sel = EditorContext {
+            saved_path: Some(PathBuf::from("/tmp/a.md")),
+            has_selection: true,
+        };
+        assert_eq!(
+            choose_write_target("把这篇文章覆盖全文重写一下", "", &ctx_no_sel).0,
+            WriteTarget::ReplaceAll
+        );
+        assert_eq!(
+            choose_write_target("帮我改写选中的这段", "", &ctx_sel).0,
+            WriteTarget::Selection
+        );
+        assert_eq!(
+            choose_write_target("润色一下这段", "", &ctx_sel).0,
+            WriteTarget::Selection
+        );
+        assert_eq!(
+            choose_write_target("在光标这里写一段说明", "", &ctx_no_sel).0,
+            WriteTarget::Cursor
+        );
+        assert_eq!(
+            choose_write_target("给这篇文章续写一段结尾", "", &ctx_sel).0,
+            WriteTarget::Append
+        );
+        assert_eq!(
+            choose_write_target("帮我写一篇文章", "", &ctx_sel).0,
+            WriteTarget::Append,
+            "没有明确局部位置时应默认安全追加"
+        );
+        assert_eq!(
+            choose_write_target("帮我写一篇文章", "", &ctx_no_sel).0,
+            WriteTarget::Append
+        );
+        let (_, reason) = choose_write_target("帮我写一篇文章", "", &ctx_no_sel);
+        assert!(reason.contains("默认安全追加"), "{reason}");
     }
 
     #[test]
@@ -4009,26 +5720,569 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let texts = run(&mut panel, &mut input);
-        for expected in ["写入编辑器", "追加到文末", "插入光标", "替换选区", "覆盖全文"] {
+        assert!(
+            texts.iter().any(|t| t.contains("写入编辑器")),
+            "AI 回复下方应只显示一个智能写入按钮：{texts:?}"
+        );
+        for hidden in ["追加到文末", "插入光标", "替换选区", "覆盖全文"] {
             assert!(
-                texts.iter().any(|t| t.contains(expected)),
-                "AI 回复下方应显示写入按钮 {expected}：{texts:?}"
+                !texts.iter().any(|t| t.contains(hidden)),
+                "对话框里应隐藏旧的手动目标按钮 {hidden}：{texts:?}"
             );
         }
 
         panel.pending_editor_write = Some(PendingEditorWrite {
-            content: "全新全文".into(),
-            target: WriteTarget::ReplaceAll,
+            action: PendingAction::Write {
+                target: WriteTarget::ReplaceAll,
+                content: "全新全文".into(),
+            },
             origin: WriteOrigin::Button,
+            title: "确认覆盖当前文档？".into(),
             preview: write_preview("全新全文"),
+            hint: "确认后将用新内容替换当前文档全文；原内容可通过撤销（Ctrl/Cmd+Z）恢复。".into(),
+            confirm_label: "确认覆盖".into(),
         });
         let texts = run(&mut panel, &mut input);
         assert!(
             texts.iter().any(|t| t.contains("确认覆盖当前文档")),
             "覆盖全文前应显示确认卡片：{texts:?}"
         );
-        assert!(texts.iter().any(|t| t == "确认覆盖"));
-        let _ = std::fs::remove_dir_all(&panel_dir);
+        assert!(texts.iter().any(|t| t == "确认覆盖"));        let _ = std::fs::remove_dir_all(&panel_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_document_replaces_unique_text_and_reports_section() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let mut host = MemoryHost::saved(
+            path,
+            "# 第一章\n\n旧句子。\n\n## 小节\n\n另一句。\n\n# 第二章\n\n内容",
+        );
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "旧句子。".into(),
+                new: "新句子。".into(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert_eq!(
+            host.source,
+            "# 第一章\n\n新句子。\n\n## 小节\n\n另一句。\n\n# 第二章\n\n内容"
+        );
+        assert_eq!(host.edits.len(), 1);
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            "提示应定位到第一章: {:?}",
+            panel.notice
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_document_rejects_ambiguous_match_and_heading_end_reports_target() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let mut host = MemoryHost::saved(
+            path,
+            "# 第一章\n\n重复\n\n重复\n\n## 小节\n\n内容\n\n# 第二章\n\n尾",
+        );
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "重复".into(),
+                new: "改".into(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(host.edits.is_empty(), "不唯一匹配不能改动文档");
+        assert!(panel.notice.as_deref().unwrap_or("").contains("更长的唯一文本"));
+        panel.start_editor_edit(
+            EditRequest::InsertAtHeadingEnd {
+                heading: "第一章".into(),
+                content: "补充段落".into(),
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(
+            host.source.contains("补充段落\n\n# 第二章"),
+            "应插在章末尾（下一章之前）: {}",
+            host.source
+        );
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            "章节提示应指向目标标题: {:?}",
+            panel.notice
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_document_large_delete_waits_for_confirmation() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let long = "长".repeat(3000);
+        let mut host = MemoryHost::saved(path, &format!("# 第一章\n\n开头\n\n{long}"));
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: long,
+                new: String::new(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(host.edits.is_empty(), "大量删除在确认前不应应用");
+        let pending = panel.pending_editor_write.as_ref().expect("应挂起确认");
+        assert!(pending.title.contains("删除大量"), "{}", pending.title);
+        assert!(pending.confirm_label.contains("修改"));
+        panel.apply_action(UiAction::ConfirmEditorWrite(true), &mut host);
+        assert_eq!(host.source, "# 第一章\n\n开头\n\n");
+        assert!(panel.pending_editor_write.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_write_partial_diff_applies_directly_and_large_change_confirms() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let mut host = MemoryHost::saved(path.clone(), "# 第一章\n\n旧句子\n\n# 第二章\n\n其他");
+        panel.apply_event(
+            AcpEvent::HostRequest {
+                request_id: 11,
+                request: HostRequest::WriteTextFile {
+                    session_id: "s1".into(),
+                    path: path.clone(),
+                    content: "# 第一章\n\n新句子\n\n# 第二章\n\n其他".into(),
+                },
+            },
+            &mut host,
+        );
+        assert_eq!(host.source, "# 第一章\n\n新句子\n\n# 第二章\n\n其他");
+        assert_eq!(host.edits.len(), 1, "局部小改动走差量直写");
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            "应显示细粒度章节提示: {:?}",
+            panel.notice
+        );
+
+        let huge = format!("# 第一章\n\n{}", "甲".repeat(2500));
+        host.source = huge;
+        panel.apply_event(
+            AcpEvent::HostRequest {
+                request_id: 12,
+                request: HostRequest::WriteTextFile {
+                    session_id: "s1".into(),
+                    path: path.clone(),
+                    content: "# 第一章\n\n短".into(),
+                },
+            },
+            &mut host,
+        );
+        assert!(panel.pending_editor_write.is_some(), "大量删除应先确认");
+        assert_eq!(host.edits.len(), 1, "确认前不改动");
+        panel.apply_action(UiAction::ConfirmEditorWrite(true), &mut host);
+        assert_eq!(host.source, "# 第一章\n\n短");
+        assert_eq!(host.writes.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_permission_mode_picks_expected_allow_option() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let opts = vec![
+            markd_acp::PermissionOptionInfo {
+                option_id: "once".into(),
+                name: "允许一次".into(),
+                kind: "allow_once".into(),
+            },
+            markd_acp::PermissionOptionInfo {
+                option_id: "always".into(),
+                name: "始终允许".into(),
+                kind: "allow_always".into(),
+            },
+            markd_acp::PermissionOptionInfo {
+                option_id: "reject".into(),
+                name: "拒绝".into(),
+                kind: "reject_once".into(),
+            },
+        ];
+        assert_eq!(
+            panel.auto_permission_option(PermissionMode::AutoApprove, &opts),
+            Some("once".to_string())
+        );
+        assert_eq!(
+            panel.auto_permission_option(PermissionMode::FullAccess, &opts),
+            Some("always".to_string())
+        );
+        assert_eq!(panel.auto_permission_option(PermissionMode::Ask, &opts), None);
+        assert_eq!(panel.auto_permission_option(PermissionMode::PerAgent, &opts), None);
+        // 各智能体自己的设置：读取当前智能体的覆盖值。
+        panel.config.permission_mode = PermissionMode::PerAgent;
+        panel.selected_agent_id = Some("opencode".to_string());
+        panel.config.agents[0].permission_mode = Some(PermissionMode::FullAccess);
+        assert_eq!(panel.effective_permission_mode(), PermissionMode::FullAccess);
+        panel.config.agents[0].permission_mode = None;
+        assert_eq!(panel.effective_permission_mode(), PermissionMode::Ask);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn batch_insert_after_many_animates_all_anchors_and_commits_once() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# Title\n\nHello world.\n\nSecond paragraph.\n";
+        let mut host = MemoryHost::streaming(path.clone(), original);
+        let items = vec![
+            InsertAfterItem {
+                anchor: "Second paragraph.".into(),
+                content: "第二段。".into(),
+                occurrence: None,
+            },
+            InsertAfterItem {
+                anchor: "Hello world.".into(),
+                content: "你好世界。".into(),
+                occurrence: None,
+            },
+        ];
+        panel.start_editor_batch_insert(items, &mut host, WriteOrigin::Button);
+        assert!(panel.is_streaming(), "批量插入应进入流式动画");
+        assert_eq!(host.stream_commits, 0);
+        let (_, total) = panel.streaming_box_status().expect("应有块进度");
+        assert_eq!(total, 2, "两段译文各一个盒子");
+        for _ in 0..2000 {
+            if !panel.is_streaming() {
+                break;
+            }
+            panel.advance_streaming(0.016, &mut host);
+        }
+        assert!(!panel.is_streaming(), "最终应完成批量插入");
+        assert_eq!(
+            host.source,
+            "# Title\n\nHello world.\n\n你好世界。\n\nSecond paragraph.\n\n第二段。\n"
+        );
+        assert_eq!(host.stream_commits, 1, "整批插入只提交一步撤销");
+        assert_eq!(host.stream_rollbacks, 0);
+        assert!(host.edits.len() >= 3, "应按锚点和逐字分多次写入: {:?}", host.edits.len());
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("已插入 2 处"),
+            "完成提示应说明插入处数：{:?}",
+            panel.notice
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_insert_after_many_validation_failure_does_not_modify_document() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "Hello world.\n\nHello world.\n";
+        let mut host = MemoryHost::streaming(path.clone(), original);
+        let items = vec![InsertAfterItem {
+            anchor: "Hello world.".into(),
+            content: "你好世界。".into(),
+            occurrence: None,
+        }];
+        panel.start_editor_batch_insert(items, &mut host, WriteOrigin::Button);
+        assert!(!panel.is_streaming());
+        assert_eq!(host.source, original, "定位失败时整批不写入");
+        assert_eq!(host.stream_commits, 0);
+        assert!(panel.notice.as_deref().unwrap_or("").contains("批量插入失败"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_renders_block_skeletons_then_types_inside_them() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let mut host = MemoryHost::streaming(path.clone(), "旧段落");
+        let content = "# 标题\n\n```rust\nfn main() {}\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- 项一\n- 项二\n\n> 引用内容\n";
+        panel.start_editor_write(
+            WriteTarget::Append,
+            content.to_string(),
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(panel.is_streaming());
+        let mut code_skeleton = false;
+        let mut code_typed_after = false;
+        let mut table_skeleton = false;
+        let mut table_typed_after = false;
+        let mut list_skeleton = false;
+        let mut list_typed_after = false;
+        let mut quote_skeleton = false;
+        let mut quote_typed_after = false;
+        for _ in 0..2000 {
+            if !panel.is_streaming() {
+                break;
+            }
+            panel.advance_streaming(0.016, &mut host);
+            let src = host.source.clone();
+            if src.contains("```rust\n```") && !src.contains("fn main") {
+                code_skeleton = true;
+            }
+            if src.contains("fn main() {}") && src.contains("```\n\n") {
+                code_typed_after = true;
+            }
+            if src.contains("|  |  |") && src.contains("| --- | --- |") && !src.contains("| A |") {
+                table_skeleton = true;
+            }
+            if src.contains("| A | B |") && src.contains("| 1 | 2 |") {
+                table_typed_after = true;
+            }
+            if src.contains("- \n- \n") && !src.contains("项一") {
+                list_skeleton = true;
+            }
+            if src.contains("- 项一\n- 项二") {
+                list_typed_after = true;
+            }
+            if src.contains("> \n") && !src.contains("引用内容") {
+                quote_skeleton = true;
+            }
+            if src.contains("> 引用内容") {
+                quote_typed_after = true;
+            }
+        }
+        assert!(!panel.is_streaming(), "最终应完成写入");
+        assert!(code_skeleton, "代码块应先放围栏骨架再打代码");
+        assert!(code_typed_after, "代码围栏内应逐字写出代码");
+        assert!(table_skeleton, "表格应先放空表格骨架再填单元格");
+        assert!(table_typed_after, "表格单元格内应写出文字");
+        assert!(list_skeleton, "列表应先铺出列表符号再写内容");
+        assert!(list_typed_after, "列表项文字应填进去");
+        assert!(quote_skeleton, "引用应先铺出 > 符号再写内容");
+        assert!(quote_typed_after, "引用文字应填进去");
+        assert!(host.source.contains("fn main() {}"));
+        assert!(host.source.contains("| 1 | 2 |"));
+        assert!(host.source.contains("- 项二"));
+        assert!(host.source.contains("> 引用内容"));
+        assert_eq!(host.stream_commits, 1, "整次写入只记一步撤销");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_append_write_animates_box_by_box_then_commits_once() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# 旧标题\n\n旧段落。";
+        let mut host = MemoryHost::streaming(path.clone(), original);
+        panel.start_editor_write(
+            WriteTarget::Append,
+            "# 新文章\n\n第一段。\n\n第二段。".to_string(),
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(panel.is_streaming(), "文末追加写入也要走盒子动画");
+        assert_eq!(host.stream_commits, 0);
+        assert!(!host.source.contains("新文章"), "开场停顿时不应写入");
+
+        panel.advance_streaming(0.05, &mut host);
+        assert!(panel.is_streaming());
+        assert!(!host.source.contains("新文章"));
+
+        panel.advance_streaming(0.30, &mut host);
+        assert!(host.source.contains("# 新"), "标题应逐字打出一部分: {}", host.source);
+        assert!(!host.source.contains("# 新文章"), "标题不应一次性全部出现");
+        assert!(!host.source.contains("第一段"), "后续盒子还没到时间");
+        let (done, total) = panel.streaming_box_status().expect("应有块进度");
+        assert_eq!(done, 0, "当前标题盒子还在打字中");
+        assert!(total >= 3, "标题与两段应拆成多个盒子: {total}");
+
+        panel.advance_streaming(0.45, &mut host);
+        assert!(host.source.contains("第一段"), "第二个盒子应出现: {}", host.source);
+        assert!(!host.source.contains("第二段"), "第三个盒子还没到时间");
+
+        panel.advance_streaming(10.0, &mut host);
+        assert!(!panel.is_streaming());
+        assert_eq!(host.stream_commits, 1, "整次写入只提交一步撤销");
+        assert!(host.source.contains("第二段。"), "{}", host.source);
+        assert!(host.source.contains("# 旧标题"), "原内容保持不变");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_edit_animates_box_by_box_then_commits_once() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# 第一章\n\n旧句子。\n\n# 第二章\n\n其他";
+        let mut host = MemoryHost::streaming(path.clone(), original);
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "旧句子。".into(),
+                new: "# 新标题\n\n新段落一。\n\n新段落二。".into(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(panel.is_streaming(), "安全局部编辑应进入流式写入动画");
+        assert_eq!(host.stream_commits, 0, "动画期间不应提交撤销组");
+        assert!(!host.source.contains("旧句子。"), "开始时先移除旧片段");
+        assert!(!host.source.contains("新标题"), "首个盒子应等待开场停顿后再出现");
+        let (label, p0) = panel.streaming_status().expect("应有进度");
+        assert!(label.contains("第 1 节"), "进度应显示章节：{label}");
+        assert_eq!(p0, 0.0);
+        let (done0, total0) = panel.streaming_box_status().expect("应有块进度");
+        assert_eq!(done0, 0);
+        assert!(total0 >= 3, "标题/段落应被拆成多个盒子: {total0}");
+
+        // 开场停顿内：一个盒子都还没出现。
+        panel.advance_streaming(0.05, &mut host);
+        assert!(panel.is_streaming());
+        assert!(!host.source.contains("新标题"), "停顿期间不应提前写入");
+
+        // 越过开场停顿：标题盒子开始逐字打字，但还没写完，后面的段落也没出现。
+        panel.advance_streaming(0.30, &mut host);
+        assert!(panel.is_streaming(), "逐字打字期间不应立刻完成");
+        assert!(host.source.contains("# 新标"), "标题应逐字打出一部分: {}", host.source);
+        assert!(!host.source.contains("新段落一"), "后续盒子应依次等待出现");
+        let (done1, total1) = panel.streaming_box_status().unwrap();
+        assert_eq!(done1, 0, "当前标题盒子还在逐字打字，尚未完成");
+        assert!(total1 >= 3);
+        let (_, p1) = panel.streaming_status().unwrap();
+        assert!(p1 > 0.0 && p1 < 1.0, "进度应介于 0 和 1 之间：{p1}");
+
+        // 再推进：标题打完并进入第二段逐字打字，但第三段还没开始。
+        panel.advance_streaming(0.45, &mut host);
+        assert!(host.source.contains("新段落一。"), "第二个盒子应出现: {}", host.source);
+        assert!(!host.source.contains("新段落二"), "第三个盒子还没到时间: {}", host.source);
+        let (done2, _) = panel.streaming_box_status().unwrap();
+        assert_eq!(done2, 2, "应完成前两个盒子");
+
+        // 推进足够久直到完成：只提交一次，内容完整，其余章节保持。
+        panel.advance_streaming(10.0, &mut host);
+        assert!(!panel.is_streaming(), "完成后应退出流式状态");
+        assert_eq!(host.stream_commits, 1, "一次流式写入只提交一次撤销组");
+        assert_eq!(host.stream_rollbacks, 0);
+        assert!(host.source.contains("新段落二。"), "{}", host.source);
+        assert!(host.source.contains("# 第二章\n\n其他"), "其余章节不变");
+        assert!(
+            panel.notice.as_deref().unwrap_or("").contains("第 1 节「第一章」"),
+            "完成后应提示修改章节：{:?}",
+            panel.notice
+        );
+        assert!(host.edits.len() >= 4, "应按盒子分多次写入: {:?}", host.edits.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_edit_cancel_rolls_back_without_commit() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# 第一章\n\n旧句子。\n\n# 第二章\n\n其他";
+        let mut host = MemoryHost::streaming(path.clone(), original);
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "旧句子。".into(),
+                new: "这是一段会被中途取消的较长新内容。".into(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        panel.advance_streaming(0.05, &mut host);
+        assert_ne!(host.source, original, "取消前文档应已被部分改写");
+        panel.cancel_streaming(&mut host, "已停止写入，当前文档已恢复");
+        assert!(!panel.is_streaming());
+        assert_eq!(host.stream_commits, 0, "取消不应提交撤销组");
+        assert_eq!(host.stream_rollbacks, 1, "取消应回滚事务");
+        assert_eq!(host.source, original, "取消后应恢复原文");
+        assert_eq!(panel.notice.as_deref(), Some("已停止写入，当前文档已恢复"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_delete_removes_from_tail_and_commits() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# 标题\n\nABCDEFGHIJ";
+        let mut host = MemoryHost::streaming(path, original);
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "ABCDEFGHIJ".into(),
+                new: String::new(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(panel.is_streaming());
+        panel.advance_streaming(0.05, &mut host);
+        assert!(host.source.starts_with("# 标题\n\nA"), "删除应从尾部折叠: {}", host.source);
+        assert!(host.source.len() < original.len());
+        panel.advance_streaming(10.0, &mut host);
+        assert!(!panel.is_streaming());
+        assert_eq!(host.source, "# 标题\n\n");
+        assert_eq!(host.stream_commits, 1);
+        assert!(panel.notice.as_deref().unwrap_or("").contains("删除"), "提示应标明删除：{:?}", panel.notice);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_edits_run_sequentially_after_current_stream_finishes() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# 第一章\n\nAAA\n\nBBB";
+        let mut host = MemoryHost::streaming(path, original);
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "AAA".into(),
+                new: "第一处新内容".into(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert!(panel.is_streaming());
+        // 第二个请求在动画未完成时到达：只排队，不重叠写入。
+        panel.start_editor_edit(
+            EditRequest::ReplaceText {
+                old: "BBB".into(),
+                new: "第二处新内容".into(),
+                occurrence: None,
+            },
+            &mut host,
+            WriteOrigin::Button,
+        );
+        assert_eq!(panel.stream_queue.len(), 1, "后续写入应排队");
+        assert!(!host.source.contains("第二处新内容"), "排队请求不应提前写入");
+        // 完成第一段后，队列自动开始第二段；再推进完成第二段。
+        panel.advance_streaming(10.0, &mut host);
+        assert!(panel.is_streaming(), "队列中的第二段应自动开始动画");
+        assert!(host.source.contains("第一处新内容"));
+        panel.advance_streaming(10.0, &mut host);
+        assert!(!panel.is_streaming());
+        assert!(host.source.contains("第一处新内容"), "{}", host.source);
+        assert!(host.source.contains("第二处新内容"), "{}", host.source);
+        assert_eq!(host.stream_commits, 2, "两段写入各提交一次");
+        assert!(panel.stream_queue.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_fs_write_partial_diff_animates_current_doc() {
+        let (mut panel, dir) = panel_with_assistant_reply("");
+        let path = dir.join("note.md");
+        let original = "# 标题\n\n旧内容。";
+        let mut host = MemoryHost::streaming(path.clone(), original);
+        panel.handle_editor_file_write(
+            path,
+            "# 标题\n\n旧内容。\n\n新增段落。".into(),
+            77,
+            &mut host,
+        );
+        assert!(panel.is_streaming(), "fs 局部差量应走流式写入");
+        assert_eq!(host.source, original, "开始时应等待首帧插入");
+        panel.advance_streaming(0.05, &mut host);
+        assert!(panel.is_streaming());
+        assert!(host.source.starts_with(original), "追加动画应只增长不破坏原文");
+        panel.advance_streaming(10.0, &mut host);
+        assert!(!panel.is_streaming());
+        assert_eq!(host.source, "# 标题\n\n旧内容。\n\n新增段落。");
+        assert_eq!(host.stream_commits, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
