@@ -2813,10 +2813,10 @@ fn status_vsep(ui: &mut egui::Ui, pal: &ToolbarPalette) {
     );
 }
 
-/// 状态栏左侧的模式分段控件：柔和的中性灰轨道里排几段等高开关。
-/// 所有段统一用 12pt 常规字重——切激活时文字宽度不变，后面的段不会左右跳动；
-/// 选中段铺干净卡片底 + 1px 细边、图标与文字转主题强调色；未选中段用石板灰，悬停铺浅底。
-/// 返回被点击那一段对应的命令。
+/// 状态栏左侧的模式开关：三段等高排布，整体不铺轨道底、选中段也不铺卡片底，
+/// 与底部状态栏背景保持一致。所有段统一用 12pt 常规字重——切激活时文字宽度
+/// 不变，后面的段不会左右跳动；选中段仅用主题强调色点亮图标与文字，未选中段
+/// 用石板灰，悬停铺浅底。返回被点击那一段对应的命令。
 fn mode_segmented(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -2828,7 +2828,6 @@ fn mode_segmented(
     const PAD_X: f32 = 9.0;
     const ICON: f32 = 15.0;
     const GAP: f32 = 5.0;
-    let dark = theme.kind.is_dark();
     let font = egui::FontId::proportional(12.0);
     // 先量出每段宽度再一次性分配整块，底盒才不会跟着内容一段段长出来。
     let widths: Vec<f32> = items
@@ -2844,19 +2843,7 @@ fn mode_segmented(
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + TRACK_PAD * 2.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(total, H), egui::Sense::hover());
-    let track_r = egui::CornerRadius::same(6);
     let seg_r = egui::CornerRadius::same(4);
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        // 中性灰轨道：用墨色加极低不透明度，在浅色 #F3F3F3 与深色 #252526 上都浑然一体。
-        let track_fill = Color32::from_rgba_unmultiplied(
-            pal.ink.r(),
-            pal.ink.g(),
-            pal.ink.b(),
-            if dark { 26 } else { 14 },
-        );
-        painter.rect_filled(rect, track_r, track_fill);
-    }
     let mut clicked = None;
     let mut x = rect.left() + TRACK_PAD;
     for ((label, icon, active, cmd), w) in items.iter().zip(widths) {
@@ -2865,20 +2852,9 @@ fn mode_segmented(
         if ui.is_rect_visible(seg) {
             let painter = ui.painter();
             let inner = seg.shrink2(egui::vec2(TRACK_PAD, TRACK_PAD));
-            if *active {
-                let active_bg = if dark {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
-                } else {
-                    Color32::WHITE
-                };
-                painter.rect_filled(inner, seg_r, active_bg);
-                painter.rect_stroke(
-                    inner,
-                    seg_r,
-                    egui::Stroke::new(1.0, pal.pill_border),
-                    egui::StrokeKind::Inside,
-                );
-            } else if resp.hovered() {
+            // 常态（含激活态）不铺底盒，背景直接沿用状态栏底色；只在悬停时给一点
+            // 轻反馈，方便确认可点击区域。
+            if !*active && resp.hovered() {
                 painter.rect_filled(inner, seg_r, pal.hover_bg);
             }
             let fg = if *active {
