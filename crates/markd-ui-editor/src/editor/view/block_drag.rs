@@ -320,6 +320,10 @@ pub(super) fn handle(
 
     let mut finish: Option<Finish> = None;
     let mut changed = false;
+    // 活动块的自定义光标矩形（上一/本帧由编辑框绘制时记录）。悬停导轨若属于
+    // 当前正在编辑的块，竖向高度直接对齐光标，而不是按块矩形上下各内缩 2px：
+    // 首行空段落等紧凑块会明显比光标短一截，看起来像导轨少了一节。
+    let active_caret = active_edit.and_then(|_| state.caret_anchor);
 
     {
         let st = &mut state.block_drag;
@@ -432,7 +436,10 @@ pub(super) fn handle(
                 // 根据当前块矩形重新计算手柄 / 导轨位置（随滚动与块高即时贴合）。
                 if let Some(hb) = st.hover {
                     let rect = block_rects.iter().find(|(i, _)| *i == hb).map(|(_, r)| *r);
-                    let geom = rect.and_then(|r| hover_geometry(r, viewport, content_left));
+                    let caret = (Some(hb) == active_edit)
+                        .then_some(active_caret)
+                        .flatten();
+                    let geom = rect.and_then(|r| hover_geometry(r, viewport, content_left, caret));
                     match geom {
                         Some((grip, rail)) => {
                             st.hover_grip = Some(grip);
@@ -765,7 +772,12 @@ fn drop_target(
     }
 }
 
-fn hover_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<(Rect, Option<Rect>)> {
+fn hover_geometry(
+    block: Rect,
+    viewport: Rect,
+    content_left: f32,
+    active_caret: Option<Rect>,
+) -> Option<(Rect, Option<Rect>)> {
     let view_top = viewport.top() + 8.0;
     let view_bottom = viewport.bottom() - 8.0;
     if block.bottom() < view_top || block.top() > view_bottom {
@@ -792,8 +804,15 @@ fn hover_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<(Rec
         Pos2::new(grip_left.round(), top.round()),
         Vec2::new(GRIP_RECT_W, GRIP_H),
     );
-    let rail_top = (block.top() + 2.0).max(view_top);
-    let rail_bottom = (block.bottom() - 2.0).min(view_bottom);
+    let (rail_top, rail_bottom) = if let Some(caret) = active_caret {
+        // 正在编辑的块：导轨与自定义光标上下严格齐平（同一行框、同一内缩口径）。
+        (
+            caret.top().max(viewport.top()),
+            caret.bottom().min(viewport.bottom()),
+        )
+    } else {
+        ((block.top() + 2.0).max(view_top), (block.bottom() - 2.0).min(view_bottom))
+    };
     let rail = if rail_bottom - rail_top >= 14.0 {
         Some(Rect::from_min_size(
             Pos2::new((content_left - 12.0).round(), rail_top.round()),
@@ -1846,7 +1865,7 @@ mod hover_center_tests {
         let viewport = Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(800.0, 700.0));
         let block = Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(560.0, 420.0));
         let content_left = 120.0;
-        let (top_grip, _) = hover_geometry(block, viewport, content_left).expect("应有手柄");
+        let (top_grip, _) = hover_geometry(block, viewport, content_left, None).expect("应有手柄");
         assert!(
             (top_grip.center().y - block.center().y).abs() < 1.0,
             "手柄中心应对齐块中心：grip={}, block={}",
@@ -1856,10 +1875,26 @@ mod hover_center_tests {
         // hover_geometry 本身已不接收鼠标 y，同块任意鼠标位置自然得到同一矩形；
         // 再确认短块也使用块中心而不是贴块顶。
         let short = Rect::from_min_size(Pos2::new(120.0, 300.0), Vec2::new(560.0, 24.0));
-        let (short_grip, _) = hover_geometry(short, viewport, content_left).expect("应有手柄");
+        let (short_grip, _) = hover_geometry(short, viewport, content_left, None).expect("应有手柄");
         assert!(
             (short_grip.center().y - short.center().y).abs() < 1.0,
             "短块手柄也应对齐块中心"
+        );
+    }
+
+    /// 活动块传入光标矩形时，导轨高度与上下位置必须和光标严格一致，
+    /// 而不是按紧凑块矩形内缩后短一截。
+    #[test]
+    fn active_caret_sets_rail_vertical_bounds() {
+        let viewport = Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(800.0, 700.0));
+        let block = Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(560.0, 18.0));
+        let caret = Rect::from_min_max(Pos2::new(120.0, 54.0), Pos2::new(122.0, 76.0));
+        let (_, rail) = hover_geometry(block, viewport, 120.0, Some(caret)).expect("应有手柄");
+        let rail = rail.expect("活动块应有导轨");
+        assert!(
+            (rail.top() - caret.top()).abs() < 0.01
+                && (rail.bottom() - caret.bottom()).abs() < 0.01,
+            "导轨应与光标同高同位置：rail={rail:?}, caret={caret:?}"
         );
     }
 
@@ -1869,7 +1904,7 @@ mod hover_center_tests {
     fn first_line_block_grip_aligns_with_block_center_at_viewport_top() {
         let viewport = Rect::from_min_size(Pos2::new(1.0, 168.0), Vec2::new(1270.0, 595.0));
         let line = Rect::from_min_size(Pos2::new(52.8, 168.0), Vec2::new(1143.0, 28.675));
-        let (grip, _) = hover_geometry(line, viewport, 52.8).expect("应有手柄");
+        let (grip, _) = hover_geometry(line, viewport, 52.8, None).expect("应有手柄");
         assert!(
             (grip.center().y - line.center().y).abs() < 0.6,
             "首行手柄中心应贴着块中心：grip={}, block={}",
@@ -1885,7 +1920,7 @@ mod hover_center_tests {
         // 紧凑空块（9px）在首行时手柄中心应与空行光标中心
         // （block.top + blank_edit_height/2，默认 16×1.5/2 = 12px）对齐。
         let blank = Rect::from_min_size(Pos2::new(52.8, 168.0), Vec2::new(1143.0, 9.0));
-        let (blank_grip, _) = hover_geometry(blank, viewport, 52.8).expect("应有手柄");
+        let (blank_grip, _) = hover_geometry(blank, viewport, 52.8, None).expect("应有手柄");
         let cursor_cy = blank.top() + 12.0;
         assert!(
             (blank_grip.center().y - cursor_cy).abs() < 1.0,

@@ -1095,3 +1095,75 @@ fn plus_and_grip_stay_fixed_and_slide_smoothly_between_block_centers() {
         done.center().y
     );
 }
+
+/// 回归：新建文档后回车出两行、再点回第一行时，左侧悬停导轨（紫色标记线）
+/// 必须和该行自定义光标上下齐平，不能因空段落块高偏小而短一截。
+#[test]
+fn active_first_line_hover_rail_matches_caret_height_after_two_enters() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    let enter = || vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter());
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter());
+    for _ in 0..2 {
+        run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    assert!(doc.blocks.len() >= 2, "连续两次回车后应至少有两行");
+    // 点回第一行，让活动块与光标回到首行。
+    let r0 = block_rect(&state, 0);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![pointer_button(r0.center(), true)],
+    );
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![pointer_button(r0.center(), false)],
+    );
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    assert_eq!(state.active, 0, "点击后活动块应回到第一行");
+    assert_eq!(state.block_drag.hover, Some(0), "第一行应显示悬浮手柄与导轨");
+    let rail = state
+        .block_drag
+        .hover_rail
+        .expect("首行活动块应有悬停导轨");
+    let caret = state.caret_anchor.expect("活动块应记录自定义光标矩形");
+    assert!(
+        (rail.top() - caret.top()).abs() <= 0.5
+            && (rail.bottom() - caret.bottom()).abs() <= 0.5,
+        "活动行导轨应与光标上下齐平：rail={rail:?}, caret={caret:?}"
+    );
+}
+
