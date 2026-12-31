@@ -1274,49 +1274,74 @@ fn cloud_dir_hint(state: &CloudUiState) -> String {
 // 云功能设置弹窗（文档云同步 / 同步文件夹）
 // ---------------------------------------------------------------------------
 
-/// WPS 风格的两段式设置面板：文档云同步开关 + 同步文件夹（本地 ⇄ 云端双向对齐）。
+/// 紧凑两段式设置面板：文档云同步开关 + 同步文件夹（本地 ⇄ 云端双向对齐）。
 fn cloud_settings_window(
     ctx: &egui::Context,
     theme: &Theme,
     icons: &mut IconCache,
     state: &mut CloudUiState,
 ) {
-    let mut open = true;
+    const WIN_W: f32 = 536.0;
+    let mut close = false;
     let win_frame = egui::Frame::new()
         .fill(theme.bg)
         .stroke(Stroke::new(1.0, theme.border))
-        .corner_radius(14.0)
-        .inner_margin(Margin::same(20));
-    egui::Window::new(RichText::new("云功能设置").size(16.0).strong().color(theme.text))
+        .corner_radius(12.0)
+        .inner_margin(Margin::same(16));
+    egui::Window::new(RichText::new("云功能设置").size(15.0).strong().color(theme.text))
         .id(egui::Id::unique("cloud_feature_settings"))
-        .open(&mut open)
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(win_frame)
-        .default_width(600.0)
+        .default_width(WIN_W)
         .show(ctx, |ui| {
-            ui.set_width(600.0);
+            ui.set_width(WIN_W);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            doc_sync_card(ui, theme, icons, state);
-            ui.add_space(12.0);
-            folder_sync_card(ui, theme, icons, state);
-            ui.add_space(10.0);
+            // 自绘标题栏：浅色底 + 云图标 + 标题 + 右侧关闭按钮，去掉系统灰条
             ui.horizontal(|ui| {
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "双向同步：本地删除会同步删除云端文件；云端删除会把本地文件移入本机回收站（~/.markd/cloud/trash/folder-sync），可随时找回。",
-                        )
-                        .size(11.5)
-                        .color(theme.dim),
-                    )
-                    .wrap(),
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (ir, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                ui.painter().rect_filled(
+                    ir,
+                    CornerRadius::same(7),
+                    alpha(theme.accent, if is_dark(theme) { 46 } else { 24 }),
                 );
+                icons.paint_ui(ui, ir.shrink(5.0), "arch:cloud", 16.0, theme.accent);
+                ui.label(RichText::new("云功能设置").size(15.0).strong().color(theme.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (cr, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(cr, CornerRadius::same(6), hover_bg(theme));
+                    }
+                    let c = cr.center();
+                    let col = if resp.hovered() { theme.text } else { theme.dim };
+                    let stroke = Stroke::new(1.5, col);
+                    ui.painter().line_segment([c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)], stroke);
+                    ui.painter().line_segment([c + vec2(4.5, -4.5), c + vec2(-4.5, 4.5)], stroke);
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        close = true;
+                    }
+                });
             });
+            ui.add_space(10.0);
+            doc_sync_card(ui, theme, icons, state);
+            ui.add_space(8.0);
+            folder_sync_card(ui, theme, icons, state);
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "双向同步：本地删除会同步删除云端文件；云端删除会把本地文件移入本机回收站（~/.markd/cloud/trash/folder-sync），可随时找回。",
+                    )
+                    .size(11.0)
+                    .color(theme.dim),
+                )
+                .wrap(),
+            );
         });
-    if !open {
+    if close {
         state.folder_panel_open = false;
     }
 }
@@ -1326,12 +1351,12 @@ fn settings_card(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(surface(theme))
         .stroke(Stroke::new(1.0, hairline(theme)))
-        .corner_radius(12.0)
+        .corner_radius(10.0)
         .inner_margin(Margin {
-            left: 16,
-            right: 16,
-            top: 14,
-            bottom: 14,
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 12,
         })
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 2.0).max(0.0));
@@ -1342,12 +1367,12 @@ fn settings_card(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
 
 /// 小标签胶囊（如「自动上云」）。
 fn tag_pill(ui: &mut Ui, theme: &Theme, text: &str, color: Color32) {
-    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(11.0), color);
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 18.0), Sense::hover());
+    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(10.5), color);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 17.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(4), alpha(color, if is_dark(theme) { 40 } else { 24 }));
     ui.painter().galley(
-        pos2(rect.left() + 7.0, rect.center().y - g.size().y * 0.5),
+        pos2(rect.left() + 6.0, rect.center().y - g.size().y * 0.5),
         g,
         color,
     );
@@ -1357,8 +1382,8 @@ fn tag_pill(ui: &mut Ui, theme: &Theme, text: &str, color: Color32) {
 fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
     settings_card(ui, theme, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new("文档云同步").size(14.5).strong().color(theme.text));
+            ui.spacing_mut().item_spacing.x = 7.0;
+            ui.label(RichText::new("文档云同步").size(14.0).strong().color(theme.text));
             tag_pill(ui, theme, "自动上云", theme.accent);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let cur = state.doc_sync_enabled;
@@ -1374,8 +1399,8 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
                     v.active.weak_bg_fill = hover_bg(theme);
                     v.open.weak_bg_fill = hover_bg(theme);
                     egui::ComboBox::from_id_salt("cloud_doc_sync_switch")
-                        .width(64.0)
-                        .selected_text(RichText::new(if cur { "已开启  ⌄" } else { "已关闭  ⌄" }).size(13.0).color(color))
+                        .width(60.0)
+                        .selected_text(RichText::new(if cur { "已开启  ⌄" } else { "已关闭  ⌄" }).size(12.5).color(color))
                         .show_ui(ui, |ui| {
                             if ui.selectable_label(cur, RichText::new("已开启").color(theme.text)).clicked() && !cur {
                                 state.set_doc_sync(true);
@@ -1387,30 +1412,30 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
                 });
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.add(
             egui::Label::new(
                 RichText::new("文档在编辑器中保存时自动上传到云端，保留历史版本，防止资料丢失。")
-                    .size(12.5)
+                    .size(12.0)
                     .color(theme.dim),
             )
             .wrap(),
         );
-        ui.add_space(12.0);
+        ui.add_space(9.0);
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, hairline(theme)));
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
-            icons.paint_ui(ui, r.shrink(1.0), "arch:cloud", 14.0, theme.accent);
-            ui.label(RichText::new("上传到").size(12.5).color(theme.dim));
-            ui.label(RichText::new(state.active_name()).size(12.5).color(theme.text));
-            ui.label(RichText::new(" / 我的设备").size(12.5).color(theme.dim));
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (r, _) = ui.allocate_exact_size(vec2(15.0, 16.0), Sense::hover());
+            icons.paint_ui(ui, r.shrink(1.0), "arch:cloud", 13.0, theme.accent);
+            ui.label(RichText::new("上传到").size(11.5).color(theme.dim));
+            ui.label(RichText::new(state.active_name()).size(11.5).color(theme.text));
+            ui.label(RichText::new(" / 我的设备").size(11.5).color(theme.dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let dev = state.device_id();
                 let short: String = dev.chars().take(8).collect();
-                ui.label(RichText::new(format!("设备 {short}")).size(11.5).color(theme.dim));
+                ui.label(RichText::new(format!("设备 {short}")).size(11.0).color(theme.dim));
             });
         });
     });
@@ -1425,8 +1450,8 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         // 标题行（整行可点，折叠/展开）
         let header_resp = ui
             .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(RichText::new("同步文件夹").size(14.5).strong().color(theme.text));
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.label(RichText::new("同步文件夹").size(14.0).strong().color(theme.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (status, color) = if total == 0 {
                         ("未开启".to_string(), theme.dim)
@@ -1435,18 +1460,16 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                     } else {
                         ("已暂停".to_string(), theme.dim)
                     };
-                    ui.label(RichText::new(status).size(12.5).color(color));
-                    let (cr, _) = ui.allocate_exact_size(vec2(16.0, 20.0), Sense::hover());
+                    ui.label(RichText::new(status).size(12.0).color(color));
+                    let (cr, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
                     let cy = cr.center().y;
                     let cx = cr.center().x;
                     let stroke = Stroke::new(1.4, theme.dim);
                     if state.folder_section_open {
-                        // 展开：向下箭头
                         let p = ui.painter();
                         p.line_segment([pos2(cx - 4.0, cy - 2.0), pos2(cx, cy + 2.2)], stroke);
                         p.line_segment([pos2(cx + 4.0, cy - 2.0), pos2(cx, cy + 2.2)], stroke);
                     } else {
-                        // 折叠：向右箭头
                         let p = ui.painter();
                         p.line_segment([pos2(cx - 2.0, cy - 4.0), pos2(cx + 2.2, cy)], stroke);
                         p.line_segment([pos2(cx + 2.2, cy), pos2(cx - 2.0, cy + 4.0)], stroke);
@@ -1461,32 +1484,32 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         if header_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        ui.add_space(4.0);
+        ui.add_space(3.0);
         ui.add(
             egui::Label::new(
                 RichText::new("指定一个本地文件夹，与云端目录保持双向同步：本地增删改会同步到云端，云端改动也会同步回本地。")
-                    .size(12.5)
+                    .size(12.0)
                     .color(theme.dim),
             )
             .wrap(),
         );
 
-        // 折叠态：只显示一行入口（与截图一致：蓝色文件夹 + 同步文件夹 / 未开启 >）
+        // 折叠态：只显示一行入口
         if !state.folder_section_open {
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             let row = ui
                 .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    icons.paint_ui(ui, r.shrink(1.0), "arch:folder-4-line", 18.0, theme.accent);
-                    ui.label(RichText::new("同步文件夹").size(13.5).color(theme.text));
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    icons.paint_ui(ui, r.shrink(1.0), "arch:folder-4-line", 17.0, theme.accent);
+                    ui.label(RichText::new("同步文件夹").size(13.0).color(theme.text));
                     ui.label(
                         RichText::new(if total == 0 { "未开启".to_string() } else { format!("{total} 个文件夹") })
-                            .size(12.5)
+                            .size(12.0)
                             .color(theme.dim),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (cr, _) = ui.allocate_exact_size(vec2(16.0, 20.0), Sense::hover());
+                        let (cr, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
                         let c = cr.center();
                         let stroke = Stroke::new(1.4, theme.dim);
                         ui.painter().line_segment([pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 2.2, c.y)], stroke);
@@ -1504,23 +1527,23 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
             return;
         }
 
-        ui.add_space(12.0);
+        ui.add_space(9.0);
 
         // 已有链接
         if links.is_empty() {
             egui::Frame::new()
                 .fill(if is_dark(theme) { theme.panel } else { theme.table_head })
-                .corner_radius(10.0)
-                .inner_margin(Margin::symmetric(14, 12))
+                .corner_radius(8.0)
+                .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
                     ui.set_width((ui.available_width() - 2.0).max(0.0));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                        icons.paint_ui(ui, r.shrink(2.0), "arch:folder-4-line", 15.0, theme.accent);
+                        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        icons.paint_ui(ui, r.shrink(2.0), "arch:folder-4-line", 14.0, theme.accent);
                         ui.label(
                             RichText::new("还没有关联的文件夹，在下方选择本地文件夹和云端目录即可开启。")
-                                .size(12.5)
+                                .size(12.0)
                                 .color(theme.dim),
                         );
                     });
@@ -1528,18 +1551,20 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         } else {
             for (i, item) in links.iter().enumerate() {
                 if i > 0 {
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                 }
                 folder_link_row(ui, theme, icons, state, item);
             }
         }
 
         // 新增关联表单
-        ui.add_space(14.0);
-        ui.label(RichText::new("新增同步文件夹").size(12.5).strong().color(theme.dim));
-        ui.add_space(8.0);
+        ui.add_space(10.0);
+        let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().line_segment([sep.left_center(), sep.right_center()], Stroke::new(1.0, hairline(theme)));
+        ui.add_space(9.0);
+        ui.label(RichText::new("新增同步文件夹").size(12.0).strong().color(theme.text));
+        ui.add_space(6.0);
 
-        // 云盘选择
         let mut options: Vec<(String, String)> = vec![(OFFICIAL_PROVIDER_ID.to_string(), "Markd 官方云盘".to_string())];
         for (c, _) in &state.providers {
             options.push((c.id.clone(), c.name.clone()));
@@ -1550,59 +1575,75 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         if !options.iter().any(|(id, _)| *id == state.folder_draft_provider) {
             state.folder_draft_provider = options[0].0.clone();
         }
-        field_label(ui, theme, "云盘");
-        let cur_provider = state.folder_draft_provider.clone();
-        let cur_name = options
-            .iter()
-            .find(|(id, _)| *id == cur_provider)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| "选择云盘".to_string());
         let form_w = ui.available_width();
-        egui::ComboBox::from_id_salt("folder_draft_provider")
-            .width(form_w - 4.0)
-            .selected_text(RichText::new(cur_name).size(13.0).color(theme.text))
-            .show_ui(ui, |ui| {
-                for (id, name) in &options {
-                    let selected = *id == state.folder_draft_provider;
-                    if ui.selectable_label(selected, RichText::new(name).color(theme.text)).clicked() {
-                        state.folder_draft_provider = id.clone();
-                    }
-                }
-            });
-        ui.add_space(10.0);
+        let gap = 10.0;
+        let prov_w = 176.0_f32.min(form_w * 0.42);
+        let cloud_w = (form_w - prov_w - gap).max(140.0);
 
-        // 云端目录
-        field_label(ui, theme, "云端目录");
-        let input_w = (form_w - 4.0).max(120.0);
-        input_field(
-            ui,
-            theme,
-            &mut state.folder_draft_cloud,
-            "留空 = 云盘根目录，例如：笔记/项目",
-            input_w,
-            32.0,
-            Some("arch:folder-4-line"),
-            icons,
-        );
-        ui.add_space(10.0);
+        // 第一行：云盘 + 云端目录并排，省掉一行高度
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(prov_w);
+                ui.label(RichText::new("云盘").size(11.5).color(theme.dim));
+                ui.add_space(3.0);
+                let cur_provider = state.folder_draft_provider.clone();
+                let cur_name = options
+                    .iter()
+                    .find(|(id, _)| *id == cur_provider)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| "选择云盘".to_string());
+                ui.scope(|ui| {
+                    ui.spacing_mut().button_padding = vec2(8.0, 6.0);
+                    egui::ComboBox::from_id_salt("folder_draft_provider")
+                        .width(prov_w - 2.0)
+                        .selected_text(RichText::new(cur_name).size(12.5).color(theme.text))
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &options {
+                                let selected = *id == state.folder_draft_provider;
+                                if ui.selectable_label(selected, RichText::new(name).color(theme.text)).clicked() {
+                                    state.folder_draft_provider = id.clone();
+                                }
+                            }
+                        });
+                });
+            });
+            ui.vertical(|ui| {
+                ui.set_width(cloud_w);
+                ui.label(RichText::new("云端目录").size(11.5).color(theme.dim));
+                ui.add_space(3.0);
+                input_field(
+                    ui,
+                    theme,
+                    &mut state.folder_draft_cloud,
+                    "留空 = 云盘根目录，例如：笔记/项目",
+                    cloud_w,
+                    30.0,
+                    Some("arch:folder-4-line"),
+                    icons,
+                );
+            });
+        });
+        ui.add_space(7.0);
 
         // 本地文件夹
-        field_label(ui, theme, "本地文件夹");
+        ui.label(RichText::new("本地文件夹").size(11.5).color(theme.dim));
+        ui.add_space(3.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let picker_w = 104.0;
-            let field_w = (form_w - picker_w - 8.0).max(160.0);
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let picker_w = 98.0;
+            let field_w = (form_w - picker_w - 7.0).max(160.0);
             input_field(
                 ui,
                 theme,
                 &mut state.folder_draft_local,
                 "本机文件夹的绝对路径，例如：/Users/me/笔记",
                 field_w,
-                32.0,
+                30.0,
                 Some("arch:hard-drive-3-line"),
                 icons,
             );
-            if btn(ui, theme, icons, Some("arch:folder-open-line"), "选择文件夹…", BtnStyle::Secondary, 32.0).clicked() {
+            if btn(ui, theme, icons, Some("arch:folder-open-line"), "选择文件夹…", BtnStyle::Secondary, 30.0).clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     state.folder_draft_local = dir.to_string_lossy().to_string();
                     if state.folder_draft_cloud.trim().is_empty() {
@@ -1613,7 +1654,7 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                 }
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(8.0);
 
         // 校验提示 + 操作按钮
         let local_trim = state.folder_draft_local.trim().to_string();
@@ -1626,14 +1667,14 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
             None
         };
         if let Some(msg) = local_msg {
-            ui.label(RichText::new(msg).size(12.0).color(RED));
-            ui.add_space(6.0);
+            ui.label(RichText::new(msg).size(11.5).color(RED));
+            ui.add_space(4.0);
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 7.0;
             let can_add = local_ok;
             ui.add_enabled_ui(can_add, |ui| {
-                if btn(ui, theme, icons, Some("arch:cloud"), "开启同步", BtnStyle::Primary, 32.0).clicked() {
+                if btn(ui, theme, icons, Some("arch:cloud"), "开启同步", BtnStyle::Primary, 30.0).clicked() {
                     let provider = state.folder_draft_provider.clone();
                     let cloud = state.folder_draft_cloud.trim().to_string();
                     state.folder_add(provider, cloud, local_trim.clone());
@@ -1641,21 +1682,15 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                     state.folder_draft_local.clear();
                 }
             });
-            if btn(ui, theme, icons, None, "清空", BtnStyle::Ghost, 32.0).clicked() {
+            if btn(ui, theme, icons, None, "清空", BtnStyle::Ghost, 30.0).clicked() {
                 state.folder_draft_cloud.clear();
                 state.folder_draft_local.clear();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("自动每 10 秒巡检一次，也可随时手动立即同步").size(11.5).color(theme.dim));
+                ui.label(RichText::new("自动每 10 秒巡检一次，也可随时手动立即同步").size(11.0).color(theme.dim));
             });
         });
     });
-}
-
-/// 表单里的小标题（字段名）。
-fn field_label(ui: &mut Ui, theme: &Theme, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(theme.dim));
-    ui.add_space(4.0);
 }
 
 /// 一条已关联的同步文件夹：路径、状态、操作按钮。
@@ -1683,28 +1718,28 @@ fn folder_link_row(
     egui::Frame::new()
         .fill(if is_dark(theme) { theme.panel } else { theme.table_head })
         .stroke(Stroke::new(1.0, hairline(theme)))
-        .corner_radius(10.0)
-        .inner_margin(Margin::symmetric(12, 10))
+        .corner_radius(8.0)
+        .inner_margin(Margin::symmetric(10, 9))
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 2.0).max(0.0));
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(r, CornerRadius::same(8), alpha(theme.accent, if is_dark(theme) { 44 } else { 24 }));
-                icons.paint_ui(ui, r.shrink(6.0), "arch:folder-4-line", 18.0, if paused { theme.dim } else { theme.accent });
+                    .rect_filled(r, CornerRadius::same(7), alpha(theme.accent, if is_dark(theme) { 44 } else { 24 }));
+                icons.paint_ui(ui, r.shrink(5.0), "arch:folder-4-line", 16.0, if paused { theme.dim } else { theme.accent });
                 // 左侧文字列固定宽度，给右侧操作按钮留出空间，避免长路径把按钮挤到文字上
                 let confirming_now = state.folder_confirm_remove.as_deref() == Some(link.id.as_str());
-                let actions_w = if confirming_now { 152.0 } else { 208.0 };
-                let text_w = (ui.available_width() - actions_w - 6.0).max(140.0);
-                ui.allocate_ui_with_layout(vec2(text_w, 38.0), Layout::top_down(Align::LEFT), |ui| {
+                let actions_w = if confirming_now { 136.0 } else { 190.0 };
+                let text_w = (ui.available_width() - actions_w - 4.0).max(140.0);
+                ui.allocate_ui_with_layout(vec2(text_w, 34.0), Layout::top_down(Align::LEFT), |ui| {
                     ui.set_width(text_w);
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         ui.add(
-                            egui::Label::new(RichText::new(ellipsis_str(&local_name, 18)).size(13.5).strong().color(theme.text))
+                            egui::Label::new(RichText::new(ellipsis_str(&local_name, 16)).size(13.0).strong().color(theme.text))
                                 .truncate(),
                         );
                         let (tag, color) = if paused {
@@ -1722,42 +1757,42 @@ fn folder_link_row(
                     });
                     let path_line = format!(
                         "本地 {}  ⇄  云端 {} / {}",
-                        ellipsis_str(&link.local_root, 22),
+                        ellipsis_str(&link.local_root, 20),
                         provider_name,
                         cloud_display
                     );
                     ui.add(
-                        egui::Label::new(RichText::new(ellipsis_str(&path_line, 52)).size(11.5).color(theme.dim))
+                        egui::Label::new(RichText::new(ellipsis_str(&path_line, 48)).size(11.0).color(theme.dim))
                             .truncate(),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
                     let confirming = state.folder_confirm_remove.as_deref() == Some(link.id.as_str());
                     if confirming {
-                        if btn(ui, theme, icons, None, "确认解除", BtnStyle::DangerSoft, 26.0).clicked() {
+                        if btn(ui, theme, icons, None, "确认解除", BtnStyle::DangerSoft, 24.0).clicked() {
                             state.folder_remove(&link.id);
                         }
-                        if btn(ui, theme, icons, None, "取消", BtnStyle::Ghost, 26.0).clicked() {
+                        if btn(ui, theme, icons, None, "取消", BtnStyle::Ghost, 24.0).clicked() {
                             state.folder_confirm_remove = None;
                         }
                     } else {
-                        if btn(ui, theme, icons, None, "解除关联", BtnStyle::GhostDanger, 26.0).clicked() {
+                        if btn(ui, theme, icons, None, "解除关联", BtnStyle::GhostDanger, 24.0).clicked() {
                             state.folder_confirm_remove = Some(link.id.clone());
                         }
                         let toggle_label = if paused { "恢复" } else { "暂停" };
-                        if btn(ui, theme, icons, None, toggle_label, BtnStyle::Ghost, 26.0).clicked() {
+                        if btn(ui, theme, icons, None, toggle_label, BtnStyle::Ghost, 24.0).clicked() {
                             state.folder_set_enabled(&link.id, paused);
                         }
                         ui.add_enabled_ui(!item.syncing, |ui| {
-                            if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 26.0).clicked() {
+                            if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 24.0).clicked() {
                                 state.folder_sync_now(&link.id);
                             }
                         });
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (color, text) = if paused {
@@ -1775,9 +1810,9 @@ fn folder_link_row(
                         format!("{} · {}", fmt_time(item.last_sync_ms), item.summary),
                     )
                 };
-                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, color);
-                ui.label(RichText::new(text).size(12.0).color(color));
+                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 14.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 2.7, color);
+                ui.label(RichText::new(text).size(11.5).color(color));
             });
         });
 }
