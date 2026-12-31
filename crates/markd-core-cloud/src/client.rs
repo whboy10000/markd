@@ -136,10 +136,32 @@ impl CloudClient {
         headers: &[(&str, String)],
         body: Option<&[u8]>,
     ) -> Result<(u16, ureq::http::HeaderMap, Vec<u8>)> {
+        self.send_with_url(method, path, || self.url(path, query), headers, body)
+    }
+
+    /// 发出 `/api/v1/...` 级别的请求（分享 / 团队空间等不在 `/api/v1/cloud` 前缀下的接口）。
+    fn send_api(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, ureq::http::HeaderMap, Vec<u8>)> {
+        self.send_with_url(method, path, || format!("{}/api/v1{path}", self.base_url), headers, body)
+    }
+
+    fn send_with_url<F: Fn() -> String>(
+        &self,
+        method: &str,
+        path: &str,
+        url_of: F,
+        headers: &[(&str, String)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, ureq::http::HeaderMap, Vec<u8>)> {
         let mut refreshed = false;
         loop {
             let token = self.token.token()?.unwrap_or_default();
-            let url = self.url(path, query);
+            let url = url_of();
             let mut b = ureq::http::Request::builder().method(method).uri(&url);
             if !token.is_empty() {
                 b = b.header("Authorization", format!("Bearer {token}"));
@@ -468,6 +490,113 @@ impl CloudClient {
             return Err(CloudError::NotFound(format!("{file_id}@{rev}")));
         }
         self.expect_ok(status, body)
+    }
+
+    // ── 云盘第三轮：分享链接 ──────────────────────────────────────────────
+
+    fn api_json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let raw = body.map(|v| serde_json::to_vec(v)).transpose()?;
+        let headers = if raw.is_some() {
+            vec![("Content-Type", "application/json".to_string())]
+        } else {
+            Vec::new()
+        };
+        let (status, _, resp) = self.send_api(method, path, &headers, raw.as_deref())?;
+        let resp = self.expect_ok(status, resp)?;
+        if resp.is_empty() {
+            Ok(serde_json::Value::Null)
+        } else {
+            Ok(serde_json::from_slice(&resp)?)
+        }
+    }
+
+    pub fn create_share(&self, req: &serde_json::Value) -> Result<serde_json::Value> {
+        self.api_json("POST", "/cloud/shares", Some(req))
+    }
+
+    pub fn list_shares(&self, file_id: Option<&str>, space_id: Option<&str>) -> Result<serde_json::Value> {
+        let mut path = "/cloud/shares".to_string();
+        if let Some(fid) = file_id {
+            path.push_str(&format!("?file_id={fid}"));
+        } else if let Some(sid) = space_id {
+            path.push_str(&format!("?space_id={sid}"));
+        }
+        self.api_json("GET", &path, None)
+    }
+
+    pub fn update_share(&self, share_id: &str, req: &serde_json::Value) -> Result<serde_json::Value> {
+        self.api_json("PATCH", &format!("/cloud/shares/{share_id}"), Some(req))
+    }
+
+    pub fn revoke_share(&self, share_id: &str) -> Result<serde_json::Value> {
+        self.api_json("POST", &format!("/cloud/shares/{share_id}/revoke"), Some(&serde_json::json!({})))
+    }
+
+    pub fn delete_share(&self, share_id: &str) -> Result<serde_json::Value> {
+        self.api_json("DELETE", &format!("/cloud/shares/{share_id}"), None)
+    }
+
+    // ── 云盘第三轮：团队空间 ──────────────────────────────────────────────
+
+    pub fn list_spaces(&self) -> Result<serde_json::Value> {
+        self.api_json("GET", "/spaces", None)
+    }
+
+    pub fn create_space(&self, name: &str, description: &str) -> Result<serde_json::Value> {
+        self.api_json("POST", "/spaces", Some(&serde_json::json!({"name": name, "description": description})))
+    }
+
+    pub fn update_space(&self, space_id: &str, req: &serde_json::Value) -> Result<serde_json::Value> {
+        self.api_json("PATCH", &format!("/spaces/{space_id}"), Some(req))
+    }
+
+    pub fn delete_space(&self, space_id: &str) -> Result<serde_json::Value> {
+        self.api_json("DELETE", &format!("/spaces/{space_id}"), None)
+    }
+
+    pub fn list_space_members(&self, space_id: &str) -> Result<serde_json::Value> {
+        self.api_json("GET", &format!("/spaces/{space_id}/members"), None)
+    }
+
+    pub fn update_space_member_role(&self, space_id: &str, user_id: i64, role: &str) -> Result<serde_json::Value> {
+        self.api_json("PATCH", &format!("/spaces/{space_id}/members/{user_id}"), Some(&serde_json::json!({"role": role})))
+    }
+
+    pub fn remove_space_member(&self, space_id: &str, user_id: i64) -> Result<serde_json::Value> {
+        self.api_json("DELETE", &format!("/spaces/{space_id}/members/{user_id}"), None)
+    }
+
+    pub fn leave_space(&self, space_id: &str) -> Result<serde_json::Value> {
+        self.api_json("POST", &format!("/spaces/{space_id}/leave"), Some(&serde_json::json!({})))
+    }
+
+    pub fn transfer_space_owner(&self, space_id: &str, user_id: i64) -> Result<serde_json::Value> {
+        self.api_json("POST", &format!("/spaces/{space_id}/transfer-owner"), Some(&serde_json::json!({"user_id": user_id})))
+    }
+
+    pub fn create_space_invite(&self, space_id: &str, role: &str, expires_in_seconds: Option<i64>, max_uses: Option<i32>) -> Result<serde_json::Value> {
+        self.api_json(
+            "POST",
+            &format!("/spaces/{space_id}/invites"),
+            Some(&serde_json::json!({"role": role, "expires_in_seconds": expires_in_seconds, "max_uses": max_uses})),
+        )
+    }
+
+    pub fn list_space_invites(&self, space_id: &str) -> Result<serde_json::Value> {
+        self.api_json("GET", &format!("/spaces/{space_id}/invites"), None)
+    }
+
+    pub fn revoke_space_invite(&self, space_id: &str, invite_id: &str) -> Result<serde_json::Value> {
+        self.api_json("DELETE", &format!("/spaces/{space_id}/invites/{invite_id}"), None)
+    }
+
+    pub fn accept_space_invite(&self, token: &str) -> Result<serde_json::Value> {
+        self.api_json("POST", &format!("/invites/{token}/accept"), Some(&serde_json::json!({})))
     }
 }
 
