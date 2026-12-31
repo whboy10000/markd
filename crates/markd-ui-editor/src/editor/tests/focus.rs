@@ -340,6 +340,111 @@ fn blank_click_on_existing_blank_line_activates_it() {
     assert_eq!(state.last_cursor, 0, "空行光标应在行首");
 }
 
+/// 回归：点击两段之间已有的 Markdown 分隔空行时，空行立即按完整段落高度展开，
+/// 光标落在段落行中心；输入文字变回普通段落时块顶与下方内容都不再跳动。
+#[allow(deprecated)]
+#[test]
+fn clicking_existing_blank_separator_expands_before_typing_without_jump() {
+    let mut doc = Document::new("第一段\n\n第二段", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    let blank_idx = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Blank { .. }))
+        .expect("两段之间应有一个空行块");
+    let next_idx = blank_idx + 1;
+    let rect_of = |state: &EditorState, i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(k, _)| *k == i)
+            .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形: {:?}", state.last_block_rects))
+    };
+    let caret_rect = |shapes: &[egui::epaint::ClippedShape]| -> egui::Rect {
+        let color = egui::Color32::from_rgb(0x7c, 0x5c, 0xff);
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == color && r.rect.width() <= 2.5 => Some(r.rect),
+                _ => None,
+            })
+            .expect("编辑态应画出自定义光标")
+    };
+    let before_blank = rect_of(&state, blank_idx);
+    assert!(
+        before_blank.height() < theme.blank_edit_height() * 0.6,
+        "未激活的 Markdown 分隔空行应保持紧凑占位：{before_blank:?}"
+    );
+
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        before_blank.center(),
+    );
+    assert_eq!(state.active, blank_idx, "点击后应激活空行块");
+    let expanded = rect_of(&state, blank_idx);
+    assert!(
+        (expanded.height() - theme.blank_edit_height()).abs() <= 1.0,
+        "点击空行后应立即占用完整段落行高，而不是 9px 紧凑占位：{expanded:?} 期望 {:.1}",
+        theme.blank_edit_height()
+    );
+    let before_shapes =
+        run_editor_frame_shapes(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    let before_caret = caret_rect(&before_shapes);
+    assert!(
+        before_caret.top() >= expanded.top() - 1.0 && before_caret.bottom() <= expanded.bottom() + 1.0,
+        "光标应完整落在展开后的空行块内，不能溢出到上下两块之间：caret={before_caret:?} block={expanded:?}"
+    );
+    let next_top_before_typing = rect_of(&state, next_idx).top();
+
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Text("新段落".into())],
+    );
+    for _ in 0..2 {
+        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    assert!(
+        matches!(doc.blocks.get(blank_idx), Some(Block::Paragraph { .. })),
+        "落字后空行应变成普通段落：{:?}",
+        doc.blocks.get(blank_idx)
+    );
+    let after_shapes =
+        run_editor_frame_shapes(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    let after_caret = caret_rect(&after_shapes);
+    let after_block = rect_of(&state, blank_idx);
+    assert!(
+        (after_block.top() - expanded.top()).abs() <= 1.0,
+        "落字时块顶不能跳动：before={expanded:?} after={after_block:?}"
+    );
+    assert!(
+        (after_caret.center().y - before_caret.center().y).abs() <= 1.0,
+        "落字时光标不能上下跳：before={before_caret:?} after={after_caret:?}"
+    );
+    assert!(
+        (rect_of(&state, next_idx).top() - next_top_before_typing).abs() <= 1.0,
+        "落字时下方段落不能被顶下去：before={next_top_before_typing:.1} after={:.1}",
+        rect_of(&state, next_idx).top()
+    );
+}
+
 /// 表格在文末时点表格下方空白：立即在表格后出现新空段并聚焦，
 /// 不再把光标留在表格单元格里没有反应。
 #[allow(deprecated)]

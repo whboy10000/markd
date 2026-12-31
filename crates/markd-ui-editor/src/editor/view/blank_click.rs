@@ -248,6 +248,13 @@ pub(in crate::editor) fn apply_blank_click(
                 .unwrap_or(0)
         };
         state.active = target;
+        // 点击已有 Markdown 分隔空行时，把它按「完整段落空行」排版（与回车新建的
+        // 空段落同一口径），否则 9px 的紧凑占位里画不下一整行光标：光标会溢出到
+        // 上下两块之间，输入第一个字后空行变成普通段落、整块突然撑开，光标和下方
+        // 内容一起跳一截。点亮即展开，光标落在正常段落行中心，落字时版式不变。
+        if matches!(doc.blocks.get(target), Some(Block::Blank { .. })) {
+            state.enter_blanks.insert(target);
+        }
         if inserted {
             state.blank_marker = Some(target);
         }
