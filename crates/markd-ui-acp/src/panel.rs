@@ -6244,6 +6244,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("markd-ui-acp-mcp-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        // 不依赖 CI 是否安装 Copilot CLI，否则 selected_agent() 会过滤掉 copilot 而退回 stdio。
+        assume_agents_installed(&mut panel);
         assert!(
             panel.editor_mcp_servers().is_empty(),
             "测试默认不启用编辑器桥"
