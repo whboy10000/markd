@@ -182,29 +182,35 @@ async fn connect(
         let key = russh::keys::load_secret_key(key_path, None)
             .map_err(|e| CloudError::Auth(format!("读取 SFTP 私钥失败：{e}")))?;
         let with_alg = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
-        let res = handle
-            .authenticate_publickey(p.username.clone(), with_alg)
-            .await
-            .map_err(|e| CloudError::Auth(format!("SFTP 公钥认证失败：{e}")))?;
+        let res = tokio::time::timeout(
+            Duration::from_secs(8),
+            handle.authenticate_publickey(p.username.clone(), with_alg),
+        )
+        .await
+        .map_err(|_| CloudError::Auth("SFTP 公钥认证超时".into()))?
+        .map_err(|e| CloudError::Auth(format!("SFTP 公钥认证失败：{e}")))?;
         authed = res.success();
     }
     if !authed {
-        let res = handle
-            .authenticate_password(p.username.clone(), p.password.clone())
-            .await
-            .map_err(|e| CloudError::Auth(format!("SFTP 密码认证失败：{e}")))?;
+        let res = tokio::time::timeout(
+            Duration::from_secs(8),
+            handle.authenticate_password(p.username.clone(), p.password.clone()),
+        )
+        .await
+        .map_err(|_| CloudError::Auth("SFTP 密码认证超时".into()))?
+        .map_err(|e| CloudError::Auth(format!("SFTP 密码认证失败：{e}")))?;
         if !res.success() {
             return Err(CloudError::Auth("SFTP 用户名或密码错误".into()));
         }
     }
 
-    let channel = handle
-        .channel_open_session()
+    let channel = tokio::time::timeout(Duration::from_secs(8), handle.channel_open_session())
         .await
+        .map_err(|_| CloudError::Transport("打开 SSH 会话超时".into()))?
         .map_err(|e| CloudError::Transport(format!("打开 SSH 会话失败：{e}")))?;
-    channel
-        .request_subsystem(true, "sftp")
+    tokio::time::timeout(Duration::from_secs(8), channel.request_subsystem(true, "sftp"))
         .await
+        .map_err(|_| CloudError::Transport("请求 SFTP 子系统超时".into()))?
         .map_err(|e| CloudError::Transport(format!("请求 SFTP 子系统失败：{e}")))?;
     let sftp = tokio::time::timeout(Duration::from_secs(10), russh_sftp::client::SftpSession::new(channel.into_stream()))
         .await
@@ -519,18 +525,38 @@ impl StorageProvider for SftpProvider {
 
 impl SftpProvider {
     async fn mkdir_all_async(sftp: &russh_sftp::client::SftpSession, path: &str) -> Result<()> {
-        let mut acc = String::new();
-        for seg in path.split('/').filter(|s| !s.is_empty()) {
-            acc.push('/');
-            acc.push_str(seg);
-            match sftp.create_dir(&acc).await {
-                Ok(()) => {}
-                Err(e) => match sftp.metadata(&acc).await {
-                    Ok(m) if m.file_type().is_dir() => {}
-                    _ => return Err(map_err(e)),
-                },
+        // 快速路径：目录已存在时一次 stat 就返回，避免每次上传 / 列目录都把整条路径逐级
+        // mkdir + stat 一遍（高延迟远程 SFTP 上会放大成几十次串行往返，连接测试像卡住）。
+        if let Ok(m) = sftp.metadata(path).await {
+            if m.file_type().is_dir() {
+                return Ok(());
             }
         }
-        Ok(())
+        // 父目录通常已存在：直接建目标目录只需一次 RTT。
+        match sftp.create_dir(path).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if let Ok(m) = sftp.metadata(path).await {
+                    if m.file_type().is_dir() {
+                        return Ok(());
+                    }
+                }
+                // 路径中间层级缺失（首次初始化云目录）：退回逐级创建。
+                let mut acc = String::new();
+                for seg in path.split('/').filter(|s| !s.is_empty()) {
+                    acc.push('/');
+                    acc.push_str(seg);
+                    match sftp.create_dir(&acc).await {
+                        Ok(()) => {}
+                        Err(e) => match sftp.metadata(&acc).await {
+                            Ok(m) if m.file_type().is_dir() => {}
+                            _ => return Err(map_err(e)),
+                        },
+                    }
+                }
+                let _ = e;
+                Ok(())
+            }
+        }
     }
 }

@@ -349,22 +349,28 @@ pub fn run_probe(provider: &dyn StorageProvider) -> ProbeReport {
         }
     }
 
-    // 5. 条件写：错误 ETag 必须被拒绝；IfAbsent 对已存在对象必须失败
-    let etag = provider.stat(&probe_name).ok().flatten().and_then(|s| s.etag);
-    let (cond_ok, cond_detail) = match &etag {
-        Some(_) => {
-            match provider.put(&probe_name, b"x", WriteCond::IfMatch("\"definitely-wrong\"".into())) {
-                Err(_) => {
-                    if provider.put(&probe_name, b"x", WriteCond::IfAbsent).is_err() {
-                        (true, "支持 If-Match / If-None-Match".to_string())
-                    } else {
-                        (false, "If-Match 生效但 If-None-Match 未生效".to_string())
+    // 5. 条件写：错误 ETag 必须被拒绝；IfAbsent 对已存在对象必须失败。
+    // 协议本身声明不支持条件写（如 SFTP）时无需再额外写两次去实测，直接记录并保留 false，
+    // 避免远程连接测试平白多出多次串行往返。
+    let (cond_ok, cond_detail) = if !caps.conditional_write {
+        (false, "协议不支持原子条件写（将使用租约文件）".to_string())
+    } else {
+        let etag = provider.stat(&probe_name).ok().flatten().and_then(|s| s.etag);
+        match &etag {
+            Some(_) => {
+                match provider.put(&probe_name, b"x", WriteCond::IfMatch("\"definitely-wrong\"".into())) {
+                    Err(_) => {
+                        if provider.put(&probe_name, b"x", WriteCond::IfAbsent).is_err() {
+                            (true, "支持 If-Match / If-None-Match".to_string())
+                        } else {
+                            (false, "If-Match 生效但 If-None-Match 未生效".to_string())
+                        }
                     }
+                    Ok(_) => (false, "忽略 If-Match（将使用租约文件）".to_string()),
                 }
-                Ok(_) => (false, "忽略 If-Match（将使用租约文件）".to_string()),
             }
+            None => (false, "对象无 ETag（将使用租约文件）".to_string()),
         }
-        None => (false, "对象无 ETag（将使用租约文件）".to_string()),
     };
     caps.conditional_write = cond_ok && caps.conditional_write;
     step("条件写（If-Match / If-None-Match）", true, cond_detail);
