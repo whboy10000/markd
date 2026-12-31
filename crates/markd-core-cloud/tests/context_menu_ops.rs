@@ -185,3 +185,53 @@ fn download_folder_recursively_keeps_structure() {
         other => panic!("期望 BatchDownloaded，实际：{other:?}"),
     }
 }
+
+#[test]
+fn list_versions_returns_history_newest_first_and_reads_content() {
+    let (_cloud_root, _paths, handle) = setup();
+    let mut metas = Vec::new();
+    for body in ["v1", "v2", "v3"] {
+        handle
+            .send(CloudRequest::SaveNew {
+                provider_id: "p-ctx".into(),
+                parent: String::new(),
+                name: "v.md".into(),
+                data: body.as_bytes().to_vec(),
+            })
+            .unwrap();
+        metas.push(wait_meta(&handle, "保存历史版本"));
+    }
+    let file_id = metas.last().unwrap().file_id.clone();
+    let latest_rev = metas.last().unwrap().rev;
+    assert!(metas.iter().all(|m| m.file_id == file_id));
+    assert!(metas[0].rev < latest_rev);
+
+    handle
+        .send(CloudRequest::ListVersions { provider_id: "p-ctx".into(), file_id: file_id.clone() })
+        .unwrap();
+    let ev = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::Versions { .. } | CloudEvent::Error { .. }))
+        .expect("等待历史版本列表");
+    let versions = match ev {
+        CloudEvent::Versions { versions, file_id: fid, .. } => {
+            assert_eq!(fid, file_id);
+            versions
+        }
+        other => panic!("期望 Versions，实际：{other:?}"),
+    };
+    assert_eq!(versions.len(), 3, "{versions:?}");
+    assert!(versions.windows(2).all(|w| w[0].rev > w[1].rev), "{versions:?}");
+    assert_eq!(versions[0].rev, latest_rev);
+
+    // 读取第一个版本内容
+    handle
+        .send(CloudRequest::ReadVersion { provider_id: "p-ctx".into(), file_id: file_id.clone(), rev: versions[2].rev })
+        .unwrap();
+    let data = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::Version { .. } | CloudEvent::Error { .. }))
+        .expect("等待版本内容");
+    match data {
+        CloudEvent::Version { data, .. } => assert_eq!(String::from_utf8_lossy(&data), "v1"),
+        other => panic!("期望 Version，实际：{other:?}"),
+    }
+}

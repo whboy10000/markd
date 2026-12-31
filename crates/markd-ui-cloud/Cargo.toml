@@ -13,6 +13,7 @@ rfd.workspace = true
 chrono.workspace = true
 markd-core-theme.workspace = true
 markd-core-cloud.workspace = true
+markd-core-export.workspace = true
 markd-core-media = { path = "../markd-core-media" }
 uuid.workspace = true
 markd-ui-color-picker.workspace = true

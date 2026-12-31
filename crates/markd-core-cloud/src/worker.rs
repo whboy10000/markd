@@ -110,6 +110,8 @@ pub enum CloudRequest {
     Status { provider_id: String },
     /// 读取某历史版本内容。
     ReadVersion { provider_id: String, file_id: String, rev: i64 },
+    /// 列出某文件的历史版本（按 rev 倒序）。
+    ListVersions { provider_id: String, file_id: String },
     /// 列出全部「同步文件夹」链接及其状态。
     FolderList,
     /// 新增一条「同步文件夹」关联并立即尝试同步。
@@ -151,6 +153,12 @@ pub enum CloudEvent {
     WorkspaceReady { provider_id: String, info: WorkspaceInfo },
     Meta { provider_id: String, meta: CloudFileMeta },
     Version { provider_id: String, file_id: String, rev: i64, data: Vec<u8> },
+    /// 历史版本列表。
+    Versions {
+        provider_id: String,
+        file_id: String,
+        versions: Vec<crate::model::VersionEntry>,
+    },
     /// 全部「同步文件夹」链接的最新状态。
     FolderStatus { links: Vec<FolderLinkStatus> },
     /// 标签页小云按钮的文档上传结果。
@@ -595,6 +603,17 @@ impl CloudWorker {
                         data,
                     }),
                     Err(e) => self.emit_error(&provider_id, "read_version", e),
+                }
+            }
+            CloudRequest::ListVersions { provider_id, file_id } => {
+                let Some(engine) = self.engine(&provider_id) else { return };
+                match engine.backend().list_versions(&file_id) {
+                    Ok(versions) => self.emit(CloudEvent::Versions {
+                        provider_id,
+                        file_id,
+                        versions,
+                    }),
+                    Err(e) => self.emit_error(&provider_id, "list_versions", e),
                 }
             }
             CloudRequest::UploadDoc {

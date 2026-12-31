@@ -13,7 +13,9 @@ use markd_core_cloud::WorkspaceState;
 use markd_core_theme::theme::Theme;
 use markd_ui_icons::icons::IconCache;
 
-use crate::state::{CloudUiState, DeleteDialog, ItemMenuState, TagDialog, TransferMode};
+use crate::state::{
+    CloudUiState, DeleteDialog, ExportFormat, ItemMenuState, TagDialog, TransferMode, split_name_ext,
+};
 
 /// 页面里产生、需要主应用处理的动作。
 #[derive(Clone, Debug)]
@@ -908,6 +910,8 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
             let mut enter_id: Option<String> = None;
             let mut delete_id: Option<String> = None;
             let mut version_req: Option<(String, i64)> = None;
+            let mut shortcut_click: Option<(String, bool, String)> = None;
+            let mut shortcut_remove: Option<String> = None;
 
             let scroll_h = (ui.available_height() - 2.0).max(120.0);
             egui::ScrollArea::vertical()
@@ -918,6 +922,84 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let row_w = ui.available_width();
                     let cols = columns(row_w);
+                    // 根目录顶部：「快捷访问」条（右键「添加快捷方式到 → 云盘快捷访问」添加）
+                    if state.cwd.is_empty() {
+                        let quick: Vec<_> = state
+                            .shortcuts
+                            .iter()
+                            .filter(|s| s.provider_id == state.active_id())
+                            .cloned()
+                            .collect();
+                        if !quick.is_empty() {
+                            let (bar, _) = ui.allocate_exact_size(vec2(row_w, 40.0), Sense::hover());
+                            let painter = ui.painter();
+                            painter.line_segment(
+                                [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
+                                Stroke::new(1.0, hairline(theme)),
+                            );
+                            painter.text(
+                                pos2(bar.left() + PAD_X, bar.center().y),
+                                Align2::LEFT_CENTER,
+                                "快捷访问",
+                                FontId::proportional(12.0),
+                                theme.dim,
+                            );
+                            let mut x = bar.left() + PAD_X + 62.0;
+                            for s in &quick {
+                                let galley = painter.layout_no_wrap(
+                                    s.name.clone(),
+                                    FontId::proportional(12.5),
+                                    theme.text,
+                                );
+                                let cw = galley.size().x + 40.0;
+                                if x + cw > bar.right() - 8.0 {
+                                    break;
+                                }
+                                let cr = Rect::from_min_size(
+                                    pos2(x, bar.center().y - 12.0),
+                                    vec2(cw, 24.0),
+                                );
+                                let id = egui::Id::unique(("cloud_shortcut", s.file_id.as_str()));
+                                let resp = ui.interact(cr, id, Sense::click());
+                                let bg = if resp.hovered() {
+                                    alpha(theme.accent, if is_dark(theme) { 30 } else { 18 })
+                                } else if is_dark(theme) {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 12)
+                                } else {
+                                    Color32::from_rgb(242, 244, 248)
+                                };
+                                painter.rect_filled(cr, CornerRadius::same(12), bg);
+                                painter.galley(
+                                    pos2(cr.left() + 10.0, cr.center().y - galley.size().y * 0.5),
+                                    galley,
+                                    theme.text,
+                                );
+                                // 右侧 × 移除（不删除云端文件）
+                                let xr = Rect::from_min_size(
+                                    pos2(cr.right() - 18.0, cr.center().y - 8.0),
+                                    vec2(16.0, 16.0),
+                                );
+                                let xid = egui::Id::unique(("cloud_shortcut_x", s.file_id.as_str()));
+                                let xresp = ui.interact(xr, xid, Sense::click());
+                                let xc = if xresp.hovered() { RED } else { theme.dim };
+                                let c = xr.center();
+                                painter.line_segment(
+                                    [c + vec2(-3.5, -3.0), c + vec2(3.5, 3.0)],
+                                    Stroke::new(1.3, xc),
+                                );
+                                painter.line_segment(
+                                    [c + vec2(3.5, -3.0), c + vec2(-3.5, 3.0)],
+                                    Stroke::new(1.3, xc),
+                                );
+                                if xresp.clicked() {
+                                    shortcut_remove = Some(s.file_id.clone());
+                                } else if resp.clicked() {
+                                    shortcut_click = Some((s.file_id.clone(), s.is_dir, s.rel.clone()));
+                                }
+                                x += cw + 6.0;
+                            }
+                        }
+                    }
                     // 列表顶部原地插入的「新建文件 / 新建文件夹」行：输入名称 → 回车 / 点「创建」即创建
                     let has_creating = creating.is_some() || creating_file.is_some();
                     if let Some(name) = creating_file.clone() {
@@ -963,6 +1045,7 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                     name: f.name.clone(),
                                     is_dir,
                                     rel: state.rel_in_cwd(&f.name),
+                                    rev: f.rev,
                                     pos,
                                 });
                             }
@@ -1221,6 +1304,16 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     }
                 });
 
+            if let Some(fid) = shortcut_remove {
+                state.remove_shortcut(&fid);
+            }
+            if let Some((fid, is_dir, rel)) = shortcut_click {
+                if is_dir {
+                    state.enter_dir(rel);
+                } else {
+                    state.open_file(&fid);
+                }
+            }
             if let Some(id) = enter_id {
                 if let Some(f) = files.iter().find(|f| f.file_id == id) {
                     let rel = if state.cwd.is_empty() {
@@ -1319,10 +1412,40 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                         state.open_file(&menu.file_id);
                     }
                 }
+                ItemMenuAction::Preview => {
+                    state.preview_file(&menu.file_id, menu.rev, &menu.name);
+                }
+                ItemMenuAction::ExportHtml => {
+                    export_cloud_file(&menu, ExportFormat::Html, state);
+                }
+                ItemMenuAction::ExportTxt => {
+                    export_cloud_file(&menu, ExportFormat::Txt, state);
+                }
                 ItemMenuAction::Download => {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        state.batch_download(&menu.file_id, dir);
+                        if menu.is_dir {
+                            state.batch_download(&menu.file_id, dir);
+                        } else {
+                            state.download_to(&menu.file_id, dir);
+                        }
                     }
+                }
+                ItemMenuAction::CopyLink => {
+                    let link = format!("markd://cloud/{}/{}", state.active_id(), encode_link_path(&menu.rel));
+                    ui.ctx().copy_text(link.clone());
+                    state.last_notice = Some(format!("已复制链接：{link}"));
+                }
+                ItemMenuAction::OtherDevice => {
+                    let link = format!("markd://cloud/{}/{}", state.active_id(), encode_link_path(&menu.rel));
+                    state.last_notice = Some(format!(
+                        "在其他设备打开 Markd 云盘，进入「{}」查看「{}」（{}）",
+                        if state.cwd.is_empty() { "根目录" } else { &state.cwd },
+                        menu.name,
+                        link
+                    ));
+                }
+                ItemMenuAction::History => {
+                    state.open_history(&menu.file_id, &menu.name);
                 }
                 ItemMenuAction::Move => {
                     state.open_transfer_dialog(TransferMode::Move, &menu.file_id, &menu.name, menu.is_dir);
@@ -1341,6 +1464,19 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                         };
                         state.folder_add(pid, cloud_root, local.to_string_lossy().to_string());
                         state.last_notice = Some(format!("已添加到同步文件夹：{}", menu.name));
+                    }
+                }
+                ItemMenuAction::ShortcutPin => {
+                    state.add_shortcut(&menu.file_id, &menu.name, menu.is_dir, &menu.rel);
+                }
+                ItemMenuAction::ShortcutDesktop => {
+                    match create_desktop_shortcut(&menu, state.active_id()) {
+                        Ok(path) => {
+                            state.last_notice = Some(format!("已创建桌面快捷方式：{}", path.display()));
+                        }
+                        Err(e) => {
+                            state.last_error = Some(format!("创建桌面快捷方式失败：{e}"));
+                        }
                     }
                 }
                 ItemMenuAction::Tags => {
@@ -1366,7 +1502,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
     if let Some((fid, rev, text)) = state.version_preview.clone() {
         let _ = fid;
         let mut open = true;
-        egui::Window::new(format!("历史版本 r{rev}"))
+        let title = state
+            .preview_title
+            .clone()
+            .unwrap_or_else(|| format!("历史版本 r{rev}"));
+        egui::Window::new(title)
             .id(egui::Id::unique("cloud_version_preview"))
             .open(&mut open)
             .default_width(520.0)
@@ -1379,6 +1519,7 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
             });
         if !open {
             state.version_preview = None;
+            state.preview_title = None;
         }
     }
 }
@@ -2022,6 +2163,66 @@ enum BlankMenuAction {
 
 /// 列表空白处右键菜单：新建文件 / 上传文件 / 上传文件夹 / 刷新。
 /// 返回 (选中的动作, 菜单是否保持打开)。
+/// 右键「输出转换」：选择保存位置后请求云端内容并转换写出。
+fn export_cloud_file(menu: &ItemMenuState, format: ExportFormat, state: &mut CloudUiState) {
+    let (stem, _) = split_name_ext(&menu.name);
+    let default_name = format!("{stem}.{}", format.ext());
+    let filter_name = format!("{} 文件", format.label());
+    let picked = rfd::FileDialog::new()
+        .add_filter(filter_name, &[format.ext()])
+        .set_file_name(&default_name)
+        .save_file();
+    let Some(mut dst) = picked else { return };
+    if dst.extension().is_none() {
+        let mut name = dst.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+        name.push(".");
+        name.push(format.ext());
+        dst.set_file_name(name);
+    }
+    state.export_file(&menu.file_id, menu.rev, &menu.name, format, dst);
+}
+
+/// 链接路径：逐段做最小百分号转义（空格 / 中文等保留可读字符，只转义分隔与保留字符）。
+fn encode_link_path(rel: &str) -> String {
+    let mut out = String::new();
+    for b in rel.as_bytes() {
+        match *b {
+            b' ' => out.push_str("%20"),
+            b'#' => out.push_str("%23"),
+            b'?' => out.push_str("%3F"),
+            b'%' => out.push_str("%25"),
+            _ => out.push(*b as char),
+        }
+    }
+    out
+}
+
+/// 在桌面创建一个 Markdown 快捷方式（指向云盘逻辑路径），重名自动加序号。
+fn create_desktop_shortcut(menu: &ItemMenuState, provider_id: &str) -> std::io::Result<std::path::PathBuf> {
+    let desktop = std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join("Desktop"))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "未找到桌面目录"))?;
+    std::fs::create_dir_all(&desktop)?;
+    let (stem, _) = split_name_ext(&menu.name);
+    let base = format!("{stem} - 云盘快捷方式");
+    let mut path = desktop.join(format!("{base}.md"));
+    let mut n = 2;
+    while path.exists() {
+        path = desktop.join(format!("{base} {n}.md"));
+        n += 1;
+    }
+    let link = format!("markd://cloud/{}/{}", provider_id, encode_link_path(&menu.rel));
+    let body = format!(
+        "# {} 的云盘快捷方式\n\n[在 Markd 云盘中打开]({})\n\n- 云盘位置：`{}`\n- 类型：{}\n",
+        menu.name,
+        link,
+        menu.rel,
+        if menu.is_dir { "文件夹" } else { "文件" }
+    );
+    std::fs::write(&path, body)?;
+    Ok(path)
+}
+
 fn blank_context_menu(
     ctx: &egui::Context,
     theme: &Theme,
@@ -2133,11 +2334,19 @@ enum ItemMenuAction {
     Rename,
     Share,
     Open,
+    Preview,
+    ExportHtml,
+    ExportTxt,
     Download,
+    CopyLink,
+    OtherDevice,
+    History,
     Move,
     CopyTo,
     AddToSync,
     Tags,
+    ShortcutPin,
+    ShortcutDesktop,
     Delete,
 }
 
@@ -2147,12 +2356,32 @@ enum CtxIcon {
     Rename,
     Share,
     Open,
+    Preview,
+    Convert,
     Download,
+    Link,
+    Devices,
+    History,
     Move,
     CopyTo,
     Add,
     Tag,
+    Shortcut,
     Delete,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubKind {
+    Export,
+    AddTo,
+    Shortcut,
+}
+
+/// 子菜单展开状态（跨帧记住，避免指针移入子菜单时主菜单行失去 hover 导致闪退）。
+#[derive(Clone, Copy)]
+struct SubState {
+    kind: SubKind,
+    anchor_top: f32,
 }
 
 /// 自绘右键菜单小图标（线性风格，避免引入额外图标资源）。
@@ -2173,7 +2402,7 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
             p.line_segment([c + vec2(s * 0.25, -s * 0.62), c + vec2(s * 0.62, -s * 0.25)], st);
             p.line_segment([c + vec2(-s * 0.62, s * 0.62), c + vec2(-s * 0.28, s * 0.52)], st);
         }
-        CtxIcon::Share | CtxIcon::Open => {
+        CtxIcon::Share | CtxIcon::Shortcut => {
             // 方框 + 右上箭头
             p.line_segment([c + vec2(-s * 0.55, -s * 0.15), c + vec2(-s * 0.55, s * 0.55)], st);
             p.line_segment([c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)], st);
@@ -2182,6 +2411,33 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
             p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)], st);
             p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)], st);
         }
+        CtxIcon::Open => {
+            // 方框 + 斜箭头（打开）
+            p.line_segment([c + vec2(-s * 0.55, -s * 0.15), c + vec2(-s * 0.55, s * 0.55)], st);
+            p.line_segment([c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)], st);
+            p.line_segment([c + vec2(s * 0.15, s * 0.55), c + vec2(s * 0.15, s * 0.1)], st);
+            p.line_segment([c + vec2(-s * 0.1, -s * 0.55), c + vec2(s * 0.55, -s * 0.55)], st);
+            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)], st);
+            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)], st);
+        }
+        CtxIcon::Preview => {
+            // 文档 + 放大镜
+            let doc = Rect::from_center_size(c + vec2(-s * 0.12, 0.0), vec2(s * 1.15, s * 1.35));
+            p.rect_stroke(doc, CornerRadius::same(2), st, StrokeKind::Middle);
+            p.line_segment([c + vec2(-s * 0.25, -s * 0.25), c + vec2(s * 0.1, -s * 0.25)], st);
+            p.line_segment([c + vec2(-s * 0.25, 0.0), c + vec2(s * 0.05, 0.0)], st);
+            p.circle_stroke(c + vec2(s * 0.35, s * 0.35), s * 0.32, st);
+            p.line_segment([c + vec2(s * 0.55, s * 0.55), c + vec2(s * 0.78, s * 0.78)], st);
+        }
+        CtxIcon::Convert => {
+            // 双向箭头（转换）
+            p.line_segment([c + vec2(-s * 0.62, -s * 0.28), c + vec2(s * 0.62, -s * 0.28)], st);
+            p.line_segment([c + vec2(s * 0.32, -s * 0.55), c + vec2(s * 0.62, -s * 0.28)], st);
+            p.line_segment([c + vec2(s * 0.32, 0.0), c + vec2(s * 0.62, -s * 0.28)], st);
+            p.line_segment([c + vec2(-s * 0.62, s * 0.28), c + vec2(s * 0.62, s * 0.28)], st);
+            p.line_segment([c + vec2(-s * 0.32, 0.0), c + vec2(-s * 0.62, s * 0.28)], st);
+            p.line_segment([c + vec2(-s * 0.32, s * 0.55), c + vec2(-s * 0.62, s * 0.28)], st);
+        }
         CtxIcon::Download => {
             p.line_segment([c + vec2(0.0, -s * 0.62), c + vec2(0.0, s * 0.22)], st);
             p.line_segment([c + vec2(-s * 0.36, -s * 0.14), c + vec2(0.0, s * 0.22)], st);
@@ -2189,6 +2445,26 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
             p.line_segment([c + vec2(-s * 0.55, s * 0.36), c + vec2(-s * 0.55, s * 0.6)], st);
             p.line_segment([c + vec2(-s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.6)], st);
             p.line_segment([c + vec2(s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.36)], st);
+        }
+        CtxIcon::Link => {
+            // 两节相扣的链环
+            p.circle_stroke(c + vec2(-s * 0.28, s * 0.28), s * 0.35, st);
+            p.circle_stroke(c + vec2(s * 0.28, -s * 0.28), s * 0.35, st);
+            p.line_segment([c + vec2(-s * 0.1, s * 0.1), c + vec2(s * 0.1, -s * 0.1)], st);
+        }
+        CtxIcon::Devices => {
+            // 显示器 + 手机
+            let mon = Rect::from_center_size(c + vec2(-s * 0.16, -s * 0.1), vec2(s * 1.15, s * 0.85));
+            p.rect_stroke(mon, CornerRadius::same(1), st, StrokeKind::Middle);
+            p.line_segment([c + vec2(-s * 0.16, s * 0.32), c + vec2(-s * 0.16, s * 0.62)], st);
+            let phone = Rect::from_center_size(c + vec2(s * 0.62, s * 0.38), vec2(s * 0.42, s * 0.72));
+            p.rect_stroke(phone, CornerRadius::same(1), st, StrokeKind::Middle);
+        }
+        CtxIcon::History => {
+            // 时钟
+            p.circle_stroke(c, s * 0.62, st);
+            p.line_segment([c, c + vec2(0.0, -s * 0.34)], st);
+            p.line_segment([c, c + vec2(s * 0.28, 0.0)], st);
         }
         CtxIcon::Move => {
             p.line_segment([c + vec2(-s * 0.6, 0.0), c + vec2(s * 0.45, 0.0)], st);
@@ -2224,7 +2500,7 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
     }
 }
 
-/// 条目右键菜单：顶部三个快捷操作（复制 / 重命名 / 分享），下方完整操作列表。
+/// 条目右键菜单：顶部快捷操作（复制 / 重命名 / 分享），下方按类型（文件夹 / 文件）展示完整操作。
 fn item_context_menu(
     ctx: &egui::Context,
     theme: &Theme,
@@ -2235,11 +2511,12 @@ fn item_context_menu(
     const PAD: f32 = 6.0;
     const ITEM_H: f32 = 30.0;
     const SEP_H: f32 = 9.0;
-    const EST_H: f32 = PAD * 2.0 + 54.0 + SEP_H + ITEM_H + 2.0 * SEP_H + ITEM_H * 5.0 + SEP_H + ITEM_H;
+    let (rows, seps) = if menu.is_dir { (7.0, 4.0) } else { (13.0, 6.0) };
+    let est_h = PAD * 2.0 + 54.0 + seps * SEP_H + rows * ITEM_H;
     let screen = ctx.viewport_rect();
     let pos = pos2(
         menu.pos.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0)),
-        menu.pos.y.clamp(screen.top() + 8.0, (screen.bottom() - EST_H - 8.0).max(screen.top() + 8.0)),
+        menu.pos.y.clamp(screen.top() + 8.0, (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0)),
     );
     let dark = is_dark(theme);
     let fill = if dark { Color32::from_rgb(30, 32, 37) } else { Color32::WHITE };
@@ -2249,8 +2526,13 @@ fn item_context_menu(
     } else {
         alpha(theme.accent, 18)
     };
+    let sub_id = egui::Id::unique("cloud_item_submenu");
+    if just_opened {
+        ctx.data_mut(|d| d.remove::<SubState>(sub_id));
+    }
     let inner_w = MENU_W - PAD * 2.0;
     let mut action: Option<ItemMenuAction> = None;
+    let mut hover_sub: Option<SubState> = None;
     let area = egui::Area::new(egui::Id::unique("cloud_item_context_menu"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -2302,13 +2584,13 @@ fn item_context_menu(
                             Stroke::new(1.0, hairline(theme)),
                         );
                     };
-                    let mut row = |ui: &mut Ui, icon: CtxIcon, label: &str, arrow: bool, act: ItemMenuAction| {
+                    let draw_row = |ui: &mut Ui, icon: CtxIcon, label: &str, arrow: bool, danger: bool| -> Response {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ITEM_H), Sense::click());
                         if resp.hovered() {
                             ui.painter().rect_filled(r, CornerRadius::same(6), hover_fill);
                         }
                         let ir = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(17.0, 17.0));
-                        let col = if matches!(icon, CtxIcon::Delete) { if resp.hovered() { RED } else { theme.text } } else { theme.text };
+                        let col = if danger && resp.hovered() { RED } else { theme.text };
                         paint_ctx_icon(ui, ir, icon, col);
                         ui.painter().text(
                             pos2(r.left() + 32.0, r.center().y),
@@ -2323,49 +2605,202 @@ fn item_context_menu(
                             ui.painter().line_segment([c + vec2(-2.5, -4.0), c + vec2(1.5, 0.0)], st);
                             ui.painter().line_segment([c + vec2(1.5, 0.0), c + vec2(-2.5, 4.0)], st);
                         }
-                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            action = Some(act);
-                        }
+                        resp.on_hover_cursor(CursorIcon::PointingHand)
                     };
+
                     sep(ui);
-                    row(ui, CtxIcon::Open, "打开", false, ItemMenuAction::Open);
-                    sep(ui);
-                    row(
-                        ui,
-                        CtxIcon::Download,
-                        if menu.is_dir { "批量下载" } else { "下载到…" },
-                        false,
-                        ItemMenuAction::Download,
-                    );
-                    sep(ui);
-                    row(ui, CtxIcon::Move, "移动到", false, ItemMenuAction::Move);
-                    row(ui, CtxIcon::CopyTo, "复制到", false, ItemMenuAction::CopyTo);
-                    row(ui, CtxIcon::Add, "添加到", true, ItemMenuAction::AddToSync);
-                    row(ui, CtxIcon::Tag, "标签", false, ItemMenuAction::Tags);
-                    sep(ui);
-                    row(
-                        ui,
-                        CtxIcon::Delete,
-                        if menu.is_dir { "删除文件夹" } else { "删除文件" },
-                        false,
-                        ItemMenuAction::Delete,
-                    );
+                    if menu.is_dir {
+                        let r = draw_row(ui, CtxIcon::Open, "打开", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Open);
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Download, "批量下载", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Download);
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Move, "移动到", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Move);
+                        }
+                        let r = draw_row(ui, CtxIcon::CopyTo, "复制到", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::CopyTo);
+                        }
+                        let r = draw_row(ui, CtxIcon::Add, "添加到", true, false);
+                        if r.hovered() || r.clicked() {
+                            hover_sub = Some(SubState { kind: SubKind::AddTo, anchor_top: r.rect.top() });
+                        }
+                        let r = draw_row(ui, CtxIcon::Tag, "标签", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Tags);
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Delete, "删除文件夹", false, true);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Delete);
+                        }
+                    } else {
+                        let r = draw_row(ui, CtxIcon::Open, "打开", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Open);
+                        }
+                        let r = draw_row(ui, CtxIcon::Preview, "预览", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Preview);
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Convert, "导出转换", true, false);
+                        if r.hovered() || r.clicked() {
+                            hover_sub = Some(SubState { kind: SubKind::Export, anchor_top: r.rect.top() });
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Download, "下载", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Download);
+                        }
+                        let r = draw_row(ui, CtxIcon::Link, "复制链接", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::CopyLink);
+                        }
+                        let r = draw_row(ui, CtxIcon::Devices, "其他设备查看", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::OtherDevice);
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::History, "历史版本", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::History);
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Move, "移动到", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Move);
+                        }
+                        let r = draw_row(ui, CtxIcon::CopyTo, "复制到", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::CopyTo);
+                        }
+                        let r = draw_row(ui, CtxIcon::Add, "添加到", true, false);
+                        if r.hovered() || r.clicked() {
+                            hover_sub = Some(SubState { kind: SubKind::AddTo, anchor_top: r.rect.top() });
+                        }
+                        let r = draw_row(ui, CtxIcon::Tag, "标签", false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Tags);
+                        }
+                        let r = draw_row(ui, CtxIcon::Shortcut, "添加快捷方式到", true, false);
+                        if r.hovered() || r.clicked() {
+                            hover_sub = Some(SubState { kind: SubKind::Shortcut, anchor_top: r.rect.top() });
+                        }
+                        sep(ui);
+                        let r = draw_row(ui, CtxIcon::Delete, "删除文件", false, true);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Delete);
+                        }
+                    }
                 });
         });
-    let rect = area.response.rect;
+    let main_rect = area.response.rect;
+
+    // 子菜单（导出转换 / 添加到 / 添加快捷方式到）
+    let prev_sub: Option<SubState> = ctx.data(|d| d.get_temp::<SubState>(sub_id));
+    let active_sub = hover_sub.or(prev_sub);
+    let mut sub_rect: Option<Rect> = None;
+    if let Some(st) = active_sub {
+        ctx.data_mut(|d| d.insert_temp(sub_id, st));
+        const SUB_W: f32 = 168.0;
+        const SUB_PAD: f32 = 6.0;
+        const SUB_ITEM_H: f32 = 30.0;
+        let sub_h = match st.kind {
+            SubKind::Export => SUB_PAD * 2.0 + SUB_ITEM_H * 2.0,
+            SubKind::AddTo => SUB_PAD * 2.0 + SUB_ITEM_H,
+            SubKind::Shortcut => SUB_PAD * 2.0 + SUB_ITEM_H * 2.0,
+        };
+        let sx = (main_rect.right() - 3.0).min((screen.right() - SUB_W - 8.0).max(screen.left() + 8.0));
+        let sy = st
+            .anchor_top
+            .clamp(screen.top() + 8.0, (screen.bottom() - sub_h - 8.0).max(screen.top() + 8.0));
+        let sub_area = egui::Area::new(egui::Id::unique("cloud_item_submenu_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(sx, sy))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(10.0)
+                    .inner_margin(Margin::same(SUB_PAD as i8))
+                    .shadow(egui::Shadow {
+                        offset: [0, 5],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 40 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(SUB_W - SUB_PAD * 2.0);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                        let draw_sub_row = |ui: &mut Ui, label: &str| -> bool {
+                            let (r, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), SUB_ITEM_H),
+                                Sense::click(),
+                            );
+                            if resp.hovered() {
+                                ui.painter().rect_filled(r, CornerRadius::same(6), hover_fill);
+                            }
+                            ui.painter().text(
+                                pos2(r.left() + 14.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(13.0),
+                                theme.text,
+                            );
+                            resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                        };
+                        match st.kind {
+                            SubKind::Export => {
+                                if draw_sub_row(ui, "导出为 HTML…") {
+                                    action = Some(ItemMenuAction::ExportHtml);
+                                }
+                                if draw_sub_row(ui, "导出为纯文本…") {
+                                    action = Some(ItemMenuAction::ExportTxt);
+                                }
+                            }
+                            SubKind::AddTo => {
+                                if draw_sub_row(ui, "同步文件夹…") {
+                                    action = Some(ItemMenuAction::AddToSync);
+                                }
+                            }
+                            SubKind::Shortcut => {
+                                if draw_sub_row(ui, "云盘快捷访问") {
+                                    action = Some(ItemMenuAction::ShortcutPin);
+                                }
+                                if draw_sub_row(ui, "桌面") {
+                                    action = Some(ItemMenuAction::ShortcutDesktop);
+                                }
+                            }
+                        }
+                    });
+            });
+        sub_rect = Some(sub_area.response.rect);
+    }
+
     let mut keep = true;
     if !just_opened {
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let outside = ctx.input(|i| i.pointer.any_pressed())
-            && ctx
-                .input(|i| i.pointer.interact_pos())
-                .is_some_and(|p| !rect.contains(p));
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+                !main_rect.contains(p) && !sub_rect.is_some_and(|r| r.contains(p))
+            });
         if esc || outside {
             keep = false;
         }
     }
     if action.is_some() {
         keep = false;
+    }
+    if !keep {
+        ctx.data_mut(|d| d.remove::<SubState>(sub_id));
     }
     (action, keep)
 }
@@ -2526,7 +2961,97 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
             d.draft = draft;
         }
     }
+
+    // 历史版本列表
+    if let Some(dlg) = state.history_dialog.clone() {
+        let mut open = true;
+        let mut preview_req: Option<i64> = None;
+        egui::Window::new(format!("历史版本 · {}", dlg.name))
+            .id(egui::Id::unique("cloud_history_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(440.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                if dlg.loading {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(16.0).color(theme.accent));
+                        ui.label(RichText::new("正在读取历史版本…").size(12.0).color(theme.dim));
+                    });
+                } else if let Some(err) = &dlg.error {
+                    ui.label(RichText::new(err).size(12.5).color(RED));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("自定义云盘（本地目录 / WebDAV / S3 / SFTP）会把历史版本保存在 .markd/versions/ 下。").size(11.0).color(theme.dim));
+                } else if dlg.versions.is_empty() {
+                    ui.label(RichText::new("这个文件还没有历史版本").size(12.5).color(theme.dim));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("cloud_history_list")
+                        .max_height(280.0)
+                        .show(ui, |ui| {
+                            for v in &dlg.versions {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 38.0),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        CornerRadius::same(6),
+                                        alpha(theme.accent, if is_dark(theme) { 26 } else { 16 }),
+                                    );
+                                }
+                                let time = chrono::DateTime::from_timestamp_millis(v.updated_at_ms)
+                                    .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                                    .unwrap_or_else(|| "—".to_string());
+                                ui.painter().text(
+                                    pos2(rect.left() + 10.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    format!("r{}", v.rev),
+                                    FontId::proportional(13.0),
+                                    theme.text,
+                                );
+                                ui.painter().text(
+                                    pos2(rect.left() + 72.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    time,
+                                    FontId::proportional(12.0),
+                                    theme.dim,
+                                );
+                                ui.painter().text(
+                                    pos2(rect.left() + 220.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    human_size(v.size),
+                                    FontId::proportional(12.0),
+                                    theme.dim,
+                                );
+                                ui.painter().text(
+                                    pos2(rect.right() - 12.0, rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    "查看",
+                                    FontId::proportional(12.5),
+                                    theme.accent,
+                                );
+                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    preview_req = Some(v.rev);
+                                }
+                            }
+                        });
+                }
+            });
+        if let Some(rev) = preview_req {
+            state.preview_title = Some(format!("{} · 历史版本 r{rev}", dlg.name));
+            state.read_version(&dlg.file_id, rev);
+        }
+        if !open {
+            state.history_dialog = None;
+        }
+    }
+
 }
+
 
 // ---------------------------------------------------------------------------
 // 列表内「新建文件夹」行

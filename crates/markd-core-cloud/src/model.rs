@@ -139,6 +139,16 @@ impl Default for FileKind {
     }
 }
 
+/// 云端文件的某个历史版本（供「历史版本」列表展示）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionEntry {
+    pub rev: i64,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {

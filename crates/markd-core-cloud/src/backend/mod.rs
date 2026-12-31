@@ -5,7 +5,7 @@
 //! - [`OfficialBackend`]：Markd 官方云盘，直接调 markd-backend 的 `/api/v1/cloud/*`。
 
 use crate::error::Result;
-use crate::model::{CloudChange, CloudFileMeta, Quota, WorkspaceInfo, WorkspaceState};
+use crate::model::{CloudChange, CloudFileMeta, Quota, VersionEntry, WorkspaceInfo, WorkspaceState};
 use crate::provider::Caps;
 use crate::paths::sha256_hex;
 
@@ -122,5 +122,11 @@ pub trait CloudBackend: Send + Sync {
     fn read_version(&self, file_id: &str, rev: i64) -> Result<Vec<u8>> {
         let _ = (file_id, rev);
         Err(crate::error::CloudError::Unsupported("该云盘不支持历史版本读取".into()))
+    }
+
+    /// 列出某文件的历史版本（按 rev 倒序）；不支持的云盘返回 `Unsupported`。
+    fn list_versions(&self, file_id: &str) -> Result<Vec<VersionEntry>> {
+        let _ = file_id;
+        Err(crate::error::CloudError::Unsupported("该云盘不支持列出历史版本".into()))
     }
 }

@@ -557,4 +557,28 @@ impl CloudBackend for ProviderBackend {
             .get(&Self::version_path(file_id, rev))
             .map_err(|_| CloudError::NotFound(format!("{file_id}@{rev}")))
     }
+
+    fn list_versions(&self, file_id: &str) -> Result<Vec<crate::model::VersionEntry>> {
+        let dir = format!(".markd/versions/{file_id}");
+        let entries = match self.provider.list(&dir, false) {
+            Ok(e) => e,
+            // 目录不存在 = 还没有任何历史版本
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut out: Vec<crate::model::VersionEntry> = entries
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .filter_map(|e| {
+                let name = e.rel.rsplit('/').next().unwrap_or("");
+                let rev = name.strip_suffix(".md")?.parse::<i64>().ok()?;
+                Some(crate::model::VersionEntry {
+                    rev,
+                    size: e.size,
+                    updated_at_ms: e.modified_ms.unwrap_or(0),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| b.rev.cmp(&a.rev));
+        Ok(out)
+    }
 }

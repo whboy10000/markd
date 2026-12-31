@@ -7,11 +7,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, Quota, WorkspaceState};
+use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, Quota, VersionEntry, WorkspaceState};
 use markd_core_cloud::paths::CloudPaths;
 use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus};
 use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState};
 use markd_core_media::workspace::Config;
+
+use serde::{Deserialize, Serialize};
 
 use crate::store;
 
@@ -109,7 +111,61 @@ pub struct ItemMenuState {
     pub name: String,
     pub is_dir: bool,
     pub rel: String,
+    /// 当前云端版本号（供预览 / 导出 / 历史版本读取）。
+    pub rev: i64,
     pub pos: egui::Pos2,
+}
+
+/// 「输出转换」的导出格式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Html,
+    Txt,
+}
+
+impl ExportFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            ExportFormat::Html => "html",
+            ExportFormat::Txt => "txt",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ExportFormat::Html => "HTML",
+            ExportFormat::Txt => "纯文本",
+        }
+    }
+}
+
+/// 正在等待内容返回的导出任务。
+#[derive(Clone, Debug)]
+struct PendingExport {
+    file_id: String,
+    rev: i64,
+    name: String,
+    format: ExportFormat,
+    dst: PathBuf,
+}
+
+/// 历史版本列表对话框。
+#[derive(Clone, Debug)]
+pub struct HistoryDialog {
+    pub file_id: String,
+    pub name: String,
+    pub versions: Vec<VersionEntry>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// 云盘首页「快捷访问」条目（仅为本地记录，不写入云端）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShortcutEntry {
+    pub provider_id: String,
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub rel: String,
 }
 
 /// 当前页内的小编辑态。
@@ -197,6 +253,14 @@ pub struct CloudUiState {
     pub uploading: usize,
     /// 版本历史查看（file_id → 已下载的内容）。
     pub version_preview: Option<(String, i64, String)>,
+    /// 版本预览窗口标题（`None` 时显示「历史版本 rN」）。
+    pub preview_title: Option<String>,
+    /// 历史版本列表对话框。
+    pub history_dialog: Option<HistoryDialog>,
+    /// 等待内容返回的导出任务。
+    pending_export: Option<PendingExport>,
+    /// 云盘快捷访问（本地持久化 shortcuts.json）。
+    pub shortcuts: Vec<ShortcutEntry>,
     /// 页面上刚选了新的当前云盘（等主应用取走后调用 `set_active` 写回配置）。
     pub active_pending: Option<String>,
     /// 上一次与 store 同步时的 providers.json 修改时间。
@@ -253,6 +317,10 @@ impl CloudUiState {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let shortcuts: Vec<ShortcutEntry> = std::fs::read_to_string(paths.root().join("shortcuts.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let mut me = Self {
             paths,
             device_id,
@@ -289,6 +357,10 @@ impl CloudUiState {
             download_targets: HashMap::new(),
             uploading: 0,
             version_preview: None,
+            preview_title: None,
+            history_dialog: None,
+            pending_export: None,
+            shortcuts,
             active_pending: None,
             store_stamp,
             folder_panel_open: false,
@@ -661,6 +733,7 @@ impl CloudUiState {
         self.transfer_dialog = None;
         self.delete_dialog = None;
         self.tag_dialog = None;
+        self.history_dialog = None;
         self.workspace.clear();
         self.sync_state = SyncState::default();
         let list: Vec<(ProviderConfig, String)> = self
@@ -1026,6 +1099,82 @@ impl CloudUiState {
         });
     }
 
+    /// 右键「预览」：读取当前版本内容并在弹窗中展示。
+    pub fn preview_file(&mut self, file_id: &str, rev: i64, name: &str) {
+        self.preview_title = Some(format!("预览：{name}"));
+        self.read_version(file_id, rev);
+    }
+
+    /// 右键「输出转换」：读取当前版本内容后按格式写出到 `dst`。
+    pub fn export_file(&mut self, file_id: &str, rev: i64, name: &str, format: ExportFormat, dst: PathBuf) {
+        self.pending_export = Some(PendingExport {
+            file_id: file_id.to_string(),
+            rev,
+            name: name.to_string(),
+            format,
+            dst,
+        });
+        let pid = self.active_id().to_string();
+        self.send(CloudRequest::ReadVersion {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            rev,
+        });
+    }
+
+    /// 右键「历史版本」：打开版本列表并请求后台列出。
+    pub fn open_history(&mut self, file_id: &str, name: &str) {
+        self.history_dialog = Some(HistoryDialog {
+            file_id: file_id.to_string(),
+            name: name.to_string(),
+            versions: Vec::new(),
+            loading: true,
+            error: None,
+        });
+        let pid = self.active_id().to_string();
+        self.send(CloudRequest::ListVersions {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+        });
+    }
+
+    /// 添加云盘首页快捷访问（同一云盘内同名 file_id 去重）。
+    pub fn add_shortcut(&mut self, file_id: &str, name: &str, is_dir: bool, rel: &str) {
+        let pid = self.active_id().to_string();
+        if self.shortcuts.iter().any(|s| s.provider_id == pid && s.file_id == file_id) {
+            self.last_notice = Some(format!("「{name}」已在云盘快捷访问中"));
+            return;
+        }
+        self.shortcuts.push(ShortcutEntry {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            name: name.to_string(),
+            is_dir,
+            rel: rel.to_string(),
+        });
+        self.persist_shortcuts();
+        self.last_notice = Some(format!("已添加快捷访问：{name}"));
+    }
+
+    pub fn remove_shortcut(&mut self, file_id: &str) {
+        let pid = self.active_id().to_string();
+        self.shortcuts.retain(|s| !(s.provider_id == pid && s.file_id == file_id));
+        self.persist_shortcuts();
+    }
+
+    fn persist_shortcuts(&self) {
+        let path = self.paths.root().join("shortcuts.json");
+        let _ = std::fs::create_dir_all(self.paths.root());
+        match serde_json::to_string_pretty(&self.shortcuts) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&path, json) {
+                    eprintln!("[cloud] 保存快捷访问失败：{e}");
+                }
+            }
+            Err(e) => eprintln!("[cloud] 序列化快捷访问失败：{e}"),
+        }
+    }
+
     /// 编辑器保存了某个文件（若它是云盘工作副本且开启自动同步 → 上传）。
     pub fn notify_saved_path(&mut self, path: &Path, cfg: &Config) {
         if !cfg.cloud_sync_enabled || !cfg.cloud_auto_sync {
@@ -1113,7 +1262,10 @@ impl CloudUiState {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     match std::fs::copy(&path, &target) {
-                        Ok(_) => out.push(CloudUiEvent::Downloaded { file_id, path: target }),
+                        Ok(_) => {
+                            self.last_notice = Some(format!("已下载到：{}", target.display()));
+                            out.push(CloudUiEvent::Downloaded { file_id, path: target });
+                        }
                         Err(e) => {
                             self.last_error = Some(format!("保存到目标目录失败：{e}"));
                         }
@@ -1208,7 +1360,47 @@ impl CloudUiState {
             }
             CloudEvent::Version { file_id, rev, data, .. } => {
                 let text = String::from_utf8_lossy(&data).to_string();
+                if let Some(job) = self.pending_export.clone() {
+                    if job.file_id == file_id && job.rev == rev {
+                        self.pending_export = None;
+                        let (stem, _) = split_name_ext(&job.name);
+                        let body = match job.format {
+                            ExportFormat::Html => {
+                                markd_core_export::export::to_html(stem, &text, false)
+                            }
+                            ExportFormat::Txt => text.clone(),
+                        };
+                        if let Some(parent) = job.dst.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        match std::fs::write(&job.dst, body) {
+                            Ok(_) => {
+                                self.last_notice = Some(format!(
+                                    "已导出为 {}：{}",
+                                    job.format.label(),
+                                    job.dst.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.last_error = Some(format!("导出失败：{e}"));
+                            }
+                        }
+                        self.version_preview = None;
+                        return;
+                    }
+                }
                 self.version_preview = Some((file_id, rev, text));
+            }
+            CloudEvent::Versions { provider_id, file_id, versions } => {
+                if provider_id == self.active_id() {
+                    if let Some(d) = self.history_dialog.as_mut() {
+                        if d.file_id == file_id {
+                            d.versions = versions;
+                            d.loading = false;
+                            d.error = None;
+                        }
+                    }
+                }
             }
             CloudEvent::DocUploaded { provider_id, tag, name, error } => match error {
                 None => {
@@ -1289,6 +1481,22 @@ impl CloudUiState {
                 if op == "list_folders" {
                     self.folder_choices_loading = false;
                 }
+                if op == "list_versions" {
+                    if let Some(d) = self.history_dialog.as_mut() {
+                        d.loading = false;
+                        d.error = Some(message.clone());
+                    }
+                    return;
+                }
+                if op == "read_version" {
+                    if self.pending_export.take().is_some() {
+                        self.last_error = Some(format!("导出失败：{message}"));
+                    } else {
+                        self.preview_title = None;
+                        self.last_error = Some(format!("读取历史版本失败：{message}"));
+                    }
+                    return;
+                }
                 if op == "create_file" || op == "save_new" {
                     self.pending_open_new = None;
                     self.uploading = self.uploading.saturating_sub(1);
@@ -1325,6 +1533,14 @@ impl CloudUiState {
             || !self.pending_open.is_empty()
             || self.uploading > 0
             || self.folder_links.iter().any(|l| l.syncing)
+    }
+}
+
+/// 把文件名拆成 (stem, ".ext")，无扩展名时 ext 为空。
+pub fn split_name_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
     }
 }
 
