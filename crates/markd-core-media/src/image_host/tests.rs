@@ -10,6 +10,7 @@ fn cfg() -> ImageHostConfig {
         path_pattern: "{year}/{month}/{day}".into(),
         token: "token".into(),
         public_base: String::new(),
+        github_jsdelivr: false,
         oss_region: "oss-cn-shanghai".into(),
         oss_bucket: "my-bucket".into(),
         oss_access_key_id: "LTAItestid".into(),
@@ -359,6 +360,55 @@ fn github_endpoints_use_the_contents_api() {
         github_public_url(&c, "pics/markd/a.png"),
         "https://cdn.example.com/pics/pics/markd/a.png"
     );
+}
+
+/// 开了 jsDelivr 加速：链接改成 cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>，
+/// 上传接口回的 download_url（raw.githubusercontent.com）不能再盖过它；
+/// 自定义访问前缀 public_base 优先级仍然最高；关掉开关保持原样。
+#[test]
+fn github_jsdelivr_switch_rewrites_public_url() {
+    let mut c = github_cfg();
+    c.branch = "main".into();
+    c.github_jsdelivr = true;
+    assert_eq!(
+        github_jsdelivr_url(&c, "pics/markd/a.png"),
+        "https://cdn.jsdelivr.net/gh/whboy10000/oss@main/pics/markd/a.png"
+    );
+    assert_eq!(
+        github_public_url(&c, "pics/markd/a.png"),
+        "https://cdn.jsdelivr.net/gh/whboy10000/oss@main/pics/markd/a.png"
+    );
+    let body = r#"{"content":{"download_url":"https://raw.githubusercontent.com/whboy10000/oss/main/pics/a.png"}}"#;
+    assert_eq!(
+        github_url(&c, "pics/a.png", body),
+        "https://cdn.jsdelivr.net/gh/whboy10000/oss@main/pics/a.png",
+        "接口回的 download_url 是 raw 域名，不能盖过 jsDelivr 加速"
+    );
+    // 自定义访问前缀优先于 jsDelivr。
+    c.public_base = "https://cdn.example.com".into();
+    assert_eq!(
+        github_url(&c, "pics/a.png", body),
+        "https://cdn.example.com/pics/a.png"
+    );
+    // 关掉开关：保持原行为（优先 download_url，缺失回落到 raw.githubusercontent.com）。
+    let mut off = github_cfg();
+    off.github_jsdelivr = false;
+    assert_eq!(
+        github_url(&off, "pics/a.png", body),
+        "https://raw.githubusercontent.com/whboy10000/oss/main/pics/a.png"
+    );
+}
+
+/// 配置里的开关要能带进后台线程用的 ImageHostConfig。
+#[test]
+fn from_config_carries_github_jsdelivr_switch() {
+    let mut raw = crate::workspace::Config::default();
+    raw.image_host = ImageHostKind::Github;
+    raw.image_host_github_jsdelivr = true;
+    let h = ImageHostConfig::from_config(&raw);
+    assert!(h.github_jsdelivr);
+    raw.image_host_github_jsdelivr = false;
+    assert!(!ImageHostConfig::from_config(&raw).github_jsdelivr);
 }
 
 /// 配置文件里的 `"github"` 要能读回来并写回原样。

@@ -11,13 +11,18 @@
 
 pub mod client;
 pub mod dto;
+pub mod entitlement;
 pub mod error;
 pub mod store;
 
 pub use client::{AccountClient, DEFAULT_BASE_URL, ENV_BASE_URL};
 pub use dto::{
-    AuthResponse, HealthResponse, LoginRequest, LogoutAllResponse, RefreshRequest, RegisterRequest,
-    SessionDto, TokenDto, UserDto,
+    AuthResponse, CreateOrderRequest, CreateOrderResult, FeatureStateDto, GrantOutcomeDto,
+    HealthResponse, LicenseDto, LoginRequest, LogoutAllResponse, MembershipLogDto,
+    MembershipLogsResponse, MembershipSnapshotDto, MockPayResponse, OrderDto, OrderListResponse,
+    PlanDto, PlanFeatureDto, PlansResponse, RedeemResult, RefreshRequest, RegisterRequest,
+    SessionDto, TokenDto, UserDto, channel_label, format_cents,
 };
+pub use entitlement::{EntitlementCache, EntitlementStore};
 pub use error::AuthError;
 pub use store::{AccountStore, RememberStore, RememberedLogin, StoredAccount};

@@ -40,10 +40,13 @@ impl Drop for TempDirGuard {
 
 /// 临时目录里放一个已知字节数的 PDF，卡片走真实 `stat`，大小文案才是定值。
 fn fake_doc_dir() -> std::path::PathBuf {
+    // 同一进程里并行跑的用例必须各拿一份目录：只靠 subsec_nanos 两个用例
+    // 可能撞上同一纳秒，共用目录后先结束的那个一删，另一个就误判文件不存在。
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "markd-att-card-{}-{}",
+        "markd-att-card-{}-{seq}-{}",
         std::process::id(),
-        // 同一进程里多个用例各用一份，互不覆盖
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())

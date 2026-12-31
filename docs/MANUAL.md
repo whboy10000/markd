@@ -214,7 +214,7 @@
 
 - 保存路径模板支持 `{year}` `{month}` `{day}` `{hour}` `{minute}` `{random}` `{filename}` `{suffix}` `{.suffix}`，默认 `{year}/{month}/{day}`；`{random}` 是每次上传换一次的 6 位十六进制，`{filename}` 是清理成 ASCII 的原名主干，`{.suffix}` 带点、`{suffix}` 不带点。
 - 模板里写了 `{filename}` 就等于由模板决定文件名，不再自动加毫秒时间戳前缀；没写就沿用「毫秒时间戳-原名」。
-- **GitHub**：走仓库 Contents API（一次上传 = 一次提交），令牌要 **Contents: Read and write**（Fine-grained token 的 Repository permissions → Contents），链接是 `https://raw.githubusercontent.com/<用户名>/<仓库>/<分支>/<路径>`。同路径重复写会先读旧文件 SHA 再覆盖（不这么做实测回 `422 "sha" wasn't supplied`）。
+- **GitHub**：走仓库 Contents API（一次上传 = 一次提交），令牌要 **Contents: Read and write**（Fine-grained token 的 Repository permissions → Contents），链接默认是 `https://raw.githubusercontent.com/<用户名>/<仓库>/<分支>/<路径>`。打开下方「jsDelivr 加速访问」开关后，写进文档的链接改成 `https://cdn.jsdelivr.net/gh/<用户名>/<仓库>@<分支>/<路径>`（国内访问通常更快；仅公开仓库可用，新提交的图片首次访问可能要等几秒到几分钟走 CDN 回源；单文件同样受 20MB 上限约束，手动填了 `image_host_public_base` 时仍以它为准）。同路径重复写会先读旧文件 SHA 再覆盖（不这么做实测回 `422 "sha" wasn't supplied`）。
 - **Gitee**：走 OpenAPI v5，令牌需要 projects 权限。
 - **阿里云 OSS**：`PUT https://<桶>.<地域>.aliyuncs.com/<对象名>`，用 V1 签名（`base64(HMAC-SHA1(AccessKeySecret, 待签字符串))`，待签字符串里带 `Date` 与 `Content-Type`）。地域写 `oss-cn-shanghai`，也接受 `cn-shanghai`、完整 endpoint、桶的三级域名和控制台中文名「华东2（上海）」，设置页会归一处理。链接是 `https://<桶>.<地域>.aliyuncs.com/<对象名>`。**桶必须是公共读**：私有桶写进去的链接公网打不开（编辑器预览也读不到）。签名依赖本机时间，与标准时间差 15 分钟以上会 403。
 - **七牛云 Kodo**：走「表单上传」——`POST https://up-<区域>.qiniup.com/`，`multipart/form-data` 里带 `key`、`token` 与文件本体；`token` 是上传凭证 `AccessKey:urlsafe_base64(HMAC-SHA1(SecretKey, urlsafe_base64(上传策略))):urlsafe_base64(上传策略)`，上传策略就是 `{"scope":"<空间名>:<对象名>","deadline":<秒>}`，每次上传现签、1 小时有效。区域写 `z2`，也接受控制台中文名「华南-广东」、只写「华南」「广东」，以及 `up-z2.qiniup.com` / `rs-z2.qiniuapi.com` 这种整串域名，设置页会归一；填了不认的区域会在「测试上传」时直接把八个可选项列出来。同名对象直接覆盖，不需要像 GitHub 那样先取 SHA。**访问域名必填**（七牛不能从空间名推出域名）：填了自定义域名按 `https://<域名>/<对象名>` 写链接，填的是 `*.clouddn.com` 这类七牛测试域名则按 `http://` 写——实测测试域名没有匹配该主名的 HTTPS 证书（https 回 421、http 回 200）。测试域名只作联调用（有效期与限速都有约束），长期用建议绑自己的域名。签名与凭证都依赖本机时间，时钟不准会一直 401。
@@ -493,6 +493,7 @@ Markdown 能写的样式有限（颜色、字号、背景框都没有语法）�
 | 用户名 / 仓库 / 分支 / 目录 | 文本（仓库平台）；OSS 换成 地域 / 存储空间 / AccessKey ID / AccessKey Secret；七牛换成 区域 / 空间名称 / AccessKey / SecretKey / 访问域名；火山换成 地域 / 存储桶 / AccessKey / Secret Access Key | `domitius` / `markd_images` / `master` / `images` |
 | 保存路径模板 | 文本（支持 `{year}{month}{day}{hour}{minute}{random}{filename}{.suffix}`） | `{year}/{month}/{day}` |
 | 令牌 / AccessKey Secret / SecretKey / Secret Access Key | 密码框（明文存本地，勿外泄） | 空 |
+| jsDelivr 加速访问（仅 GitHub 仓库显示） | 开关 | 关 |
 | 测试上传 | 按钮 + 状态文本 | — |
 
 ### Markdown

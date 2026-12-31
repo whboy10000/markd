@@ -380,8 +380,59 @@ impl MarkdApp {
                             self.icons.paint_color_icon(ui, icon_rect, "arch:markdown");
                         }
                         let show_text = w >= 52.0;
-                        let text_x =
+                        // 来源标记：从云盘工作副本打开的标签显示蓝色「云端」，普通本地路径显示灰色「本地」，
+                        // 未保存的新建标签不标来源。窄标签只保留图标右下角的小圆点（颜色相同），悬停仍可看完整说明。
+                        let tab_path = self.tabs[i]
+                            .path
+                            .clone()
+                            .or_else(|| self.tabs[i].state.as_ref().and_then(|st| st.doc.path.clone()));
+                        let source_badge: Option<(&'static str, bool)> = tab_path.as_ref().map(|p| {
+                            if self.cloud.cloud_file_of_path(p).is_some() {
+                                ("云端", true)
+                            } else {
+                                ("本地", false)
+                            }
+                        });
+                        let base_text_x =
                             rect.left() + pad_left + icon_size + if compact { 4.0 } else { 6.0 };
+                        let show_badge = source_badge.is_some() && w >= 96.0;
+                        let badge_w = if show_badge { 28.0 } else { 0.0 };
+                        let badge_gap = if show_badge { 5.0 } else { 0.0 };
+                        if let Some((badge_label, is_cloud)) = source_badge {
+                            let color = if is_cloud { self.theme.accent } else { self.theme.dim };
+                            if show_badge {
+                                let pill = egui::Rect::from_min_size(
+                                    egui::pos2(base_text_x, rect.center().y - 8.0),
+                                    egui::vec2(badge_w, 16.0),
+                                );
+                                let dark = self.theme.kind.is_dark();
+                                let bg_alpha = if is_cloud {
+                                    if dark { 52 } else { 24 }
+                                } else if dark {
+                                    38
+                                } else {
+                                    18
+                                };
+                                let bg = egui::Color32::from_rgba_unmultiplied(
+                                    color.r(),
+                                    color.g(),
+                                    color.b(),
+                                    bg_alpha,
+                                );
+                                ui.painter().rect_filled(pill, egui::CornerRadius::same(4), bg);
+                                ui.painter().text(
+                                    pill.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    badge_label,
+                                    FontId::proportional(9.5),
+                                    color,
+                                );
+                            } else {
+                                let dot = egui::pos2(icon_rect.right() - 1.5, icon_rect.bottom() - 1.5);
+                                ui.painter().circle_filled(dot, 3.0, color);
+                            }
+                        }
+                        let text_x = base_text_x + badge_w + badge_gap;
                         // 激活标签右侧并排两个按钮：小云（上传到云端）+ ×（关闭），文字要给它们让位
                         let reserve_right = if active {
                             if compact { 36.0 } else { 44.0 }
@@ -502,7 +553,11 @@ impl MarkdApp {
                             to_switch = Some(i);
                             clicked = true;
                         }
-                        let hover = self.tab_label(i);
+                        let hover = match source_badge {
+                            Some((_, true)) => format!("{}\n来源：云端打开", self.tab_label(i)),
+                            Some((_, false)) => format!("{}\n来源：本地打开", self.tab_label(i)),
+                            None => self.tab_label(i),
+                        };
                         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(hover);
                     }

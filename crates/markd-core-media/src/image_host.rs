@@ -105,6 +105,10 @@ pub struct ImageHostConfig {
     pub token: String,
     /// 可选的自定义访问前缀（如 CDN 域名）；留空时按平台默认规则生成 URL。
     pub public_base: String,
+    /// GitHub 仓库是否走 jsDelivr 加速访问：开启后写进文档的是
+    /// `https://cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>`，否则用
+    /// `raw.githubusercontent.com`；其它平台忽略。
+    pub github_jsdelivr: bool,
     /// OSS 地域（已归一，如 `oss-cn-shanghai`）；其它平台忽略。
     pub oss_region: String,
     /// OSS 存储空间名（Bucket）。
@@ -163,6 +167,7 @@ impl ImageHostConfig {
             path_pattern: cfg.image_host_path.clone(),
             token: cfg.image_host_token.clone(),
             public_base: cfg.image_host_public_base.clone(),
+            github_jsdelivr: cfg.image_host_github_jsdelivr,
             oss_region: normalize_oss_region(&cfg.image_host_oss_region),
             oss_bucket: cfg.image_host_oss_bucket.clone(),
             oss_access_key_id: cfg.image_host_oss_key_id.clone(),
@@ -880,9 +885,24 @@ fn github_endpoint(cfg: &ImageHostConfig, path: &str) -> String {
     )
 }
 
+/// jsDelivr 的 GitHub 镜像地址：`https://cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>`。
+/// 只适合公开仓库，单文件不能超过 20MB（与 [`MAX_IMAGE_BYTES`] 一致）。
+fn github_jsdelivr_url(cfg: &ImageHostConfig, path: &str) -> String {
+    format!(
+        "https://cdn.jsdelivr.net/gh/{}/{}@{}/{}",
+        cfg.owner.trim(),
+        cfg.repo.trim(),
+        cfg.branch.trim(),
+        path
+    )
+}
+
 fn github_public_url(cfg: &ImageHostConfig, path: &str) -> String {
     if !cfg.public_base.trim().is_empty() {
         return format!("{}/{}", cfg.public_base.trim().trim_end_matches('/'), path);
+    }
+    if cfg.github_jsdelivr {
+        return github_jsdelivr_url(cfg, path);
     }
     format!(
         "https://raw.githubusercontent.com/{}/{}/{}/{}",
@@ -1004,7 +1024,12 @@ fn github_sha_of(text: &str) -> Option<String> {
 }
 
 /// 上传后的公网地址：优先用接口回的 `download_url`，缺失时按仓库规则拼。
+/// 开了 jsDelivr 加速（且没填自定义访问前缀）时不用 `download_url`——它始终是
+/// `raw.githubusercontent.com`，改按 `github_public_url` 拼镜像地址。
 fn github_url(cfg: &ImageHostConfig, path: &str, body: &str) -> String {
+    if cfg.github_jsdelivr {
+        return github_public_url(cfg, path);
+    }
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| {

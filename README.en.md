@@ -328,4 +328,6 @@ For detailed walkthroughs, recipes and known limitations, see the [User manual](
 
 This project is released under the [PolyForm Noncommercial License 1.0.0](LICENSE): any **noncommercial use** (personal study, research, hobby projects, use by charities / educational institutions / government bodies, etc.) may freely use, modify, and distribute the software; **commercial use requires separate authorization from the author**. See [`LICENSE`](LICENSE) for the full license text.
 
+See [`COMMERCIAL.md`](COMMERCIAL.md) for commercial licensing scope; see [`TELEMETRY.md`](TELEMETRY.md) for the license-condition heartbeat (telemetry), its data scope and degradation rules.
+
 Copyright (c) 2026 aurelianus

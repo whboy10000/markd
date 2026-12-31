@@ -398,6 +398,39 @@ fn token_hint_names_the_permission_github_needs() {
     );
 }
 
+/// GitHub 平台多一个「jsDelivr 加速访问」开关，默认关闭；其它仓库平台不显示。
+#[test]
+fn github_form_shows_jsdelivr_switch_only_for_github() {
+    use crate::image_host::ImageHostKind;
+    let mut cfg = Config {
+        image_host: ImageHostKind::Github,
+        ..Default::default()
+    };
+    assert!(!cfg.image_host_github_jsdelivr, "jsDelivr 加速默认关闭");
+    let shapes = render_whole_page(Page::Images, &mut cfg);
+    let y = find_y(&shapes, "jsDelivr 加速访问");
+    assert!(
+        y.is_some(),
+        "GitHub 平台应显示 jsDelivr 加速开关：{:?}",
+        texts(&shapes)
+    );
+    // 开关应排在令牌等表单行的下方，而不是夹在某两行字段中间。
+    let token_y = find_y(&shapes, "令牌").expect("GitHub 表单应有令牌一行");
+    assert!(y.unwrap() > token_y, "jsDelivr 开关应排在表单下方");
+    for kind in [ImageHostKind::Gitee, ImageHostKind::Oss, ImageHostKind::Qiniu] {
+        let mut other = Config {
+            image_host: kind,
+            ..Default::default()
+        };
+        let s = render_whole_page(Page::Images, &mut other);
+        assert!(
+            find_y(&s, "jsDelivr 加速访问").is_none(),
+            "{} 不该出现 jsDelivr 开关",
+            kind.label()
+        );
+    }
+}
+
 /// OSS 表单换成地域/存储空间/两把 AccessKey，仓库平台那几行不该出现。
 #[test]
 fn oss_form_shows_oss_fields_instead_of_repo_fields() {

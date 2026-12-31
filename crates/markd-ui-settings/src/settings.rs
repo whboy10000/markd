@@ -371,6 +371,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     ("目录", "保存目录 前缀 图床", Page::Images),
     ("保存路径", "模板 年月日 时间戳", Page::Images),
+    (
+        "jsDelivr 加速访问",
+        "github 图床 cdn 加速 jsdelivr 国内 访问速度",
+        Page::Images,
+    ),
     ("测试上传", "图床 连通 上传", Page::Images),
     ("数学公式 $…$ / $$…$$", "latex 公式 math", Page::Markdown),
     ("Mermaid / 流程图", "图表 流程图", Page::Markdown),
@@ -10394,6 +10399,17 @@ impl Settings {
                                 ui.end_row();
                             }
                         });
+                    if cfg.image_host == crate::image_host::ImageHostKind::Github {
+                        changed |= bool_row(
+                            ui,
+                            theme,
+                            "jsDelivr 加速访问",
+                            "开启后写进文档的是 cdn.jsdelivr.net 的 GitHub 镜像链接，国内访问通常比 raw.githubusercontent.com 快；\
+                             仅公开仓库可用，新提交的图片首次访问可能要等几秒到几分钟（CDN 回源与缓存）。",
+                            focus,
+                            &mut cfg.image_host_github_jsdelivr,
+                        );
+                    }
                     let host = crate::image_host::ImageHostConfig::from_config(cfg);
                     ui.label(
                         RichText::new(
@@ -10447,7 +10463,9 @@ impl Settings {
                             "令牌只保存在本地 ~/.markd/config.json，请勿提交到仓库。\
                              GitHub 令牌在「Settings → Developer settings → Fine-grained \
                              personal access tokens」生成，Repository permissions 的 Contents \
-                             要 Read and write；每张图都是一次仓库提交。"
+                             要 Read and write；每张图都是一次仓库提交。\
+                             打开上方的「jsDelivr 加速访问」后，写进文档的链接会改成 \
+                             cdn.jsdelivr.net 镜像域名（公开仓库可用）。"
                         }
                         _ => {
                             "令牌只保存在本地 ~/.markd/config.json，请勿提交到仓库。\

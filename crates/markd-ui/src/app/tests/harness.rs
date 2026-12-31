@@ -62,6 +62,57 @@ pub(super) fn clean_tab(src: &str, path: PathBuf) -> Tab {
 /// 构造一个最小化的真实 MarkdApp：不装 macOS 原生菜单、不读用户配置和
 /// 快照目录，其余字段与 MarkdApp::new 相同，用来在测试里驱动
 /// `eframe::App::ui` 这条真实的完整帧路径（含终端面板 / read_only 逻辑）。
+/// 给测试用 App 注入一份会员权益缓存（`pro=true` 为有效专业版会员，`false` 为免费版）。
+///
+/// 不联网、不写磁盘：直接构造 `EntitlementCache` 塞进 `MarkdApp::membership.cache`，
+/// 供工具栏 / 导出等门控路径测试使用。测试若之后登录真实账号，`membership_poll`
+/// 会按账号变化自动重置这份缓存。
+pub(super) fn grant_test_membership(app: &mut MarkdApp, pro: bool) {
+    let mut snap = markd_auth::MembershipSnapshotDto {
+        server_time: "2026-12-31T00:00:00Z".into(),
+        user_id: 1,
+        tier: if pro { "pro".into() } else { "free".into() },
+        state: if pro { "active".into() } else { "free".into() },
+        plan_code: pro.then(|| "pro_monthly".into()),
+        plan_name: pro.then(|| "专业版 · 月付".into()),
+        expires_at: pro.then(|| "2027-01-30T00:00:00Z".into()),
+        auto_renew: pro,
+        ..Default::default()
+    };
+    if pro {
+        for key in ["export.pdf", "export.image.no_watermark", "ai.assistant"] {
+            snap.features.push(markd_auth::FeatureStateDto {
+                feature_key: key.into(),
+                name: key.into(),
+                kind: "boolean".into(),
+                enabled: true,
+                source: "plan".into(),
+                ..Default::default()
+            });
+        }
+    }
+    let mut free = markd_auth::PlanDto {
+        code: "free".into(),
+        tier: "free".into(),
+        name: "免费版".into(),
+        ..Default::default()
+    };
+    free.features.push(markd_auth::PlanFeatureDto {
+        feature_key: "export.pdf".into(),
+        name: "PDF 无水印导出".into(),
+        kind: "boolean".into(),
+        enabled: false,
+        ..Default::default()
+    });
+    let plans = markd_auth::PlansResponse {
+        channels: vec!["mock".into()],
+        plans: vec![free],
+        ..Default::default()
+    };
+    let cache = markd_auth::EntitlementCache::from_snapshot("http://test.local", snap, &plans);
+    app.membership.cache = Some(cache);
+}
+
 pub(super) fn test_app() -> MarkdApp {
     let mut config = Config::default();
     // 首次启动默认隐藏工具条；测试需要点击工具条按钮，这里显式打开。
@@ -122,6 +173,8 @@ pub(super) fn test_app() -> MarkdApp {
 
         account: crate::app::tests::test_account_ui(),
         profile: Default::default(),
+        membership: membership::MembershipUi::default(),
+        license: license::LicenseUi::disabled(),
         palette: Palette::default(),
         search: SearchPanel::default(),
         find: FindPanel::default(),

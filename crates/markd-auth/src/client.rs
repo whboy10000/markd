@@ -6,8 +6,10 @@ use serde::de::DeserializeOwned;
 use ureq::http::Response;
 
 use crate::dto::{
-    AuthResponse, ErrorBody, HealthResponse, LoginRequest, LogoutAllResponse, RefreshRequest,
-    RegisterRequest, SessionDto, TokenDto, UserDto,
+    AuthResponse, CreateOrderRequest, CreateOrderResult, ErrorBody, HealthResponse, LoginRequest,
+    LogoutAllResponse, MembershipLogsResponse, MembershipSnapshotDto, MockPayResponse, OrderDto,
+    OrderListResponse, PlansResponse, RedeemRequest, RedeemResult, RefreshRequest, RegisterRequest,
+    SessionDto, TokenDto, UserDto,
 };
 use crate::error::AuthError;
 
@@ -176,6 +178,139 @@ impl AccountClient {
             .call()
             .map_err(network_err)?;
         finish_empty(resp)
+    }
+
+    // ------------------------------------------------------------------
+    // 会员体系（套餐 / 快照 / 下单 / 支付 / 兑换 / 流水）
+    // ------------------------------------------------------------------
+
+    /// `GET /api/v1/membership/plans`：上架套餐 + 可用支付渠道（无需登录）。
+    pub fn plans(&self) -> Result<PlansResponse, AuthError> {
+        let resp = self
+            .agent
+            .get(&self.url("/api/v1/membership/plans"))
+            .header("User-Agent", Self::user_agent())
+            .call()
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `GET /api/v1/me/membership`：当前用户的会员快照（生效权益 + 额度 + License）。
+    pub fn me_membership(&self, access_token: &str) -> Result<MembershipSnapshotDto, AuthError> {
+        let resp = self
+            .agent
+            .get(&self.url("/api/v1/me/membership"))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .call()
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `POST /api/v1/membership/redeem`：使用兑换码开通会员。
+    pub fn redeem(&self, access_token: &str, code: &str) -> Result<RedeemResult, AuthError> {
+        let body = serde_json::to_value(RedeemRequest {
+            code: code.to_string(),
+        })
+        .unwrap_or_default();
+        let resp = self
+            .agent
+            .post(&self.url("/api/v1/membership/redeem"))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(body)
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `POST /api/v1/membership/orders`：创建订单（201 新单 / 200 幂等命中）。
+    pub fn create_order(
+        &self,
+        access_token: &str,
+        req: &CreateOrderRequest,
+    ) -> Result<CreateOrderResult, AuthError> {
+        let resp = self
+            .agent
+            .post(&self.url("/api/v1/membership/orders"))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(req)
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `GET /api/v1/membership/orders/{out_trade_no}`：订单详情（轮询支付状态用）。
+    pub fn get_order(&self, access_token: &str, out_trade_no: &str) -> Result<OrderDto, AuthError> {
+        let resp = self
+            .agent
+            .get(&self.url(&format!("/api/v1/membership/orders/{out_trade_no}")))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .call()
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `POST /api/v1/membership/orders/{out_trade_no}/cancel`：取消待支付订单。
+    pub fn cancel_order(
+        &self,
+        access_token: &str,
+        out_trade_no: &str,
+    ) -> Result<OrderDto, AuthError> {
+        let resp = self
+            .agent
+            .post(&self.url(&format!("/api/v1/membership/orders/{out_trade_no}/cancel")))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send(())
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `GET /api/v1/membership/orders?limit=&offset=`：我的订单列表。
+    pub fn orders(
+        &self,
+        access_token: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<OrderListResponse, AuthError> {
+        let resp = self
+            .agent
+            .get(&self.url(&format!(
+                "/api/v1/membership/orders?limit={limit}&offset={offset}"
+            )))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .call()
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `GET /api/v1/me/membership/logs?limit=`：会员变更流水。
+    pub fn membership_logs(
+        &self,
+        access_token: &str,
+        limit: i64,
+    ) -> Result<MembershipLogsResponse, AuthError> {
+        let resp = self
+            .agent
+            .get(&self.url(&format!("/api/v1/me/membership/logs?limit={limit}")))
+            .header("User-Agent", Self::user_agent())
+            .header("Authorization", format!("Bearer {access_token}"))
+            .call()
+            .map_err(network_err)?;
+        finish_json(resp)
+    }
+
+    /// `POST /api/v1/payments/mock/pay`：本地联调模拟支付成功（仅后端开启 mock 渠道时可用）。
+    pub fn mock_pay(&self, out_trade_no: &str) -> Result<MockPayResponse, AuthError> {
+        let resp = self
+            .agent
+            .post(&self.url("/api/v1/payments/mock/pay"))
+            .header("User-Agent", Self::user_agent())
+            .send_json(serde_json::json!({ "out_trade_no": out_trade_no }))
+            .map_err(network_err)?;
+        finish_json(resp)
     }
 }
 

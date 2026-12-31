@@ -47,8 +47,10 @@ mod image_tools;
 mod inline_code_popup;
 mod jump_buttons;
 mod lifecycle;
+mod license;
 mod list_picker;
 mod margin_popup;
+mod membership;
 pub(crate) mod menu;
 mod mermaid_dialog;
 mod mindmap_export;
@@ -1033,6 +1035,10 @@ pub struct MarkdApp {
     account: account::AccountUi,
     /// 「个人中心」页：当前页签、登录设备列表与后台请求调度。
     profile: profile::ProfileUi,
+    /// 会员体系：权益缓存、套餐 / 订单 / 兑换后台任务与升级引导 / 收银台弹窗。
+    membership: membership::MembershipUi,
+    /// 许可心跳（作为许可条件的遥测）：安装标识、签名凭证与企业能力门控。
+    license: license::LicenseUi,
     palette: Palette,
     search: SearchPanel,
     /// 文档内查找/替换弹窗（Cmd/Ctrl+F、Ctrl+H）。

@@ -90,6 +90,10 @@ impl eframe::App for MarkdApp {
         self.account_poll(&ctx);
         // 个人中心：「账号与设备」页登录设备列表的后台拉取 / 下线结果回收。
         self.profile_poll(&ctx);
+        // 会员体系：权益快照 / 套餐 / 订单 / 兑换 / 收银台后台任务回收。
+        self.membership_poll(&ctx);
+        // 许可心跳：到期续期、回收签名凭证、更新许可状态与企业能力门控。
+        self.license_poll(&ctx);
         // 远程附件下载完成：摘掉卡片的「下载中…」并打开文件。
         self.poll_file_downloads(&ctx);
         // 云文件（FTP）后台线程事件。双击打开的远程 .md 下载完成后自动开成标签页。

@@ -526,8 +526,7 @@ fn draw_backup_center(
 
             // 右栏占位卡片（上下两块，业务暂不实现）
             let right_h = right_rect.height();
-            let top_card_h =
-                ((right_h - 10.0) * 0.47).clamp(120.0, (right_h - 10.0).max(0.0));
+            let top_card_h = ((right_h - 10.0) * 0.47).clamp(120.0, (right_h - 10.0).max(0.0));
             let top_card =
                 egui::Rect::from_min_size(right_rect.min, egui::vec2(right_w, top_card_h));
             p.rect_filled(top_card, 10.0, pal.bg_card);

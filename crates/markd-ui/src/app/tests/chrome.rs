@@ -1692,8 +1692,10 @@ fn titlebar_click_keeps_scroll_and_focus() {
         "点击前应让块 0 持有焦点"
     );
 
-    // 标题栏右侧空白 = 拖动区（终端图标在更右的位置），只点一下不拖动。
-    let pos = egui::pos2(WIDTH - 60.0, TITLEBAR_HEIGHT * 0.5);
+    // 标题栏右侧空白 = 拖动区，只点一下不拖动。
+    // 右侧约 93px 已被终端 / 分隔线 / VIP / 头像按钮占用（VIP 与头像现在可点击，
+    // 分别打开会员中心 / 登录），所以拖动区要取在它们左边。
+    let pos = egui::pos2(WIDTH - 160.0, TITLEBAR_HEIGHT * 0.5);
     for ev in [
         vec![egui::Event::PointerMoved(pos)],
         vec![pointer_button(pos, true)],

@@ -307,6 +307,14 @@ impl MarkdApp {
             self.self_pdf.dialog = Some(dialog);
             return;
         }
+        // 免费版兜底：即使用户以前保存过「关闭水印」，非会员导出时仍强制带水印。
+        if !self.membership_has("export.pdf") {
+            dialog.options.watermark.enabled = true;
+            let text = dialog.options.watermark.text.trim();
+            if text.is_empty() || text == "Markd" {
+                dialog.options.watermark.text = "Markd 免费版".to_string();
+            }
+        }
         self.self_pdf.save_dialog_options(&dialog.options);
         let title = self
             .doc
@@ -790,6 +798,9 @@ impl MarkdApp {
         let mut confirm = false;
         let mut cancel = false;
         let mut browse = false;
+        let mut want_upgrade = false;
+        // 会员权益 `export.pdf`：仅会员可关闭 / 自定义 PDF 水印。
+        let pro_pdf = self.membership_has("export.pdf");
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;
         }
@@ -1050,6 +1061,40 @@ impl MarkdApp {
                                 });
                                 ui.add_space(8.0);
                                 self_pdf_section(ui, &theme, dark, "背景水印", |ui| {
+                                    if !pro_pdf {
+                                        // 非会员：强制启用水印并锁定水印设置（免费版 Watermark）。
+                                        d.options.watermark.enabled = true;
+                                        let text = d.options.watermark.text.trim();
+                                        if text.is_empty() || text == "Markd" {
+                                            d.options.watermark.text = "Markd 免费版".to_string();
+                                        }
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgba_unmultiplied(
+                                                theme.accent.r(),
+                                                theme.accent.g(),
+                                                theme.accent.b(),
+                                                if dark { 34 } else { 18 },
+                                            ))
+                                            .corner_radius(egui::CornerRadius::same(7))
+                                            .inner_margin(egui::Margin::symmetric(9, 7))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "免费版导出 PDF 固定带水印；开通会员后可自定义或关闭水印。",
+                                                        )
+                                                        .small()
+                                                        .color(theme.text),
+                                                    );
+                                                    if ui.link("开通会员").clicked() {
+                                                        want_upgrade = true;
+                                                    }
+                                                });
+                                            });
+                                        ui.add_space(2.0);
+                                    }
+                                    ui.add_enabled_ui(pro_pdf, |ui| {
                                     ui.checkbox(&mut d.options.watermark.enabled, "启用背景水印");
                                     ui.add_space(2.0);
                                     ui.horizontal(|ui| {
@@ -1103,6 +1148,7 @@ impl MarkdApp {
                                             .suffix(" pt")
                                             .fixed_decimals(0),
                                         );
+                                    });
                                     });
                                 });
                                 ui.add_space(8.0);
@@ -1195,6 +1241,9 @@ impl MarkdApp {
                 d.target = path.to_string_lossy().to_string();
                 d.error.clear();
             }
+        }
+        if want_upgrade {
+            self.ensure_feature(ctx, "export.pdf", "PDF 无水印导出");
         }
         if cancel || !open {
             self.self_pdf.dialog = None;

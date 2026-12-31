@@ -200,3 +200,94 @@ fn live_network_error_when_backend_unreachable() {
     );
     assert!(err.to_string().contains("无法连接到账号服务"));
 }
+
+/// 会员体系联调：套餐 → 会员快照 → 下单（mock 渠道）→ 取消订单 → 订单列表。
+/// 只创建并关闭一笔待支付订单，不修改 alice 的会员状态。
+#[test]
+#[ignore = "需要本机 markd-backend 正在运行（127.0.0.1:8080）"]
+fn live_membership_plans_snapshot_order_and_cancel() {
+    use markd_auth::{CreateOrderRequest, EntitlementCache};
+    let c = client();
+    let login = c
+        .login(&LoginRequest {
+            identifier: "alice".into(),
+            password: "Test@1234".into(),
+            ..Default::default()
+        })
+        .expect("种子账号 alice 应能登录");
+    let token = login.tokens.access_token.clone();
+
+    // 1) 套餐 + 支付渠道
+    let plans = c.plans().expect("plans 应成功");
+    let codes: Vec<&str> = plans.plans.iter().map(|p| p.code.as_str()).collect();
+    for want in [
+        "free",
+        "pro_monthly",
+        "pro_quarterly",
+        "pro_yearly",
+        "pro_lifetime",
+    ] {
+        assert!(codes.contains(&want), "套餐应包含 {want}，实际 {codes:?}");
+    }
+    assert!(!plans.channels.is_empty(), "应至少有一个可用支付渠道");
+    let pro = plans
+        .plans
+        .iter()
+        .find(|p| p.code == "pro_monthly")
+        .unwrap();
+    assert_eq!(pro.price_cents, 2900);
+    assert!(pro.is_paid());
+    assert!(
+        pro.features
+            .iter()
+            .any(|f| f.feature_key == "export.pdf" && f.enabled)
+    );
+
+    // 2) 会员快照：alice 在演示数据里是有效 pro 会员
+    let snap = c.me_membership(&token).expect("me_membership 应成功");
+    assert_eq!(snap.user_id, login.user.id);
+    assert_eq!(snap.tier, "pro");
+    assert!(snap.is_member(), "alice 应为有效会员：{snap:?}");
+    assert_eq!(snap.plan_code.as_deref(), Some("pro_monthly"));
+    let cache = EntitlementCache::from_snapshot(c.base_url(), snap.clone(), &plans);
+    assert!(cache.has("export.pdf"));
+    assert!(cache.has("ai.assistant"));
+    assert!(cache.has("export.image.no_watermark"));
+
+    // 3) 下单（mock 渠道）→ 待支付 → 取消 → 已关闭
+    let channel = if plans.channels.iter().any(|ch| ch == "mock") {
+        "mock".to_string()
+    } else {
+        plans.channels[0].clone()
+    };
+    let created = c
+        .create_order(
+            &token,
+            &CreateOrderRequest {
+                plan_code: "pro_monthly".into(),
+                channel,
+                client_request_id: Some(format!("it-{}", unique_suffix())),
+            },
+        )
+        .expect("下单应成功");
+    let no = created.order.out_trade_no.clone();
+    assert_eq!(created.order.status, "pending");
+    assert_eq!(created.order.amount_cents, 2900);
+    let fetched = c.get_order(&token, &no).expect("查单应成功");
+    assert_eq!(fetched.out_trade_no, no);
+    assert_eq!(fetched.status, "pending");
+
+    let cancelled = c.cancel_order(&token, &no).expect("取消订单应成功");
+    assert_eq!(cancelled.status, "closed");
+
+    // 订单列表能查到（列表接口返回 OrderListResponse）
+    let list = c.orders(&token, 20, 0).expect("订单列表应成功");
+    assert!(list.total >= 1);
+    assert!(list.items.iter().any(|o| o.out_trade_no == no));
+
+    // 4) 会员流水
+    let logs = c.membership_logs(&token, 10).expect("流水应成功");
+    assert!(!logs.items.is_empty(), "alice 应有会员变更流水");
+
+    c.logout(&token).expect("logout 应成功");
+}

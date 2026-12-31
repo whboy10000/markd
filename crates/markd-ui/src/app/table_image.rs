@@ -14,8 +14,10 @@ pub(super) fn table_image_png(
     align: &[Align],
     theme: &Theme,
     display: &markd_ui_table::TableDisplayConfig,
+    watermark: bool,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let (svg, _, _) = markd_ui_table::table_image_svg(caption, head, rows, align, theme, display);
+    let svg = super::code_image::watermark_svg(&svg, watermark);
     let (w, h, rgba) = super::code_image::rasterize_svg(&svg, 2.0)?;
     let png = crate::render::encode_png(w, h, &rgba)?;
     Some((w, h, png))
@@ -40,9 +42,17 @@ impl MarkdApp {
         let rows = rows.clone();
         let align = align.clone();
         let display = markd_ui_table::table_display(ctx);
-        let Some((_w, _h, png)) =
-            table_image_png(&caption, &head, &rows, &align, &self.theme, &display)
-        else {
+        // 会员权益 `export.image.no_watermark`：非会员导出时叠加「Markd 免费版」水印。
+        let watermark = !self.membership_has("export.image.no_watermark");
+        let Some((_w, _h, png)) = table_image_png(
+            &caption,
+            &head,
+            &rows,
+            &align,
+            &self.theme,
+            &display,
+            watermark,
+        ) else {
             self.notify(ctx, "表格转图片失败：无法生成图片".to_string());
             return;
         };
@@ -71,7 +81,14 @@ impl MarkdApp {
             path.set_extension("png");
         }
         match std::fs::write(&path, png) {
-            Ok(()) => self.notify(ctx, format!("已导出表格图片：{}", path.display())),
+            Ok(()) => {
+                let suffix = if watermark {
+                    "（免费版已添加水印，开通会员可导出无水印图片）"
+                } else {
+                    ""
+                };
+                self.notify(ctx, format!("已导出表格图片：{}{suffix}", path.display()))
+            }
             Err(e) => self.notify(ctx, format!("保存表格图片失败：{e}")),
         }
     }
@@ -99,7 +116,7 @@ mod tests {
         let display = markd_ui_table::TableDisplayConfig::default();
         for kind in [ThemeKind::Light, ThemeKind::Dark] {
             let theme = Theme::get(kind);
-            let png = table_image_png("示例表格", &head, &rows, &align, &theme, &display);
+            let png = table_image_png("示例表格", &head, &rows, &align, &theme, &display, false);
             let (w, h, bytes) = png.expect("表格应能栅格化为 PNG");
             assert!(w > 400 && h > 120, "导出尺寸过小：{w}x{h}");
             assert!(

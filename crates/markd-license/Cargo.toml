@@ -1,0 +1,20 @@
+[package]
+name = "markd-license"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 许可心跳客户端：安装标识、Ed25519 许可凭证验签与降级策略"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+chrono.workspace = true
+ring = "0.17"
+base64.workspace = true
+markd-core-net.workspace = true
+sha2.workspace = true
+
+[[bin]]
+name = "markd-license-tool"
+path = "src/bin/markd-license-tool.rs"

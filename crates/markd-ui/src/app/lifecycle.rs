@@ -283,6 +283,14 @@ impl MarkdApp {
             message_drawer_open: false,
             account: account::AccountUi::new(Config::dir().join("account.json")),
             profile: profile::ProfileUi::default(),
+            membership: membership::MembershipUi::new(markd_auth::EntitlementStore::new(
+                Config::dir().join("membership.json"),
+            )),
+            license: if cfg!(test) {
+                license::LicenseUi::disabled()
+            } else {
+                license::LicenseUi::new(&Config::dir())
+            },
             palette: Palette::default(),
             search: SearchPanel::default(),
             find: FindPanel::default(),

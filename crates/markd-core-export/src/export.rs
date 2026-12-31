@@ -724,6 +724,7 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
         r#"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="generator" content="Markd {version}"/>
 <title>{title}</title>
 <style>
 *{{box-sizing:border-box}}
@@ -775,6 +776,7 @@ span[data-note]:hover::before{{content:attr(data-tag) "\A" attr(data-note);white
 </body></html>
 "#,
         title = esc(title),
+        version = env!("CARGO_PKG_VERSION"),
         style = style(dark),
         body = out
     )

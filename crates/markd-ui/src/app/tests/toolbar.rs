@@ -3450,6 +3450,8 @@ fn toolbar_ai_tab_shows_four_grouped_capabilities() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.home = false;
+    // AI 能力是会员权益（`ai.assistant`）：测试注入有效会员缓存以验证点击打开面板。
+    grant_test_membership(&mut app, true);
     app.toolbar_tab = ToolbarTab::AI;
     app.new_document();
     app.toolbar_tab = ToolbarTab::AI;
@@ -3515,6 +3517,8 @@ fn toolbar_ai_assistant_opens_right_ai_panel() {
     let mut app = test_app();
     app.home = false;
     assert!(!app.ai_panel_open, "初始不应打开 AI 面板");
+    // 「AI助手」属于会员权益（`ai.assistant`）：注入有效会员缓存后再验证开关面板。
+    grant_test_membership(&mut app, true);
     let mut frame = eframe::Frame::_new_kittest();
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
 

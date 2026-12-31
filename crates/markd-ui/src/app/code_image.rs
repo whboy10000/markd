@@ -42,16 +42,54 @@ pub(super) fn rasterize_svg(svg: &str, scale: f32) -> Option<(u32, u32, Vec<u8>)
     Some((w, h, pixmap.data().to_vec()))
 }
 
+/// 免费版导出图片水印：在 SVG 末尾（`</svg>` 前）追加右下角「Markd 免费版」字样。
+///
+/// `enabled=false` 时原样返回；尺寸从根 `<svg width="…" height="…">` 解析，解析失败
+/// 时直接不加水印（不影响导出本身）。
+pub(super) fn watermark_svg(svg: &str, enabled: bool) -> String {
+    if !enabled {
+        return svg.to_string();
+    }
+    let attr = |key: &str| -> Option<f32> {
+        let pat = format!("{key}=\"");
+        let i = svg.find(&pat)? + pat.len();
+        let rest = &svg[i..];
+        let end = rest.find('"')?;
+        rest[..end].parse::<f32>().ok()
+    };
+    let (Some(w), Some(h)) = (attr("width"), attr("height")) else {
+        return svg.to_string();
+    };
+    let font_size = (h * 0.032).clamp(11.0, 20.0);
+    let pad = (font_size * 0.7).max(8.0);
+    let mark = format!(
+        "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif\" \
+         font-size=\"{:.1}\" fill=\"#808080\" fill-opacity=\"0.78\" text-anchor=\"end\" \
+         letter-spacing=\"0.4\">Markd 免费版</text></svg>",
+        w - pad,
+        h - pad,
+        font_size
+    );
+    match svg.rfind("</svg>") {
+        Some(i) => format!("{}{}", &svg[..i], mark),
+        None => svg.to_string(),
+    }
+}
+
 /// 纯函数：代码块 → PNG 字节（2x 清晰度）。便于单测不弹文件对话框。
+///
+/// `watermark=true` 时为免费版，在图片右下角叠加「Markd 免费版」水印。
 pub(super) fn code_image_png(
     code: &str,
     lang: &str,
     theme: &Theme,
     show_line_numbers: bool,
     code_font: &str,
+    watermark: bool,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let (svg, _, _) =
         crate::render::code_image_svg(code, lang, theme, show_line_numbers, code_font);
+    let svg = watermark_svg(&svg, watermark);
     let (w, h, rgba) = rasterize_svg(&svg, 2.0)?;
     let png = crate::render::encode_png(w, h, &rgba)?;
     Some((w, h, png))
@@ -100,12 +138,15 @@ impl MarkdApp {
             .find(|f| f.id == self.config.code_font_block.as_str())
             .map(|f| f.label)
             .unwrap_or("JetBrains Mono");
+        // 会员权益 `export.image.no_watermark`：非会员导出时叠加「Markd 免费版」水印。
+        let watermark = !self.membership_has("export.image.no_watermark");
         let Some((_w, _h, png)) = code_image_png(
             &masked_code,
             lang,
             &self.theme,
             self.config.code_show_line_numbers,
             code_font,
+            watermark,
         ) else {
             self.notify(ctx, "代码转图片失败：无法生成图片".to_string());
             return;
@@ -135,7 +176,14 @@ impl MarkdApp {
             path.set_extension("png");
         }
         match std::fs::write(&path, png) {
-            Ok(()) => self.notify(ctx, format!("已导出代码图片：{}", path.display())),
+            Ok(()) => {
+                let suffix = if watermark {
+                    "（免费版已添加水印，开通会员可导出无水印图片）"
+                } else {
+                    ""
+                };
+                self.notify(ctx, format!("已导出代码图片：{}{suffix}", path.display()))
+            }
             Err(e) => self.notify(ctx, format!("保存代码图片失败：{e}")),
         }
     }
@@ -150,11 +198,32 @@ mod tests {
         let code = "fn main() {\n    let s = \"你好，Markd\";\n    println!(\"{s}\");\n}";
         for kind in [ThemeKind::Light, ThemeKind::Dark] {
             let theme = Theme::get(kind);
-            let (w, h, png) =
-                code_image_png(code, "rust", &theme, true, "JetBrains Mono").expect("应生成 PNG");
+            let (w, h, png) = code_image_png(code, "rust", &theme, true, "JetBrains Mono", false)
+                .expect("应生成 PNG");
             assert!(w > 1000 && h > 240, "2x 导出尺寸应足够清晰: {w}x{h}");
             assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
             assert!(png.len() > 4_000, "PNG 不应是空白图");
         }
+    }
+    #[test]
+    fn watermark_svg_appends_free_label_only_when_enabled() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"></svg>"#;
+        let plain = watermark_svg(svg, false);
+        assert_eq!(plain, svg);
+        let marked = watermark_svg(svg, true);
+        assert!(marked.contains("Markd 免费版"));
+        assert!(marked.contains("text-anchor=\"end\""));
+        assert!(marked.ends_with("</svg>"));
+        assert_eq!(marked.matches("</svg>").count(), 1);
+    }
+
+    #[test]
+    fn code_image_png_with_watermark_still_valid_png() {
+        let theme = Theme::get(ThemeKind::Light);
+        let (w, h, png) =
+            code_image_png("fn main() {}", "rust", &theme, true, "JetBrains Mono", true)
+                .expect("应生成带水印 PNG");
+        assert!(w > 100 && h > 60);
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
     }
 }

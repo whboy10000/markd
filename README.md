@@ -336,4 +336,6 @@ GitHub Actions 在 macOS / Windows / Linux 三平台自动构建（`.github/work
 
 本项目基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：任何**非商业用途**（个人学习、研究、爱好项目、公益 / 教育 / 政府机构使用等）均可自由使用、修改与分发；**商业用途需要另行获得作者授权**。完整协议见 [`LICENSE`](LICENSE)。
 
+商业授权范围与获取方式见 [`COMMERCIAL.md`](COMMERCIAL.md)；作为许可条件的许可心跳（遥测）采集范围、隐私说明与降级规则见 [`TELEMETRY.md`](TELEMETRY.md)。
+
 Copyright (c) 2026 aurelianus

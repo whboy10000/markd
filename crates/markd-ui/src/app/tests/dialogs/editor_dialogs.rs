@@ -391,10 +391,7 @@ fn toolbar_tools_tab_opens_pandoc_export_dialog() {
         app.pandoc_dialog.format_id, "docx",
         "点格式项应切换选中格式"
     );
-    assert_eq!(
-        app.config.pandoc_format, "pdf",
-        "弹窗里的选择不该写回设置"
-    );
+    assert_eq!(app.config.pandoc_format, "pdf", "弹窗里的选择不该写回设置");
 
     app.pandoc_dialog.name = "报告".to_string();
     app.pandoc_dialog.dir = std::env::temp_dir().to_string_lossy().to_string();
