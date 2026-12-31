@@ -11,7 +11,7 @@ use markd_auth::{
     RememberStore, RememberedLogin, StoredAccount, TokenDto,
 };
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 弹窗内容区宽度（卡片总宽 = 内容宽 + 左右内边距 26 × 2 = 392）。
 const CONTENT_W: f32 = 340.0;
@@ -83,6 +83,19 @@ pub(super) struct AccountUi {
     /// 「记住账号和密码」：登录成功时保存，退出登录后仍保留，下次打开登录弹窗自动回填。
     remember: RememberStore,
     pending: Option<Receiver<AccountTask>>,
+    /// 后台静默续期 access token 的请求（与 `pending` 分开，不占用登录弹窗的 busy）。
+    refresh_pending: Option<TokenRefresh>,
+    /// 上次发起续期的时刻，网络失败时节流重试，避免每帧打账号服务。
+    last_refresh_try: Option<Instant>,
+    /// 本帧前刚续期成功（云端据此重新注册并刷新官方云盘）。
+    cloud_token_refreshed: bool,
+}
+
+/// 一次在途的 access token 续期任务。
+struct TokenRefresh {
+    rx: Receiver<Result<TokenDto, AuthError>>,
+    /// 发起时使用的 refresh token；回填前比对，防止登录态已切换时写错账号。
+    refresh_token: String,
 }
 
 impl Default for AccountUi {
@@ -135,6 +148,9 @@ impl AccountUi {
             focus_first: false,
             toast: None,
             pending: None,
+            refresh_pending: None,
+            last_refresh_try: None,
+            cloud_token_refreshed: false,
             client,
             store,
             remember,
@@ -223,19 +239,122 @@ impl AccountUi {
 
     /// 每帧轮询后台任务（在 `App::ui` 开头调用）。
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.pending.take() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(task) => self.apply_task(task, ctx),
-            Err(TryRecvError::Empty) => self.pending = Some(rx),
-            Err(TryRecvError::Disconnected) => {
-                if self.busy {
-                    self.busy = false;
-                    self.error = Some("请求线程意外中断，请重试".to_string());
+        if let Some(rx) = self.pending.take() {
+            match rx.try_recv() {
+                Ok(task) => self.apply_task(task, ctx),
+                Err(TryRecvError::Empty) => self.pending = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    if self.busy {
+                        self.busy = false;
+                        self.error = Some("请求线程意外中断，请重试".to_string());
+                    }
                 }
             }
         }
+        self.poll_refresh(ctx);
+    }
+
+    /// 回收后台静默续期结果：成功则回写 token；refresh 被服务端判定失效则清会话。
+    fn poll_refresh(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.refresh_pending.take() else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(Ok(tokens)) => {
+                let can_apply = self
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.tokens.refresh_token == job.refresh_token);
+                if can_apply {
+                    if let Some(acc) = self.account.as_mut() {
+                        acc.tokens = tokens;
+                        let stored = acc.clone();
+                        let _ = self.store.save(&stored);
+                    }
+                    self.last_refresh_try = None;
+                    self.cloud_token_refreshed = true;
+                    ctx.request_repaint();
+                }
+            }
+            Ok(Err(e)) => {
+                ctx.request_repaint();
+                if e.is_network() || e.status().is_some_and(|s| s >= 500) {
+                    // 账号服务暂时不可达：保留会话，等节流窗口过后自动重试。
+                } else if e.is_unauthorized() {
+                    let had = self.account.is_some();
+                    self.clear_session();
+                    if had {
+                        self.notify(ctx, "登录状态已过期，请重新登录".to_string());
+                    }
+                }
+                // 其它错误（如响应解析失败）同样不贸然清会话，按节流重试。
+            }
+            Err(TryRecvError::Empty) => self.refresh_pending = Some(job),
+            Err(TryRecvError::Disconnected) => {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// 返回当前是否有可直接给官方云盘使用的 access token；快过期时顺带在后台续期。
+    pub(super) fn ensure_cloud_token(&mut self, ctx: &egui::Context) -> bool {
+        let expired = self
+            .account
+            .as_ref()
+            .is_some_and(|a| a.tokens.access_expired());
+        if !expired {
+            return self.account.is_some();
+        }
+        self.spawn_token_refresh(ctx, false);
+        self.account
+            .as_ref()
+            .is_some_and(|a| !a.tokens.access_expired())
+    }
+
+    /// 官方云盘返回鉴权失败时调用：即使本地认为 access token 未到期也强制续期一次。
+    pub(super) fn force_refresh_cloud_token(&mut self, ctx: &egui::Context) {
+        if self.account.is_none() || self.pending.is_some() {
+            return;
+        }
+        self.spawn_token_refresh(ctx, true);
+    }
+
+    /// 是否刚完成一次后台续期（取走即清零）。
+    pub(super) fn take_cloud_token_refreshed(&mut self) -> bool {
+        std::mem::take(&mut self.cloud_token_refreshed)
+    }
+
+    fn spawn_token_refresh(&mut self, ctx: &egui::Context, force: bool) {
+        if self.pending.is_some() || self.refresh_pending.is_some() {
+            return;
+        }
+        let Some((refresh_expired, refresh_token)) = self
+            .account
+            .as_ref()
+            .map(|a| (a.tokens.refresh_expired(), a.tokens.refresh_token.clone()))
+        else {
+            return;
+        };
+        if refresh_expired {
+            self.clear_session();
+            self.notify(ctx, "登录状态已过期，请重新登录".to_string());
+            return;
+        }
+        let wait = if force {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(10)
+        };
+        if self.last_refresh_try.is_some_and(|t| t.elapsed() < wait) {
+            return;
+        }
+        self.last_refresh_try = Some(Instant::now());
+        let client = self.client.clone();
+        let rx = spawn_refresh(ctx, {
+            let refresh_token = refresh_token.clone();
+            move || client.refresh(&refresh_token)
+        });
+        self.refresh_pending = Some(TokenRefresh { rx, refresh_token });
     }
 
     fn apply_task(&mut self, task: AccountTask, ctx: &egui::Context) {
@@ -259,8 +378,13 @@ impl AccountUi {
             }
             AccountTask::Resume(res) => match res {
                 Ok(stored) => {
+                    let prev = self.account.as_ref().map(|a| a.tokens.access_token.clone());
+                    if prev.as_deref() != Some(stored.tokens.access_token.as_str()) {
+                        self.cloud_token_refreshed = true;
+                    }
                     self.account = Some(stored.clone());
                     let _ = self.store.save(&stored);
+                    self.last_refresh_try = None;
                 }
                 Err(e) if e.is_network() => {
                     // 后端暂时连不上：保留本地缓存的登录态，等联网后再校验。
@@ -316,6 +440,9 @@ impl AccountUi {
                 let name = stored.user.display_name().to_string();
                 self.account = Some(stored.clone());
                 let _ = self.store.save(&stored);
+                self.refresh_pending = None;
+                self.last_refresh_try = None;
+                self.cloud_token_refreshed = true;
                 self.close_dialog();
                 let msg = if registered {
                     format!("注册成功，欢迎 {name}")
@@ -333,12 +460,16 @@ impl AccountUi {
     fn clear_account(&mut self) {
         self.account = None;
         self.store.clear();
+        self.refresh_pending = None;
+        self.last_refresh_try = None;
     }
 
     /// 登录态已失效（后端返回 401）时清掉本地会话（个人中心调用）。
     pub(super) fn clear_session(&mut self) {
         self.account = None;
         self.store.clear();
+        self.refresh_pending = None;
+        self.last_refresh_try = None;
     }
 
     pub(super) fn submit_login(&mut self, ctx: &egui::Context) {
@@ -439,6 +570,21 @@ fn spawn_task(
     std::thread::spawn(move || {
         let task = job();
         let _ = tx.send(task);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// 静默续期任务：后台线程调 `/auth/refresh`，完成后唤醒 UI 线程。
+fn spawn_refresh(
+    ctx: &egui::Context,
+    job: impl FnOnce() -> Result<TokenDto, AuthError> + Send + 'static,
+) -> Receiver<Result<TokenDto, AuthError>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let res = job();
+        let _ = tx.send(res);
         ctx.request_repaint();
     });
     rx

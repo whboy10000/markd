@@ -51,6 +51,8 @@ pub enum CloudUiEvent {
     },
     /// 后台出错（页面顶部红条 + toast）。
     Error { op: String, message: String },
+    /// 官方云盘鉴权失败（access token 过期）：主应用据此静默续期并重试，不弹红色错误条。
+    AuthExpired { op: String, message: String },
     /// 某个下载任务完成（「下载到…」复制到了目标路径）。
     Downloaded { file_id: String, path: PathBuf },
     /// 标签页小云上传完成（主应用据此弹提示）。
@@ -747,6 +749,13 @@ impl CloudUiState {
     }
 
     // ── 请求 ──────────────────────────────────────────────────────────
+
+    /// 清除顶部鉴权失败红条（续期成功后调用）。
+    pub fn clear_auth_error(&mut self) {
+        if self.last_error.as_deref().is_some_and(is_auth_failure) {
+            self.last_error = None;
+        }
+    }
 
     pub fn refresh(&mut self) {
         let pid = self.active_id().to_string();
@@ -1470,9 +1479,16 @@ impl CloudUiState {
             }
             CloudEvent::Error { provider_id, op, message } => {
                 self.initializing = false;
+                // 官方云盘的鉴权失败交给账号中心静默续期，不留在页面上当红色报错；
+                // 自定义云盘（WebDAV/SFTP 等）的凭证错误仍按普通错误展示。
+                let official_auth = provider_id == "official" && is_auth_failure(&message);
                 if op == "folder_add" || op == "folder_sync" {
-                    self.last_error = Some(message.clone());
-                    out.push(CloudUiEvent::Error { op, message });
+                    if official_auth {
+                        out.push(CloudUiEvent::AuthExpired { op, message });
+                    } else {
+                        self.last_error = Some(message.clone());
+                        out.push(CloudUiEvent::Error { op, message });
+                    }
                     return;
                 }
                 if op == "list" {
@@ -1484,11 +1500,27 @@ impl CloudUiState {
                 if op == "list_versions" {
                     if let Some(d) = self.history_dialog.as_mut() {
                         d.loading = false;
-                        d.error = Some(message.clone());
+                        d.error = if official_auth {
+                            None
+                        } else {
+                            Some(message.clone())
+                        };
+                    }
+                    if official_auth {
+                        out.push(CloudUiEvent::AuthExpired { op, message });
                     }
                     return;
                 }
                 if op == "read_version" {
+                    if official_auth {
+                        if self.pending_export.take().is_some() {
+                            self.last_notice = Some("登录凭证已过期，正在自动续期后重试".into());
+                        } else {
+                            self.preview_title = None;
+                        }
+                        out.push(CloudUiEvent::AuthExpired { op, message });
+                        return;
+                    }
                     if self.pending_export.take().is_some() {
                         self.last_error = Some(format!("导出失败：{message}"));
                     } else {
@@ -1506,7 +1538,7 @@ impl CloudUiState {
                         self.workspace.insert(provider_id.clone(), WorkspaceState::NotInitialized);
                     }
                 }
-                if provider_id == self.active_id() || provider_id.is_empty() {
+                if !official_auth && (provider_id == self.active_id() || provider_id.is_empty()) {
                     self.last_error = Some(format!("{message}"));
                 }
                 if op == "init_workspace" {
@@ -1516,10 +1548,14 @@ impl CloudUiState {
                         message: Some(message.clone()),
                     });
                 }
-                out.push(CloudUiEvent::Error {
-                    op,
-                    message: format!("{}：{message}", self.active_name()),
-                });
+                if official_auth {
+                    out.push(CloudUiEvent::AuthExpired { op, message });
+                } else {
+                    out.push(CloudUiEvent::Error {
+                        op,
+                        message: format!("{}：{message}", self.active_name()),
+                    });
+                }
             }
         }
     }
@@ -1534,6 +1570,11 @@ impl CloudUiState {
             || self.uploading > 0
             || self.folder_links.iter().any(|l| l.syncing)
     }
+}
+
+/// 是否是官方云盘返回的鉴权失败（access token 失效）。
+pub fn is_auth_failure(message: &str) -> bool {
+    message.contains("鉴权失败") || message.contains("INVALID_TOKEN")
 }
 
 /// 把文件名拆成 (stem, ".ext")，无扩展名时 ext 为空。

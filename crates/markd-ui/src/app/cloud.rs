@@ -26,18 +26,33 @@ impl MarkdApp {
 
     /// 每帧调用：注入登录态、对齐配置、消化后台事件。
     pub(super) fn cloud_poll(&mut self, ctx: &egui::Context) {
-        // 1) 官方云盘登录态
+        // 1) 官方云盘登录态：access token 快过期时先静默续期，避免带着过期凭证请求报 401。
+        let refreshed = self.account.take_cloud_token_refreshed();
+        let token_ready = self.account.ensure_cloud_token(ctx);
         let base = self.official_base_url();
-        let auth = match (&self.account.account, base.is_empty()) {
-            (Some(a), false) => Some(OfficialAuth {
-                base_url: base,
-                token: a.tokens.access_token.clone(),
-                account_id: format!("user:{}", a.user.id),
-                device_name: cloud_device_name(),
-            }),
-            _ => None,
-        };
-        self.cloud.set_official_auth(auth);
+        let has_account = self.account.account.is_some();
+        if token_ready || !has_account || base.is_empty() {
+            let auth = match (&self.account.account, base.is_empty()) {
+                (Some(a), false) => Some(OfficialAuth {
+                    base_url: base,
+                    token: a.tokens.access_token.clone(),
+                    account_id: format!("user:{}", a.user.id),
+                    device_name: cloud_device_name(),
+                }),
+                _ => None,
+            };
+            self.cloud.set_official_auth(auth);
+        }
+        if refreshed {
+            if self.cloud.is_official_active() {
+                self.cloud.clear_auth_error();
+                if self.cloud.official.is_some() {
+                    // token 已轮换：重新注册后立即拉一次状态与文件列表，衔接刚才中断的操作。
+                    self.cloud.refresh();
+                }
+            }
+            ctx.request_repaint();
+        }
         // 1.5) 首页「云功能设置」里切换了文档云同步：写回配置并持久化
         if let Some((enabled, auto)) = self.cloud.take_doc_sync_prefs() {
             self.config.cloud_sync_enabled = enabled;
@@ -86,6 +101,12 @@ impl MarkdApp {
                 }
                 CloudUiEvent::WorkspaceInit { provider_id, ok, message } => {
                     self.settings.cloud_panel.on_workspace_init(&provider_id, ok, message.as_deref());
+                    ctx.request_repaint();
+                }
+                CloudUiEvent::AuthExpired { .. } => {
+                    // 官方云盘凭证过期：静默换新 token，不弹红色错误条 / 通知。
+                    self.account.force_refresh_cloud_token(ctx);
+                    self.cloud.clear_auth_error();
                     ctx.request_repaint();
                 }
                 CloudUiEvent::Error { op, message } => {
