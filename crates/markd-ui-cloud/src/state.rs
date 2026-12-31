@@ -3158,6 +3158,10 @@ impl CloudUiState {
                             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                     });
                     self.listing = false;
+                    // 列表重新拉取成功说明服务已恢复：清掉上一次的离线 / 网络错误红条，避免恢复后仍残留报错。
+                    if self.last_error.as_deref().is_some_and(is_network_failure) {
+                        self.last_error = None;
+                    }
                     if self.refresh_reveal_pending {
                         self.refresh_reveal_pending = false;
                         self.list_reveal_start = Some(std::time::Instant::now());
@@ -3923,6 +3927,14 @@ impl CloudUiState {
                     self.listing = false;
                     self.refresh_reveal_pending = false;
                 }
+                if op == "list_all" {
+                    self.all_files_loading = false;
+                }
+                // 刷新时附带的配额 / 全盘索引请求失败不单独弹红条：只保留当前目录列表的错误提示，
+                // 避免一次离线同时冒出多条网络错误；服务恢复后由列表成功事件清掉红条。
+                if matches!(op.as_str(), "quota" | "list_all") && is_network_failure(&message) {
+                    return;
+                }
                 if op == "list_folders" {
                     self.folder_choices_loading = false;
                 }
@@ -3968,14 +3980,15 @@ impl CloudUiState {
                             .insert(provider_id.clone(), WorkspaceState::NotInitialized);
                     }
                 }
+                let display_message = friendly_cloud_error(&message);
                 if !official_auth && (provider_id == self.active_id() || provider_id.is_empty()) {
-                    self.last_error = Some(format!("{message}"));
+                    self.last_error = Some(display_message.clone());
                 }
                 if op == "init_workspace" {
                     out.push(CloudUiEvent::WorkspaceInit {
                         provider_id,
                         ok: false,
-                        message: Some(message.clone()),
+                        message: Some(display_message.clone()),
                     });
                 }
                 if official_auth {
@@ -3983,7 +3996,7 @@ impl CloudUiState {
                 } else {
                     out.push(CloudUiEvent::Error {
                         op,
-                        message: format!("{}：{message}", self.active_name()),
+                        message: format!("{}：{display_message}", self.active_name()),
                     });
                 }
             }
@@ -4009,6 +4022,49 @@ impl CloudUiState {
 /// 是否是官方云盘返回的鉴权失败（access token 失效）。
 pub fn is_auth_failure(message: &str) -> bool {
     message.contains("鉴权失败") || message.contains("INVALID_TOKEN")
+}
+
+/// 是否为网络 / 离线类错误（连接被拒绝、超时、DNS 失败等）。
+pub fn is_network_failure(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    message.contains("网络错误")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("dns error")
+        || lower.contains("failed to connect")
+        || lower.contains("network is unreachable")
+        || lower.contains("broken pipe")
+}
+
+/// 把底层网络错误翻译成用户看得懂的提示，避免把 `io: Connection refused (os error 61)` 这类
+/// 系统错误原文直接显示在页面顶部。
+pub fn friendly_cloud_error(message: &str) -> String {
+    if is_network_failure(message) {
+        "无法连接云盘服务，请检查网络连接，或确认云盘服务已启动后点击刷新重试。".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
+#[cfg(test)]
+mod friendly_error_tests {
+    use super::*;
+
+    #[test]
+    fn connection_refused_is_translated_to_friendly_message() {
+        let raw = "网络错误：云盘请求失败（GET /files）：io: Connection refused (os error 61)";
+        assert!(is_network_failure(raw));
+        let msg = friendly_cloud_error(raw);
+        assert!(!msg.contains("os error 61"));
+        assert!(msg.contains("无法连接云盘服务"));
+    }
+
+    #[test]
+    fn non_network_error_is_kept() {
+        assert_eq!(friendly_cloud_error("云端不存在：文件"), "云端不存在：文件");
+    }
 }
 
 /// 把文件名拆成 (stem, ".ext")，无扩展名时 ext 为空。
