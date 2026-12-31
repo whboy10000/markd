@@ -3,7 +3,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use egui::{RichText, Ui};
+use egui::{Align2, Color32, CornerRadius, FontId, RichText, Stroke, Ui};
 use markd_core_cloud::model::{OFFICIAL_PROVIDER_ID, ProviderConfig, ProviderKind};
 use markd_core_cloud::paths::CloudPaths;
 use markd_core_cloud::worker::CloudRequest;
@@ -210,14 +210,44 @@ pub struct CloudSettingsPanel {
     active: String,
     pub form: AddForm,
     probe_rx: Option<Receiver<Result<ProbeReport, String>>>,
-    probe_pending: bool,
     probe_for: Option<String>,
-    probe_report: Option<ProbeReport>,
-    probe_error: Option<String>,
+    /// 已发出「初始化用户目录」、等待后台回传结果的提供方：(provider_id, 名称)。
+    init_pending: Option<(String, String)>,
+    /// 操作结果轻弹窗（测试连接 / 初始化目录 / 设为当前等），自动消失。
+    popup: Option<ActionPopup>,
     /// 需要主应用转交给云盘后台线程的请求（初始化用户目录）。
     pending_requests: Vec<CloudRequest>,
-    pub notice: Option<String>,
     pub cache_msg: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PopupKind {
+    Loading,
+    Success,
+    Error,
+}
+
+#[derive(Clone)]
+struct ActionPopup {
+    kind: PopupKind,
+    title: String,
+    subtitle: String,
+    details: Vec<String>,
+    /// 首次绘制时的 egui 时间（秒）；用于自动消失计时。
+    born: Option<f64>,
+    hold: f32,
+}
+
+impl ActionPopup {
+    fn loading(title: impl Into<String>, subtitle: impl Into<String>) -> Self {
+        Self { kind: PopupKind::Loading, title: title.into(), subtitle: subtitle.into(), details: Vec::new(), born: None, hold: f32::INFINITY }
+    }
+    fn success(title: impl Into<String>, subtitle: impl Into<String>) -> Self {
+        Self { kind: PopupKind::Success, title: title.into(), subtitle: subtitle.into(), details: Vec::new(), born: None, hold: 3.6 }
+    }
+    fn error(title: impl Into<String>, subtitle: impl Into<String>, details: Vec<String>) -> Self {
+        Self { kind: PopupKind::Error, title: title.into(), subtitle: subtitle.into(), details, born: None, hold: 8.0 }
+    }
 }
 
 impl Default for CloudSettingsPanel {
@@ -229,12 +259,10 @@ impl Default for CloudSettingsPanel {
             active: String::new(),
             form: AddForm::default(),
             probe_rx: None,
-            probe_pending: false,
             probe_for: None,
-            probe_report: None,
-            probe_error: None,
+            init_pending: None,
+            popup: None,
             pending_requests: Vec::new(),
-            notice: None,
             cache_msg: None,
         }
     }
@@ -270,15 +298,31 @@ impl CloudSettingsPanel {
             match rx.try_recv() {
                 Ok(res) => {
                     self.probe_rx = None;
-                    self.probe_pending = false;
+                    let name = self.probe_for.clone().unwrap_or_default();
                     match res {
                         Ok(report) => {
-                            self.probe_report = Some(report);
-                            self.probe_error = None;
+                            let failed: Vec<String> = report
+                                .steps
+                                .iter()
+                                .filter(|st| !st.ok)
+                                .map(|st| format!("{}：{}", st.name, st.detail))
+                                .collect();
+                            if report.all_ok() {
+                                let rtt = report.rtt_ms.map(|ms| format!(" · 往返约 {ms} ms")).unwrap_or_default();
+                                self.popup = Some(ActionPopup::success(
+                                    "连接测试通过",
+                                    format!("{name} · {} 项检测全部通过{rtt}", report.steps.len()),
+                                ));
+                            } else {
+                                self.popup = Some(ActionPopup::error(
+                                    "连接测试存在失败项",
+                                    name,
+                                    failed,
+                                ));
+                            }
                         }
                         Err(e) => {
-                            self.probe_error = Some(e);
-                            self.probe_report = None;
+                            self.popup = Some(ActionPopup::error("连接测试失败", name, vec![e]));
                         }
                     }
                 }
@@ -287,31 +331,56 @@ impl CloudSettingsPanel {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.probe_rx = None;
-                    self.probe_pending = false;
-                    self.probe_error = Some("连接测试线程异常退出".into());
+                    let name = self.probe_for.clone().unwrap_or_default();
+                    self.popup = Some(ActionPopup::error("连接测试失败", name, vec!["连接测试线程异常退出".into()]));
                 }
             }
         }
     }
 
-    fn save_list(&mut self) {
+    fn save_list(&mut self) -> bool {
         let list: Vec<(ProviderConfig, String)> = self
             .providers
             .iter()
             .filter(|(c, _)| !c.is_official())
             .cloned()
             .collect();
-        if let Err(e) = store::save(&self.paths, &self.active, &list) {
-            self.notice = Some(format!("保存云盘配置失败：{e}"));
+        match store::save(&self.paths, &self.active, &list) {
+            Ok(()) => true,
+            Err(e) => {
+                self.popup = Some(ActionPopup::error("保存云盘配置失败", "", vec![e.to_string()]));
+                false
+            }
+        }
+    }
+
+    /// 后台线程完成（或失败）「初始化用户目录」后由主应用回调：等着的弹窗换成结果弹窗。
+    pub fn on_workspace_init(&mut self, provider_id: &str, ok: bool, message: Option<&str>) {
+        let Some((_, name)) = self.init_pending.clone() else { return };
+        match self.init_pending.as_ref() {
+            Some((id, _)) if id == provider_id => {}
+            _ => return,
+        }
+        self.init_pending = None;
+        if ok {
+            self.popup = Some(ActionPopup::success(
+                "用户云目录已初始化",
+                format!("{name} · 现在可以上传、下载和同步文档了"),
+            ));
+        } else {
+            self.popup = Some(ActionPopup::error(
+                "初始化用户目录失败",
+                name,
+                vec![message.unwrap_or("未知错误").to_string()],
+            ));
         }
     }
 
     fn start_probe(&mut self, config: ProviderConfig, secret: String, ctx: &egui::Context) {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.probe_pending = true;
-        self.probe_report = None;
-        self.probe_error = None;
-        self.probe_for = Some(config.name.clone());
+        let name = config.name.clone();
+        self.probe_for = Some(name.clone());
+        self.popup = Some(ActionPopup::loading("正在测试连接", name));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let res = probe_provider(config, secret);
@@ -555,24 +624,34 @@ impl CloudSettingsPanel {
                 ui.separator();
             }
             if let Some(id) = remove_id {
+                let removed_name = self.providers.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.name.clone()).unwrap_or_default();
                 self.providers.retain(|(c, _)| c.id != id);
-                self.save_list();
-                self.notice = Some("已删除本机配置（云端文件不受影响）".into());
+                if self.save_list() {
+                    self.popup = Some(ActionPopup::success(
+                        "已删除本机云盘配置",
+                        format!("{removed_name} · 云端文件不受影响"),
+                    ));
+                }
                 changed = true;
             }
             if let Some(id) = set_active {
+                let name = self.providers.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.name.clone()).unwrap_or_default();
                 cfg.cloud_active_provider = id.clone();
                 self.active = id;
-                self.save_list();
+                if self.save_list() {
+                    self.popup = Some(ActionPopup::success("已设为当前云盘", name));
+                }
                 changed = true;
             }
             if let Some((id, user_dir)) = init_id {
+                let name = self.providers.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.name.clone()).unwrap_or_default();
+                self.popup = Some(ActionPopup::loading("正在初始化用户目录", name.clone()));
+                self.init_pending = Some((id.clone(), name));
                 self.pending_requests.push(CloudRequest::InitWorkspace {
                     provider_id: id,
                     account_id: user_dir,
                     device_name: std::env::consts::OS.to_string(),
                 });
-                self.notice = Some("已发起「初始化用户云目录」请求".into());
             }
             if let Some((c, s)) = edit_target {
                 self.form = AddForm::from_provider(&c, &s);
@@ -695,8 +774,11 @@ impl CloudSettingsPanel {
                     match self.form.build(new_id.clone(), &self.paths) {
                         Ok(c) => self.start_probe(c, self.form.secret.clone(), ui.ctx()),
                         Err(e) => {
-                            self.probe_error = Some(e);
-                            self.probe_report = None;
+                            self.popup = Some(ActionPopup::error(
+                                "连接测试无法开始",
+                                "请检查填写内容",
+                                vec![e],
+                            ));
                         }
                     }
                 }
@@ -709,8 +791,12 @@ impl CloudSettingsPanel {
                             } else {
                                 self.providers.push((c.clone(), secret.clone()));
                             }
-                            self.save_list();
-                            self.notice = Some(format!("已保存云盘「{}」；可在上方点「初始化用户目录」", c.name));
+                            if self.save_list() {
+                                self.popup = Some(ActionPopup::success(
+                                    format!("已保存云盘「{}」", c.name),
+                                    "可在上方点「初始化用户目录」",
+                                ));
+                            }
                             let keep_ud = self.form.user_dir.clone();
                             self.form = AddForm {
                                 user_dir: keep_ud,
@@ -718,7 +804,13 @@ impl CloudSettingsPanel {
                             };
                             changed = true;
                         }
-                        Err(e) => self.probe_error = Some(e),
+                        Err(e) => {
+                            self.popup = Some(ActionPopup::error(
+                                "保存云盘配置失败",
+                                "请检查填写内容",
+                                vec![e],
+                            ));
+                        }
                     }
                 }
                 if !editing.is_empty() && ui.button("取消编辑").clicked() {
@@ -728,62 +820,135 @@ impl CloudSettingsPanel {
                     };
                 }
             });
-            if let Some(n) = &self.notice {
-                ui.label(RichText::new(n).small().color(theme.accent));
-            }
-            self.probe_result_ui(ui, theme);
         });
+        // 操作结果轻弹窗：浮在设置窗口最上层，成功 / 失败一目了然，无需往下找文字
+        self.popup_ui(ui.ctx(), theme);
         changed
     }
 
-    fn probe_result_ui(&self, ui: &mut Ui, theme: &Theme) {
-        if self.probe_pending {
-            ui.label(RichText::new(format!("正在测试连接 {}…", self.probe_for.clone().unwrap_or_default())).small().color(theme.dim));
+    /// 轻弹窗绘制：视口顶部居中的卡片，绿勾 / 红色叉 / 加载圈，停留数秒后淡出，
+    /// 也可点右上角 × 立即关闭。
+    fn popup_ui(&mut self, ctx: &egui::Context, theme: &Theme) {
+        let Some(mut p) = self.popup.clone() else { return };
+        let now = ctx.input(|i| i.time);
+        let born = *p.born.get_or_insert(now);
+        let elapsed = (now - born).max(0.0) as f32;
+        const FADE: f32 = 0.35;
+        let loaded = p.kind != PopupKind::Loading;
+        if loaded && elapsed > p.hold + FADE {
+            self.popup = None;
+            return;
         }
-        if let Some(e) = &self.probe_error {
-            ui.label(RichText::new(format!("✗ {e}")).small().color(egui::Color32::from_rgb(209, 73, 73)));
-        }
-        if let Some(report) = &self.probe_report {
-            ui.add_space(4.0);
-            let ok_all = report.all_ok();
-            ui.label(
-                RichText::new(format!(
-                    "连接测试（{}）：{}",
-                    self.probe_for.clone().unwrap_or_default(),
-                    if ok_all { "全部通过" } else { "存在失败项" }
-                ))
-                .small()
-                .strong()
-                .color(if ok_all { egui::Color32::from_rgb(16, 174, 96) } else { egui::Color32::from_rgb(209, 73, 73) }),
-            );
-            for step in &report.steps {
-                ui.label(
-                    RichText::new(format!("{} {} — {}", if step.ok { "✓" } else { "✗" }, step.name, step.detail))
-                        .small()
-                        .color(if step.ok { theme.dim } else { egui::Color32::from_rgb(209, 73, 73) }),
-                );
-            }
-            if let Some(ms) = report.rtt_ms {
-                ui.label(RichText::new(format!("往返时延约 {ms} ms")).small().color(theme.dim));
-            }
-            let caps = &report.caps;
-            ui.label(
-                RichText::new(format!(
-                    "能力：Range 读 {} · 条件写 {} · 服务端移动 {} · 列表 ETag {}",
-                    yn(caps.range_read),
-                    yn(caps.conditional_write),
-                    yn(caps.server_move),
-                    yn(caps.listing_etag)
-                ))
-                .small()
-                .color(theme.dim),
-            );
+        // 加载圈与淡出动画都需要逐帧推进
+        ctx.request_repaint_after(Duration::from_millis(16));
+        let alpha = if loaded { ((p.hold + FADE - elapsed) / FADE).clamp(0.0, 1.0) } else { 1.0 };
+        let fade = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * alpha) as u8);
+        let dark = theme.kind.is_dark();
+        let card_bg = if dark { Color32::from_rgb(32, 36, 46) } else { Color32::WHITE };
+        let border = if dark { Color32::from_rgb(62, 68, 84) } else { Color32::from_rgb(226, 230, 238) };
+        let title_col = if dark { Color32::from_rgb(236, 239, 246) } else { Color32::from_rgb(28, 32, 42) };
+        let sub_col = if dark { Color32::from_rgb(160, 168, 186) } else { Color32::from_rgb(110, 118, 134) };
+        let (icon_bg, icon_fg, icon) = match p.kind {
+            PopupKind::Success => (Color32::from_rgb(0x52, 0xC4, 0x1A), Color32::WHITE, "✓"),
+            PopupKind::Error => (Color32::from_rgb(0xE0, 0x4B, 0x4B), Color32::WHITE, "!"),
+            PopupKind::Loading => (theme.accent, Color32::WHITE, ""),
+        };
+        let screen = ctx.viewport_rect();
+        let pos = egui::pos2(screen.center().x, screen.top() + 54.0);
+        let mut close = false;
+        #[allow(deprecated)]
+        egui::Area::new(egui::Id::new("cloud_settings_action_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .pivot(Align2::CENTER_TOP)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(fade(card_bg))
+                    .stroke(Stroke::new(1.0, fade(border)))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(16, 12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: fade(Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 46 })),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_min_width(280.0);
+                        ui.set_max_width(430.0);
+                        let row = ui.horizontal(|ui| {
+                            // 左侧状态图标：成功绿底白勾 / 失败红底白叹号 / 加载态转圈
+                            let (ir, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                            let center = ir.center();
+                            match p.kind {
+                                PopupKind::Loading => {
+                                    let r = 9.0;
+                                    let t = (now as f32 * 4.0) % std::f32::consts::TAU;
+                                    let pts: Vec<egui::Pos2> = (0..24)
+                                        .map(|i| {
+                                            let a = t + i as f32 / 24.0 * std::f32::consts::TAU * 0.78;
+                                            egui::pos2(center.x + a.cos() * r, center.y + a.sin() * r)
+                                        })
+                                        .collect();
+                                    ui.painter().add(egui::Shape::line(pts, Stroke::new(2.2, fade(theme.accent))));
+                                }
+                                _ => {
+                                    ui.painter().circle_filled(center, 10.0, fade(icon_bg));
+                                    ui.painter().text(
+                                        center,
+                                        Align2::CENTER_CENTER,
+                                        icon,
+                                        FontId::proportional(13.0),
+                                        fade(icon_fg),
+                                    );
+                                }
+                            }
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                // 右侧留出关闭按钮的宽度，避免长文案顶到 ×
+                                ui.set_max_width((ui.available_width() - 22.0).max(120.0));
+                                ui.label(RichText::new(&p.title).size(14.0).strong().color(fade(title_col)));
+                                if !p.subtitle.is_empty() {
+                                    ui.label(RichText::new(&p.subtitle).size(12.0).color(fade(sub_col)));
+                                }
+                                for d in &p.details {
+                                    ui.label(
+                                        RichText::new(format!("· {d}"))
+                                            .size(12.0)
+                                            .color(fade(Color32::from_rgb(0xC4, 0x45, 0x45))),
+                                    );
+                                }
+                            });
+                        });
+                        let row = row.response.rect;
+                        // 关闭按钮固定在卡片右上角，不随文案宽度漂移
+                        if loaded {
+                            let hit = egui::Rect::from_min_size(
+                                egui::pos2(row.right() - 20.0, row.top()),
+                                egui::vec2(20.0, 20.0),
+                            );
+                            let resp = ui.interact(hit, egui::Id::new("cloud_settings_popup_close"), egui::Sense::click());
+                            let col = if resp.hovered() { fade(title_col) } else { fade(sub_col) };
+                            ui.painter().text(
+                                hit.center(),
+                                Align2::CENTER_CENTER,
+                                "×",
+                                FontId::proportional(16.0),
+                                col,
+                            );
+                            if resp.clicked() {
+                                close = true;
+                            }
+                        }
+                    });
+            });
+        if close {
+            self.popup = None;
+        } else {
+            p.born = Some(born);
+            self.popup = Some(p);
         }
     }
-}
-
-fn yn(b: bool) -> &'static str {
-    if b { "✓" } else { "—" }
 }
 
 fn human_bytes(bytes: u64) -> String {

@@ -84,8 +84,12 @@ impl MarkdApp {
                         ));
                     }
                 }
+                CloudUiEvent::WorkspaceInit { provider_id, ok, message } => {
+                    self.settings.cloud_panel.on_workspace_init(&provider_id, ok, message.as_deref());
+                    ctx.request_repaint();
+                }
                 CloudUiEvent::Error { op, message } => {
-                    if op != "list" {
+                    if op != "list" && op != "init_workspace" {
                         self.pending_notice = Some(format!("云盘：{message}"));
                     }
                 }

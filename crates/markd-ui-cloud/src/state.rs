@@ -53,6 +53,8 @@ pub enum CloudUiEvent {
     Downloaded { file_id: String, path: PathBuf },
     /// 标签页小云上传完成（主应用据此弹提示）。
     DocUploaded { tab_uid: u64, name: String, ok: bool, message: Option<String> },
+    /// 设置页「初始化用户目录」完成（成功 / 失败，主应用转交给设置面板弹轻弹窗）。
+    WorkspaceInit { provider_id: String, ok: bool, message: Option<String> },
 }
 
 /// 当前页内的小编辑态。
@@ -934,10 +936,11 @@ impl CloudUiState {
                 if provider_id == self.active_id() {
                     self.workspace.insert(provider_id.clone(), state);
                     self.refresh();
-                    self.send(CloudRequest::SyncNow { provider_id });
+                    self.send(CloudRequest::SyncNow { provider_id: provider_id.clone() });
                 } else {
-                    self.workspace.insert(provider_id, state);
+                    self.workspace.insert(provider_id.clone(), state);
                 }
+                out.push(CloudUiEvent::WorkspaceInit { provider_id, ok: true, message: None });
             }
             CloudEvent::Meta { provider_id, meta } => {
                 if provider_id == self.active_id() {
@@ -1025,6 +1028,13 @@ impl CloudUiState {
                 }
                 if provider_id == self.active_id() || provider_id.is_empty() {
                     self.last_error = Some(format!("{message}"));
+                }
+                if op == "init_workspace" {
+                    out.push(CloudUiEvent::WorkspaceInit {
+                        provider_id,
+                        ok: false,
+                        message: Some(message.clone()),
+                    });
                 }
                 out.push(CloudUiEvent::Error {
                     op,
