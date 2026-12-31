@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, Quota, VersionEntry, WorkspaceState};
+use markd_core_cloud::model::{
+    is_markdown_name, CloudFileMeta, ProviderConfig, Quota, VersionEntry, WorkspaceState,
+    MARKDOWN_ONLY_OPEN_NOTICE, OFFICIAL_MARKDOWN_UPLOAD_NOTICE, OFFICIAL_PROVIDER_ID,
+};
 use markd_core_cloud::paths::CloudPaths;
 use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus};
 use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState};
@@ -985,6 +988,26 @@ impl CloudUiState {
 
     /// 秒开某个云端文件：命中本地缓存立即返回，否则首段优先下载。
     pub fn open_file(&mut self, file_id: &str) {
+        // 编辑器只打开 Markdown：当前列表 / 快捷访问里能查到文件名时先在界面拦截并提示，
+        // 避免发起无谓的下载；后台打开链路里还有同一道校验兜底。
+        let name = self
+            .files
+            .iter()
+            .find(|f| f.file_id == file_id)
+            .map(|f| f.name.clone())
+            .or_else(|| {
+                self.shortcuts
+                    .iter()
+                    .find(|s| s.file_id == file_id && !s.is_dir)
+                    .map(|s| s.name.clone())
+            });
+        if let Some(name) = name {
+            if !is_markdown_name(&name) {
+                self.last_error = None;
+                self.last_notice = Some(MARKDOWN_ONLY_OPEN_NOTICE.to_string());
+                return;
+            }
+        }
         let pid = self.active_id().to_string();
         self.last_error = None;
         self.send(CloudRequest::Open {
@@ -994,11 +1017,17 @@ impl CloudUiState {
     }
 
     /// 「下载到…」：先把云端文件拉到本地缓存，完成后复制到 `dst_dir`。
+    /// 下载不限制格式（自定义云盘可保存任意数据备份文件），也不会交给编辑器打开。
     pub fn download_to(&mut self, file_id: &str, dst_dir: PathBuf) {
         if let Some(meta) = self.files.iter().find(|f| f.file_id == file_id).cloned() {
             let target = dst_dir.join(&meta.name);
             self.download_targets.insert(file_id.to_string(), target);
-            self.open_file(file_id);
+            let pid = self.active_id().to_string();
+            self.last_error = None;
+            self.send(CloudRequest::Download {
+                provider_id: pid,
+                file_id: file_id.to_string(),
+            });
         }
     }
 
@@ -1009,6 +1038,12 @@ impl CloudUiState {
         let Some(name) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
             return;
         };
+        // 官方云盘只接收 Markdown 文件；自定义云盘允许上传任意格式（含数据备份文件）。
+        if pid == OFFICIAL_PROVIDER_ID && !is_markdown_name(&name) {
+            self.last_error = None;
+            self.last_notice = Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE.to_string());
+            return;
+        }
         let display = path.display().to_string();
         let Some(h) = self.handle.as_ref() else {
             self.last_error = Some("云盘后台线程不可用".into());
@@ -1041,6 +1076,11 @@ impl CloudUiState {
     pub fn upload_dir(&mut self, dir: PathBuf) {
         let pid = self.active_id().to_string();
         let base = self.cwd.clone();
+        let markdown_only = pid == OFFICIAL_PROVIDER_ID;
+        if markdown_only {
+            self.last_error = None;
+            self.last_notice = Some("官方云盘仅支持上传 Markdown 文件，文件夹中的其他格式会自动跳过".into());
+        }
         let Some(h) = self.handle.as_ref() else {
             return;
         };
@@ -1053,6 +1093,7 @@ impl CloudUiState {
                 base: &str,
                 dir: &Path,
                 rel_dir: &str,
+                markdown_only: bool,
             ) {
                 let Ok(rd) = std::fs::read_dir(dir) else { return };
                 let mut entries: Vec<_> = rd.flatten().collect();
@@ -1074,7 +1115,9 @@ impl CloudUiState {
                             parent: join_rel(base, rel_dir),
                             name: name.clone(),
                         });
-                        walk(tx, pid, base, &p, &rel);
+                        walk(tx, pid, base, &p, &rel, markdown_only);
+                    } else if markdown_only && !is_markdown_name(&name) {
+                        continue;
                     } else if let Ok(data) = std::fs::read(&p) {
                         let _ = tx.send(CloudRequest::SaveNew {
                             provider_id: pid.to_string(),
@@ -1085,7 +1128,7 @@ impl CloudUiState {
                     }
                 }
             }
-            walk(&tx, &pid, &base, &dir, "");
+            walk(&tx, &pid, &base, &dir, "", markdown_only);
             let _ = tx.send(CloudRequest::Status { provider_id: pid });
         });
     }
@@ -1908,6 +1951,42 @@ mod local_sync_state_tests {
         std::fs::write(&local, b"v2-edited").unwrap();
         state.tick_local_doc_auto_sync(1_120_002);
         assert!(state.pending_local_uploads.contains_key(&(key.clone(), AUTO_UPLOAD_TAG)));
+    }
+
+    #[test]
+    fn open_non_markdown_prompts_and_does_not_request_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.files.push(CloudFileMeta {
+            file_id: "f-bin".into(),
+            parent: String::new(),
+            name: "备份.zip".into(),
+            size: 10,
+            hash: "h".into(),
+            rev: 1,
+            updated_at_ms: 1,
+            deleted: false,
+            kind: markd_core_cloud::model::FileKind::File,
+        });
+        state.open_file("f-bin");
+        assert_eq!(state.last_notice.as_deref(), Some(MARKDOWN_ONLY_OPEN_NOTICE));
+        assert!(state.pending_open.is_empty());
+        assert!(state.handle.is_none(), "应在前台直接拦截，不启动后台打开");
+    }
+
+    #[test]
+    fn official_upload_file_rejects_non_markdown_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("数据备份.zip");
+        std::fs::write(&local, b"PK").unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = OFFICIAL_PROVIDER_ID.into();
+        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        assert!(state.is_official_active());
+        state.upload_file(local);
+        assert_eq!(state.last_notice.as_deref(), Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE));
+        assert_eq!(state.uploading, 0, "被拦截的上传不应占用上传计数");
     }
 
     #[test]

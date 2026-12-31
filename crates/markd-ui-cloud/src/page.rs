@@ -39,6 +39,18 @@ fn is_dark(theme: &Theme) -> bool {
     theme.kind.is_dark()
 }
 
+/// 上传文件时的文件选择框：官方云盘只允许挑 Markdown 文件；
+/// 自定义云盘不加过滤，任意格式都能选（兼容数据备份等文件）。
+fn pick_upload_files(state: &CloudUiState) -> Option<Vec<std::path::PathBuf>> {
+    let dialog = rfd::FileDialog::new();
+    let dialog = if state.is_official_active() {
+        dialog.add_filter("Markdown", &["md", "markdown"])
+    } else {
+        dialog
+    };
+    dialog.pick_files()
+}
+
 /// 两个颜色按比例混合（t=0 → a，t=1 → b）。
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
@@ -573,10 +585,7 @@ fn header_bar(
         if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 26.0).clicked() {
             if !can_operate {
                 state.last_notice = Some(not_ready_notice.to_string());
-            } else if let Some(files) = rfd::FileDialog::new()
-                .add_filter("Markdown", &["md", "markdown"])
-                .pick_files()
-            {
+            } else if let Some(files) = pick_upload_files(state) {
                 for f in files {
                     state.upload_file(f);
                 }
@@ -912,7 +921,7 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     if state.files.is_empty()
                         && btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 32.0).clicked()
                     {
-                        if let Some(picked) = rfd::FileDialog::new().add_filter("Markdown", &["md", "markdown"]).pick_files() {
+                        if let Some(picked) = pick_upload_files(state) {
                             for f in picked {
                                 state.upload_file(f);
                             }
@@ -1377,10 +1386,7 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     state.inline.new_folder_fresh = false;
                 }
                 BlankMenuAction::UploadFile => {
-                    if let Some(picked) = rfd::FileDialog::new()
-                        .add_filter("Markdown", &["md", "markdown"])
-                        .pick_files()
-                    {
+                    if let Some(picked) = pick_upload_files(state) {
                         for f in picked {
                             state.upload_file(f);
                         }

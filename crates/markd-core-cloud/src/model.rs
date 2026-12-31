@@ -6,6 +6,15 @@ use crate::error::{CloudError, Result};
 
 /// 官方云盘的固定 provider id。
 pub const OFFICIAL_PROVIDER_ID: &str = "official";
+/// 云端文件在编辑器里打开时的格式限制提示。
+pub const MARKDOWN_ONLY_OPEN_NOTICE: &str = "只支持Markdown格式的文件";
+/// 官方云盘上传的格式限制提示；自定义云盘不限制格式（兼容数据备份等任意文件）。
+pub const OFFICIAL_MARKDOWN_UPLOAD_NOTICE: &str = "Markd 官方云盘只支持上传 Markdown 格式的文件";
+/// 文件名是否为 Markdown（`.md` / `.markdown`，不区分大小写）。
+pub fn is_markdown_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.ends_with(".md") || l.ends_with(".markdown")
+}
 /// 自定义云盘默认目录名前缀（`<根>/<root_prefix>/users/<user_dir>/`）。
 pub const DEFAULT_ROOT_PREFIX: &str = "Markd";
 /// 用户云目录里的可见文档目录。
@@ -128,8 +137,7 @@ impl CloudFileMeta {
     }
 
     pub fn is_markdown(&self) -> bool {
-        let l = self.name.to_ascii_lowercase();
-        l.ends_with(".md") || l.ends_with(".markdown")
+        is_markdown_name(&self.name)
     }
 }
 

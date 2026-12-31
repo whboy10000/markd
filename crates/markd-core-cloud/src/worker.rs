@@ -76,8 +76,10 @@ pub enum CloudRequest {
     RegisterOfficial { base_url: String, token: String, device_id: String, device_name: String },
     /// 初始化用户云目录（.markd/workspace.json）。
     InitWorkspace { provider_id: String, account_id: String, device_name: String },
-    /// 打开文件（秒开）：完成后发 `CloudEvent::Opened`。
+    /// 打开文件（秒开）：完成后发 `CloudEvent::Opened`；只允许 Markdown 文件。
     Open { provider_id: String, file_id: String },
+    /// 下载文件到本地工作副本（不限格式，不交给编辑器打开；用于「下载到…」）。
+    Download { provider_id: String, file_id: String },
     /// 按逻辑路径打开（先查云端/索引找到 file_id 再秒开）。
     OpenByPath { provider_id: String, rel: String },
     /// 编辑器保存了云端文件：标记脏并立即尝试上传。
@@ -379,7 +381,8 @@ impl CloudWorker {
                     }),
                 }
             }
-            CloudRequest::Open { provider_id, file_id } => self.open(&provider_id, &file_id),
+            CloudRequest::Open { provider_id, file_id } => self.open(&provider_id, &file_id, true),
+            CloudRequest::Download { provider_id, file_id } => self.open(&provider_id, &file_id, false),
             CloudRequest::OpenByPath { provider_id, rel } => {
                 let Some(engine) = self.engine(&provider_id) else { return };
                 let found = engine.backend().find_by_rel(&rel).and_then(|o| match o {
@@ -391,7 +394,7 @@ impl CloudWorker {
                     }),
                 });
                 match found {
-                    Ok(Some(meta)) => self.open(&provider_id, &meta.file_id),
+                    Ok(Some(meta)) => self.open(&provider_id, &meta.file_id, true),
                     Ok(None) => self.emit(CloudEvent::Error {
                         provider_id,
                         op: "open".into(),
@@ -951,13 +954,13 @@ impl CloudWorker {
         Ok(SyncEngine::new(backend, self.index.clone(), self.paths.clone(), cfg))
     }
 
-    fn open(&self, provider_id: &str, file_id: &str) {
+    fn open(&self, provider_id: &str, file_id: &str, require_markdown: bool) {
         let Some(engine) = self.engine(provider_id) else { return };
         let ev_provider = provider_id.to_string();
         let ev_file = file_id.to_string();
         let ev_provider2 = provider_id.to_string();
         let ev_file2 = file_id.to_string();
-        let res = engine.open(file_id, &mut |ev| match ev {
+        let mut on_event = |ev: OpenEvent| match ev {
             OpenEvent::Placeholder(meta) => self.emit(CloudEvent::Placeholder {
                 provider_id: ev_provider.clone(),
                 file_id: ev_file.clone(),
@@ -974,7 +977,12 @@ impl CloudWorker {
                 total,
             }),
             OpenEvent::Ready { .. } => {}
-        });
+        };
+        let res = if require_markdown {
+            engine.open(file_id, &mut on_event)
+        } else {
+            engine.open_for_download(file_id, &mut on_event)
+        };
         match res {
             Ok(out) => self.emit(CloudEvent::Opened {
                 provider_id: provider_id.to_string(),

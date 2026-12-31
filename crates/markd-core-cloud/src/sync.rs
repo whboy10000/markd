@@ -15,8 +15,9 @@ use crate::error::{CloudError, Result};
 use crate::index::{Index, IndexEntry};
 use crate::metrics::OpenTrace;
 use crate::model::{
-    conflict_copy_name, normalize_rel, validate_name, CloudChange, CloudFileMeta, ConflictPolicy,
-    FileKind, SyncState,
+    conflict_copy_name, is_markdown_name, normalize_rel, validate_name, CloudChange, CloudFileMeta,
+    ConflictPolicy, FileKind, SyncState, MARKDOWN_ONLY_OPEN_NOTICE, OFFICIAL_MARKDOWN_UPLOAD_NOTICE,
+    OFFICIAL_PROVIDER_ID,
 };
 use crate::paths::{now_ms, sha256_file, sha256_hex, CloudPaths};
 use crate::transfer;
@@ -120,7 +121,28 @@ impl SyncEngine {
     // ── 打开（秒开） ──────────────────────────────────────────────────
 
     /// 打开云端文件到本地工作副本；`on_event` 依次收到占位/进度/就绪事件。
+    ///
+    /// 只允许 Markdown 文件：非 Markdown 直接返回 [`MARKDOWN_ONLY_OPEN_NOTICE`]。
+    /// 右键「下载到…」这类只取文件内容、不交给编辑器打开的场景走 [`Self::open_for_download`]。
     pub fn open(&self, file_id: &str, on_event: &mut dyn FnMut(OpenEvent)) -> Result<OpenOutcome> {
+        self.open_with_policy(file_id, true, on_event)
+    }
+
+    /// 下载云端文件到本地工作副本（不限制格式，用于「下载到…」与任意格式的数据备份）。
+    pub fn open_for_download(
+        &self,
+        file_id: &str,
+        on_event: &mut dyn FnMut(OpenEvent),
+    ) -> Result<OpenOutcome> {
+        self.open_with_policy(file_id, false, on_event)
+    }
+
+    fn open_with_policy(
+        &self,
+        file_id: &str,
+        require_markdown: bool,
+        on_event: &mut dyn FnMut(OpenEvent),
+    ) -> Result<OpenOutcome> {
         let t_start = Instant::now();
         let mut trace = OpenTrace::new(file_id, self.pid());
         trace.provider_id = self.pid().to_string();
@@ -145,6 +167,9 @@ impl SyncEngine {
         }
         if meta.is_dir() {
             return Err(CloudError::InvalidPath(format!("{} 是目录", meta.rel_path())));
+        }
+        if require_markdown && !meta.is_markdown() {
+            return Err(CloudError::other(MARKDOWN_ONLY_OPEN_NOTICE));
         }
         trace.index_ms = t_idx.elapsed().as_secs_f64() * 1000.0;
 
@@ -583,6 +608,11 @@ impl SyncEngine {
         let pid = self.pid();
         let parent = normalize_rel(parent)?;
         validate_name(name)?;
+        // 官方云盘只接收 Markdown 文件；自定义云盘（WebDAV / SFTP / S3 / 本地目录等）
+        // 允许任意格式，数据备份（zip/png/json 等）照常上传。
+        if pid == OFFICIAL_PROVIDER_ID && !is_markdown_name(name) {
+            return Err(CloudError::other(OFFICIAL_MARKDOWN_UPLOAD_NOTICE));
+        }
         let req = UploadRequest::new_file(parent, name, data.to_vec(), self.config.device_id.clone());
         let out = self.backend.upload(req)?;
         let meta = out.meta;
@@ -615,6 +645,10 @@ impl SyncEngine {
         let pid = self.pid();
         let parent = normalize_rel(parent)?;
         validate_name(name)?;
+        // 官方云盘只接收 Markdown 文件；自定义云盘不限制格式（兼容数据备份）。
+        if pid == OFFICIAL_PROVIDER_ID && !is_markdown_name(name) {
+            return Err(CloudError::other(OFFICIAL_MARKDOWN_UPLOAD_NOTICE));
+        }
 
         let mut existing: Option<CloudFileMeta> = None;
         if let Some(fid) = target_file_id.filter(|s| !s.is_empty()) {

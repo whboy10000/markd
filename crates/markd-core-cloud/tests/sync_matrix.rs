@@ -167,7 +167,7 @@ fn large_file_uses_first_segment_then_chunks_and_verifies_hash() {
     for i in 0..600 * 1024u32 {
         data.push((i.wrapping_mul(131) % 251) as u8);
     }
-    let meta = a.engine.save_new_file("", "大文件.bin", &data).unwrap();
+    let meta = a.engine.save_new_file("", "大文件.md", &data).unwrap();
     a.engine.sync_pull(0).unwrap();
     b.engine.sync_pull(0).unwrap();
 
