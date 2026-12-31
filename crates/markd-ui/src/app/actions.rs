@@ -811,9 +811,9 @@ impl MarkdApp {
             self.execute(Command::ToggleFullscreen, ctx);
             return;
         }
-        // 个人中心是内置页面而不是文档编辑区：除全屏外不放行任何编辑类快捷键，
+        // 个人中心 / MarkdAI 是内置页面而不是文档编辑区：除全屏外不放行任何编辑类快捷键，
         // 避免对占位空文档执行保存 / 格式化 / 撤销等操作。
-        if self.profile_page_active() {
+        if self.profile_page_active() || self.markd_ai_page_active() {
             return;
         }
         // 智能体自动补全的幽灵文字：Tab 接受（一步撤销写入）、Esc 取消。

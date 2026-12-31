@@ -3701,6 +3701,7 @@ version = "2026.12.31"
 dependencies = [
  "agent-client-protocol",
  "chrono",
+ "markd-auth",
  "markd-core-net",
  "serde",
  "serde_json",

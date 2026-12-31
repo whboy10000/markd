@@ -12,6 +12,7 @@ pub mod agent_test;
 pub mod cloud_completion;
 mod convert;
 pub mod local_completion;
+pub mod markd_ai;
 pub mod paths;
 pub mod registry;
 mod registry_icons;
@@ -20,6 +21,7 @@ pub mod transcript;
 pub mod types;
 
 pub use agent_test::{AgentTestReport, test_agent};
+pub use markd_ai::MarkdAiSettings;
 pub use runtime::{AcpHandle, AcpRuntime};
 pub use transcript::TranscriptWriter;
 pub use types::{

@@ -50,6 +50,7 @@ mod lifecycle;
 mod license;
 mod list_picker;
 mod margin_popup;
+mod markd_ai;
 mod membership;
 pub(crate) mod menu;
 mod mermaid_dialog;
@@ -944,13 +945,15 @@ struct TabState {
     stats: crate::document::Stats,
 }
 
-/// 标签页类型：普通 Markdown 文档，或内置页面（个人中心）。
+/// 标签页类型：普通 Markdown 文档，或内置页面（个人中心 / MarkdAI）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum TabKind {
     #[default]
     Document,
     /// 账号「个人中心」页（不是文档，没有路径，也不需要保存；同一时刻最多一个）。
     Profile,
+    /// MarkdAI 智能体页（不是文档，没有路径，也不需要保存；同一时刻最多一个）。
+    MarkdAi,
 }
 
 /// 一个标签页：只有元信息常驻，重状态在 state 里（活动标签的 state 为 None）。
@@ -1253,6 +1256,20 @@ pub struct MarkdApp {
     formula_cache: crate::render::FormulaCache,
     /// 右侧 ACP Agent 面板（连接外部编码 Agent、流式会话、权限确认）。
     acp: markd_ui_acp::AcpPanel,
+    /// MarkdAI 标签页内的自有智能体面板（仅连接内置 `markd-ai`）。
+    markd_ai_acp: markd_ui_acp::AcpPanel,
+    /// MarkdAI 页输入草稿。
+    markd_ai_input: String,
+    /// MarkdAI 页输入框首次聚焦标记。
+    markd_ai_focus: bool,
+    /// MarkdAI 模型配置弹窗草稿：`(设置, API Key 明文)`；Some 表示弹窗打开。
+    markd_ai_settings_draft: Option<(markd_acp::markd_ai::MarkdAiSettings, String)>,
+    /// 保存配置失败时的提示。
+    markd_ai_settings_error: Option<String>,
+    /// 下一帧用最新配置重连 MarkdAI。
+    markd_ai_reconnect: bool,
+    /// 首次进入 MarkdAI 页已经初始化并自动连接过。
+    markd_ai_started: bool,
     /// 后台静默连接默认智能体的文章上下文自动补全服务。
     completion: completion::CompletionService,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
@@ -1327,6 +1344,8 @@ enum HomeAction {
     OpenWorkspace,
     /// 打开工作空间设置对话框。
     WorkspaceSettings,
+    /// 打开（或切到）「MarkdAI」内置标签页。
+    OpenMarkdAi,
     /// 用系统默认程序打开非 Markdown 文件。
     OpenExternal(PathBuf),
     /// 在右侧工作空间目录树里展开/收起一个文件夹。

@@ -197,6 +197,9 @@ pub struct AcpConfig {
     /// 云端补全模型名（默认 qwen-flash，国内极速）。
     #[serde(default = "default_cloud_api_model")]
     pub cloud_api_model: String,
+    /// 专用配置（MarkdAI 标签页）：只允许内置 MarkdAI，不合并外部智能体预设 / 官方注册表。
+    #[serde(default)]
+    pub markd_ai_only: bool,
 }
 
 fn default_version() -> u32 {
@@ -244,6 +247,7 @@ impl Default for AcpConfig {
             cloud_api_base_url: default_cloud_api_base_url(),
             cloud_api_key: String::new(),
             cloud_api_model: default_cloud_api_model(),
+            markd_ai_only: false,
         }
     }
 }
@@ -271,6 +275,18 @@ impl AcpConfig {
             && (config.cloud_api_enabled || config.local_completion || config.auto_connect)
         {
             config.auto_complete = true;
+        }
+        if config.markd_ai_only {
+            // MarkdAI 专用配置：只保留内置 MarkdAI 条目，并动态刷新其启动命令。
+            config.agents.retain(|a| a.id == crate::markd_ai::MARKD_AI_AGENT_ID);
+            if config.agents.is_empty() {
+                config.agents.push(crate::markd_ai::markd_ai_agent_config());
+            } else {
+                config.agents[0].command = crate::markd_ai::resolve_agent_command();
+            }
+            config.last_agent_id = Some(crate::markd_ai::MARKD_AI_AGENT_ID.to_string());
+            config.default_agent_id = Some(crate::markd_ai::MARKD_AI_AGENT_ID.to_string());
+            return config;
         }
         // 老版本配置里只有 OpenCode，载入时补齐后来新增的内置预设。
         for preset in AgentConfig::builtin_presets() {

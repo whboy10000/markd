@@ -13,3 +13,4 @@ serde_json.workspace = true
 chrono.workspace = true
 ureq.workspace = true
 markd-core-net.workspace = true
+markd-auth = { path = "../markd-auth" }

@@ -186,8 +186,10 @@ impl MarkdApp {
         let Some(t) = self.tabs.get(i) else {
             return String::new();
         };
-        if t.kind == TabKind::Profile {
-            return "个人中心".to_string();
+        match t.kind {
+            TabKind::Profile => return "个人中心".to_string(),
+            TabKind::MarkdAi => return "MarkdAI".to_string(),
+            TabKind::Document => {}
         }
         let path = t
             .path
@@ -209,8 +211,10 @@ impl MarkdApp {
         let Some(t) = self.tabs.get(i) else {
             return String::new();
         };
-        if t.kind == TabKind::Profile {
-            return "个人中心".to_string();
+        match t.kind {
+            TabKind::Profile => return "个人中心".to_string(),
+            TabKind::MarkdAi => return "MarkdAI".to_string(),
+            TabKind::Document => {}
         }
         let named = t.path.is_some() || t.state.as_ref().is_some_and(|s| s.doc.path.is_some());
         if named {
@@ -277,7 +281,7 @@ impl MarkdApp {
         }
         self.toc_ctx_menu = None;
         self.stash_active();
-        if self.tabs[i].kind == TabKind::Profile {
+        if self.tabs[i].kind != TabKind::Document {
             // 内置页面没有暂存的文档状态：先把上一个文档换出去，再挂上占位空文档。
             self.active = i;
             self.doc = Document::new("", None);
@@ -286,7 +290,9 @@ impl MarkdApp {
             self.stats_cache = Default::default();
             self.stats = WritingStats::new(0);
             self.reset_embed_index_for_active_doc();
-            self.profile.on_enter();
+            if self.tabs[i].kind == TabKind::Profile {
+                self.profile.on_enter();
+            }
             return;
         }
         self.load_tab(i);
@@ -300,6 +306,49 @@ impl MarkdApp {
     /// 当前前台是不是「个人中心」页（个人中心标签处于活动状态且不在主界面）。
     pub(super) fn profile_page_active(&self) -> bool {
         !self.home && self.is_profile_tab(self.active)
+    }
+
+    /// 第 i 个标签是不是「MarkdAI」页。
+    pub(super) fn is_markd_ai_tab(&self, i: usize) -> bool {
+        self.tabs.get(i).is_some_and(|t| t.kind == TabKind::MarkdAi)
+    }
+
+    /// 当前前台是不是「MarkdAI」页（MarkdAI 标签处于活动状态且不在主界面）。
+    pub(super) fn markd_ai_page_active(&self) -> bool {
+        !self.home && self.is_markd_ai_tab(self.active)
+    }
+
+    /// 打开（或切到）「MarkdAI」标签页：已存在就切过去，不存在就新建一个。
+    pub(super) fn open_markd_ai_tab(&mut self) {
+        if let Some(i) = self.tabs.iter().position(|t| t.kind == TabKind::MarkdAi) {
+            self.switch_tab(i);
+            self.home = false;
+            return;
+        }
+        // 离开主界面 / 把当前文档的状态存回它的标签。
+        self.home = false;
+        if self.active < self.tabs.len() {
+            self.stash_active();
+        }
+        let uid = self.next_tab_uid();
+        self.tabs.push(Tab {
+            uid,
+            kind: TabKind::MarkdAi,
+            path: None,
+            seq: 0,
+            state: None,
+        });
+        self.active = self.tabs.len() - 1;
+        self.doc = Document::new("", None);
+        self.editor = EditorState::default();
+        self.outline.clear();
+        self.stats_cache = Default::default();
+        self.stats = WritingStats::new(0);
+        self.toc_ctx_menu = None;
+        self.close_tab_confirm = None;
+        self.reset_selection_bar();
+        self.reset_embed_index_for_active_doc();
+        self.status = "已打开 MarkdAI".to_string();
     }
 
     /// 打开（或切到）「个人中心」标签页：已存在就切过去，不存在就新建一个；
@@ -498,7 +547,7 @@ impl MarkdApp {
     /// 保存：已有路径的文档直接原地写回（像 VS Code 一样，不再弹框）；
     /// 新建的未命名文档才需要先选保存路径。
     pub(super) fn save(&mut self) {
-        if self.tabs.is_empty() || self.profile_page_active() {
+        if self.tabs.is_empty() || self.profile_page_active() || self.markd_ai_page_active() {
             self.status = "没有可保存的文档".to_string();
             return;
         }
@@ -511,7 +560,7 @@ impl MarkdApp {
 
     /// 另存为：总是弹保存位置选择框（原生对话框），选好路径再写盘。
     pub(super) fn save_as(&mut self) {
-        if self.tabs.is_empty() || self.profile_page_active() {
+        if self.tabs.is_empty() || self.profile_page_active() || self.markd_ai_page_active() {
             self.status = "没有可保存的文档".to_string();
             return;
         }

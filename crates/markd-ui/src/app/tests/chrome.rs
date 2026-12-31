@@ -850,7 +850,7 @@ fn home_file_row_hover_bg_is_f5f5f5() {
 fn home_tags_plus_opens_new_tag_dialog_and_saves_tag() {
     let ctx = egui::Context::default();
     let mut app = test_app();
-    app.home_nav = 8; // 标签
+    app.home_nav = 9; // 标签
     let mut frame = eframe::Frame::_new_kittest();
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
@@ -1231,8 +1231,90 @@ fn home_nav_click_only_moves_highlight() {
             modifiers: Default::default(),
         }],
     );
-    assert_eq!(app.home_nav, 5, "点击「云文件」后高亮应挪过去");
+    assert_eq!(app.home_nav, crate::app::home::HOME_NAV_CLOUD, "点击「云文件」后高亮应挪过去");
     assert!(app.home, "点占位导航不应离开主界面");
+}
+
+/// 主界面「位置」分组里的 MarkdAI 按钮：点击打开 MarkdAI 内置标签页（同一时刻只一个），
+/// 再次点击复用已有标签；与文档标签来回切换互不影响，关闭后正常回落。
+#[test]
+fn home_markd_ai_entry_opens_builtin_tab() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let find_text = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |ctx: &egui::Context,
+                 app: &mut MarkdApp,
+                 frame: &mut eframe::Frame,
+                 pos: egui::Pos2| {
+        for pressed in [true, false] {
+            run_real_frame_ext(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+    };
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let entry = find_text(&shapes, "MarkdAI").expect("「位置」分组下应有 MarkdAI 按钮");
+    click(&ctx, &mut app, &mut frame, entry);
+    assert!(!app.home, "点击 MarkdAI 后应离开主界面进入标签页");
+    assert!(app.markd_ai_page_active(), "前台应是 MarkdAI 页面");
+    assert_eq!(app.tabs.len(), 1, "应新开一个 MarkdAI 标签页");
+    assert_eq!(app.tab_display_label(0), "MarkdAI");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        find_text(&shapes, "Markd 自有智能体").is_some(),
+        "MarkdAI 页应渲染自有智能体页面标题"
+    );
+    assert!(
+        find_text(&shapes, "模型配置").is_some(),
+        "MarkdAI 页应提供模型配置入口"
+    );
+    assert!(
+        find_text(&shapes, "最近文档").is_none(),
+        "MarkdAI 页不应显示首页内容"
+    );
+
+    // 回到主界面再点一次：复用同一个 MarkdAI 标签页，不重复新建。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let home_pos = find_text(&shapes, "主界面").expect("标题栏应有主界面按钮");
+    click(&ctx, &mut app, &mut frame, home_pos);
+    assert!(app.home, "点标题栏「主界面」应回到首页");
+    assert_eq!(app.home_nav, 0, "点击 MarkdAI 不应改动首页选中项");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let entry = find_text(&shapes, "MarkdAI").expect("回到首页后仍应有 MarkdAI 按钮");
+    click(&ctx, &mut app, &mut frame, entry);
+    assert!(app.markd_ai_page_active(), "再次点击应切回 MarkdAI 页面");
+    assert_eq!(app.tabs.len(), 1, "重复点击应复用已有 MarkdAI 标签页");
+
+    // 与文档标签来回切换：内置页面不暂存文档状态，切回文档仍正常。
+    app.new_document();
+    assert_eq!(app.tabs.len(), 2, "新建文档应追加一个文档标签");
+    assert!(!app.markd_ai_page_active());
+    app.switch_tab(0);
+    assert!(app.markd_ai_page_active(), "切回 MarkdAI 标签应回到 MarkdAI 页");
+    app.close_tab_now(0);
+    assert!(
+        !app.home && !app.markd_ai_page_active(),
+        "还有文档标签时关闭 MarkdAI 应回落到文档"
+    );
+    app.close_tab_now(0);
+    assert!(app.home, "关掉最后一个标签后应回到主界面");
 }
 
 /// 点击「云文件」后右侧显示 FTP 连接表单，空主机点连接会给出校验提示。
@@ -1241,7 +1323,7 @@ fn home_cloud_shows_ftp_connect_form() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.home_nav = 5;
+    app.home_nav = crate::app::home::HOME_NAV_CLOUD;
     app.home_ftp.clear_host_for_test();
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
@@ -1299,7 +1381,7 @@ fn home_cloud_connected_browser_lists_remote_files() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.home_nav = 5;
+    app.home_nav = crate::app::home::HOME_NAV_CLOUD;
     use crate::remote::{EntryKind, FtpEntry};
     app.home_ftp.seed_connected_for_test(
         "/docs",
@@ -1362,7 +1444,7 @@ fn ftp_pending_open_opens_document_cleanly() {
     std::fs::write(&path, "# 远端笔记\n\n云端下载后直接打开。").unwrap();
 
     app.home = true;
-    app.home_nav = 5;
+    app.home_nav = crate::app::home::HOME_NAV_CLOUD;
     app.config.workspace = Some(ws.to_string_lossy().to_string());
     app.config.show_sidebar = true;
     app.config.source_mode = true;
@@ -1393,7 +1475,7 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.home_nav = 5;
+    app.home_nav = crate::app::home::HOME_NAV_CLOUD;
     app.home_nav_groups[1] = true;
     app.home_cloud_expanded = true;
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
@@ -1432,7 +1514,7 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     // 点击「光压网盘」：右侧切到光鸭云盘凭证连接页。
     let pos = text_pos(&shapes, "光压网盘").expect("应有光压网盘子项");
     click(&ctx, &mut app, &mut frame, pos);
-    assert_eq!(app.home_nav, 5);
+    assert_eq!(app.home_nav, crate::app::home::HOME_NAV_CLOUD);
     assert_eq!(app.home_cloud_sub, 1, "应切到光压网盘子页");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "光压网盘"), "光压网盘页应显示标题");
@@ -1596,7 +1678,7 @@ fn home_star_and_share_show_placeholder() {
     app.config
         .file_tags
         .insert(doc.clone(), vec!["DS".to_string()]);
-    for nav in [1usize, 8] {
+    for nav in [1usize, 9] {
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
         let want = if nav == 1 { "星标" } else { "所有标签" };
@@ -1627,7 +1709,7 @@ fn home_star_and_share_show_placeholder() {
     );
     assert!(!has(&shapes, "正在开发中，请稍后"), "团队空间不应再是占位页");
     assert!(!has(&shapes, "最近文档"), "团队空间页不应显示最近文档");
-    for nav in [6usize, 7, 9] {
+    for nav in [7usize, 8, 10] {
         // 云盘分组（云文件已是真实云盘页面，标签页单独测试）
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -3046,7 +3128,7 @@ fn workspace_upload_dialog_renders_target_preview_without_password_when_connecte
         .set_origin_for_test(&local, "192.168.10.100", 21, "root", "/home/ftpuser");
     app.config.workspace = Some(ws.to_string_lossy().to_string());
     app.home = true;
-    app.home_nav = 5;
+    app.home_nav = crate::app::home::HOME_NAV_CLOUD;
     app.open_workspace_upload_dialog(&ctx, local.clone());
 
     let mut shapes = Vec::new();

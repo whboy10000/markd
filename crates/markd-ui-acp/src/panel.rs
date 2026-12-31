@@ -330,6 +330,9 @@ pub struct AcpPanel {
     selected_agent_id: Option<String>,
     draft: Option<AgentDraft>,
     show_config: bool,
+    /// 嵌入宿主自有页面（MarkdAI 标签页）时隐藏面板自带的品牌标题与关闭按钮，
+    /// 只保留连接状态与配置齿轮，由宿主页面绘制自己的标题栏。
+    embedded_header: bool,
     conn: ConnectionState,
     conn_message: String,
     agent_name: String,
@@ -396,6 +399,29 @@ impl AcpPanel {
         self.bridge_command = Some(command);
         self.bridge_registry_path = registry_path;
         self.bridge_server = None;
+    }
+
+    /// 嵌入宿主自有页面时隐藏面板标题与关闭按钮（仅保留状态徽标与配置齿轮）。
+    pub fn set_embedded_header(&mut self, embedded: bool) {
+        self.embedded_header = embedded;
+    }
+
+    ///  reconnect：配置（MarkdAI 设置）保存后断开旧进程、重读 ACP 配置并用新配置重连。
+    pub fn reconnect_from_disk(&mut self, host: &mut dyn HostAccess) {
+        if self.streaming.is_some() || !self.stream_queue.is_empty() {
+            self.cancel_streaming(host, "配置已更新，写入已取消，当前文档已恢复");
+        }
+        if let Some(handle) = &self.handle {
+            let _ = handle.disconnect();
+        }
+        let fresh = AcpConfig::load(&self.config_path);
+        self.config = fresh;
+        let installed = self.installed_commands();
+        self.selected_agent_id = self
+            .fallback_available_agent_id(&installed)
+            .or_else(|| Some(markd_acp::markd_ai::MARKD_AI_AGENT_ID.to_string()));
+        self.notice = None;
+        self.connect_selected();
     }
 
     /// 系统偏好设置里改了默认智能体 / 权限 / 启用列表后，从磁盘同步最新配置。
@@ -470,6 +496,7 @@ impl AcpPanel {
             selected_agent_id,
             draft: None,
             show_config: false,
+            embedded_header: false,
             conn: ConnectionState::Disconnected,
             conn_message: String::new(),
             agent_name: String::new(),
@@ -2842,25 +2869,27 @@ impl AcpPanel {
         // ---------- 顶栏 ----------
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
-            let (logo_rect, _) = ui.allocate_exact_size(
-                egui::vec2(26.0, 26.0),
-                egui::Sense::hover(),
-            );
-            ui.painter().rect_filled(
-                logo_rect,
-                egui::CornerRadius::same(8),
-                pal.accent_soft,
-            );
-            paint_sparkle(ui.painter(), logo_rect.center(), 7.0, pal.accent);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("AI 助手")
-                        .strong()
-                        .size(15.0)
-                        .color(pal.ink),
-                )
-                .selectable(false),
-            );
+            if !self.embedded_header {
+                let (logo_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(26.0, 26.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    logo_rect,
+                    egui::CornerRadius::same(8),
+                    pal.accent_soft,
+                );
+                paint_sparkle(ui.painter(), logo_rect.center(), 7.0, pal.accent);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("AI 助手")
+                            .strong()
+                            .size(15.0)
+                            .color(pal.ink),
+                    )
+                    .selectable(false),
+                );
+            }
             let (label, color, bg) = match self.conn {
                 ConnectionState::Disconnected => ("未连接", pal.muted, pal.surface_alt),
                 ConnectionState::Connecting => ("连接中", pal.accent, pal.accent_soft),
@@ -2887,9 +2916,10 @@ impl AcpPanel {
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 1.0;
-                if ghost_icon_button(ui, &pal, PanelIcon::Close, false)
-                    .on_hover_text("关闭面板")
-                    .clicked()
+                if !self.embedded_header
+                    && ghost_icon_button(ui, &pal, PanelIcon::Close, false)
+                        .on_hover_text("关闭面板")
+                        .clicked()
                 {
                     close_clicked = true;
                 }

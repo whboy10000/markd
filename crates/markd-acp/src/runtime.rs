@@ -304,6 +304,37 @@ fn use_copilot_keychain_token(config: &AgentConfig, envs: &mut Vec<(String, Stri
     }
 }
 
+/// MarkdAI 内置智能体：拉起前把当前设置写入 `config.toml`，并把加密保存的 API Key
+/// 以 `env_key` 环境变量注入子进程（只存在子进程环境里，不写任何配置文件，也不打印）。
+fn inject_markd_ai_credentials(config: &AgentConfig, envs: &mut Vec<(String, String)>) {
+    if config.id != crate::markd_ai::MARKD_AI_AGENT_ID {
+        return;
+    }
+    let settings = crate::markd_ai::MarkdAiSettings::load();
+    let _ = settings.save_files();
+    let home = crate::markd_ai::home_dir().to_string_lossy().into_owned();
+    let env_key = if settings.env_key.trim().is_empty() {
+        "KIMI_API_KEY".to_string()
+    } else {
+        settings.env_key.trim().to_string()
+    };
+    envs.retain(|(k, _)| {
+        k != "GROK_HOME"
+            && k != "MARKD_AI_HOME"
+            && k != "MARKD_AGENT_LOG"
+            && k != &env_key
+    });
+    envs.push(("GROK_HOME".to_string(), home.clone()));
+    envs.push(("MARKD_AI_HOME".to_string(), home));
+    envs.push(("MARKD_AGENT_LOG".to_string(), "warn".to_string()));
+    let key = crate::markd_ai::load_api_key();
+    if !key.is_empty() {
+        envs.push((env_key, key));
+    }
+    // 命令路径可能随安装位置变化，以动态解析结果为准。
+    let _ = config;
+}
+
 #[cfg(target_os = "macos")]
 fn macos_keychain_secret(service: &str) -> Option<String> {
     let output = std::process::Command::new("security")
@@ -328,6 +359,7 @@ async fn run_connection(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     use_copilot_keychain_token(config, &mut envs);
+    inject_markd_ai_credentials(config, &mut envs);
     if !envs.iter().any(|(k, _)| k == "PATH") {
         envs.push(("PATH".to_string(), agent_search_path()));
     }

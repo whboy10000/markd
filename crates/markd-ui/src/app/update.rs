@@ -220,9 +220,12 @@ impl eframe::App for MarkdApp {
             },
         );
         let profile_page = self.profile_page_active();
-        // 工具条不可见 / 折叠 / 全屏 / 首页 / 个人中心时，边距悬浮面板不应继续悬在界面上。
+        let markd_ai_page = self.markd_ai_page_active();
+        // 内置页面（个人中心 / MarkdAI）：不是文档编辑区，工具条 / 状态栏 / 侧栏等编辑态界面全部收起。
+        let builtin_page = profile_page || markd_ai_page;
+        // 工具条不可见 / 折叠 / 全屏 / 首页 / 内置页面时，边距悬浮面板不应继续悬在界面上。
         if self.home
-            || profile_page
+            || builtin_page
             || self.fullscreen
             || !self.config.show_toolbar
             || self.toolbar_collapsed
@@ -237,7 +240,7 @@ impl eframe::App for MarkdApp {
         if self.config.code_guess_enabled
             && self.code_guess.is_none()
             && !self.home
-            && !profile_page
+            && !builtin_page
             && !self.config.source_mode
             && !self.formula_ocr.is_open()
             && !self.formula_studio.is_open()
@@ -291,7 +294,7 @@ impl eframe::App for MarkdApp {
             frame.set_traffic_lights_position(&ctx, egui::Rangef::new(r.min.y, r.max.y), 12.0);
         }
         // 主界面只保留新建/打开、搜索和最近文档：工具条只在编辑态出现。
-        if self.config.show_toolbar && !self.home && !profile_page && !self.fullscreen {
+        if self.config.show_toolbar && !self.home && !builtin_page && !self.fullscreen {
             // 展开时 TOOLBAR_HEIGHT（122pt）：上半 42pt 选项卡，下半放功能胶囊，中间横线在 toolbar() 里画；
             // 折叠时只剩 TOOLBAR_RESERVED_HEIGHT 选项卡行（选项卡行最右侧的 chevron 切换）。
             let toolbar_h = if self.toolbar_collapsed {
@@ -343,7 +346,7 @@ impl eframe::App for MarkdApp {
         // bottom 必须先于 left 声明：bottom 只收窄父 Ui 的 y 轴，此时 x 仍是整窗宽度，
         // 状态栏才能横跨整个窗口；若放在 left 之后，x 起点会被推到侧栏右缘而只剩中央区域。
         // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现；可在「视图 → 状态栏」关闭。
-        if !self.home && !profile_page && !fullscreen && self.config.show_statusbar {
+        if !self.home && !builtin_page && !fullscreen && self.config.show_statusbar {
             egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
         } else {
             // 状态栏隐藏时一并收起统计小窗，避免切回时残留旧浮层。
@@ -373,7 +376,7 @@ impl eframe::App for MarkdApp {
             }
         }
         // 主界面自带左侧功能栏，文档大纲/文件树不应再占一列；切回文档时按原设置恢复。
-        if self.config.show_sidebar && !self.home && !profile_page && !fullscreen {
+        if self.config.show_sidebar && !self.home && !builtin_page && !fullscreen {
             // 文件树与大纲分开记宽度：长标题需要更宽的一档，不该把文件栏一起撑大。
             // 0.37 的 `PanelState` 不会持久化尺寸，每帧传 `default_size` 会把拖动结果
             // 弹回去，所以这里关掉内置 resizable，改用 `exact_size` + 自绘分隔条。
@@ -461,6 +464,9 @@ impl eframe::App for MarkdApp {
         if !self.ai_panel_open && self.acp.has_streaming_work() {
             self.cancel_acp_stream_if_active();
         }
+        if !self.markd_ai_page_active() && self.markd_ai_acp.has_streaming_work() {
+            self.cancel_markd_ai_stream_if_active();
+        }
         if self.ai_panel_open && !fullscreen {
             const AI_PANEL_MIN_WIDTH: f32 = 240.0;
             const AI_PANEL_MAX_WIDTH: f32 = 800.0;
@@ -541,6 +547,7 @@ impl eframe::App for MarkdApp {
             || self.acp.is_streaming();
         let show_home = self.home;
         let show_profile = profile_page;
+        let show_markd_ai = markd_ai_page;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
         // 编辑态再做成与左侧大纲一致的圆角卡片（8pt 圆角 + 1pt 细描边，不加阴影：
@@ -550,8 +557,8 @@ impl eframe::App for MarkdApp {
         // 这样正文到主编辑区左边框的距离正好是 1.4cm；首页仍保留四边 8pt 留白。
         let inner_margin = if show_home {
             egui::Margin::same(8)
-        } else if show_profile {
-            // 个人中心：顶栏通栏贴边（白色 + 底边细线），内容区自带 20pt 左右留白。
+        } else if show_profile || show_markd_ai {
+            // 个人中心 / MarkdAI：顶栏通栏贴边（自绘标题栏 + 底边细线），内容区自己控制留白。
             egui::Margin::same(0)
         } else {
             egui::Margin {
@@ -568,10 +575,12 @@ impl eframe::App for MarkdApp {
                 super::home::home_page_color(&self.theme)
             } else if show_profile {
                 super::profile::profile_page_color(&self.theme)
+            } else if show_markd_ai {
+                super::markd_ai::markd_ai_page_color(&self.theme)
             } else {
                 self.theme.bg
             });
-        if !show_home && !show_profile && !fullscreen {
+        if !show_home && !show_profile && !show_markd_ai && !fullscreen {
             central_frame = central_frame
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
                 .corner_radius(egui::CornerRadius::same(8))
@@ -608,6 +617,11 @@ impl eframe::App for MarkdApp {
                 if show_profile {
                     let actions: Vec<Action> = Vec::new();
                     let act = self.profile_view(ui, &ctx);
+                    return (EditorEvent::None, actions, act);
+                }
+                if show_markd_ai {
+                    let actions: Vec<Action> = Vec::new();
+                    let act = self.markd_ai_view(ui, &ctx);
                     return (EditorEvent::None, actions, act);
                 }
                 let mut actions = Vec::new();
@@ -712,6 +726,7 @@ impl eframe::App for MarkdApp {
                 HomeAction::Recent(p) => self.open_file(p),
                 HomeAction::OpenWorkspace => self.activate_home_workspace(),
                 HomeAction::WorkspaceSettings => self.open_workspace_settings(),
+                HomeAction::OpenMarkdAi => self.open_markd_ai_tab(),
                 HomeAction::OpenExternal(p) => match super::tabs::open_with_default_app(&p) {
                     Ok(()) => self.status = format!("已打开 {}", p.display()),
                     Err(e) => self.status = format!("打开失败：{e}"),
@@ -1506,7 +1521,7 @@ impl eframe::App for MarkdApp {
                 }
             }
         }
-        self.selection_bar_overlay(&ctx, central_rect, show_home);
+        self.selection_bar_overlay(&ctx, central_rect, show_home || show_markd_ai);
         self.inline_code_popup_overlay(&ctx);
         self.show_toast(&ctx);
         self.workspace_context_menu(&ctx);
@@ -1628,7 +1643,7 @@ impl eframe::App for MarkdApp {
         // 文章上下文自动补全：每帧消费后台 ACP 事件、按防抖触发补全并维护幽灵文字。
         // 仅在真实的文档编辑界面（非首页 / 个人中心 / 阅读视图）激活。
         let completion_active =
-            !self.home && !profile_page && !self.config.reading_view && !self.fullscreen;
+            !self.home && !builtin_page && !self.config.reading_view && !self.fullscreen;
         if self.formula_studio.take_ghost_accepted() {
             let now = ctx.input(|i| i.time);
             self.completion.on_formula_accepted(now);

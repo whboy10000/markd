@@ -364,20 +364,32 @@ impl MarkdApp {
                             egui::pos2(rect.left() + pad_left + icon_size * 0.5, rect.center().y),
                             egui::vec2(icon_size, icon_size),
                         );
-                        if self.tabs[i].kind == TabKind::Profile {
-                            // 个人中心标签：蓝色圆形底 + 白色人像（对齐 WPS 个人中心页签）。
-                            ui.painter().circle_filled(
-                                icon_rect.center(),
-                                icon_size * 0.5,
-                                egui::Color32::from_rgb(42, 121, 255),
-                            );
-                            super::account::paint_person_icon(
-                                ui.painter(),
-                                icon_rect.shrink(icon_size * 0.22),
-                                egui::Color32::WHITE,
-                            );
-                        } else {
-                            self.icons.paint_color_icon(ui, icon_rect, "arch:markdown");
+                        match self.tabs[i].kind {
+                            TabKind::Profile => {
+                                // 个人中心标签：蓝色圆形底 + 白色人像（对齐 WPS 个人中心页签）。
+                                ui.painter().circle_filled(
+                                    icon_rect.center(),
+                                    icon_size * 0.5,
+                                    egui::Color32::from_rgb(42, 121, 255),
+                                );
+                                super::account::paint_person_icon(
+                                    ui.painter(),
+                                    icon_rect.shrink(icon_size * 0.22),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                            TabKind::MarkdAi => {
+                                // MarkdAI 标签：靛蓝 → 紫渐变圆角方块 + 白色双星光。
+                                super::markd_ai::paint_markd_ai_logo(
+                                    ui.painter(),
+                                    icon_rect,
+                                    5,
+                                    self.theme.kind.is_dark(),
+                                );
+                            }
+                            TabKind::Document => {
+                                self.icons.paint_color_icon(ui, icon_rect, "arch:markdown");
+                            }
                         }
                         let show_text = w >= 52.0;
                         // 来源标记：从云盘工作副本打开的标签显示蓝色「云端」，普通本地路径显示灰色「本地」，
@@ -882,6 +894,41 @@ impl MarkdApp {
         self.acp
             .cancel_streaming(&mut host, "切换或关闭文档，写入已取消，当前文档已恢复");
         self.status = "已取消 AI 写入并恢复文档".to_string();
+    }
+
+    /// 离开 MarkdAI 标签页前，若内置智能体仍在流式写入则先回滚当前文档。
+    pub(super) fn cancel_markd_ai_stream_if_active(&mut self) {
+        if !self.markd_ai_acp.has_streaming_work() {
+            return;
+        }
+        let fallback_dir = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.config
+                    .workspace
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut host = acp::MarkdHost {
+            doc: &mut self.doc,
+            editor: &mut self.editor,
+            outline: &mut self.outline,
+            stats: &mut self.stats_cache,
+            fallback_dir,
+            wrote_current: false,
+        };
+        self.markd_ai_acp
+            .cancel_streaming(&mut host, "离开 MarkdAI 页面，写入已取消，当前文档已恢复");
+        self.status = "已取消 MarkdAI 写入并恢复文档".to_string();
     }
 
     /// 右侧 ACP Agent 面板：连接外部编码 Agent、流式会话、权限确认与输入框。

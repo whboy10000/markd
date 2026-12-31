@@ -359,20 +359,24 @@ fn paint_file_row_hover(ui: &mut egui::Ui, theme: &Theme) {
     }
 }
 
-/// `HOME_NAV_SECTIONS` 展平后的导航下标（最近 0 / 星标 1 / 共享 2 / 工作空间 3 / 团队空间 4 / 云文件 5）。
+/// `HOME_NAV_SECTIONS` 展平后的导航下标
+/// （最近 0 / 星标 1 / 共享 2 / 工作空间 3 / 团队空间 4 / MarkdAI 5 / 云文件 6）。
 const HOME_NAV_STAR: usize = 1;
 const HOME_NAV_SHARE: usize = 2;
 const HOME_NAV_WORKSPACE: usize = 3;
 const HOME_NAV_TEAM: usize = 4;
-pub(super) const HOME_NAV_CLOUD: usize = 5;
+/// 「位置」分组里的「MarkdAI」入口：点击直接打开 MarkdAI 标签页，不是首页子页面，
+/// 不参与 `home_nav` 选中高亮。
+const HOME_NAV_MARKDAI: usize = 5;
+pub(super) const HOME_NAV_CLOUD: usize = 6;
 /// 「云盘」分组里的「标签」入口。
-const HOME_NAV_TAG: usize = 8;
+const HOME_NAV_TAG: usize = 9;
 /// 「云盘」分组展平后的下标范围：知识群 / 我的设备 / 标签 / 回收站。
-const HOME_NAV_DRIVE_FIRST: usize = 6;
-const HOME_NAV_DRIVE_LAST: usize = 9;
+const HOME_NAV_DRIVE_FIRST: usize = 7;
+const HOME_NAV_DRIVE_LAST: usize = 10;
 /// 「本地」分组：桌面 / 文稿。
-pub(super) const HOME_NAV_DESKTOP: usize = 10;
-pub(super) const HOME_NAV_DOCUMENTS: usize = 11;
+pub(super) const HOME_NAV_DESKTOP: usize = 11;
+pub(super) const HOME_NAV_DOCUMENTS: usize = 12;
 /// 「云文件」分组下的子页面：云服务器（FTP）/ 光压网盘（光鸭云盘）。
 const HOME_CLOUD_SUB_FTP: usize = 0;
 const HOME_CLOUD_SUB_DRIVE: usize = 1;
@@ -400,6 +404,7 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
         items: &[
             ("home", "工作空间"),
             ("team", "团队空间"),
+            ("ai", "MarkdAI"),
         ],
     },
     NavSection {
@@ -504,6 +509,9 @@ fn nav_row(
         } else if icon == "home" {
             // 工作空间图标用编译期嵌入的 SVG（assets/architecture-icons/home-3-line.svg）。
             icons.paint_ui(ui, icon_rect, "arch:home-3-line", 18.0, tint);
+        } else if icon == "ai" {
+            // MarkdAI 用工具条 / 开始页同一枚双星光图标（参考页 `I.ai`）。
+            super::toolbar_reference_icons::paint_reference_icon(painter, icon_rect, tint, "ref_ai");
         } else {
             toolbar_icon(painter, icon_rect, tint, icon);
         }
@@ -2077,7 +2085,8 @@ impl MarkdApp {
                                         let selected = if is_cloud {
                                             nav == idx
                                         } else {
-                                            nav == idx
+                                            idx != HOME_NAV_MARKDAI
+                                                && nav == idx
                                                 && (*label != "标签" || tag_filter.is_none())
                                         };
                                         let resp = nav_row(
@@ -2105,7 +2114,11 @@ impl MarkdApp {
                                             );
                                         }
                                         if resp.clicked() {
-                                            if *label == "标签" {
+                                            if idx == HOME_NAV_MARKDAI {
+                                                // 打开 MarkdAI 内置标签页；不高亮该行、不改 home_nav，
+                                                // 回到主界面时仍停在原来的首页子页面。
+                                                act = Some(HomeAction::OpenMarkdAi);
+                                            } else if *label == "标签" {
                                                 nav = idx;
                                                 tag_filter = None;
                                                 tags_expanded = !tags_expanded;
