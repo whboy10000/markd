@@ -60,6 +60,8 @@ pub enum CloudUiEvent {
 pub struct InlineEdit {
     /// 新建文件夹输入框是否展开及其内容。
     pub new_folder: Option<String>,
+    /// 新建文件夹行刚打开：下一帧自动聚焦并全选默认名称。
+    pub new_folder_fresh: bool,
     /// 正在重命名的条目：(file_id, 输入内容)。
     pub rename: Option<(String, String)>,
     /// 正在确认删除的条目。
@@ -725,6 +727,7 @@ impl CloudUiState {
         let pid = self.active_id().to_string();
         let parent = self.cwd.clone();
         self.inline.new_folder = None;
+        self.inline.new_folder_fresh = false;
         self.send(CloudRequest::Mkdir {
             provider_id: pid,
             parent,
