@@ -11,10 +11,11 @@ use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, Quota, VersionEntry
 use markd_core_cloud::paths::CloudPaths;
 use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus};
 use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState};
-use markd_core_media::workspace::Config;
+use markd_core_media::workspace::{Config, clamp_cloud_doc_sync_interval_secs};
 
 use serde::{Deserialize, Serialize};
 
+use crate::local_sync::{AutoUploadJob, LocalDocRegistry, PendingLocalUpload};
 use crate::store;
 
 /// 官方云盘登录态（由主应用的账号模块注入）。
@@ -284,16 +285,34 @@ pub struct CloudUiState {
     /// 界面上的「文档云同步」开关与自动同步（与 Config 对齐；改开关后由主应用写回配置）。
     pub doc_sync_enabled: bool,
     pub doc_auto_sync: bool,
+    /// 本地文档自动云同步间隔（秒）。
+    pub doc_sync_interval_secs: u64,
     /// 冲突策略字符串（"copy" / "cloud" / "local"）。
     pub conflict_policy: String,
-    /// 文档云同步开关待主应用写回配置。
-    prefs_pending: Option<(bool, bool)>,
+    /// 文档云同步开关 / 间隔待主应用写回配置：(enabled, auto_sync, interval_secs)。
+    prefs_pending: Option<(bool, bool, u64)>,
     /// 已发给后台线程的同步偏好。
     prefs_sent: Option<(bool, bool, ConflictPolicy)>,
+    /// 本地文档自动云同步登记表（`~/.markd/cloud/local_docs.json`）。
+    local_docs: LocalDocRegistry,
+    /// 已发出、等待 `DocUploaded` 回传的本地文档上传：`(本地路径, tag)` → 内容哈希 / 目标。
+    pending_local_uploads: HashMap<(String, u64), PendingLocalUpload>,
+    /// 上一次扫描本地文档的时间（毫秒时间戳；0 表示下一帧立即扫描）。
+    local_sync_last_scan_ms: i64,
     /// 上一次看到的各链接同步时间，用来判断是否完成了新一轮同步。
     folder_seen_sync: HashMap<String, i64>,
     /// 标签页小云按钮的上传状态（按标签页 uid 索引）。
     pub tab_upload: HashMap<u64, TabUploadState>,
+}
+
+/// 静默自动上传使用的保留 tag（标签页 uid 从 1 开始，不会冲突）。
+const AUTO_UPLOAD_TAG: u64 = 0;
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn parse_conflict_policy(s: &str) -> ConflictPolicy {
@@ -306,7 +325,10 @@ fn parse_conflict_policy(s: &str) -> ConflictPolicy {
 
 impl CloudUiState {
     pub fn new(cfg: &Config) -> Self {
-        let paths = CloudPaths::default_paths();
+        Self::new_with_paths(cfg, CloudPaths::default_paths())
+    }
+
+    fn new_with_paths(cfg: &Config, paths: CloudPaths) -> Self {
         let device_id = store::device_id(&paths);
         let (pf, providers) = store::load(&paths);
         let active = if !cfg.cloud_active_provider.is_empty() {
@@ -323,6 +345,7 @@ impl CloudUiState {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let local_docs = LocalDocRegistry::load(paths.root().join("local_docs.json"));
         let mut me = Self {
             paths,
             device_id,
@@ -374,9 +397,13 @@ impl CloudUiState {
             folder_confirm_remove: None,
             doc_sync_enabled: cfg.cloud_sync_enabled,
             doc_auto_sync: cfg.cloud_auto_sync,
+            doc_sync_interval_secs: clamp_cloud_doc_sync_interval_secs(cfg.cloud_doc_sync_interval_secs),
             conflict_policy: cfg.cloud_conflict_policy.clone(),
             prefs_pending: None,
             prefs_sent: None,
+            local_docs,
+            pending_local_uploads: HashMap::new(),
+            local_sync_last_scan_ms: 0,
             folder_seen_sync: HashMap::new(),
             tab_upload: HashMap::new(),
         };
@@ -467,13 +494,109 @@ impl CloudUiState {
             return;
         }
         self.doc_sync_enabled = enabled;
-        self.prefs_pending = Some((enabled, self.doc_auto_sync));
+        // 重新开启时下一帧立即检查一遍本地文档（文档未改动则不会重复上传）。
+        if enabled {
+            self.local_sync_last_scan_ms = 0;
+        }
+        self.prefs_pending = Some((enabled, self.doc_auto_sync, self.doc_sync_interval_secs));
         self.push_prefs_to_worker();
     }
 
-    /// 主应用取走待写回配置的「文档云同步」开关：(sync_enabled, auto_sync)。
-    pub fn take_doc_sync_prefs(&mut self) -> Option<(bool, bool)> {
+    /// 本地文档自动云同步间隔（界面选择后调用）。
+    pub fn set_doc_sync_interval(&mut self, secs: u64) {
+        let secs = clamp_cloud_doc_sync_interval_secs(secs);
+        if self.doc_sync_interval_secs == secs {
+            return;
+        }
+        self.doc_sync_interval_secs = secs;
+        self.local_sync_last_scan_ms = 0;
+        self.prefs_pending = Some((self.doc_sync_enabled, self.doc_auto_sync, secs));
+        self.push_prefs_to_worker();
+    }
+
+    /// 主应用取走待写回配置的文档同步设置：(sync_enabled, auto_sync, interval_secs)。
+    pub fn take_doc_sync_prefs(&mut self) -> Option<(bool, bool, u64)> {
         self.prefs_pending.take()
+    }
+
+    // ── 本地文档自动云同步 ────────────────────────────────────────────
+
+    /// 登记一个本地文档（Markd 打开或保存它时调用），供周期自动上传。
+    ///
+    /// 云盘工作副本（`~/.markd/cloud/files/...`）由同步引擎按 file_id 自动同步，
+    /// 已纳入「同步文件夹」的本地路径由文件夹同步负责，这里都跳过，避免重复上传。
+    pub fn observe_local_doc(&mut self, path: &Path) {
+        if self.file_id_for_path(path).is_some() {
+            return;
+        }
+        let in_link = |link: &markd_core_cloud::folder_sync::FolderLink| {
+            link.enabled && !link.local_root.is_empty() && path.starts_with(Path::new(&link.local_root))
+        };
+        if self.folder_links.iter().any(|l| in_link(&l.link))
+            || markd_core_cloud::folder_sync::load_links(&self.paths).iter().any(in_link)
+        {
+            return;
+        }
+        if self.local_docs.observe(path) {
+            self.local_docs.save();
+            // 新登记的文档下一帧就检查一次（首次打开后即静默上云，无需等满一个周期）。
+            self.local_sync_last_scan_ms = 0;
+        }
+    }
+
+    /// 当前云盘是否已经可以上传本地文档（官方云盘需要已注入登录态；自定义云盘需要已注册）。
+    fn local_upload_provider_ready(&self) -> bool {
+        if self.is_official_active() {
+            self.official.is_some()
+        } else {
+            self.providers.iter().any(|(c, _)| c.id == self.active_id())
+        }
+    }
+
+    /// 周期调度本地文档自动上传；返回距离下一次检查的建议重绘等待时间。
+    ///
+    /// 由主应用每帧在 `poll` 之后调用（`now_ms` 使用墙上时钟毫秒时间戳）。
+    /// 自动上传用保留 `tag == 0`，后台回包后只更新映射、不弹提示、不播放标签页动画。
+    pub fn tick_local_doc_auto_sync(&mut self, now_ms: i64) -> Option<std::time::Duration> {
+        if !self.doc_sync_enabled || !self.doc_auto_sync {
+            return None;
+        }
+        let interval = clamp_cloud_doc_sync_interval_secs(self.doc_sync_interval_secs);
+        let interval_ms = interval as i64 * 1000;
+        // 还没有登记本地文档时只按周期空转即可；有文档要同步但云盘尚未就绪时放慢重试，
+        // 等登录 / 云盘初始化完成后自动接上，不抢在未就绪时反复报错。
+        if self.local_docs.has_entries() && !self.local_upload_provider_ready() {
+            return Some(std::time::Duration::from_secs(15));
+        }
+        let due = self.local_sync_last_scan_ms <= 0 || now_ms.saturating_sub(self.local_sync_last_scan_ms) >= interval_ms;
+        if due {
+            self.local_sync_last_scan_ms = now_ms;
+            let jobs: Vec<AutoUploadJob> =
+                self.local_docs.collect_due(self.active_id(), &self.pending_local_uploads);
+            for job in jobs {
+                self.pending_local_uploads.insert(
+                    (job.local_path.clone(), AUTO_UPLOAD_TAG),
+                    PendingLocalUpload {
+                        hash: job.hash.clone(),
+                        parent: job.parent.clone(),
+                        name: job.name.clone(),
+                        stale_disk_hash: None,
+                    },
+                );
+                self.send(CloudRequest::UploadDoc {
+                    provider_id: job.provider_id,
+                    parent: job.parent,
+                    name: job.name,
+                    data: job.data,
+                    tag: AUTO_UPLOAD_TAG,
+                    file_id: job.file_id,
+                    local_path: Some(job.local_path),
+                });
+            }
+        }
+        let elapsed = now_ms.saturating_sub(self.local_sync_last_scan_ms).max(0);
+        let remain = (interval_ms - elapsed).max(0) as u64;
+        Some(std::time::Duration::from_millis(remain))
     }
 
     // ── 同步文件夹请求 ────────────────────────────────────────────────
@@ -517,30 +640,74 @@ impl CloudUiState {
     ///
     /// `source` 为 `Some((provider_id, file_id))` 表示文档来自云盘工作副本（从云端打开的）：
     /// 此时上传是「更新原文件」（云端 `rev+1`），而不是在当前目录按同名新建；否则上传为当前
-    /// 云盘当前目录下的新文件（同名则覆盖更新）。
+    /// 云盘下的文件（同名则覆盖更新）。
+    ///
+    /// `local_path` 为 `Some` 表示上传的是本地文档：若此前自动同步 / 手动上传过，会优先更新
+    /// 已映射的云端文件（保留 `file_id` 与中文名，不因当前云盘目录不同而新建一份）；上传成功后
+    /// 回填映射，后续周期自动同步继续更新同一份文件。手动上传不受周期限制，立即发出请求。
     pub fn upload_document(
         &mut self,
         tab_uid: u64,
         name: String,
         data: Vec<u8>,
         source: Option<(String, String)>,
+        local_path: Option<String>,
     ) {
         self.ensure_handle();
         self.tab_upload.insert(tab_uid, TabUploadState::Uploading);
-        let (provider_id, parent, file_id) = match source {
+        let provider_id = self.active_id().to_string();
+        let mut parent = self.cwd.clone();
+        let mut file_id = None;
+        let mut target_provider = provider_id.clone();
+        let local_target = local_path.is_some() && source.is_none();
+        match source {
             Some((pid, fid)) => {
-                let parent = if pid == self.active_id() { self.cwd.clone() } else { String::new() };
-                (pid, parent, Some(fid))
+                target_provider = pid.clone();
+                parent = if pid == self.active_id() { self.cwd.clone() } else { String::new() };
+                file_id = Some(fid);
             }
-            None => (self.active_id().to_string(), self.cwd.clone(), None),
-        };
+            None => {
+                if let Some(lp) = local_path.as_deref() {
+                    if let Some(entry) = self.local_docs.mapping(Path::new(lp)) {
+                        if entry.provider_id.is_empty() {
+                            // 尚未上云：沿用旧行为，上传到当前云盘目录
+                        } else if entry.provider_id == provider_id {
+                            // 沿用上次成功上传的云端目录 / file_id（可能是手动上传时选的子目录）
+                            parent = entry.cloud_parent.clone();
+                            file_id = entry.file_id.clone();
+                        } else {
+                            // 当前云盘已切换：旧云盘的 file_id 不能复用，上传到新云盘根目录
+                            parent = String::new();
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(lp), true) = (local_path.as_deref(), local_target) {
+            let uploaded_hash = markd_core_cloud::paths::sha256_hex(&data);
+            // 手动上传的是编辑器内存内容：若和磁盘旧内容不同，记下旧哈希，防止周期同步把旧版本覆盖回云端。
+            let stale_disk_hash = std::fs::read(lp)
+                .ok()
+                .map(|d| markd_core_cloud::paths::sha256_hex(&d))
+                .filter(|h| h != &uploaded_hash);
+            self.pending_local_uploads.insert(
+                (lp.to_string(), tab_uid),
+                PendingLocalUpload {
+                    hash: uploaded_hash,
+                    parent: parent.clone(),
+                    name: name.clone(),
+                    stale_disk_hash,
+                },
+            );
+        }
         self.send(CloudRequest::UploadDoc {
-            provider_id,
+            provider_id: target_provider,
             parent,
             name,
             data,
             tag: tab_uid,
             file_id,
+            local_path: if local_target { local_path } else { None },
         });
     }
 
@@ -594,6 +761,7 @@ impl CloudUiState {
         if self.prefs_pending.is_none() {
             self.doc_sync_enabled = cfg.cloud_sync_enabled;
             self.doc_auto_sync = cfg.cloud_auto_sync;
+            self.doc_sync_interval_secs = clamp_cloud_doc_sync_interval_secs(cfg.cloud_doc_sync_interval_secs);
             self.conflict_policy = cfg.cloud_conflict_policy.clone();
             self.push_prefs_to_worker();
         }
@@ -1411,36 +1579,82 @@ impl CloudUiState {
                     }
                 }
             }
-            CloudEvent::DocUploaded { provider_id, tag, name, error } => match error {
-                None => {
-                    self.tab_upload.insert(tag, TabUploadState::Done { at: std::time::Instant::now() });
-                    self.last_notice = Some(format!("已上传到云端：{name}"));
-                    if provider_id == self.active_id() {
-                        self.refresh();
+            CloudEvent::DocUploaded {
+                provider_id,
+                tag,
+                name,
+                error,
+                file_id,
+                local_path,
+            } => {
+                let now = now_millis();
+                let pending_local = local_path
+                    .as_ref()
+                    .and_then(|p| self.pending_local_uploads.remove(&(p.clone(), tag)));
+                match error {
+                    None => {
+                        if let (Some(lp), Some(p)) = (local_path.as_ref(), pending_local.as_ref()) {
+                            self.local_docs.record_success(
+                                Path::new(lp),
+                                &provider_id,
+                                &p.parent,
+                                &name,
+                                file_id.clone(),
+                                &p.hash,
+                                now,
+                            );
+                            // 手动上传的未保存内容刚上云：标记旧磁盘哈希为忽略，避免自动同步回滚云端。
+                            if tag != AUTO_UPLOAD_TAG {
+                                if let Some(stale) = p.stale_disk_hash.as_deref() {
+                                    self.local_docs.ignore_disk_hash(Path::new(lp), stale);
+                                }
+                            }
+                            self.local_docs.save();
+                        }
+                        if tag == AUTO_UPLOAD_TAG {
+                            // 静默自动上传：只刷新当前云盘列表，不弹提示、不播放标签页动画。
+                            if provider_id == self.active_id() {
+                                self.refresh();
+                            }
+                        } else {
+                            self.tab_upload.insert(tag, TabUploadState::Done { at: std::time::Instant::now() });
+                            self.last_notice = Some(format!("已上传到云端：{name}"));
+                            if provider_id == self.active_id() {
+                                self.refresh();
+                            }
+                            out.push(CloudUiEvent::DocUploaded {
+                                tab_uid: tag,
+                                name,
+                                ok: true,
+                                message: None,
+                            });
+                        }
                     }
-                    out.push(CloudUiEvent::DocUploaded {
-                        tab_uid: tag,
-                        name,
-                        ok: true,
-                        message: None,
-                    });
+                    Some(message) => {
+                        if let Some(lp) = local_path.as_ref() {
+                            self.local_docs.record_failure(Path::new(lp), &message, now);
+                            self.local_docs.save();
+                        }
+                        if tag == AUTO_UPLOAD_TAG {
+                            // 自动上传失败保持无感：记录错误，下个周期自动重试。
+                        } else {
+                            self.tab_upload.insert(
+                                tag,
+                                TabUploadState::Failed {
+                                    at: std::time::Instant::now(),
+                                    message: message.clone(),
+                                },
+                            );
+                            out.push(CloudUiEvent::DocUploaded {
+                                tab_uid: tag,
+                                name,
+                                ok: false,
+                                message: Some(message),
+                            });
+                        }
+                    }
                 }
-                Some(message) => {
-                    self.tab_upload.insert(
-                        tag,
-                        TabUploadState::Failed {
-                            at: std::time::Instant::now(),
-                            message: message.clone(),
-                        },
-                    );
-                    out.push(CloudUiEvent::DocUploaded {
-                        tab_uid: tag,
-                        name,
-                        ok: false,
-                        message: Some(message),
-                    });
-                }
-            },
+            }
             CloudEvent::FolderStatus { links } => {
                 let mut finished = false;
                 for l in &links {
@@ -1568,6 +1782,7 @@ impl CloudUiState {
             || !self.progress.is_empty()
             || !self.pending_open.is_empty()
             || self.uploading > 0
+            || !self.pending_local_uploads.is_empty()
             || self.folder_links.iter().any(|l| l.syncing)
     }
 }
@@ -1614,3 +1829,111 @@ pub fn probe_provider(config: ProviderConfig, secret: String) -> Result<markd_co
 
 /// 共享的 `Arc` 包装（设置页后台线程与 UI 状态互不持有锁）。
 pub type SharedHandle = Arc<CloudHandle>;
+
+#[cfg(test)]
+mod local_sync_state_tests {
+    use super::*;
+    use markd_core_cloud::model::ProviderKind;
+
+    fn test_provider() -> (ProviderConfig, String) {
+        (
+            ProviderConfig {
+                id: "p-test".into(),
+                name: "测试云盘".into(),
+                kind: ProviderKind::LocalDir {
+                    root: "/tmp/markd-local-sync-test-root".into(),
+                    root_prefix: "Markd".into(),
+                    user_dir: "u-test".into(),
+                },
+                lan_endpoint: None,
+            },
+            String::new(),
+        )
+    }
+
+    #[test]
+    fn periodic_tick_queues_changed_local_doc_silently_and_updates_mapping() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("云同步笔记.md");
+        std::fs::write(&local, b"v1").unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = "p-test".into();
+        cfg.cloud_sync_enabled = true;
+        cfg.cloud_auto_sync = true;
+        cfg.cloud_doc_sync_interval_secs = 60;
+        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.providers.push(test_provider());
+
+        state.observe_local_doc(&local);
+        let key = local.to_string_lossy().to_string();
+        // 新登记文档：首次 tick 立刻排队上传
+        let wait = state.tick_local_doc_auto_sync(1_000_000).expect("开启时应返回下次检查时间");
+        assert!(wait <= std::time::Duration::from_secs(60));
+        let pending = state
+            .pending_local_uploads
+            .get(&(key.clone(), AUTO_UPLOAD_TAG))
+            .cloned()
+            .expect("应排队自动上传");
+        assert_eq!(pending.name, "云同步笔记.md");
+        assert_eq!(pending.parent, "");
+        assert!(pending.stale_disk_hash.is_none());
+
+        // 后台成功回包：静默更新映射，不产生标签页动画 / 提示事件
+        let mut out = Vec::new();
+        state.apply_event(
+            CloudEvent::DocUploaded {
+                provider_id: "p-test".into(),
+                tag: AUTO_UPLOAD_TAG,
+                name: "云同步笔记.md".into(),
+                error: None,
+                file_id: Some("fid-1".into()),
+                local_path: Some(key.clone()),
+            },
+            &mut out,
+        );
+        assert!(out.is_empty(), "自动上传不应弹出提示事件");
+        assert!(state.tab_upload.is_empty(), "自动上传不应触发标签页云朵动画");
+        let entry = state.local_docs.mapping(&local).unwrap();
+        assert_eq!(entry.file_id.as_deref(), Some("fid-1"));
+        assert_eq!(entry.provider_id, "p-test");
+        assert_eq!(entry.last_hash, pending.hash);
+
+        // 周期内 / 下个周期内容未变：不重复排队
+        state.tick_local_doc_auto_sync(1_030_000);
+        assert!(state.pending_local_uploads.is_empty());
+        state.tick_local_doc_auto_sync(1_060_001);
+        assert!(state.pending_local_uploads.is_empty());
+
+        // 内容变化后下个周期再排队，并带上原 file_id 更新同一份云端文件
+        std::fs::write(&local, b"v2-edited").unwrap();
+        state.tick_local_doc_auto_sync(1_120_002);
+        assert!(state.pending_local_uploads.contains_key(&(key.clone(), AUTO_UPLOAD_TAG)));
+    }
+
+    #[test]
+    fn observe_skips_cloud_work_copy_and_folder_sync_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let paths = CloudPaths::new(dir.path().join("cloud"));
+        let mut state = CloudUiState::new_with_paths(&cfg, paths.clone());
+        let work_copy = paths.files_dir().join("official").join("fid-x").join("note.md");
+        state.observe_local_doc(&work_copy);
+        assert!(!state.local_docs.has_entries(), "云盘工作副本不应纳入本地文档周期同步");
+
+        let folder = dir.path().join("folder-sync");
+        let inside = folder.join("sub").join("a.md");
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        std::fs::write(&inside, b"x").unwrap();
+        markd_core_cloud::folder_sync::save_links(
+            &paths,
+            &[markd_core_cloud::folder_sync::FolderLink::new(
+                "official",
+                "笔记",
+                folder.to_string_lossy().to_string(),
+            )],
+        )
+        .unwrap();
+        state.observe_local_doc(&inside);
+        assert!(!state.local_docs.has_entries(), "同步文件夹内的文件由文件夹同步负责，不重复登记");
+    }
+}

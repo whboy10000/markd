@@ -552,10 +552,33 @@ impl CloudSettingsPanel {
                 changed = true;
             }
             let mut a = cfg.cloud_auto_sync;
-            if ui.checkbox(&mut a, "自动同步（保存后自动上传；关闭后仅手动「同步到云盘」）").changed() {
+            if ui.checkbox(&mut a, "自动同步（云端保存即传，本地文档按间隔自动上云）").changed() {
                 cfg.cloud_auto_sync = a;
                 changed = true;
             }
+            ui.horizontal(|ui| {
+                ui.label("本地文档自动同步间隔：");
+                let cur = markd_core_media::workspace::clamp_cloud_doc_sync_interval_secs(
+                    cfg.cloud_doc_sync_interval_secs,
+                );
+                let label = match cur {
+                    0..=45 => "30 秒",
+                    46..=90 => "1 分钟",
+                    91..=450 => "5 分钟",
+                    _ => "15 分钟",
+                };
+                egui::ComboBox::from_id_salt("cloud_doc_sync_interval")
+                    .selected_text(label)
+                    .width(92.0)
+                    .show_ui(ui, |ui| {
+                        for (secs, txt) in [(30u64, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟")] {
+                            if ui.selectable_label(cur == secs, txt).clicked() && cur != secs {
+                                cfg.cloud_doc_sync_interval_secs = secs;
+                                changed = true;
+                            }
+                        }
+                    });
+            });
             let mut p = cfg.cloud_prefetch;
             if ui.checkbox(&mut p, "空闲时预取最近文件到本地缓存（≤ 2 MB）").changed() {
                 cfg.cloud_prefetch = p;

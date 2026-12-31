@@ -59,10 +59,11 @@ impl MarkdApp {
             }
             ctx.request_repaint();
         }
-        // 1.5) 首页「云功能设置」里切换了文档云同步：写回配置并持久化
-        if let Some((enabled, auto)) = self.cloud.take_doc_sync_prefs() {
+        // 1.5) 首页「云功能设置」里切换了文档云同步 / 同步间隔：写回配置并持久化
+        if let Some((enabled, auto, interval_secs)) = self.cloud.take_doc_sync_prefs() {
             self.config.cloud_sync_enabled = enabled;
             self.config.cloud_auto_sync = auto;
+            self.config.cloud_doc_sync_interval_secs = interval_secs;
             self.config.save();
             ctx.request_repaint();
         }
@@ -76,6 +77,14 @@ impl MarkdApp {
         self.cloud.sync_from_config(&mut self.config);
         // 4) 后台事件
         let events = self.cloud.poll(ctx);
+        // 4.5) 本地文档周期自动云同步：到点检查打开 / 保存过的本地文档，有改动就静默上传。
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if let Some(wait) = self.cloud.tick_local_doc_auto_sync(now_ms) {
+            ctx.request_repaint_after(wait);
+        }
         for ev in events {
             match ev {
                 CloudUiEvent::OpenRequested { path, from_cache, .. } => {
@@ -152,7 +161,13 @@ impl MarkdApp {
         let data = self.doc.source().into_bytes();
         // 从云端打开的工作副本：记录 (provider_id, file_id)，上传时更新原文件而不是同名新建
         let source = tab.path.as_ref().and_then(|p| self.cloud.file_id_for_path(p));
-        self.cloud.upload_document(uid, name, data, source);
+        // 本地文档：带上本机路径，手动上传成功后回填映射，后续自动同步继续更新同一份云端文件
+        let local_path = if source.is_none() {
+            tab.path.as_ref().map(|p| p.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        self.cloud.upload_document(uid, name, data, source, local_path);
     }
 
     /// 打开首页「云文件 → Markd 云盘」。

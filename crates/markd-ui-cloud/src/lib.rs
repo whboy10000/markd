@@ -5,6 +5,7 @@
 //! - [`settings_panel::CloudSettingsPanel`]：设置页「云盘」分组；
 //! - [`store`]：`~/.markd/cloud/providers.json` 的加密读写。
 
+pub mod local_sync;
 pub mod page;
 pub mod settings_panel;
 pub mod state;

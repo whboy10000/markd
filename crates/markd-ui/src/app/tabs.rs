@@ -548,6 +548,8 @@ impl MarkdApp {
                 editor::save_folds(&path, &self.doc, &self.editor.folded);
                 // 云盘工作副本：保存后通知同步引擎（开启自动同步时立即上传）。
                 self.cloud.notify_saved_path(&path, &self.config);
+                // 本地文档：纳入周期自动云同步（新另存为的本地文件下一帧会立即上传一次）。
+                self.cloud.observe_local_doc(&path);
                 self.status = match backup_err {
                     Some(e) => format!("已保存，但{e}"),
                     None => "已保存".to_string(),

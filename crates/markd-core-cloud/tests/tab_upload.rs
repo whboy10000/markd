@@ -21,6 +21,7 @@ fn upload_doc_reports_success_with_tag_and_failure_with_error() {
             data: b"x".to_vec(),
             tag: 7,
             file_id: None,
+            local_path: None,
         })
         .unwrap();
     let ev = handle
@@ -69,13 +70,14 @@ fn upload_doc_reports_success_with_tag_and_failure_with_error() {
             data: "# 周报\n\n- 完成了小云上传".as_bytes().to_vec(),
             tag: 42,
             file_id: None,
+            local_path: None,
         })
         .unwrap();
     let ev = handle
         .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::DocUploaded { tag: 42, .. }))
         .expect("应收到本次上传结果");
     match ev {
-        CloudEvent::DocUploaded { provider_id, tag, name, error } => {
+        CloudEvent::DocUploaded { provider_id, tag, name, error, .. } => {
             assert_eq!(provider_id, "p-up");
             assert_eq!(tag, 42);
             assert_eq!(name, "周报.md");
@@ -142,6 +144,7 @@ fn reupload_same_name_updates_existing_file_instead_of_conflicting() {
             data: b"v1".to_vec(),
             tag: 1,
             file_id: None,
+            local_path: None,
         })
         .unwrap();
     let ev = handle
@@ -161,6 +164,7 @@ fn reupload_same_name_updates_existing_file_instead_of_conflicting() {
             data: b"v2-edited".to_vec(),
             tag: 2,
             file_id: None,
+            local_path: None,
         })
         .unwrap();
     let ev = handle
@@ -200,6 +204,7 @@ fn reupload_same_name_updates_existing_file_instead_of_conflicting() {
             data: b"v3-edited".to_vec(),
             tag: 3,
             file_id: Some(fid.clone()),
+            local_path: None,
         })
         .unwrap();
     let ev = handle
@@ -227,4 +232,95 @@ fn reupload_same_name_updates_existing_file_instead_of_conflicting() {
     assert_eq!(files[0].file_id, fid);
     assert_eq!(files[0].name, "day03-笔记.md", "仍更新原文件，不新建到其他目录");
     assert_eq!(files[0].rev, 3);
+}
+
+/// 本地文档自动云同步：上传结果要回传 `file_id` 与 `local_path`，界面层据此持久化
+/// 「本地路径 → 云端文件」映射；后续带该 file_id 上传会更新同一份文件。
+#[test]
+fn upload_doc_returns_file_id_and_local_path_for_local_auto_sync() {
+    let root = tempfile::tempdir().unwrap();
+    let paths_dir = tempfile::tempdir().unwrap();
+    let handle = CloudHandle::spawn(CloudPaths::new(paths_dir.path().join("cloud"))).unwrap();
+    let cfg = ProviderConfig {
+        id: "p-local-sync".into(),
+        name: "本地文档同步测试".into(),
+        kind: ProviderKind::LocalDir {
+            root: root.path().to_string_lossy().to_string(),
+            root_prefix: "Markd".into(),
+            user_dir: "u_local_sync".into(),
+        },
+        lan_endpoint: None,
+    };
+    handle
+        .send(CloudRequest::RegisterProvider {
+            config: cfg,
+            secret: String::new(),
+        })
+        .unwrap();
+    handle
+        .send(CloudRequest::InitWorkspace {
+            provider_id: "p-local-sync".into(),
+            account_id: "acct-local-sync".into(),
+            device_name: "Mac".into(),
+        })
+        .unwrap();
+    handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::WorkspaceReady { .. }))
+        .expect("等待初始化");
+
+    let local = "/tmp/markd-local-note.md".to_string();
+    handle
+        .send(CloudRequest::UploadDoc {
+            provider_id: "p-local-sync".into(),
+            parent: String::new(),
+            name: "本地笔记.md".into(),
+            data: b"v1".to_vec(),
+            tag: 0,
+            file_id: None,
+            local_path: Some(local.clone()),
+        })
+        .unwrap();
+    let ev = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::DocUploaded { tag: 0, .. }))
+        .expect("应收到自动上传结果");
+    let fid = match ev {
+        CloudEvent::DocUploaded {
+            provider_id,
+            name,
+            error,
+            file_id,
+            local_path,
+            ..
+        } => {
+            assert_eq!(provider_id, "p-local-sync");
+            assert_eq!(name, "本地笔记.md");
+            assert_eq!(local_path.as_deref(), Some(local.as_str()));
+            assert!(error.is_none(), "上传失败：{error:?}");
+            file_id.expect("成功结果应带上云端 file_id")
+        }
+        _ => unreachable!(),
+    };
+
+    // 用回传的 file_id 再次上传：更新同一份云端文件，不新建
+    handle
+        .send(CloudRequest::UploadDoc {
+            provider_id: "p-local-sync".into(),
+            parent: String::new(),
+            name: "本地笔记.md".into(),
+            data: b"v2".to_vec(),
+            tag: 0,
+            file_id: Some(fid.clone()),
+            local_path: Some(local.clone()),
+        })
+        .unwrap();
+    let ev = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::DocUploaded { .. }))
+        .expect("应收到再次上传结果");
+    match ev {
+        CloudEvent::DocUploaded { file_id, error, .. } => {
+            assert!(error.is_none(), "再次上传失败：{error:?}");
+            assert_eq!(file_id.as_deref(), Some(fid.as_str()), "应更新同一份文件");
+        }
+        _ => unreachable!(),
+    }
 }

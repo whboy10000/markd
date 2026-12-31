@@ -498,6 +498,10 @@ pub struct Config {
     /// 可选的自定义访问前缀（CDN）；留空按平台默认规则生成 URL。
     #[serde(default)]
     pub image_host_public_base: String,
+    /// GitHub 图床是否走 jsDelivr 加速：开启后写进文档的是
+    /// `https://cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>` 链接；其它平台忽略。
+    #[serde(default)]
+    pub image_host_github_jsdelivr: bool,
     /// 阿里云 OSS 地域，写成 `oss-cn-shanghai` 或控制台的「华东2（上海）」都行。
     #[serde(default)]
     pub image_host_oss_region: String,
@@ -600,6 +604,10 @@ pub struct Config {
     /// 自动同步：保存后自动上传；关闭后仅手动「同步到云盘」。
     #[serde(default = "default_true")]
     pub cloud_auto_sync: bool,
+    /// 本地文档自动云同步间隔（秒）。在 Markd 中打开 / 保存过的本地 Markdown 文档
+    /// 每隔该时间检查一次，有改动就静默上传到当前云盘。默认 60 秒，范围 15–3600。
+    #[serde(default = "default_cloud_doc_sync_interval_secs")]
+    pub cloud_doc_sync_interval_secs: u64,
     /// 工作副本缓存上限（MB）。
     #[serde(default = "default_cloud_cache_limit_mb")]
     pub cloud_cache_limit_mb: u64,
@@ -707,6 +715,17 @@ fn default_image_webp_quality() -> u8 {
 
 fn default_cloud_cache_limit_mb() -> u64 {
     500
+}
+pub fn default_cloud_doc_sync_interval_secs() -> u64 {
+    60
+}
+/// 把用户配置 / 界面输入的自动同步间隔规整到可用范围（0 回落默认 60 秒）。
+pub fn clamp_cloud_doc_sync_interval_secs(secs: u64) -> u64 {
+    if secs == 0 {
+        default_cloud_doc_sync_interval_secs()
+    } else {
+        secs.clamp(15, 3600)
+    }
 }
 fn default_cloud_traffic_policy() -> String {
     "always".to_string()
@@ -881,6 +900,7 @@ impl Default for Config {
             image_host_path: default_image_host_path(),
             image_host_token: String::new(),
             image_host_public_base: String::new(),
+            image_host_github_jsdelivr: false,
             image_host_oss_region: String::new(),
             image_host_oss_bucket: String::new(),
             image_host_oss_key_id: String::new(),
@@ -917,6 +937,7 @@ impl Default for Config {
             cloud_active_provider: String::new(),
             cloud_sync_enabled: true,
             cloud_auto_sync: true,
+            cloud_doc_sync_interval_secs: default_cloud_doc_sync_interval_secs(),
             cloud_cache_limit_mb: default_cloud_cache_limit_mb(),
             cloud_prefetch: true,
             cloud_traffic_policy: default_cloud_traffic_policy(),
@@ -2229,6 +2250,10 @@ mod tests {
         assert_eq!(c.image_host_dir, "images");
         assert_eq!(c.image_host_path, "{year}/{month}/{day}");
         assert!(c.image_host_token.is_empty());
+        assert!(
+            !c.image_host_github_jsdelivr,
+            "旧配置缺位时 jsDelivr 加速默认关闭"
+        );
         // 七牛那几项也一样：缺字段回退空值，不报错。
         assert_eq!(c.image_host_qiniu_region, "");
         assert!(c.image_host_qiniu_bucket.is_empty());

@@ -227,6 +227,8 @@ impl MarkdApp {
         self.refresh_stats();
         self.refresh_tree();
         self.config.last_file = Some(path.to_string_lossy().to_string());
+        // 本地 Markdown 文档纳入周期云同步（云盘工作副本 / 同步文件夹内的路径会被状态层跳过）。
+        self.cloud.observe_local_doc(&path);
         self.apply_outline_mode(super::lifecycle::OutlineScene::OpenDocument);
         self.config.save();
     }

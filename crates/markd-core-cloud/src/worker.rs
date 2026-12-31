@@ -133,6 +133,9 @@ pub enum CloudRequest {
         tag: u64,
         /// 文档来自云盘工作副本时带上原 `file_id`：优先更新该文件而不是按同名新建。
         file_id: Option<String>,
+        /// 本地文档自动云同步 / 标签页手动上传本地文件时带上本机路径：
+        /// 上传成功后界面层据此回填「本地路径 → 云端 file_id」映射；`tag == 0` 表示静默自动上传。
+        local_path: Option<String>,
     },
     /// 界面同步过来的同步偏好（文档自动同步 / 文件夹自动同步 / 冲突策略）。
     SetSyncPrefs { sync_enabled: bool, auto_sync: bool, conflict_policy: ConflictPolicy },
@@ -162,7 +165,16 @@ pub enum CloudEvent {
     /// 全部「同步文件夹」链接的最新状态。
     FolderStatus { links: Vec<FolderLinkStatus> },
     /// 标签页小云按钮的文档上传结果。
-    DocUploaded { provider_id: String, tag: u64, name: String, error: Option<String> },
+    DocUploaded {
+        provider_id: String,
+        tag: u64,
+        name: String,
+        error: Option<String>,
+        /// 上传成功后云端文件 id（用于本地文档同步映射）。
+        file_id: Option<String>,
+        /// 请求携带的本地路径（若有）。
+        local_path: Option<String>,
+    },
     /// 当前云盘全部目录（用于移动到 / 复制到的目标选择）。
     Folders { provider_id: String, folders: Vec<String> },
     /// 批量下载结果。
@@ -623,6 +635,7 @@ impl CloudWorker {
                 data,
                 tag,
                 file_id,
+                local_path,
             } => match self.engine(&provider_id) {
                 Some(engine) => match engine.save_or_update_file(&parent, &name, &data, file_id.as_deref()) {
                     Ok((meta, _updated)) => self.emit(CloudEvent::DocUploaded {
@@ -630,12 +643,16 @@ impl CloudWorker {
                         tag,
                         name: meta.name,
                         error: None,
+                        file_id: Some(meta.file_id),
+                        local_path,
                     }),
                     Err(e) => self.emit(CloudEvent::DocUploaded {
                         provider_id,
                         tag,
                         name,
                         error: Some(e.to_string()),
+                        file_id: None,
+                        local_path,
                     }),
                 },
                 None => self.emit(CloudEvent::DocUploaded {
@@ -643,6 +660,8 @@ impl CloudWorker {
                     tag,
                     name,
                     error: Some("云盘尚未就绪，请稍后重试".into()),
+                    file_id: None,
+                    local_path,
                 }),
             },
             CloudRequest::FolderList => self.emit_folder_status(),

@@ -554,14 +554,56 @@ fn header_bar(
             ui.label(RichText::new(sub).size(12.0).color(theme.dim));
         });
 
+        let logged_out = state.is_official_active() && state.official.is_none();
+        let ready = matches!(
+            state.workspace.get(state.active_id()),
+            Some(WorkspaceState::Ready(_))
+        );
+        let can_operate = !logged_out && ready;
+
+        // 三个文件操作按钮固定放在「当前云盘」与右侧「云功能设置」之间：
+        // 即使尚未登录 / 云盘未就绪也照常显示，点击时提示先登录或初始化，避免按钮整排突然消失。
+        ui.add_space(18.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let not_ready_notice = if logged_out {
+            "请先登录 Markd 账号后再上传或新建"
+        } else {
+            "云盘尚未就绪，请先完成初始化"
+        };
+        if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 26.0).clicked() {
+            if !can_operate {
+                state.last_notice = Some(not_ready_notice.to_string());
+            } else if let Some(files) = rfd::FileDialog::new()
+                .add_filter("Markdown", &["md", "markdown"])
+                .pick_files()
+            {
+                for f in files {
+                    state.upload_file(f);
+                }
+            }
+        }
+        if btn(ui, theme, icons, Some("arch:folder-4-line"), "上传文件夹", BtnStyle::Secondary, 26.0).clicked() {
+            if !can_operate {
+                state.last_notice = Some(not_ready_notice.to_string());
+            } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                state.upload_dir(dir);
+            }
+        }
+        if btn(ui, theme, icons, Some("ui:add"), "新建文件夹", BtnStyle::Secondary, 26.0).clicked() {
+            if !can_operate {
+                state.last_notice = Some(not_ready_notice.to_string());
+            } else {
+                // 在列表顶部原地插入一行「新建文件夹」：默认名称已全选，直接输入即可覆盖
+                state.inline.new_folder = Some("新建文件夹".to_string());
+                state.inline.new_folder_fresh = true;
+                state.inline.new_file = None;
+            }
+        }
+        ui.spacing_mut().item_spacing.x = 8.0;
+
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let logged_out = state.is_official_active() && state.official.is_none();
-            let ready = matches!(
-                state.workspace.get(state.active_id()),
-                Some(WorkspaceState::Ready(_))
-            );
-            if !logged_out && ready {
+            if can_operate {
                 let syncing = state.syncing || state.uploading > 0;
                 if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 32.0).clicked() && !syncing {
                     state.sync_now();
@@ -578,9 +620,7 @@ fn header_bar(
                     state.folder_refresh();
                 }
             }
-            // 文件操作（上传文件 / 上传文件夹 / 新建文件夹 / 搜索），放在「云功能设置」前面同一行，高度更紧凑。
-            // right_to_left 布局：先加的在右，故按「搜索 → 新建文件夹 → 上传文件夹 → 上传文件」顺序添加。
-            if !logged_out && ready {
+            if can_operate {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let resp = input_field(
                     ui,
@@ -594,27 +634,6 @@ fn header_bar(
                 );
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     state.inline.search.clear();
-                }
-                if btn(ui, theme, icons, Some("ui:add"), "新建文件夹", BtnStyle::Secondary, 26.0).clicked() {
-                    // 在列表顶部原地插入一行「新建文件夹」：默认名称已全选，直接输入即可覆盖
-                    state.inline.new_folder = Some("新建文件夹".to_string());
-                    state.inline.new_folder_fresh = true;
-                    state.inline.new_file = None;
-                }
-                if btn(ui, theme, icons, Some("arch:folder-4-line"), "上传文件夹", BtnStyle::Secondary, 26.0).clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        state.upload_dir(dir);
-                    }
-                }
-                if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 26.0).clicked() {
-                    if let Some(files) = rfd::FileDialog::new()
-                        .add_filter("Markdown", &["md", "markdown"])
-                        .pick_files()
-                    {
-                        for f in files {
-                            state.upload_file(f);
-                        }
-                    }
                 }
                 if state.uploading > 0 {
                     ui.label(RichText::new(format!("上传中 ×{}", state.uploading)).size(11.5).color(theme.accent));
@@ -1735,12 +1754,47 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
-                RichText::new("文档在编辑器中保存时自动上传到云端，保留历史版本，防止资料丢失。")
+                RichText::new("本地打开的文档按间隔静默上传，云端文档保存即同步；点标签页小云可立即手动上传。")
                     .size(12.0)
                     .color(theme.dim),
             )
             .wrap(),
         );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("自动同步间隔").size(11.5).color(theme.dim));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let cur = state.doc_sync_interval_secs;
+                let label = match cur {
+                    0..=45 => "30 秒",
+                    46..=90 => "1 分钟",
+                    91..=450 => "5 分钟",
+                    _ => "15 分钟",
+                };
+                ui.scope(|ui| {
+                    let v = &mut ui.style_mut().visuals.widgets;
+                    for w in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
+                        w.bg_fill = Color32::TRANSPARENT;
+                        w.weak_bg_fill = Color32::TRANSPARENT;
+                        w.bg_stroke = Stroke::NONE;
+                    }
+                    v.hovered.weak_bg_fill = hover_bg(theme);
+                    v.active.weak_bg_fill = hover_bg(theme);
+                    v.open.weak_bg_fill = hover_bg(theme);
+                    egui::ComboBox::from_id_salt("cloud_doc_sync_interval")
+                        .width(74.0)
+                        .selected_text(RichText::new(format!("{label}  ⌄")).size(12.0).color(theme.text))
+                        .show_ui(ui, |ui| {
+                            for (secs, txt) in [(30u64, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟")] {
+                                if ui.selectable_label(cur == secs, RichText::new(txt).color(theme.text)).clicked() && cur != secs {
+                                    state.set_doc_sync_interval(secs);
+                                }
+                            }
+                        });
+                });
+            });
+        });
         ui.add_space(9.0);
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, hairline(theme)));
