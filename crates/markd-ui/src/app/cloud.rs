@@ -38,6 +38,13 @@ impl MarkdApp {
             _ => None,
         };
         self.cloud.set_official_auth(auth);
+        // 1.5) 首页「云功能设置」里切换了文档云同步：写回配置并持久化
+        if let Some((enabled, auto)) = self.cloud.take_doc_sync_prefs() {
+            self.config.cloud_sync_enabled = enabled;
+            self.config.cloud_auto_sync = auto;
+            self.config.save();
+            ctx.request_repaint();
+        }
         // 2) 首页下拉里切换了云盘
         if let Some(id) = self.cloud.take_active_pending() {
             self.cloud.set_active(&id, &mut self.config);

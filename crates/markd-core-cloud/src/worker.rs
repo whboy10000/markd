@@ -3,22 +3,69 @@
 //! 线程模型：一个专门的同步线程（min 1）按顺序处理请求 + 每 25 秒做一轮自动拉取/上传；
 //! 所有网络 IO 都在这个线程上完成，界面线程永不阻塞。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use crate::backend::{CloudBackend, OfficialBackend};
 use crate::client::{CloudClient, StaticToken};
 use crate::error::{CloudError, Result};
+use crate::folder_sync::{self, FolderLink, FolderSyncOptions, FolderSyncReport};
 use crate::index::Index;
-use crate::model::{CloudFileMeta, DeviceInfo, ProviderConfig, SyncState, WorkspaceInfo};
-use crate::paths::CloudPaths;
+use crate::model::{CloudFileMeta, ConflictPolicy, DeviceInfo, ProviderConfig, SyncState, WorkspaceInfo};
+use crate::paths::{now_ms, CloudPaths};
 use crate::provider::build_provider;
 use crate::sync::{ConflictCopy, OpenEvent, SyncConfig, SyncEngine, SyncReport};
 
 /// 自动同步间隔。
 pub const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(25);
+/// 「同步文件夹」自动巡检间隔。
+pub const FOLDER_AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(10);
+const FOLDER_META_FILE: &str = "folder_sync_meta.json";
+
+/// 一条同步文件夹的界面展示状态（配置 + 运行态 + 最近一次结果）。
+#[derive(Clone, Debug)]
+pub struct FolderLinkStatus {
+    pub link: FolderLink,
+    pub syncing: bool,
+    /// 最近一次同步完成的时间（毫秒时间戳，0 表示尚未同步）。
+    pub last_sync_ms: i64,
+    /// 最近一次结果摘要（如「上传 2 · 下载 1」）或错误信息。
+    pub summary: String,
+    pub ok: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct FolderMeta {
+    #[serde(default)]
+    last_sync_ms: i64,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    ok: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WorkerPrefs {
+    /// 文档云同步总开关（仅作记录，文档上传由界面侧配置控制）。
+    #[allow(dead_code)]
+    sync_enabled: bool,
+    auto_sync: bool,
+    conflict_policy: ConflictPolicy,
+}
+
+impl Default for WorkerPrefs {
+    fn default() -> Self {
+        Self {
+            sync_enabled: true,
+            auto_sync: true,
+            conflict_policy: ConflictPolicy::ConflictCopy,
+        }
+    }
+}
 
 /// 界面发给后台线程的请求。
 #[derive(Debug)]
@@ -55,6 +102,20 @@ pub enum CloudRequest {
     Status { provider_id: String },
     /// 读取某历史版本内容。
     ReadVersion { provider_id: String, file_id: String, rev: i64 },
+    /// 列出全部「同步文件夹」链接及其状态。
+    FolderList,
+    /// 新增一条「同步文件夹」关联并立即尝试同步。
+    FolderAdd { provider_id: String, cloud_root: String, local_root: String },
+    /// 解除关联（不删除本地与云端文件）。
+    FolderRemove { link_id: String },
+    /// 暂停 / 恢复某条关联。
+    FolderSetEnabled { link_id: String, enabled: bool },
+    /// 立即同步某条关联。
+    FolderSyncNow { link_id: String },
+    /// 后台线程内部回调：一轮文件夹同步结束。
+    FolderSyncFinished { link_id: String, result: std::result::Result<FolderSyncReport, String> },
+    /// 界面同步过来的同步偏好（文档自动同步 / 文件夹自动同步 / 冲突策略）。
+    SetSyncPrefs { sync_enabled: bool, auto_sync: bool, conflict_policy: ConflictPolicy },
     /// 停止线程。
     Shutdown,
 }
@@ -72,6 +133,8 @@ pub enum CloudEvent {
     WorkspaceReady { provider_id: String, info: WorkspaceInfo },
     Meta { provider_id: String, meta: CloudFileMeta },
     Version { provider_id: String, file_id: String, rev: i64, data: Vec<u8> },
+    /// 全部「同步文件夹」链接的最新状态。
+    FolderStatus { links: Vec<FolderLinkStatus> },
     Error { provider_id: String, op: String, message: String },
 }
 
@@ -89,7 +152,7 @@ impl CloudHandle {
         let index = Arc::new(Index::open(&paths.index_db())?);
         let (tx_req, rx_req) = channel::<CloudRequest>();
         let (tx_evt, rx_evt) = channel::<CloudEvent>();
-        let worker = CloudWorker::new(paths, index, tx_evt);
+        let worker = CloudWorker::new(paths, index, tx_evt).with_requests(tx_req.clone());
         let thread = std::thread::Builder::new()
             .name("markd-cloud".into())
             .spawn(move || worker.run(rx_req))
@@ -154,24 +217,53 @@ pub struct CloudWorker {
     index: Arc<Index>,
     events: Sender<CloudEvent>,
     engines: HashMap<String, SyncEngine>,
+    folder_links: Vec<FolderLink>,
+    folder_meta: HashMap<String, FolderMeta>,
+    folder_busy: Arc<Mutex<HashSet<String>>>,
+    folder_prefs: WorkerPrefs,
+    tx_self: Option<Sender<CloudRequest>>,
 }
 
 impl CloudWorker {
     pub fn new(paths: CloudPaths, index: Arc<Index>, events: Sender<CloudEvent>) -> Self {
+        let folder_links = folder_sync::load_links(&paths);
+        let folder_meta = Self::load_folder_meta(&paths);
         Self {
             paths,
             index,
             events,
             engines: HashMap::new(),
+            folder_links,
+            folder_meta,
+            folder_busy: Arc::new(Mutex::new(HashSet::new())),
+            folder_prefs: WorkerPrefs::default(),
+            tx_self: None,
         }
     }
 
+    /// 注入请求发送端：文件夹同步在独立线程里跑，结束后通过它把结果投回本线程。
+    pub fn with_requests(mut self, tx: Sender<CloudRequest>) -> Self {
+        self.tx_self = Some(tx);
+        self
+    }
+
     pub fn run(mut self, rx: Receiver<CloudRequest>) {
+        let mut last_doc = Instant::now();
+        let mut last_folder = Instant::now();
         loop {
-            match rx.recv_timeout(AUTO_SYNC_INTERVAL) {
+            match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(CloudRequest::Shutdown) => break,
                 Ok(req) => self.handle(req),
-                Err(RecvTimeoutError::Timeout) => self.auto_sync(),
+                Err(RecvTimeoutError::Timeout) => {
+                    if last_doc.elapsed() >= AUTO_SYNC_INTERVAL {
+                        last_doc = Instant::now();
+                        self.auto_sync();
+                    }
+                    if last_folder.elapsed() >= FOLDER_AUTO_SYNC_INTERVAL {
+                        last_folder = Instant::now();
+                        self.folder_auto_tick();
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -376,6 +468,274 @@ impl CloudWorker {
                     Err(e) => self.emit_error(&provider_id, "read_version", e),
                 }
             }
+            CloudRequest::FolderList => self.emit_folder_status(),
+            CloudRequest::FolderAdd {
+                provider_id,
+                cloud_root,
+                local_root,
+            } => self.folder_add(provider_id, cloud_root, local_root),
+            CloudRequest::FolderRemove { link_id } => {
+                let before = self.folder_links.len();
+                self.folder_links.retain(|l| l.id != link_id);
+                if self.folder_links.len() != before {
+                    self.persist_folder_links();
+                    folder_sync::remove_snapshot(&self.paths, &link_id);
+                    self.folder_meta.remove(&link_id);
+                    self.persist_folder_meta();
+                }
+                self.emit_folder_status();
+            }
+            CloudRequest::FolderSetEnabled { link_id, enabled } => {
+                let mut changed = false;
+                if let Some(l) = self.folder_links.iter_mut().find(|l| l.id == link_id) {
+                    if l.enabled != enabled {
+                        l.enabled = enabled;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.persist_folder_links();
+                    if enabled {
+                        self.start_folder_sync(&link_id);
+                    }
+                }
+                self.emit_folder_status();
+            }
+            CloudRequest::FolderSyncNow { link_id } => {
+                self.start_folder_sync(&link_id);
+            }
+            CloudRequest::FolderSyncFinished { link_id, result } => {
+                if let Ok(mut busy) = self.folder_busy.lock() {
+                    busy.remove(&link_id);
+                }
+                let meta = match &result {
+                    Ok(r) if r.errors.is_empty() => FolderMeta {
+                        last_sync_ms: now_ms(),
+                        summary: r.summary(),
+                        ok: true,
+                    },
+                    Ok(r) => FolderMeta {
+                        last_sync_ms: now_ms(),
+                        summary: format!("{}（{} 项失败：{}）", r.summary(), r.errors.len(), r.errors.first().cloned().unwrap_or_default()),
+                        ok: false,
+                    },
+                    Err(e) => FolderMeta {
+                        last_sync_ms: now_ms(),
+                        summary: e.clone(),
+                        ok: false,
+                    },
+                };
+                self.folder_meta.insert(link_id, meta);
+                self.persist_folder_meta();
+                self.emit_folder_status();
+            }
+            CloudRequest::SetSyncPrefs {
+                sync_enabled,
+                auto_sync,
+                conflict_policy,
+            } => {
+                let was_auto = self.folder_prefs.auto_sync;
+                self.folder_prefs = WorkerPrefs {
+                    sync_enabled,
+                    auto_sync,
+                    conflict_policy,
+                };
+                if auto_sync && !was_auto {
+                    self.folder_auto_tick();
+                }
+            }
+        }
+    }
+
+    // ── 同步文件夹 ──────────────────────────────────────────────────
+
+    fn load_folder_meta(paths: &CloudPaths) -> HashMap<String, FolderMeta> {
+        let path = paths.root().join(FOLDER_META_FILE);
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    fn persist_folder_meta(&self) {
+        let path = self.paths.root().join(FOLDER_META_FILE);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.folder_meta) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    fn persist_folder_links(&self) {
+        if let Err(e) = folder_sync::save_links(&self.paths, &self.folder_links) {
+            self.emit(CloudEvent::Error {
+                provider_id: String::new(),
+                op: "folder_add".into(),
+                message: format!("保存同步文件夹配置失败：{e}"),
+            });
+        }
+    }
+
+    fn emit_folder_status(&self) {
+        let busy: HashSet<String> = self
+            .folder_busy
+            .lock()
+            .map(|b| b.iter().cloned().collect())
+            .unwrap_or_default();
+        let links = self
+            .folder_links
+            .iter()
+            .map(|l| {
+                let m = self.folder_meta.get(&l.id).cloned().unwrap_or_default();
+                FolderLinkStatus {
+                    link: l.clone(),
+                    syncing: busy.contains(&l.id),
+                    last_sync_ms: m.last_sync_ms,
+                    summary: m.summary,
+                    ok: m.ok,
+                }
+            })
+            .collect();
+        self.emit(CloudEvent::FolderStatus { links });
+    }
+
+    fn folder_add(&mut self, provider_id: String, cloud_root: String, local_root: String) {
+        let local = local_root.trim().to_string();
+        if local.is_empty() || !std::path::Path::new(&local).is_dir() {
+            self.emit(CloudEvent::Error {
+                provider_id: String::new(),
+                op: "folder_add".into(),
+                message: format!("本地文件夹不存在或不是目录：{local}"),
+            });
+            return;
+        }
+        let local = std::fs::canonicalize(&local)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(local);
+        let cloud = cloud_root.trim().trim_matches('/').to_string();
+        if cloud.split('/').any(|seg| seg == "." || seg == "..") {
+            self.emit(CloudEvent::Error {
+                provider_id: String::new(),
+                op: "folder_add".into(),
+                message: "云端目录不能包含 . 或 ..".into(),
+            });
+            return;
+        }
+        if self.engine(&provider_id).is_none() {
+            self.emit(CloudEvent::Error {
+                provider_id: String::new(),
+                op: "folder_add".into(),
+                message: "该云盘尚未就绪，请稍后重试".into(),
+            });
+            return;
+        }
+        if self
+            .folder_links
+            .iter()
+            .any(|l| l.provider_id == provider_id && l.cloud_root == cloud && l.local_root == local)
+        {
+            self.emit(CloudEvent::Error {
+                provider_id: String::new(),
+                op: "folder_add".into(),
+                message: "这个本地文件夹已经与同一云端目录关联过了".into(),
+            });
+            return;
+        }
+        let link = FolderLink::new(provider_id, cloud, local);
+        let id = link.id.clone();
+        self.folder_links.push(link);
+        self.persist_folder_links();
+        self.emit_folder_status();
+        self.start_folder_sync(&id);
+    }
+
+    fn folder_auto_tick(&mut self) {
+        if !self.folder_prefs.auto_sync {
+            return;
+        }
+        let ids: Vec<String> = self
+            .folder_links
+            .iter()
+            .filter(|l| l.enabled && self.engines.contains_key(&l.provider_id))
+            .map(|l| l.id.clone())
+            .collect();
+        for id in ids {
+            self.start_folder_sync(&id);
+        }
+    }
+
+    /// 在独立线程里跑一轮文件夹同步（不阻塞秒开等主同步请求）。
+    fn start_folder_sync(&mut self, link_id: &str) {
+        let Some(link) = self.folder_links.iter().find(|l| l.id == link_id).cloned() else {
+            return;
+        };
+        let Some(engine) = self.engine(&link.provider_id) else {
+            self.folder_meta.insert(
+                link.id.clone(),
+                FolderMeta {
+                    last_sync_ms: 0,
+                    summary: "云盘尚未就绪".into(),
+                    ok: false,
+                },
+            );
+            self.emit_folder_status();
+            return;
+        };
+        {
+            let Ok(mut busy) = self.folder_busy.lock() else { return };
+            if busy.contains(&link.id) {
+                return;
+            }
+            busy.insert(link.id.clone());
+        }
+        self.emit_folder_status();
+
+        let backend: Arc<dyn CloudBackend> = engine.backend().clone();
+        let paths = self.paths.clone();
+        let opts = FolderSyncOptions {
+            device_id: device_id_from_index(&self.index, &link.provider_id),
+            device_name: DeviceInfo::platform_default_name().to_string(),
+            conflict_policy: self.folder_prefs.conflict_policy,
+        };
+        let tx = self.tx_self.clone();
+        let events = self.events.clone();
+        let id = link.id.clone();
+        let fallback_id = link.id.clone();
+        let spawn = std::thread::Builder::new()
+            .name("markd-folder-sync".into())
+            .spawn(move || {
+                let res = folder_sync::run_folder_sync(backend.as_ref(), &paths, &link, &opts, &mut |_| {})
+                    .map_err(|e| e.to_string());
+                match tx {
+                    Some(tx) => {
+                        let _ = tx.send(CloudRequest::FolderSyncFinished { link_id: id, result: res });
+                    }
+                    None => {
+                        let _ = events.send(CloudEvent::Error {
+                            provider_id: String::new(),
+                            op: "folder_sync".into(),
+                            message: "同步文件夹后台通道不可用".into(),
+                        });
+                    }
+                }
+            });
+        if let Err(e) = spawn {
+            if let Ok(mut busy) = self.folder_busy.lock() {
+                busy.remove(&fallback_id);
+            }
+            self.folder_meta.insert(
+                fallback_id,
+                FolderMeta {
+                    last_sync_ms: now_ms(),
+                    summary: format!("启动同步线程失败：{e}"),
+                    ok: false,
+                },
+            );
+            self.emit_folder_status();
         }
     }
 

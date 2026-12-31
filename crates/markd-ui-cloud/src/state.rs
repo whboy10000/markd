@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, Quota, WorkspaceState};
 use markd_core_cloud::paths::CloudPaths;
-use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest};
-use markd_core_cloud::{ConflictCopy, SyncState};
+use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus};
+use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState};
 use markd_core_media::workspace::Config;
 
 use crate::store;
@@ -107,6 +107,39 @@ pub struct CloudUiState {
     pub active_pending: Option<String>,
     /// 上一次与 store 同步时的 providers.json 修改时间。
     store_stamp: Option<std::time::SystemTime>,
+
+    // ── 云功能设置（文档云同步 / 同步文件夹）──
+    /// 首页「云功能设置」弹窗是否打开。
+    pub folder_panel_open: bool,
+    /// 全部「同步文件夹」关联及运行状态（由后台线程推送）。
+    pub folder_links: Vec<FolderLinkStatus>,
+    /// 「同步文件夹」区块是否展开。
+    pub folder_section_open: bool,
+    /// 新增关联表单：选择的云盘 / 云端目录 / 本地文件夹。
+    pub folder_draft_provider: String,
+    pub folder_draft_cloud: String,
+    pub folder_draft_local: String,
+    /// 正在确认「解除关联」的链接 id。
+    pub folder_confirm_remove: Option<String>,
+    /// 界面上的「文档云同步」开关与自动同步（与 Config 对齐；改开关后由主应用写回配置）。
+    pub doc_sync_enabled: bool,
+    pub doc_auto_sync: bool,
+    /// 冲突策略字符串（"copy" / "cloud" / "local"）。
+    pub conflict_policy: String,
+    /// 文档云同步开关待主应用写回配置。
+    prefs_pending: Option<(bool, bool)>,
+    /// 已发给后台线程的同步偏好。
+    prefs_sent: Option<(bool, bool, ConflictPolicy)>,
+    /// 上一次看到的各链接同步时间，用来判断是否完成了新一轮同步。
+    folder_seen_sync: HashMap<String, i64>,
+}
+
+fn parse_conflict_policy(s: &str) -> ConflictPolicy {
+    match s {
+        "cloud" => ConflictPolicy::CloudWins,
+        "local" => ConflictPolicy::LocalWins,
+        _ => ConflictPolicy::ConflictCopy,
+    }
 }
 
 impl CloudUiState {
@@ -148,6 +181,19 @@ impl CloudUiState {
             version_preview: None,
             active_pending: None,
             store_stamp,
+            folder_panel_open: false,
+            folder_links: Vec::new(),
+            folder_section_open: true,
+            folder_draft_provider: String::new(),
+            folder_draft_cloud: String::new(),
+            folder_draft_local: String::new(),
+            folder_confirm_remove: None,
+            doc_sync_enabled: cfg.cloud_sync_enabled,
+            doc_auto_sync: cfg.cloud_auto_sync,
+            conflict_policy: cfg.cloud_conflict_policy.clone(),
+            prefs_pending: None,
+            prefs_sent: None,
+            folder_seen_sync: HashMap::new(),
         };
         // 后台线程惰性启动：第一次 `send` 时才 spawn（测试 / 仅浏览首页不产生线程与磁盘写入）
         let _ = &mut me;
@@ -199,8 +245,99 @@ impl CloudUiState {
         }
         store::persist_device_id(&self.paths, &self.device_id);
         match CloudHandle::spawn(self.paths.clone()) {
-            Ok(h) => self.handle = Some(h),
+            Ok(h) => {
+                self.handle = Some(h);
+                self.push_prefs_to_worker();
+                self.send(CloudRequest::FolderList);
+            }
             Err(e) => self.last_error = Some(format!("启动云盘后台线程失败：{e}")),
+        }
+    }
+
+    /// 把界面上的同步偏好发给后台线程（未变化不重发）。
+    fn push_prefs_to_worker(&mut self) {
+        let Some(h) = &self.handle else { return };
+        let want = (
+            self.doc_sync_enabled,
+            self.doc_auto_sync,
+            parse_conflict_policy(&self.conflict_policy),
+        );
+        if self.prefs_sent == Some(want) {
+            return;
+        }
+        if h.send(CloudRequest::SetSyncPrefs {
+            sync_enabled: want.0,
+            auto_sync: want.1,
+            conflict_policy: want.2,
+        })
+        .is_ok()
+        {
+            self.prefs_sent = Some(want);
+        }
+    }
+
+    /// 「文档云同步」开关（界面切换后调用）。
+    pub fn set_doc_sync(&mut self, enabled: bool) {
+        if self.doc_sync_enabled == enabled {
+            return;
+        }
+        self.doc_sync_enabled = enabled;
+        self.prefs_pending = Some((enabled, self.doc_auto_sync));
+        self.push_prefs_to_worker();
+    }
+
+    /// 主应用取走待写回配置的「文档云同步」开关：(sync_enabled, auto_sync)。
+    pub fn take_doc_sync_prefs(&mut self) -> Option<(bool, bool)> {
+        self.prefs_pending.take()
+    }
+
+    // ── 同步文件夹请求 ────────────────────────────────────────────────
+
+    pub fn folder_add(&mut self, provider_id: String, cloud_root: String, local_root: String) {
+        self.last_error = None;
+        self.send(CloudRequest::FolderAdd {
+            provider_id,
+            cloud_root,
+            local_root,
+        });
+    }
+
+    /// 刷新同步文件夹列表（同时确保后台线程已启动）。
+    pub fn folder_refresh(&mut self) {
+        self.ensure_handle();
+        self.send(CloudRequest::FolderList);
+    }
+
+    pub fn folder_remove(&mut self, link_id: &str) {
+        self.folder_confirm_remove = None;
+        self.send(CloudRequest::FolderRemove {
+            link_id: link_id.to_string(),
+        });
+    }
+
+    pub fn folder_set_enabled(&mut self, link_id: &str, enabled: bool) {
+        self.send(CloudRequest::FolderSetEnabled {
+            link_id: link_id.to_string(),
+            enabled,
+        });
+    }
+
+    pub fn folder_sync_now(&mut self, link_id: &str) {
+        self.send(CloudRequest::FolderSyncNow {
+            link_id: link_id.to_string(),
+        });
+    }
+
+    /// 某个云盘提供方的显示名（供同步文件夹列表展示）。
+    pub fn provider_label(&self, provider_id: &str) -> String {
+        if provider_id == markd_core_cloud::model::OFFICIAL_PROVIDER_ID {
+            "Markd 官方云盘".to_string()
+        } else {
+            self.providers
+                .iter()
+                .find(|(c, _)| c.id == provider_id)
+                .map(|(c, _)| c.name.clone())
+                .unwrap_or_else(|| "已移除的云盘".to_string())
         }
     }
 
@@ -211,6 +348,14 @@ impl CloudUiState {
 
     /// 把配置里当前云盘与界面状态对齐（设置页改了「当前云盘」后调用）。
     pub fn sync_from_config(&mut self, cfg: &mut Config) {
+        // 同步偏好（文档云同步 / 自动同步 / 冲突策略）在设置页可能被改动：以配置为准；
+        // 首页开关已由主应用在调用本函数之前写回配置，所以这里不会把刚切换的状态冲掉。
+        if self.prefs_pending.is_none() {
+            self.doc_sync_enabled = cfg.cloud_sync_enabled;
+            self.doc_auto_sync = cfg.cloud_auto_sync;
+            self.conflict_policy = cfg.cloud_conflict_policy.clone();
+            self.push_prefs_to_worker();
+        }
         let want = if cfg.cloud_active_provider.is_empty() {
             "official".to_string()
         } else {
@@ -740,8 +885,31 @@ impl CloudUiState {
                 let text = String::from_utf8_lossy(&data).to_string();
                 self.version_preview = Some((file_id, rev, text));
             }
+            CloudEvent::FolderStatus { links } => {
+                let mut finished = false;
+                for l in &links {
+                    let prev = self.folder_seen_sync.insert(l.link.id.clone(), l.last_sync_ms).unwrap_or(0);
+                    if l.last_sync_ms > 0 && l.last_sync_ms != prev {
+                        finished = true;
+                    }
+                }
+                let ids: std::collections::HashSet<String> = links.iter().map(|l| l.link.id.clone()).collect();
+                self.folder_seen_sync.retain(|k, _| ids.contains(k));
+                let active = self.active_id().to_string();
+                let touched_active = links.iter().any(|l| l.link.provider_id == active);
+                self.folder_links = links;
+                if finished && touched_active {
+                    // 文件夹同步可能改动了当前云盘的目录：刷新列表与缓存标记
+                    self.refresh();
+                }
+            }
             CloudEvent::Error { provider_id, op, message } => {
                 self.initializing = false;
+                if op == "folder_add" || op == "folder_sync" {
+                    self.last_error = Some(message.clone());
+                    out.push(CloudUiEvent::Error { op, message });
+                    return;
+                }
                 if op == "list" {
                     self.listing = false;
                 }
@@ -763,7 +931,13 @@ impl CloudUiState {
 
     /// 取走背景线程仍排队中的请求统计：给主应用决定是否请求重绘（有进度时）。
     pub fn wants_repaint(&self) -> bool {
-        self.listing || self.syncing || self.initializing || !self.progress.is_empty() || !self.pending_open.is_empty() || self.uploading > 0
+        self.listing
+            || self.syncing
+            || self.initializing
+            || !self.progress.is_empty()
+            || !self.pending_open.is_empty()
+            || self.uploading > 0
+            || self.folder_links.iter().any(|l| l.syncing)
     }
 }
 

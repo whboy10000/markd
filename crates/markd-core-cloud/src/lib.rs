@@ -18,6 +18,7 @@ pub mod cache;
 pub mod client;
 pub mod crypto;
 pub mod error;
+pub mod folder_sync;
 pub mod index;
 pub mod manifest;
 pub mod metrics;
@@ -33,6 +34,10 @@ pub use backend::{ChangesPage, CloudBackend, OfficialBackend, ProviderBackend, U
 pub use cache::CacheStats;
 pub use client::{CloudClient, StaticToken, TokenSource};
 pub use error::{CloudError, Result};
+pub use folder_sync::{
+    load_links, load_snapshot, run_folder_sync, save_links, FolderLink, FolderSnapshot, FolderSyncOptions,
+    FolderSyncReport, SnapEntry,
+};
 pub use index::{Index, IndexEntry};
 pub use manifest::{Manifest, ManifestEntry};
 pub use metrics::OpenTrace;
