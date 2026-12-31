@@ -31,14 +31,6 @@ impl FormKind {
             FormKind::Sftp => "SFTP（自有 Linux 服务器 / 开启 SSH 的 NAS）",
         }
     }
-    fn tag(self) -> &'static str {
-        match self {
-            FormKind::LocalDir => "local_dir",
-            FormKind::WebDav => "webdav",
-            FormKind::S3 => "s3",
-            FormKind::Sftp => "sftp",
-        }
-    }
 }
 
 #[derive(Clone, Debug)]

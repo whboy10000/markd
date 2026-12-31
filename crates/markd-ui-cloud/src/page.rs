@@ -1839,7 +1839,7 @@ fn new_folder_inline_row(
     let mut buf = name;
     let mut submit = false;
     let mut cancel = false;
-    let mut focused = false;
+    let focused;
     {
         let mut child = ui.new_child(
             UiBuilder::new()
@@ -1858,7 +1858,7 @@ fn new_folder_inline_row(
                 .desired_width(f32::INFINITY)
                 .hint_text(RichText::new("新建文件夹").size(13.5).color(theme.dim)),
         );
-        focused = resp.has_focus();
+        let mut has_focus = resp.has_focus();
         if state.inline.new_folder_fresh {
             // 打开首帧：聚焦并把默认名称整体选中，直接打字即可替换
             resp.request_focus();
@@ -1871,12 +1871,13 @@ fn new_folder_inline_row(
             )));
             ts.store(ui.ctx(), id);
             state.inline.new_folder_fresh = false;
-            focused = true;
+            has_focus = true;
         }
-        if focused && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        focused = has_focus;
+        if has_focus && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             submit = true;
         }
-        if focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if has_focus && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;
         }
     }
