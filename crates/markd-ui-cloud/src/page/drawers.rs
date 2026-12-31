@@ -67,7 +67,7 @@ where
     let pal = *pal;
     let screen = ctx.content_rect();
     let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
-    let anim_id = egui::Id::new(("cloud_drawer_anim", kind.key()));
+    let anim_id = egui::Id::unique(("cloud_drawer_anim", kind.key()));
     let mut t: f32 = ctx.memory(|m| m.data.get_temp(anim_id)).unwrap_or(0.0);
     t = (t + dt / 0.22).min(1.0);
     ctx.memory_mut(|m| m.data.insert_temp(anim_id, t));
@@ -81,7 +81,7 @@ where
     }
 
     // 半透明遮罩：点击空白处关闭
-    let mask_id = egui::Id::new("cloud_drawer_mask");
+    let mask_id = egui::Id::unique("cloud_drawer_mask");
     egui::Area::new(mask_id)
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
@@ -108,7 +108,7 @@ where
     let x = screen.right() - right - w + (1.0 - eased) * 26.0;
     let pos = pos2(x, top);
 
-    egui::Area::new(egui::Id::new(("cloud_drawer", kind.key())))
+    egui::Area::new(egui::Id::unique(("cloud_drawer", kind.key())))
         .order(egui::Order::Tooltip)
         .fixed_pos(pos)
         .show(ctx, |ui| {
@@ -163,7 +163,7 @@ where
                 // 关闭按钮 26×26（直接浮在头部右侧，不占布局高度）
                 let close_rect = Rect::from_center_size(pos2(hrect.right() - 22.0, hrect.center().y), vec2(26.0, 26.0));
                 let cr = ui
-                    .interact(close_rect, ui.id().with(("drawer_close", kind.key())), Sense::click())
+                    .interact(close_rect, ui.scope_id().with(("drawer_close", kind.key())), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text("关闭");
                 if cr.hovered() {
@@ -854,7 +854,7 @@ fn draw_history(ctx: &egui::Context, pal: &DrivePal, state: &mut CloudUiState) -
                         paint_dtext(&p, pos2(c.left() + 10.0, c.bottom() - 15.0), Align2::LEFT_CENTER, &format!("{time} · {}", human_size(v.size)), 11.0, pal.muted, false);
                         let view_rect = Rect::from_center_size(pos2(c.right() - 10.0 - 24.0, c.center().y), vec2(48.0, 26.0));
                         let vr = ui
-                            .interact(view_rect, ui.id().with(("cloud_ver_view", v.rev)), Sense::click())
+                            .interact(view_rect, ui.scope_id().with(("cloud_ver_view", v.rev)), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("查看该版本内容");
                         let bg = if vr.hovered() { pal.surface_3 } else { pal.surface };

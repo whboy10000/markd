@@ -2,7 +2,6 @@
 
 use super::*;
 
-pub(super) const GREEN: Color32 = Color32::from_rgb(16, 153, 102);
 pub(super) const RED: Color32 = Color32::from_rgb(224, 79, 95);
 
 pub(super) fn is_dark(theme: &Theme) -> bool {
@@ -74,7 +73,6 @@ pub(super) struct DrivePal {
     pub(super) primary_hover: Color32,
     pub(super) primary_soft: Color32,
     pub(super) violet: Color32,
-    pub(super) violet_soft: Color32,
     pub(super) success: Color32,
     pub(super) success_soft: Color32,
     pub(super) amber: Color32,
@@ -83,14 +81,8 @@ pub(super) struct DrivePal {
     pub(super) danger_soft: Color32,
     pub(super) row_line: Color32,
     pub(super) row_hover: Color32,
-    pub(super) topbar: Color32,
-    pub(super) foot_bg: Color32,
-    pub(super) seg_bg: Color32,
-    pub(super) notice_start: Color32,
-    pub(super) notice_end: Color32,
     pub(super) notice_border: Color32,
     pub(super) notice_text: Color32,
-    pub(super) notice_link: Color32,
     pub(super) shadow: Color32,
 }
 
@@ -112,7 +104,6 @@ impl DrivePal {
                 primary_hover: Color32::from_rgb(84, 120, 240),
                 primary_soft: Color32::from_rgba_unmultiplied(64, 102, 255, 46),
                 violet: Color32::from_rgb(152, 128, 255),
-                violet_soft: Color32::from_rgba_unmultiplied(118, 87, 245, 40),
                 success: Color32::from_rgb(45, 196, 139),
                 success_soft: Color32::from_rgba_unmultiplied(16, 153, 102, 40),
                 amber: Color32::from_rgb(236, 162, 62),
@@ -121,14 +112,8 @@ impl DrivePal {
                 danger_soft: Color32::from_rgba_unmultiplied(224, 79, 95, 38),
                 row_line: Color32::from_rgb(37, 45, 62),
                 row_hover: Color32::from_rgb(33, 42, 60),
-                topbar: Color32::from_rgb(24, 30, 45),
-                foot_bg: Color32::from_rgb(22, 28, 42),
-                seg_bg: Color32::from_rgb(38, 47, 67),
-                notice_start: Color32::from_rgb(20, 52, 44),
-                notice_end: Color32::from_rgb(24, 58, 49),
                 notice_border: Color32::from_rgb(36, 92, 74),
                 notice_text: Color32::from_rgb(120, 226, 184),
-                notice_link: Color32::from_rgb(94, 227, 168),
                 shadow: Color32::from_rgba_unmultiplied(0, 0, 0, 90),
             }
         } else {
@@ -146,7 +131,6 @@ impl DrivePal {
                 primary_hover: Color32::from_rgb(36, 69, 230),        // --primary-hover #2445e6
                 primary_soft: Color32::from_rgb(237, 241, 255),       // --primary-soft #edf1ff
                 violet: Color32::from_rgb(118, 87, 245),              // --violet #7657f5
-                violet_soft: Color32::from_rgb(241, 237, 255),        // --violet-soft #f1edff
                 success: Color32::from_rgb(16, 153, 102),             // --green #109966
                 success_soft: Color32::from_rgb(231, 248, 240),       // --green-soft #e7f8f0
                 amber: Color32::from_rgb(217, 130, 11),               // --amber #d9820b
@@ -155,14 +139,8 @@ impl DrivePal {
                 danger_soft: Color32::from_rgb(255, 240, 242),        // --red-soft #fff0f2
                 row_line: Color32::from_rgb(240, 243, 249),           // #f0f3f9
                 row_hover: Color32::from_rgb(248, 250, 255),          // #f8faff
-                topbar: Color32::from_rgb(249, 250, 255),             // 渐变底色近似
-                foot_bg: Color32::from_rgb(252, 253, 255),
-                seg_bg: Color32::from_rgb(241, 244, 252),             // --surface-3
-                notice_start: Color32::from_rgb(231, 248, 240),       // --green-soft
-                notice_end: Color32::from_rgb(231, 248, 240),
                 notice_border: Color32::from_rgb(205, 238, 223),      // #cdeedf
                 notice_text: Color32::from_rgb(12, 125, 85),          // #0c7d55
-                notice_link: Color32::from_rgb(12, 125, 85),
                 shadow: Color32::from_rgba_unmultiplied(31, 48, 96, 20),
             }
         }
@@ -295,32 +273,6 @@ pub(super) fn paint_dtext(
     }
 }
 
-pub(super) fn dtext_galley(
-    ui: &Ui,
-    text: &str,
-    size: f32,
-    color: Color32,
-    strong: bool,
-    max_w: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = LayoutJob::single_section(
-        text.to_string(),
-        TextFormat {
-            font_id: FontId::proportional(size),
-            color,
-            ..Default::default()
-        },
-    );
-    job.wrap = TextWrapping {
-        max_width: max_w.max(16.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    let _ = strong;
-    ui.painter().layout_job(job)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DIcon {
     Upload,
@@ -338,7 +290,6 @@ pub(super) enum DIcon {
     Rename,
     Delete,
     Check,
-    ArrowRight,
     Close,
     Back,
     Star,
@@ -346,8 +297,6 @@ pub(super) enum DIcon {
     Queue,
     Restore,
     Chevron,
-    Up,
-    Down,
 }
 
 /// 按设计稿 SVG（viewBox 24 / 12）手绘的线性图标。
@@ -485,10 +434,6 @@ pub(super) fn paint_dicon(
         DIcon::Check => {
             line(&[(5.0, 12.0), (9.5, 16.5), (19.0, 7.0)]);
         }
-        DIcon::ArrowRight => {
-            line(&[(5.0, 12.0), (19.0, 12.0)]);
-            line(&[(14.0, 7.0), (19.0, 12.0), (14.0, 17.0)]);
-        }
         DIcon::Close => {
             line(&[(6.0, 6.0), (18.0, 18.0)]);
             line(&[(18.0, 6.0), (6.0, 18.0)]);
@@ -551,20 +496,6 @@ pub(super) fn paint_dicon(
         }
         DIcon::Chevron => {
             line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);
-        }
-        DIcon::Up => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![p(6.0, 8.0), p(18.0, 8.0), p(12.0, 2.0)],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        DIcon::Down => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![p(6.0, 4.0), p(18.0, 4.0), p(12.0, 10.0)],
-                color,
-                Stroke::NONE,
-            ));
         }
     }
 }
@@ -629,7 +560,7 @@ pub(super) fn drive_button(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().clone();
         let radius = CornerRadius::same(8);
-        let mut fg = pal.secondary;
+        let fg: Color32;
         let mut border: Option<Color32> = None;
         let mut fill: Option<(Color32, Color32, bool)> = None; // (top, bottom, horizontal)
         match kind {
@@ -1297,126 +1228,6 @@ pub(super) fn btn_impl(
     } else {
         resp
     }
-}
-
-/// 自绘刷新图标：一段约 280° 的圆弧 + 顺时针箭头，`rotation` 控制旋转角度。
-pub(super) fn paint_refresh_icon(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    rotation: f32,
-    color: Color32,
-) {
-    let stroke = Stroke::new((radius * 0.22).max(0.8), color);
-    let start = -std::f32::consts::FRAC_PI_2 + rotation;
-    let sweep = std::f32::consts::TAU * 0.78;
-    let steps = 30usize;
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let a = start + sweep * i as f32 / steps as f32;
-        pts.push(pos2(
-            center.x + a.cos() * radius,
-            center.y + a.sin() * radius,
-        ));
-    }
-    let end = *pts.last().unwrap();
-    let a = start + sweep;
-    let tangent = vec2(-a.sin(), a.cos());
-    let normal = vec2(-tangent.y, tangent.x);
-    let tip = end + tangent * radius * 0.18;
-    let base = end - tangent * radius * 0.5;
-    painter.line_segment([tip, base + normal * radius * 0.42], stroke);
-    painter.line_segment([tip, base - normal * radius * 0.42], stroke);
-    painter.add(egui::Shape::line(pts, stroke));
-}
-
-/// 面包屑里的可点击文字（当前项不可点，颜色加重）。
-pub(super) fn crumb(ui: &mut Ui, theme: &Theme, label: &str, current: bool) -> Response {
-    let font = FontId::proportional(13.5);
-    let color = if current { theme.text } else { theme.accent };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let (rect, resp) = ui.allocate_exact_size(
-        vec2(galley.size().x + 16.0, 26.0),
-        if current {
-            Sense::hover()
-        } else {
-            Sense::click()
-        },
-    );
-    if !current && resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(6),
-            alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }),
-        );
-    }
-    ui.painter().galley(
-        pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        color,
-    );
-    if current {
-        resp
-    } else {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    }
-}
-
-pub(super) fn chevron(ui: &mut Ui, theme: &Theme) {
-    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 26.0), Sense::hover());
-    let c = rect.center();
-    let stroke = Stroke::new(1.3, theme.dim.gamma_multiply(0.8));
-    ui.painter()
-        .line_segment([pos2(c.x - 2.2, c.y - 4.2), pos2(c.x + 2.2, c.y)], stroke);
-    ui.painter()
-        .line_segment([pos2(c.x + 2.2, c.y), pos2(c.x - 2.2, c.y + 4.2)], stroke);
-}
-
-/// 圆角提示条（错误 / 警告）。
-pub(super) fn banner(
-    ui: &mut Ui,
-    theme: &Theme,
-    color: Color32,
-    text: &str,
-    dismiss: Option<&mut bool>,
-) {
-    let fill = alpha(color, if is_dark(theme) { 38 } else { 20 });
-    let stroke = alpha(color, if is_dark(theme) { 110 } else { 70 });
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(10.0)
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width((ui.available_width() - 2.0).max(0.0));
-            ui.horizontal(|ui| {
-                // 左侧小圆点
-                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.5, color);
-                ui.add_space(2.0);
-                let fg = if is_dark(theme) {
-                    mix(color, Color32::WHITE, 0.45)
-                } else {
-                    color
-                };
-                ui.add(egui::Label::new(RichText::new(text).size(13.0).color(fg)).wrap());
-                if let Some(flag) = dismiss {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Label::new(RichText::new("×").size(15.0).color(fg))
-                                    .sense(Sense::click()),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("关闭")
-                            .clicked()
-                        {
-                            *flag = true;
-                        }
-                    });
-                }
-            });
-        });
 }
 
 // ---------------------------------------------------------------------------
