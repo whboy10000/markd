@@ -74,6 +74,16 @@ impl MarkdApp {
                         ));
                     }
                 }
+                CloudUiEvent::DocUploaded { name, ok, message, .. } => {
+                    if ok {
+                        self.pending_notice = Some(format!("已上传到云端：{name}"));
+                    } else {
+                        self.pending_notice = Some(format!(
+                            "上传到云端失败：{}",
+                            message.unwrap_or_else(|| name.clone())
+                        ));
+                    }
+                }
                 CloudUiEvent::Error { op, message } => {
                     if op != "list" {
                         self.pending_notice = Some(format!("云盘：{message}"));
@@ -81,9 +91,35 @@ impl MarkdApp {
                 }
             }
         }
-        if self.cloud.wants_repaint() {
+        self.cloud.prune_tab_uploads();
+        if self.cloud.tab_upload_animating() {
+            // 标签页云朵的呼吸 / 变绿动画需要逐帧推进
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else if self.cloud.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+    }
+
+    /// 标签页小云按钮：把当前标签页的文档上传到当前云盘。
+    pub(super) fn upload_tab_to_cloud(&mut self, tab_idx: usize) {
+        let Some(tab) = self.tabs.get(tab_idx) else { return };
+        if tab.kind != TabKind::Document {
+            return;
+        }
+        let uid = tab.uid;
+        if self.cloud.is_official_active() && self.cloud.official.is_none() {
+            self.pending_notice = Some("请先登录 Markd 账号，或切换到自定义云盘后再上传".into());
+            return;
+        }
+        let name = match &tab.path {
+            Some(p) => match p.file_name() {
+                Some(n) => n.to_string_lossy().to_string(),
+                None => format!("{}.md", self.tab_display_label(tab_idx)),
+            },
+            None => format!("{}.md", self.tab_display_label(tab_idx)),
+        };
+        let data = self.doc.source().into_bytes();
+        self.cloud.upload_document(uid, name, data);
     }
 
     /// 打开首页「云文件 → Markd 云盘」。

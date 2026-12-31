@@ -24,6 +24,17 @@ pub struct OfficialAuth {
     pub device_name: String,
 }
 
+/// 标签页小云按钮的上传状态（驱动云朵变绿动画与提示）。
+#[derive(Clone, Debug)]
+pub enum TabUploadState {
+    /// 上传中（云朵呼吸闪烁）。
+    Uploading,
+    /// 上传成功：`at` 为成功时刻，用于播放变绿动画与停留展示。
+    Done { at: std::time::Instant },
+    /// 上传失败：保留错误信息供悬停查看。
+    Failed { at: std::time::Instant, message: String },
+}
+
 /// 主应用需要响应的事件（`poll` 的返回值）。
 #[derive(Clone, Debug)]
 pub enum CloudUiEvent {
@@ -40,6 +51,8 @@ pub enum CloudUiEvent {
     Error { op: String, message: String },
     /// 某个下载任务完成（「下载到…」复制到了目标路径）。
     Downloaded { file_id: String, path: PathBuf },
+    /// 标签页小云上传完成（主应用据此弹提示）。
+    DocUploaded { tab_uid: u64, name: String, ok: bool, message: Option<String> },
 }
 
 /// 当前页内的小编辑态。
@@ -132,6 +145,8 @@ pub struct CloudUiState {
     prefs_sent: Option<(bool, bool, ConflictPolicy)>,
     /// 上一次看到的各链接同步时间，用来判断是否完成了新一轮同步。
     folder_seen_sync: HashMap<String, i64>,
+    /// 标签页小云按钮的上传状态（按标签页 uid 索引）。
+    pub tab_upload: HashMap<u64, TabUploadState>,
 }
 
 fn parse_conflict_policy(s: &str) -> ConflictPolicy {
@@ -194,6 +209,7 @@ impl CloudUiState {
             prefs_pending: None,
             prefs_sent: None,
             folder_seen_sync: HashMap::new(),
+            tab_upload: HashMap::new(),
         };
         // 后台线程惰性启动：第一次 `send` 时才 spawn（测试 / 仅浏览首页不产生线程与磁盘写入）
         let _ = &mut me;
@@ -326,6 +342,45 @@ impl CloudUiState {
         self.send(CloudRequest::FolderSyncNow {
             link_id: link_id.to_string(),
         });
+    }
+
+    /// 标签页小云按钮：把文档内容上传到当前云盘（当前目录下），结果以 `DocUploaded` 事件回传。
+    pub fn upload_document(&mut self, tab_uid: u64, name: String, data: Vec<u8>) {
+        let pid = self.active_id().to_string();
+        self.ensure_handle();
+        self.tab_upload.insert(tab_uid, TabUploadState::Uploading);
+        self.send(CloudRequest::UploadDoc {
+            provider_id: pid,
+            parent: self.cwd.clone(),
+            name,
+            data,
+            tag: tab_uid,
+        });
+    }
+
+    /// 某个标签页小云按钮的当前状态。
+    pub fn tab_upload_state(&self, tab_uid: u64) -> Option<TabUploadState> {
+        self.tab_upload.get(&tab_uid).cloned()
+    }
+
+    /// 清理已过期的成功 / 失败状态（成功停留约 3 秒，失败约 5 秒）。
+    pub fn prune_tab_uploads(&mut self) {
+        let now = std::time::Instant::now();
+        self.tab_upload.retain(|_, st| match st {
+            TabUploadState::Uploading => true,
+            TabUploadState::Done { at } => now.duration_since(*at).as_secs_f32() < 3.2,
+            TabUploadState::Failed { at, .. } => now.duration_since(*at).as_secs_f32() < 5.0,
+        });
+    }
+
+    /// 是否有标签页云朵需要播放动画（上传中 / 刚成功 / 刚失败）——决定是否请求持续重绘。
+    pub fn tab_upload_animating(&self) -> bool {
+        let now = std::time::Instant::now();
+        self.tab_upload.values().any(|st| match st {
+            TabUploadState::Uploading => true,
+            TabUploadState::Done { at } => now.duration_since(*at).as_secs_f32() < 3.2,
+            TabUploadState::Failed { at, .. } => now.duration_since(*at).as_secs_f32() < 5.0,
+        })
     }
 
     /// 某个云盘提供方的显示名（供同步文件夹列表展示）。
@@ -885,6 +940,36 @@ impl CloudUiState {
                 let text = String::from_utf8_lossy(&data).to_string();
                 self.version_preview = Some((file_id, rev, text));
             }
+            CloudEvent::DocUploaded { provider_id, tag, name, error } => match error {
+                None => {
+                    self.tab_upload.insert(tag, TabUploadState::Done { at: std::time::Instant::now() });
+                    self.last_notice = Some(format!("已上传到云端：{name}"));
+                    if provider_id == self.active_id() {
+                        self.refresh();
+                    }
+                    out.push(CloudUiEvent::DocUploaded {
+                        tab_uid: tag,
+                        name,
+                        ok: true,
+                        message: None,
+                    });
+                }
+                Some(message) => {
+                    self.tab_upload.insert(
+                        tag,
+                        TabUploadState::Failed {
+                            at: std::time::Instant::now(),
+                            message: message.clone(),
+                        },
+                    );
+                    out.push(CloudUiEvent::DocUploaded {
+                        tab_uid: tag,
+                        name,
+                        ok: false,
+                        message: Some(message),
+                    });
+                }
+            },
             CloudEvent::FolderStatus { links } => {
                 let mut finished = false;
                 for l in &links {

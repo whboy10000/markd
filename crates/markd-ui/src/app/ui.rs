@@ -300,6 +300,7 @@ impl MarkdApp {
             if !self.tabs.is_empty() {
                 let mut to_switch: Option<usize> = None;
                 let mut to_close: Option<usize> = None;
+                let mut to_upload: Option<usize> = None;
                 // 给右侧的「+ 新建」和终端图标留够位置；标签多时等宽收缩而不是直接隐藏。
                 let budget =
                     (ui.available_width() - NEW_TAB_BUTTON_WIDTH - TITLEBAR_RIGHT_RESERVE).max(0.0);
@@ -381,8 +382,9 @@ impl MarkdApp {
                         let show_text = w >= 52.0;
                         let text_x =
                             rect.left() + pad_left + icon_size + if compact { 4.0 } else { 6.0 };
+                        // 激活标签右侧并排两个按钮：小云（上传到云端）+ ×（关闭），文字要给它们让位
                         let reserve_right = if active {
-                            if compact { 20.0 } else { 24.0 }
+                            if compact { 36.0 } else { 44.0 }
                         } else if compact {
                             4.0
                         } else {
@@ -423,6 +425,45 @@ impl MarkdApp {
                             }
                         }
                         if active {
+                            // 叉号左边的小云按钮：点击把当前文档上传到当前云盘；成功后变绿并播放动画
+                            let cloud_uid = self.tabs[i].uid;
+                            let cloud_center_x = rect.right() - if compact { 26.0 } else { 31.0 };
+                            let cloud_rect = egui::Rect::from_center_size(
+                                egui::pos2(cloud_center_x, rect.center().y),
+                                egui::vec2(18.0, 18.0),
+                            );
+                            let cid = ui.scope_id().with(("tab_cloud_upload", cloud_uid));
+                            let cresp = ui.interact(cloud_rect, cid, egui::Sense::click());
+                            let upload_state = self.cloud.tab_upload_state(cloud_uid);
+                            if paint_tab_cloud_button(
+                                ui,
+                                &self.theme,
+                                &mut self.icons,
+                                cloud_rect,
+                                cresp.hovered(),
+                                cresp.clicked(),
+                                upload_state.as_ref(),
+                                compact,
+                            ) {
+                                to_upload = Some(i);
+                                clicked = true;
+                            }
+                            let cloud_tip = match &upload_state {
+                                Some(markd_ui_cloud::state::TabUploadState::Uploading) => "正在上传到云端…".to_string(),
+                                Some(markd_ui_cloud::state::TabUploadState::Done { .. }) => "已上传到云端".to_string(),
+                                Some(markd_ui_cloud::state::TabUploadState::Failed { message, .. }) => {
+                                    format!("上传失败：{message}")
+                                }
+                                None => {
+                                    if self.cloud.is_official_active() && self.cloud.official.is_none() {
+                                        "上传到云端（需先登录 Markd 账号）".to_string()
+                                    } else {
+                                        format!("上传到「{}」", self.cloud.active_name())
+                                    }
+                                }
+                            };
+                            let _ = cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(cloud_tip);
+
                             let close_size = if compact { 14.0 } else { 16.0 };
                             let xr = egui::Rect::from_center_size(
                                 egui::pos2(
@@ -478,6 +519,8 @@ impl MarkdApp {
                 }); // scope 结束：item_spacing 自动恢复，不影响菜单栏其它按钮
                 if let Some(i) = to_close {
                     self.close_tab(i);
+                } else if let Some(i) = to_upload {
+                    self.upload_tab_to_cloud(i);
                 } else if let Some(i) = to_switch {
                     self.switch_tab(i);
                 }
@@ -537,7 +580,11 @@ impl MarkdApp {
                     avatar_resp.hovered(),
                 );
                 let avatar_tip = match &self.account.account {
-                    Some(a) => format!("已登录：{}（点击打开个人中心）", a.user.username),
+                    Some(a) => format!(
+                        "已登录：{}（{}，点击打开个人中心）",
+                        a.user.username,
+                        self.membership.tier_label()
+                    ),
                     None => "登录 / 注册 Markd 账号".to_string(),
                 };
                 if avatar_resp
@@ -566,12 +613,23 @@ impl MarkdApp {
                 let vip_badge =
                     egui::Rect::from_center_size(vip_rect.center(), egui::vec2(24.0, 16.0));
                 paint_titlebar_vip(ui.painter(), vip_badge, vip_resp.hovered());
+                let vip_tip = if self.account.account.is_none() {
+                    "会员中心：登录后开通会员".to_string()
+                } else if self.membership.is_member() {
+                    format!("{} · 点击查看会员权益", self.membership.tier_label())
+                } else {
+                    "免费版 · 点击开通会员".to_string()
+                };
                 if vip_resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("会员中心（即将上线）")
+                    .on_hover_text(vip_tip)
                     .clicked()
                 {
-                    self.status = "会员中心即将上线".into();
+                    if self.account.account.is_some() {
+                        self.open_member_center();
+                    } else {
+                        self.account.open_login();
+                    }
                     clicked = true;
                 }
                 ui.add_space(TITLEBAR_DIVIDER_GAP);
@@ -1424,10 +1482,18 @@ impl MarkdApp {
                                             "AI 助手 · 智能写作",
                                         );
                                         if r.clicked() {
-                                            self.ai_panel_open = !self.ai_panel_open;
-                                            self.ai_focus = self.ai_panel_open;
-                                            if !self.ai_panel_open {
+                                            let ctx2 = ui.ctx().clone();
+                                            if self.ai_panel_open {
+                                                self.ai_panel_open = false;
+                                                self.ai_focus = false;
                                                 self.editor.focus_req = Some(self.editor.active);
+                                            } else if self.ensure_feature(
+                                                &ctx2,
+                                                "ai.assistant",
+                                                "AI 助手",
+                                            ) {
+                                                self.ai_panel_open = true;
+                                                self.ai_focus = true;
                                             }
                                             upper_clicked = true;
                                         }
@@ -2215,10 +2281,14 @@ impl MarkdApp {
                                             &format!("{label}：打开右侧 AI 面板"),
                                         );
                                         if r.clicked() {
-                                            self.ai_panel_open = true;
-                                            self.ai_focus = true;
-                                            self.status =
-                                                format!("{label}：AI 尚未接入，先打开右侧面板");
+                                            let ctx2 = ui.ctx().clone();
+                                            if self.ensure_feature(&ctx2, "ai.assistant", "AI 助手")
+                                            {
+                                                self.ai_panel_open = true;
+                                                self.ai_focus = true;
+                                                self.status =
+                                                    format!("{label}：已打开右侧 AI 助手面板");
+                                            }
                                             upper_clicked = true;
                                         }
                                     }
@@ -2861,5 +2931,124 @@ fn mode_segmented(
         }
         x += w;
     }
+    clicked
+}
+
+
+/// 标签页叉号左边的小云上传按钮。
+///
+/// 状态：未上传（细线云朵，悬停变主题色）→ 上传中（主题色呼吸闪烁）→
+/// 成功（变绿 + 弹性放大 + 绿色光环扩散 + 右下角绿色对勾，停留约 3 秒后淡回）→
+/// 失败（红色 + 轻微抖动）。返回 `true` 表示本次点击。
+fn paint_tab_cloud_button(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    icons: &mut crate::icons::IconCache,
+    rect: egui::Rect,
+    hovered: bool,
+    clicked: bool,
+    state: Option<&markd_ui_cloud::state::TabUploadState>,
+    compact: bool,
+) -> bool {
+    use egui::epaint::Stroke;
+    use markd_ui_cloud::state::TabUploadState;
+    let now = ui.input(|i| i.time) as f32;
+    let green = egui::Color32::from_rgb(22, 163, 74);
+    let red = egui::Color32::from_rgb(209, 73, 73);
+    let dim = theme.dim;
+    let accent = theme.accent;
+    let lerp = |a: egui::Color32, b: egui::Color32, t: f32| -> egui::Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        egui::Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+    };
+
+    let mut color = if hovered { theme.text } else { dim };
+    let mut scale = 1.0_f32;
+    let mut dx = 0.0_f32;
+    let mut halo: Option<(f32, egui::Color32)> = None;
+    let mut check_t: f32 = 0.0;
+
+    match state {
+        None => {}
+        Some(TabUploadState::Uploading) => {
+            // 主题色呼吸：0.45 ~ 1.0 之间波动
+            let pulse = 0.5 + 0.5 * (now * 5.2).sin();
+            let base = lerp(dim, accent, 0.75);
+            color = lerp(base, accent, pulse).gamma_multiply(0.55 + 0.45 * pulse);
+        }
+        Some(TabUploadState::Done { at }) => {
+            let e = at.elapsed().as_secs_f32();
+            // 变绿：0.16 秒内从灰过渡到绿
+            let g = (e / 0.16).clamp(0.0, 1.0);
+            let mut c = lerp(dim, green, g);
+            // 停留 2.5 秒后在 0.6 秒内淡回常态
+            if e > 2.5 {
+                c = lerp(green, if hovered { theme.text } else { dim }, (e - 2.5) / 0.6);
+            }
+            color = c;
+            // 弹性放大：0.45 秒内 1.0 → 1.32 → 1.0
+            if e < 0.45 {
+                let t = e / 0.45;
+                scale = 1.0 + 0.32 * (std::f32::consts::PI * t).sin() * (1.0 - t * 0.6);
+            }
+            // 绿色光环扩散：0.6 秒内半径 7→20、淡出
+            if e < 0.6 {
+                let t = e / 0.6;
+                halo = Some((7.0 + 13.0 * t, egui::Color32::from_rgba_unmultiplied(22, 163, 74, ((1.0 - t) * 170.0) as u8)));
+            }
+            // 对勾：0.10 秒后弹出
+            check_t = ((e - 0.10) / 0.18).clamp(0.0, 1.0);
+        }
+        Some(TabUploadState::Failed { at, .. }) => {
+            let e = at.elapsed().as_secs_f32();
+            color = red;
+            // 失败轻微左右抖动（0.35 秒内衰减）
+            if e < 0.35 {
+                dx = (e * 46.0).sin() * 2.0 * (1.0 - e / 0.35);
+            }
+        }
+    }
+
+    let bg = rect.translate(egui::vec2(dx, 0.0));
+    if hovered || check_t > 0.0 && state.is_some_and(|s| matches!(s, TabUploadState::Done { at } if at.elapsed().as_secs_f32() < 2.5)) {
+        let hover_bg = if matches!(state, Some(TabUploadState::Done { at }) if at.elapsed().as_secs_f32() < 2.5) {
+            egui::Color32::from_rgba_unmultiplied(22, 163, 74, 30)
+        } else {
+            theme.border.gamma_multiply(0.5)
+        };
+        ui.painter().rect_filled(bg, egui::CornerRadius::same(4), hover_bg);
+    }
+    if hovered && state.is_none() {
+        ui.painter().rect_filled(bg, egui::CornerRadius::same(4), theme.border.gamma_multiply(0.5));
+    }
+
+    let center = bg.center();
+    let base_size = if compact { 12.5 } else { 14.0 };
+    if let Some((r, c)) = halo {
+        ui.painter().circle_stroke(center, r, Stroke::new(1.6 * (1.0 - (r - 7.0) / 13.0).clamp(0.2, 1.0), c));
+    }
+    let size = base_size * scale;
+    let icon_rect = egui::Rect::from_center_size(center, egui::vec2(size, size));
+    icons.paint_ui(ui, icon_rect, "arch:cloud", size, color);
+
+    // 成功：右下角叠一个绿色小圆 + 白色对勾
+    if check_t > 0.0 {
+        // 弹出：0 → 1 过程中轻微过冲后回落到 1
+        let t = check_t.clamp(0.0, 1.0);
+        let pop = 1.0 + 0.35 * (t * std::f32::consts::PI).sin() * (1.0 - t);
+        let br = 5.0 * pop;
+        let bc = egui::pos2(bg.right() - 3.0, bg.bottom() - 3.0);
+        ui.painter().circle_filled(bc, br, green);
+        // 白色对勾（两段折线）
+        let s = br * 0.52;
+        let stroke = Stroke::new((br * 0.32).max(1.1), egui::Color32::WHITE);
+        let p1 = egui::pos2(bc.x - s * 0.95, bc.y + s * 0.02);
+        let p2 = egui::pos2(bc.x - s * 0.18, bc.y + s * 0.72);
+        let p3 = egui::pos2(bc.x + s * 0.95, bc.y - s * 0.62);
+        ui.painter().line_segment([p1, p2], stroke);
+        ui.painter().line_segment([p2, p3], stroke);
+    }
+
     clicked
 }

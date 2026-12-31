@@ -114,6 +114,8 @@ pub enum CloudRequest {
     FolderSyncNow { link_id: String },
     /// 后台线程内部回调：一轮文件夹同步结束。
     FolderSyncFinished { link_id: String, result: std::result::Result<FolderSyncReport, String> },
+    /// 标签页小云按钮：把当前文档内容上传为云端文件（`tag` 为标签页 uid，用于回传结果）。
+    UploadDoc { provider_id: String, parent: String, name: String, data: Vec<u8>, tag: u64 },
     /// 界面同步过来的同步偏好（文档自动同步 / 文件夹自动同步 / 冲突策略）。
     SetSyncPrefs { sync_enabled: bool, auto_sync: bool, conflict_policy: ConflictPolicy },
     /// 停止线程。
@@ -135,6 +137,8 @@ pub enum CloudEvent {
     Version { provider_id: String, file_id: String, rev: i64, data: Vec<u8> },
     /// 全部「同步文件夹」链接的最新状态。
     FolderStatus { links: Vec<FolderLinkStatus> },
+    /// 标签页小云按钮的文档上传结果。
+    DocUploaded { provider_id: String, tag: u64, name: String, error: Option<String> },
     Error { provider_id: String, op: String, message: String },
 }
 
@@ -468,6 +472,34 @@ impl CloudWorker {
                     Err(e) => self.emit_error(&provider_id, "read_version", e),
                 }
             }
+            CloudRequest::UploadDoc {
+                provider_id,
+                parent,
+                name,
+                data,
+                tag,
+            } => match self.engine(&provider_id) {
+                Some(engine) => match engine.save_new_file(&parent, &name, &data) {
+                    Ok(meta) => self.emit(CloudEvent::DocUploaded {
+                        provider_id,
+                        tag,
+                        name: meta.name,
+                        error: None,
+                    }),
+                    Err(e) => self.emit(CloudEvent::DocUploaded {
+                        provider_id,
+                        tag,
+                        name,
+                        error: Some(e.to_string()),
+                    }),
+                },
+                None => self.emit(CloudEvent::DocUploaded {
+                    provider_id,
+                    tag,
+                    name,
+                    error: Some("云盘尚未就绪，请稍后重试".into()),
+                }),
+            },
             CloudRequest::FolderList => self.emit_folder_status(),
             CloudRequest::FolderAdd {
                 provider_id,
