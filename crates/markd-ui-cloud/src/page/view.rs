@@ -40,9 +40,9 @@ pub fn cloud_page(
         );
     }
 
-    let side_pad = if page_w < 720.0 { 10.0 } else { 20.0 };
-    let top_pad = if page_h < 540.0 { 12.0 } else { 22.0 };
-    let bottom_pad = if page_w < 720.0 { 22.0 } else { 32.0 };
+    let side_pad = if page_w < 720.0 { 8.0 } else { 12.0 };
+    let top_pad = 10.0;
+    let bottom_pad = 10.0;
     let app_w = (page_w - side_pad * 2.0).clamp(280.0, 1140.0);
     let left_pad = ((page_w - app_w) * 0.5).max(0.0);
 
@@ -189,28 +189,16 @@ pub fn cloud_page(
     // 布局尺寸自适应
     let compact_top = app_w < 700.0;
     let compact_cmd = app_w < 680.0;
-    let inner_pad = if app_w < 720.0 { 12.0 } else { 18.0 };
+    let inner_pad = if app_w < 720.0 { 10.0 } else { 14.0 };
     let topbar_h = if compact_top { 92.0 } else { 62.0 };
     let cmd_h = if compact_cmd { 92.0 } else { 55.0 };
-    let banner_h = 31.0 + 12.0; // 31 高 + 上方 12 间距
-    let content_head_h = D_CARD_HEAD_H;
-    let bottom_extra = 14.0 + bottom_pad;
-    let chrome_h = top_pad
-        + 2.0 // 上下边框
-        + topbar_h
-        + cmd_h
-        + SUBBAR_H
-        + banner_h
-        + content_head_h
-        + 12.0
-        + D_HEAD_H
-        + bottom_extra;
-    let max_list_h = (page_h - chrome_h).clamp(170.0, 2000.0);
 
     // 网页式居中大卡片（.app）
     ui.vertical(|ui| {
         ui.add_space(top_pad);
-        ui.horizontal(|ui| {
+        // 用 horizontal_top 而不是 horizontal：后者只按交互控件高度分配子 Ui，
+        // 会导致内部 ScrollArea 拿不到剩余窗口高度，文件列表被压成一两行。
+        ui.horizontal_top(|ui| {
             ui.add_space(left_pad);
             let app_frame = egui::Frame::new()
                 .fill(pal.surface)
@@ -265,8 +253,16 @@ pub fn cloud_page(
                         }
                     }
 
-                    // 5) 内容卡片
+                    // 5) 内容卡片：列表高度撑满剩余空间，窗口越高展示的文件越多。
                     let visible_files = collect_visible_files(state);
+                    // 预留：卡片上方 8、卡片上下边框、卡片底部 8、应用卡片底部留白。
+                    let list_h = (ui.available_height()
+                        - 8.0
+                        - D_CARD_HEAD_H
+                        - D_HEAD_H
+                        - 8.0
+                        - bottom_pad)
+                        .max(140.0);
                     drive_content_card(
                         ui,
                         theme,
@@ -277,10 +273,10 @@ pub fn cloud_page(
                         &visible_files,
                         app_w,
                         inner_pad,
-                        max_list_h,
+                        list_h,
                     );
 
-                    ui.add_space(14.0);
+                    ui.add_space(8.0);
                 });
             });
         });
@@ -663,7 +659,7 @@ fn setting_switch_row(
     paint_dtext(&p, pos2(rect.left() + 10.0, rect.top() + 14.0), Align2::LEFT_CENTER, title, 12.0, pal.text, false);
     paint_dtext(&p, pos2(rect.left() + 10.0, rect.top() + 29.0), Align2::LEFT_CENTER, desc, 10.5, pal.muted, false);
     let sw = Rect::from_center_size(pos2(rect.right() - 10.0 - 16.0, rect.center().y), vec2(32.0, 18.0));
-    paint_switch(ui, &p, sw, pal, on, ui.id().with(("cloud_set_sw", key)));
+    paint_switch(ui, &p, sw, pal, on, ui.scope_id().with(("cloud_set_sw", key)));
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -935,7 +931,7 @@ pub(super) fn drive_view_switcher(ui: &mut Ui, pal: &DrivePal, state: &mut Cloud
     for (i, grid) in [false, true].into_iter().enumerate() {
         let br = Rect::from_min_size(pos2(rect.left() + 2.0 + i as f32 * (btn_w + 2.0), y), vec2(btn_w, btn_h));
         let active = state.cloud_view_grid == grid;
-        let id = ui.id().with(("cloud_view_btn", i));
+        let id = ui.scope_id().with(("cloud_view_btn", i));
         let resp = ui.interact(br, id, Sense::click());
         if active {
             painter.rect_filled(
@@ -1138,7 +1134,7 @@ fn drive_sync_banner(ui: &mut Ui, pal: &DrivePal, state: &mut CloudUiState, app_
         pos2(banner.right() - 8.0 - link_w, banner.center().y - 11.0),
         vec2(link_w, 22.0),
     );
-    let lr = ui.interact(link_rect, ui.id().with("cloud_sync_detail_link"), Sense::click());
+    let lr = ui.interact(link_rect, ui.scope_id().with("cloud_sync_detail_link"), Sense::click());
     if lr.hovered() {
         p.rect_filled(link_rect, CornerRadius::same(5), Color32::from_rgba_unmultiplied(0, 0, 0, if pal.dark() { 28 } else { 10 }));
     }
@@ -1198,7 +1194,7 @@ fn drive_slim_banner_dismiss(
     p.rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0, border), StrokeKind::Inside);
     p.galley(pos2(rect.left() + 12.0, rect.top() + 8.0), g, fg);
     let cr = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(20.0, 20.0));
-    let cresp = ui.interact(cr, ui.id().with(("slim_close", msg.len())), Sense::click());
+    let cresp = ui.interact(cr, ui.scope_id().with(("slim_close", msg.len())), Sense::click());
     if cresp.hovered() {
         p.rect_filled(cr, CornerRadius::same(5), alpha(fg, 22));
     }
@@ -1225,10 +1221,10 @@ fn drive_content_card(
     pad_x: f32,
     max_list_h: f32,
 ) {
-    ui.add_space(12.0);
+    ui.add_space(8.0);
     let left = pad_x;
     let card_w = app_w - pad_x * 2.0;
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.add_space(left);
         ui.vertical(|ui| {
             ui.set_width(card_w);
@@ -1264,7 +1260,7 @@ fn drive_content_card(
 
                 // 内容
                 if state.cloud_scope == CloudScope::Trash {
-                    drive_trash_body(ui, pal, state, can_operate, card_w, max_list_h);
+                    drive_trash_body(ui, pal, state, can_operate, card_w, max_list_h + D_HEAD_H);
                 } else {
                     let is_search = !state.inline.search.trim().is_empty();
                     drive_list_body(
@@ -1304,7 +1300,7 @@ fn drive_content_head(
             // 返回按钮（有 cwd 或处于全盘搜索时展示）
             if !state.cwd.is_empty() {
                 let br = Rect::from_center_size(pos2(x + 11.0, cy), vec2(22.0, 22.0));
-                let bresp = ui.interact(br, ui.id().with("cloud_head_back"), Sense::click());
+                let bresp = ui.interact(br, ui.scope_id().with("cloud_head_back"), Sense::click());
                 if bresp.hovered() {
                     p.rect_filled(br, CornerRadius::same(6), pal.surface_3);
                 }
@@ -1339,7 +1335,7 @@ fn drive_content_head(
         let g = ellipsis_galley(ui, &scope_title, 13.0, pal.text, crumb_max);
         let gw = g.size().x;
         let gr = Rect::from_min_size(pos2(x, cy - 12.0), vec2(gw + 2.0, 24.0));
-        let gresp = ui.interact(gr, ui.id().with("cloud_crumb_root"), Sense::click());
+        let gresp = ui.interact(gr, ui.scope_id().with("cloud_crumb_root"), Sense::click());
         if gresp.hovered() && state.cloud_scope == CloudScope::Files {
             p.rect_filled(gr.expand2(vec2(3.0, 0.0)), CornerRadius::same(5), pal.surface_3);
         }
@@ -1352,7 +1348,7 @@ fn drive_content_head(
         let rg = ellipsis_galley(ui, &root_name, 13.0, pal.text, root_max);
         let rw = rg.size().x;
         let rr = Rect::from_min_size(pos2(x, cy - 12.0), vec2(rw + 2.0, 24.0));
-        let rresp = ui.interact(rr, ui.id().with("cloud_crumb_root_link"), Sense::click());
+        let rresp = ui.interact(rr, ui.scope_id().with("cloud_crumb_root_link"), Sense::click());
         if rresp.hovered() {
             p.rect_filled(rr.expand2(vec2(3.0, 0.0)), CornerRadius::same(5), pal.surface_3);
         }
@@ -1381,7 +1377,7 @@ fn drive_content_head(
         let g = p.layout_no_wrap(label.to_string(), FontId::proportional(11.5), Color32::PLACEHOLDER);
         let rw = g.size().x + 16.0;
         let rr = Rect::from_min_size(pos2(x + 10.0, cy - 12.0), vec2(rw, 24.0));
-        let resp = ui.interact(rr, ui.id().with("cloud_trash_empty_btn"), Sense::click());
+        let resp = ui.interact(rr, ui.scope_id().with("cloud_trash_empty_btn"), Sense::click());
         if resp.hovered() {
             p.rect_filled(rr, CornerRadius::same(6), pal.danger_soft);
         }
@@ -1420,7 +1416,7 @@ fn drive_content_head(
     let usage_w = 6.0 + ug.size().x + 7.0 + if show_bar { bar_w + 7.0 } else { 0.0 } + 11.0 + 6.0;
     if rx - usage_w > x + 90.0 {
         let ur = Rect::from_min_max(pos2(rx - usage_w, cy - 14.0), pos2(rx, cy + 14.0));
-        let resp = ui.interact(ur, ui.id().with("cloud_usage_btn"), Sense::click());
+        let resp = ui.interact(ur, ui.scope_id().with("cloud_usage_btn"), Sense::click());
         if resp.hovered() {
             p.rect_filled(ur, CornerRadius::same(7), pal.surface_3);
         }
@@ -1532,7 +1528,7 @@ fn drive_toast(ctx: &egui::Context, pal: &DrivePal, state: &mut CloudUiState) {
         return;
     }
     let now = ctx.input(|i| i.time);
-    let timer_id = egui::Id::new("cloud_toast_timer");
+    let timer_id = egui::Id::unique("cloud_toast_timer");
     let mut timer: Option<(String, f64)> = ctx.memory(|m| m.data.get_temp(timer_id));
     let start = match &timer {
         Some((t, at)) if *t == notice => *at,
@@ -1550,7 +1546,7 @@ fn drive_toast(ctx: &egui::Context, pal: &DrivePal, state: &mut CloudUiState) {
     let slide = (1.0 - (elapsed / 0.22).min(1.0)).powi(2);
     ctx.request_repaint();
     let _ = pal;
-    egui::Area::new(egui::Id::new("cloud_toast_area"))
+    egui::Area::new(egui::Id::unique("cloud_toast_area"))
         .order(egui::Order::Tooltip)
         .anchor(Align2::RIGHT_BOTTOM, [-24.0, -24.0 + slide * 14.0])
         .interactable(false)

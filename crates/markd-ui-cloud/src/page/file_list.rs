@@ -141,7 +141,7 @@ fn row_action_btn(
     amber: bool,
 ) -> bool {
     let resp = ui
-        .interact(rect, ui.id().with(("row_act", rect.left() as i32, rect.top() as i32, tip)), Sense::click())
+        .interact(rect, ui.scope_id().with(("row_act", rect.left() as i32, rect.top() as i32, tip)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip);
     let painter = ui.painter();
@@ -201,7 +201,7 @@ fn sort_header(
     state: &mut CloudUiState,
 ) {
     let resp = ui
-        .interact(rect, ui.id().with(("cloud_sort", key)), Sense::click())
+        .interact(rect, ui.scope_id().with(("cloud_sort", key)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let active = state.cloud_sort_key == key;
     let painter = ui.painter().clone();
@@ -259,8 +259,8 @@ pub(super) fn drive_list_body(
         let inline_h = if has_creating { D_ROW_H } else { 0.0 };
         let thead_h = D_HEAD_H;
         let rows_total = files.len();
-        let content_h = (rows_total as f32 * D_ROW_H).min(max_list_h).max(if rows_total == 0 { 220.0 } else { 0.0 });
-        let body_h = content_h + inline_h;
+        let viewport_h = max_list_h.max(120.0);
+        let body_h = viewport_h + inline_h;
         // 表头（整行浅底 + 细分隔线 + 排序可点）
         let (hrect, _) = ui.allocate_exact_size(vec2(w, thead_h), Sense::hover());
         let hp = ui.painter().clone();
@@ -277,7 +277,7 @@ pub(super) fn drive_list_body(
         );
         let cb_hit = cb_rect.expand(6.0);
         let cb_resp = ui
-            .interact(cb_hit, ui.id().with("cloud_select_all"), Sense::click())
+            .interact(cb_hit, ui.scope_id().with("cloud_select_all"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text("全选当前列表");
         let selected_n = files
@@ -347,7 +347,7 @@ pub(super) fn drive_list_body(
         let _ = &mut submit_new;
 
         if state.listing && files.is_empty() && !has_creating {
-            drive_empty_state(ui, &pal, true, false, false, 220.0, true, state, can_operate, &mut blank_menu_at);
+            drive_empty_state(ui, &pal, true, false, false, viewport_h, true, state, can_operate, &mut blank_menu_at);
         } else if files.is_empty() && !has_creating {
             drive_empty_state(
                 ui,
@@ -355,7 +355,7 @@ pub(super) fn drive_list_body(
                 false,
                 query.is_empty() && state.cloud_scope == CloudScope::Files,
                 !query.is_empty() || is_search,
-                220.0,
+                viewport_h,
                 true,
                 state,
                 can_operate,
@@ -378,14 +378,14 @@ pub(super) fn drive_list_body(
             egui::ScrollArea::vertical()
                 .id_salt(format!("cloud_drive_list:{}:{}", state.active_id(), state.cloud_scope as u8))
                 .auto_shrink([false, false])
-                .max_height(content_h)
+                .max_height(viewport_h)
                 .show_viewport(ui, |ui, viewport| {
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    let viewport_h = viewport.height().max(content_h);
+                    let vis_h = viewport.height().max(viewport_h);
                     let (first, last) =
-                        visible_row_range(files.len(), 0.0, viewport.min.y, viewport_h);
-                    ui.set_min_height(files.len() as f32 * D_ROW_H);
+                        visible_row_range(files.len(), 0.0, viewport.min.y, vis_h);
+                    ui.set_min_height((files.len() as f32 * D_ROW_H).max(viewport_h));
                     if first > 0 {
                         ui.add_space(first as f32 * D_ROW_H);
                     }
@@ -396,7 +396,7 @@ pub(super) fn drive_list_body(
                         let (row_rect, _) = ui.allocate_exact_size(vec2(w, D_ROW_H), Sense::hover());
                         let row_resp = ui.interact(
                             row_rect,
-                            ui.id().with(("cloud_row", state.cloud_scope as u8, &f.file_id)),
+                            ui.scope_id().with(("cloud_row", state.cloud_scope as u8, &f.file_id)),
                             Sense::click_and_drag(),
                         );
                         if row_resp.drag_started() {
@@ -463,7 +463,7 @@ pub(super) fn drive_list_body(
                         let cb_resp = ui
                             .interact(
                                 cb_rect.expand(5.0),
-                                ui.id().with(("cloud_row_cb", &f.file_id)),
+                                ui.scope_id().with(("cloud_row_cb", &f.file_id)),
                                 Sense::click(),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand);
@@ -563,7 +563,7 @@ pub(super) fn drive_list_body(
                                 let sr = Rect::from_center_size(pos2(sx + 8.0, cy), vec2(20.0, 20.0));
                                 star_at = Some(sr);
                                 let sresp = ui
-                                    .interact(sr, ui.id().with(("cloud_row_star", &f.file_id)), Sense::click())
+                                    .interact(sr, ui.scope_id().with(("cloud_row_star", &f.file_id)), Sense::click())
                                     .on_hover_cursor(CursorIcon::PointingHand)
                                     .on_hover_text(if favorite { "取消收藏" } else { "收藏" });
                                 let sp = ui.painter();
@@ -840,7 +840,7 @@ pub(super) fn drive_list_body(
 #[allow(clippy::too_many_arguments)]
 fn grid_body(
     ui: &mut Ui,
-    theme: &Theme,
+    _theme: &Theme,
     pal: DrivePal,
     state: &mut CloudUiState,
     can_operate: bool,
@@ -857,8 +857,8 @@ fn grid_body(
     let card_w = ((usable - gap * (n_cols as f32 - 1.0)) / n_cols as f32).max(120.0);
     let card_h = 126.0;
     let rows = files.len().div_ceil(n_cols);
-    let total_h = rows as f32 * (card_h + gap) - gap + pad * 2.0;
-    let content_h = total_h.min(max_list_h.max(card_h + pad * 2.0));
+    let total_h = (rows as f32 * (card_h + gap) - gap + pad * 2.0).max(0.0);
+    let content_h = max_list_h.max(card_h + pad * 2.0);
     let mut toggle_select: Option<String> = None;
     let mut enter_id: Option<String> = None;
     let mut open_id: Option<String> = None;
@@ -870,8 +870,8 @@ fn grid_body(
         .show(ui, |ui| {
             ui.set_width(w);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_min_height(total_h.max(content_h));
             ui.add_space(pad * 0.7);
-            let mut y = 0.0;
             for row in 0..rows {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(gap, 0.0);
@@ -908,7 +908,7 @@ fn grid_body(
                         if show_star {
                             let sr = Rect::from_center_size(pos2(crect.right() - 20.0, crect.top() + 20.0), vec2(20.0, 20.0));
                             let sresp = ui
-                                .interact(sr, ui.id().with(("cloud_card_star", &f.file_id)), Sense::click())
+                                .interact(sr, ui.scope_id().with(("cloud_card_star", &f.file_id)), Sense::click())
                                 .on_hover_cursor(CursorIcon::PointingHand);
                             if sresp.hovered() {
                                 painter.rect_filled(sr, CornerRadius::same(5), pal.surface_3);
@@ -930,7 +930,7 @@ fn grid_body(
                             let cb = Rect::from_center_size(pos2(crect.left() + 20.0, crect.top() + 20.0), vec2(15.0, 15.0));
                             paint_checkbox(&painter, cb, &pal, if selected { CheckState::On } else { CheckState::Off }, true);
                             let cb_resp = ui
-                                .interact(cb.expand(5.0), ui.id().with(("cloud_card_cb", &f.file_id)), Sense::click())
+                                .interact(cb.expand(5.0), ui.scope_id().with(("cloud_card_cb", &f.file_id)), Sense::click())
                                 .on_hover_cursor(CursorIcon::PointingHand);
                             if cb_resp.clicked() {
                                 toggle_select = Some(f.file_id.clone());
@@ -994,17 +994,15 @@ fn grid_body(
                         let _ = &mut notify;
                     }
                 });
-                y += card_h + gap;
                 ui.add_space(gap);
             }
             ui.add_space(pad * 0.5);
         });
-    let _ = y_placeholder;
     if !files.is_empty() {
         // 空网格不显示占位
     } else {
         let mut blank = None;
-        drive_empty_state(ui, &pal, state.listing, files.is_empty() && query.is_empty(), !query.is_empty(), 220.0, false, state, can_operate, &mut blank);
+        drive_empty_state(ui, &pal, state.listing, files.is_empty() && query.is_empty(), !query.is_empty(), max_list_h.max(120.0), false, state, can_operate, &mut blank);
         if let Some(p) = blank {
             state.blank_menu = Some(p);
         }
@@ -1021,9 +1019,6 @@ fn grid_body(
         state.open_file(&id);
     }
 }
-
-fn y_placeholder() {}
-fn y_unused(_y: f32) {}
 
 fn color_mix_soft(shadow: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(shadow.r(), shadow.g(), shadow.b(), a.min(shadow.a()))

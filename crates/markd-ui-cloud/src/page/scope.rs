@@ -2,7 +2,6 @@
 
 use super::empty_state::*;
 use super::style::*;
-use super::view::*;
 use super::*;
 
 pub(super) const D_ROW_H: f32 = 44.0;
@@ -18,16 +17,13 @@ pub(super) struct DCols {
     pub(super) pad: f32,
     pub(super) cb_x: f32,
     pub(super) name_x: f32,
-    pub(super) name_w: f32,
     pub(super) name_max_w: f32,
     pub(super) size_x: f32,
     pub(super) time_x: f32,
     pub(super) status_x: f32,
-    pub(super) act_right: f32,
     pub(super) show_size: bool,
     pub(super) show_status: bool,
     pub(super) show_actions: bool,
-    pub(super) narrow: bool,
 }
 
 /// 设计稿 .row / .head 的 grid 列：
@@ -45,23 +41,19 @@ pub(super) fn d_columns(w: f32) -> DCols {
         let size_x = name_x + name_w + gap;
         let time_x = size_x + 78.0 + gap;
         let status_x = time_x + 142.0 + gap;
-        let act_right = w - pad;
         let star_w = 22.0;
         let name_max_w = (name_w - 26.0 - 9.0 - star_w - 2.0).max(60.0);
         DCols {
             pad,
             cb_x,
             name_x,
-            name_w,
             name_max_w,
             size_x,
             time_x,
             status_x,
-            act_right,
             show_size: true,
             show_status: true,
             show_actions: true,
-            narrow: false,
         }
     } else if w >= 680.0 {
         let usable = w - pad * 2.0;
@@ -70,22 +62,18 @@ pub(super) fn d_columns(w: f32) -> DCols {
         let name_x = pad + 34.0 + gap;
         let size_x = name_x + name_w + gap;
         let time_x = size_x + 72.0 + gap;
-        let act_right = w - pad;
         let name_max_w = (name_w - 26.0 - 9.0 - 22.0 - 2.0).max(60.0);
         DCols {
             pad,
             cb_x,
             name_x,
-            name_w,
             name_max_w,
             size_x,
             time_x,
             status_x: 0.0,
-            act_right,
             show_size: true,
             show_status: false,
             show_actions: true,
-            narrow: false,
         }
     } else {
         let time_w = 90.0;
@@ -97,16 +85,13 @@ pub(super) fn d_columns(w: f32) -> DCols {
             pad,
             cb_x,
             name_x,
-            name_w,
             name_max_w,
             size_x: 0.0,
             time_x,
             status_x: 0.0,
-            act_right: w - pad,
             show_size: false,
             show_status: false,
             show_actions: false,
-            narrow: true,
         }
     }
 }
@@ -169,11 +154,6 @@ pub(super) fn trash_entry_matches_kind_time(
 }
 
 /// 设计稿 .badge：字号 11、高度 20、padding 2 8、圆角 999、可选 4px 圆点。
-pub(super) fn chip_width(painter: &egui::Painter, text: &str, dot: bool) -> f32 {
-    let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(11.0), Color32::WHITE);
-    g.size().x + if dot { 10.0 } else { 0.0 } + 16.0
-}
-
 pub(super) fn draw_pill_badge(
     painter: &egui::Painter,
     left: f32,
@@ -387,7 +367,7 @@ pub(super) fn drive_subbar(
         let cw = (cg.size().x + 11.0).max(20.0);
         let tab_w = lg.size().x + 6.0 + cw + 14.0;
         let rect = Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(tab_w, row_h - 4.0));
-        let resp = ui.interact(rect, ui.id().with(("cloud_tab", scope)), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with(("cloud_tab", scope)), Sense::click());
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let active = state.cloud_scope == scope;
         let hovered = resp.hovered();
@@ -416,7 +396,6 @@ pub(super) fn drive_subbar(
             pill_fg,
         );
         if active {
-            active_rect = Some(rect);
             // 更准确的指示条：覆盖文字 + 计数整体宽度
             let ind = Rect::from_min_max(pos2(tx, rect.bottom() - 2.0), pos2(tx + lg.size().x + 6.0 + cw + 2.0, rect.bottom()));
             active_rect = Some(ind);
@@ -427,7 +406,7 @@ pub(super) fn drive_subbar(
     let fallback = Rect::from_min_size(pos2(row.left() + pad_x, row.bottom() - 2.0), vec2(40.0, 2.0));
     let target = active_rect.unwrap_or(fallback);
     let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
-    let anim_id = ui.id().with("cloud_tab_ind");
+    let anim_id = ui.scope_id().with("cloud_tab_ind");
     let prev: Option<(f32, f32)> = ui.ctx().memory(|m| m.data.get_temp(anim_id));
     let (cx, cw) = match prev {
         Some((px, pw)) => {
@@ -629,6 +608,7 @@ pub(super) fn drive_trash_body(
         .max_height(list_h)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_min_height((entries.len() as f32 * 48.0).max(list_h));
             for e in entries.iter() {
                 let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
                 let p = ui.painter().clone();
@@ -755,7 +735,7 @@ pub(super) fn drive_batch_bar_floating(ctx: &egui::Context, pal: &DrivePal, stat
     let mut do_download = false;
     let mut do_clear = false;
 
-    egui::Area::new(egui::Id::new("cloud_selection_bar"))
+    egui::Area::new(egui::Id::unique("cloud_selection_bar"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_BOTTOM, [0.0, -22.0 + (1.0 - eased) * 26.0])
         .interactable(true)

@@ -18,7 +18,7 @@ pub(super) fn drive_empty_state(
 ) {
     let w = ui.available_width();
     let _ = in_list;
-    let h = body_h.max(200.0);
+    let h = body_h.max(120.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let painter = ui.painter().clone();
     let cx = rect.center().x;
