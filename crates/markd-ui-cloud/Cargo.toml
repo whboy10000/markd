@@ -16,3 +16,4 @@ markd-core-cloud.workspace = true
 markd-core-media = { path = "../markd-core-media" }
 uuid.workspace = true
 markd-ui-color-picker.workspace = true
+markd-ui-icons.workspace = true

@@ -1,12 +1,17 @@
 //! 首页「Markd 云盘」整页（设计文档 7.1）。
 //!
-//! 视觉语言向首页其它云文件页看齐：顶部工具条 + 路径栏 + 列表；
-//! 单击文件 = 秒开（走 `CloudUiState::open_file`），不弹下载框。
+//! 视觉语言与首页其它云文件页 / 设置页保持一致：自绘圆角按钮、彩色文件图标、
+//! 卡片式列表与状态胶囊；单击文件 = 秒开（走 `CloudUiState::open_file`），不弹下载框。
 
-use egui::{Align, Color32, Layout, RichText, Ui};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{
+    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect,
+    Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+};
 use markd_core_cloud::model::{CloudFileMeta, OFFICIAL_PROVIDER_ID};
 use markd_core_cloud::WorkspaceState;
 use markd_core_theme::theme::Theme;
+use markd_ui_icons::icons::IconCache;
 
 use crate::state::CloudUiState;
 
@@ -21,15 +26,52 @@ pub enum CloudPageAction {
     None,
 }
 
-fn cloud_accent(theme: &Theme) -> Color32 {
-    theme.accent
+// ---------------------------------------------------------------------------
+// 配色与基础绘制辅助
+// ---------------------------------------------------------------------------
+
+const GREEN: Color32 = Color32::from_rgb(22, 163, 74);
+const RED: Color32 = Color32::from_rgb(209, 73, 73);
+
+fn is_dark(theme: &Theme) -> bool {
+    theme.kind.is_dark()
 }
 
-fn subtle_bg(theme: &Theme) -> Color32 {
-    if theme.kind.is_dark() {
-        Color32::from_rgb(32, 36, 48)
+/// 两个颜色按比例混合（t=0 → a，t=1 → b）。
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// 取颜色并指定透明度（叠在页面底色上形成浅色底）。
+fn alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+/// 页面内卡片 / 输入框的底色（比 bg 略沉一档，深浅主题都成立）。
+fn surface(theme: &Theme) -> Color32 {
+    if is_dark(theme) {
+        theme.panel
     } else {
-        Color32::from_rgb(246, 247, 251)
+        Color32::WHITE
+    }
+}
+
+/// 悬停底色。
+fn hover_bg(theme: &Theme) -> Color32 {
+    if is_dark(theme) {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 11)
+    }
+}
+
+/// 细分隔线颜色。
+fn hairline(theme: &Theme) -> Color32 {
+    if is_dark(theme) {
+        theme.border
+    } else {
+        theme.table_line
     }
 }
 
@@ -47,98 +89,1154 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-/// 首页右侧的 Markd 云盘整页。
-pub fn cloud_page(ui: &mut Ui, theme: &Theme, state: &mut CloudUiState) -> Vec<CloudPageAction> {
-    let mut actions = Vec::new();
-    // 惰性注入官方云盘登录态由主应用完成；这里只按已注入的状态渲染
-    header_bar(ui, theme, state, &mut actions);
-    ui.add_space(6.0);
-    if let Some(err) = state.last_error.clone() {
-        banner(ui, theme, Color32::from_rgb(209, 73, 73), &err, Some(&mut || {}));
-        if ui.small_button("知道了").clicked() {
-            state.last_error = None;
-        }
-        ui.add_space(4.0);
+fn fmt_time(ms: i64) -> String {
+    use chrono::TimeZone;
+    if ms <= 0 {
+        return "—".to_string();
     }
-    if let Some(notice) = state.last_notice.clone() {
-        if !notice.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("✓").color(Color32::from_rgb(16, 174, 96)).strong());
-                ui.label(RichText::new(&notice).color(theme.dim).small());
-            });
-            ui.add_space(4.0);
-        }
+    let dt = chrono::Local.timestamp_millis_opt(ms).single();
+    match dt {
+        Some(d) => d.format("%Y-%m-%d %H:%M").to_string(),
+        None => "—".to_string(),
     }
+}
 
-    // 未登录（官方云盘）
-    if state.is_official_active() && state.official.is_none() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Markd 云盘").size(20.0).strong().color(theme.text));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("登录账号后，文档可同步到云端并在多台设备间秒开。\n也可以先添加自己的云盘（NAS / 云服务器 / S3 兼容存储）。")
-                    .color(theme.dim),
-            );
-            ui.add_space(12.0);
+/// 单行省略文本布局（超宽以 … 结尾，不换行）。
+fn ellipsis_galley(ui: &Ui, text: &str, size: f32, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::single_section(
+        text.to_string(),
+        TextFormat {
+            font_id: FontId::proportional(size),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = TextWrapping {
+        max_width: max_w.max(24.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
+
+// ---------------------------------------------------------------------------
+// 自绘按钮 / 输入框
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnStyle {
+    /// 主操作：主题强调色实底。
+    Primary,
+    /// 次操作：描边 + 页面底色。
+    Secondary,
+    /// 列表行内的轻量文字按钮。
+    Ghost,
+    /// 行内删除（悬停泛红）。
+    GhostDanger,
+    /// 确认删除的浅红底按钮。
+    DangerSoft,
+}
+
+/// 统一的自绘按钮：返回 Response（已带手型光标）。
+fn btn(
+    ui: &mut Ui,
+    theme: &Theme,
+    icons: &mut IconCache,
+    icon: Option<&str>,
+    label: &str,
+    style: BtnStyle,
+    height: f32,
+) -> Response {
+    let enabled = ui.is_enabled();
+    let small = height <= 28.0;
+    let font = FontId::proportional(if small { 12.5 } else { 13.5 });
+    let pad_x = if small { 8.0 } else { 14.0 };
+    let icon_w = if icon.is_some() { 14.0 } else { 0.0 };
+    let gap = if icon.is_some() { 5.0 } else { 0.0 };
+    let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    let w = (text_galley.size().x + pad_x * 2.0 + icon_w + gap).max(height);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = enabled && resp.hovered();
+    let down = enabled && resp.is_pointer_button_down_on();
+
+    let (fill, stroke, fg) = match style {
+        BtnStyle::Primary => {
+            let base = if down {
+                mix(theme.accent, Color32::BLACK, 0.14)
+            } else if hovered {
+                mix(theme.accent, Color32::WHITE, 0.16)
+            } else {
+                theme.accent
+            };
+            (base, Stroke::NONE, Color32::WHITE)
+        }
+        BtnStyle::Secondary => {
+            let base = if down {
+                mix(surface(theme), theme.text, 0.14)
+            } else if hovered {
+                mix(surface(theme), theme.text, 0.07)
+            } else {
+                surface(theme)
+            };
+            (base, Stroke::new(1.0, theme.border), theme.text)
+        }
+        BtnStyle::Ghost => {
+            let base = if down {
+                mix(Color32::TRANSPARENT, theme.text, 0.14)
+            } else if hovered {
+                hover_bg(theme)
+            } else {
+                Color32::TRANSPARENT
+            };
+            (base, Stroke::NONE, if hovered { theme.text } else { mix(theme.dim, theme.text, 0.35) })
+        }
+        BtnStyle::GhostDanger => {
+            let base = if hovered { alpha(RED, if is_dark(theme) { 40 } else { 26 }) } else { Color32::TRANSPARENT };
+            (base, Stroke::NONE, if hovered { RED } else { mix(theme.dim, theme.text, 0.35) })
+        }
+        BtnStyle::DangerSoft => {
+            let base = alpha(RED, if hovered { 44 } else { 28 });
+            (base, Stroke::NONE, RED)
+        }
+    };
+    let (fill, fg) = if enabled { (fill, fg) } else { (fill.gamma_multiply(0.6), fg.gamma_multiply(0.45)) };
+
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(if small { 6 } else { 8 });
+        let painter = ui.painter().clone();
+        if fill.a() > 0 {
+            painter.rect_filled(rect, radius, fill);
+        }
+        if stroke != Stroke::NONE {
+            let s = if enabled { stroke } else { Stroke::new(stroke.width, stroke.color.gamma_multiply(0.5)) };
+            painter.rect_stroke(rect, radius, s, StrokeKind::Inside);
+        }
+        let content_w = text_galley.size().x + icon_w + gap;
+        let start_x = rect.center().x - content_w * 0.5;
+        if let Some(key) = icon {
+            let icon_rect = Rect::from_center_size(pos2(start_x + icon_w * 0.5, rect.center().y), vec2(14.0, 14.0));
+            icons.paint_ui(ui, icon_rect, key, 14.0, fg);
+        }
+        painter.galley(
+            pos2(start_x + icon_w + gap, rect.center().y - text_galley.size().y * 0.5),
+            text_galley,
+            fg,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// 带圆角边框的单行输入框（文字垂直居中）。
+fn input_field(
+    ui: &mut Ui,
+    theme: &Theme,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    height: f32,
+    leading_icon: Option<&str>,
+    icons: &mut IconCache,
+) -> Response {
+    let (rect, outer) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let text_rect = if let Some(key) = leading_icon {
+        let icon_rect = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(14.0, 14.0));
+        if key == "search" {
+            // 放大镜：圆 + 斜柄
+            let c = pos2(icon_rect.center().x - 1.5, icon_rect.center().y - 1.5);
+            let stroke = Stroke::new(1.5, theme.dim);
+            ui.painter().circle_stroke(c, 5.0, stroke);
+            ui.painter().line_segment([pos2(c.x + 3.6, c.y + 3.6), pos2(c.x + 7.2, c.y + 7.2)], stroke);
+        } else {
+            icons.paint_ui(ui, icon_rect, key, 14.0, theme.dim);
+        }
+        Rect::from_min_max(pos2(rect.left() + 30.0, rect.top()), rect.right_bottom())
+    } else {
+        rect
+    };
+    let inner_rect = Rect::from_min_max(
+        pos2(text_rect.left() + 2.0, text_rect.top() + 1.0),
+        pos2(text_rect.right() - 10.0, text_rect.bottom() - 1.0),
+    );
+    // 先画底与描边，再让子 Ui 画文字（反过来的话底色会盖住输入内容）。
+    ui.painter().rect_filled(rect, CornerRadius::same(8), surface(theme));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.style_mut().visuals.weak_text_color = Some(theme.dim);
+    let resp = child.add(
+        egui::TextEdit::singleline(value)
+            .frame(egui::Frame::NONE)
+            .margin(Margin::same(0))
+            .font(FontId::proportional(13.0))
+            .text_color(theme.text)
+            .min_size(vec2(inner_rect.width(), inner_rect.height()))
+            .align(Align2::LEFT_CENTER)
+            .desired_width(f32::INFINITY)
+            .hint_text(RichText::new(hint).size(13.0).color(theme.dim)),
+    );
+    let focused = resp.has_focus();
+    let border = if focused {
+        theme.accent
+    } else if outer.hovered() {
+        mix(theme.border, theme.text, 0.25)
+    } else {
+        theme.border
+    };
+    ui.painter()
+        .rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border), StrokeKind::Inside);
+    if outer.clicked() {
+        resp.request_focus();
+    }
+    resp
+}
+
+/// 面包屑里的可点击文字（当前项不可点，颜色加重）。
+fn crumb(ui: &mut Ui, theme: &Theme, label: &str, current: bool) -> Response {
+    let font = FontId::proportional(13.5);
+    let color = if current { theme.text } else { theme.accent };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 26.0), if current { Sense::hover() } else { Sense::click() });
+    if !current && resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }));
+    }
+    ui.painter().galley(
+        pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    if current {
+        resp
+    } else {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    }
+}
+
+fn chevron(ui: &mut Ui, theme: &Theme) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 26.0), Sense::hover());
+    let c = rect.center();
+    let stroke = Stroke::new(1.3, theme.dim.gamma_multiply(0.8));
+    ui.painter().line_segment([pos2(c.x - 2.2, c.y - 4.2), pos2(c.x + 2.2, c.y)], stroke);
+    ui.painter().line_segment([pos2(c.x + 2.2, c.y), pos2(c.x - 2.2, c.y + 4.2)], stroke);
+}
+
+/// 圆角提示条（错误 / 警告）。
+fn banner(ui: &mut Ui, theme: &Theme, color: Color32, text: &str, dismiss: Option<&mut bool>) {
+    let fill = alpha(color, if is_dark(theme) { 38 } else { 20 });
+    let stroke = alpha(color, if is_dark(theme) { 110 } else { 70 });
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(10.0)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(0.0));
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 220.0).max(0.0) / 2.0);
-                if ui.button(RichText::new("登录 Markd 账号").color(Color32::WHITE)).clicked() {
-                    actions.push(CloudPageAction::LoginOfficial);
+                // 左侧小圆点
+                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.5, color);
+                ui.add_space(2.0);
+                let fg = if is_dark(theme) { mix(color, Color32::WHITE, 0.45) } else { color };
+                ui.add(egui::Label::new(RichText::new(text).size(13.0).color(fg)).wrap());
+                if let Some(flag) = dismiss {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Label::new(RichText::new("×").size(15.0).color(fg)).sense(Sense::click()))
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("关闭")
+                            .clicked()
+                        {
+                            *flag = true;
+                        }
+                    });
                 }
-                if ui.button("管理云盘提供方…").clicked() {
+            });
+        });
+}
+
+// ---------------------------------------------------------------------------
+// 页面入口
+// ---------------------------------------------------------------------------
+
+/// 首页右侧的 Markd 云盘整页。
+pub fn cloud_page(
+    ui: &mut Ui,
+    theme: &Theme,
+    icons: &mut IconCache,
+    state: &mut CloudUiState,
+) -> Vec<CloudPageAction> {
+    let mut actions = Vec::new();
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: 24,
+            right: 24,
+            top: 16,
+            bottom: 16,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            header_bar(ui, theme, icons, state, &mut actions);
+            ui.add_space(12.0);
+
+            if let Some(err) = state.last_error.clone() {
+                let mut dismiss = false;
+                banner(ui, theme, RED, &err, Some(&mut dismiss));
+                if dismiss {
+                    state.last_error = None;
+                }
+                ui.add_space(8.0);
+            }
+            if let Some(notice) = state.last_notice.clone() {
+                if !notice.is_empty() {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        icons.paint_ui(ui, rect.shrink(2.0), "arch:clipboard-line", 13.0, GREEN);
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(&notice).size(12.5).color(theme.dim));
+                    });
+                    ui.add_space(8.0);
+                }
+            }
+
+            // ---- 未登录（官方云盘）----
+            if state.is_official_active() && state.official.is_none() {
+                hero_card(
+                    ui,
+                    theme,
+                    icons,
+                    "登录 Markd 账号",
+                    "登录后，文档可同步到云端并在多台设备间秒开。\n也可以先添加自己的云盘（NAS / 云服务器 / S3 兼容存储）。",
+                    |ui, theme, icons| {
+                        if btn(ui, theme, icons, Some("arch:cloud"), "立即登录 / 注册", BtnStyle::Primary, 34.0).clicked() {
+                            actions.push(CloudPageAction::LoginOfficial);
+                        }
+                        if btn(ui, theme, icons, Some("arch:settings-3-line"), "管理云盘", BtnStyle::Secondary, 34.0)
+                            .clicked()
+                        {
+                            actions.push(CloudPageAction::ManageProviders);
+                        }
+                    },
+                );
+                return;
+            }
+
+            // ---- 用户云目录尚未初始化 ----
+            let ws = state.workspace.get(state.active_id()).cloned();
+            let not_ready = matches!(ws, None | Some(WorkspaceState::NotInitialized))
+                || (state.is_official_active() && ws.is_none());
+            if not_ready && !state.is_official_active() {
+                let title = format!("「{}」还没有初始化用户云目录", state.active_name());
+                let dir_hint = cloud_dir_hint(state);
+                hero_card(
+                    ui,
+                    theme,
+                    icons,
+                    &title,
+                    "初始化后会在你的云盘存储里创建专属目录（notes / assets / .markd），之后所有上传下载都在这里进行。",
+                    |ui, theme, icons| {
+                        let label = if state.initializing { "正在初始化…" } else { "初始化用户云目录" };
+                        ui.add_enabled_ui(!state.initializing, |ui| {
+                            if btn(ui, theme, icons, Some("arch:cloud"), label, BtnStyle::Primary, 34.0).clicked() {
+                                state.init_workspace();
+                            }
+                        });
+                    },
+                );
+                if !dir_hint.is_empty() {
+                    ui.add_space(10.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(format!("位置：{dir_hint}")).size(12.0).color(theme.dim));
+                    });
+                }
+                return;
+            }
+            if let Some(WorkspaceState::OccupiedByOther { existing_account }) = &ws {
+                banner(
+                    ui,
+                    theme,
+                    RED,
+                    &format!("这个云目录已被账号 {existing_account} 占用，请更换用户目录名后重新初始化。"),
+                    None,
+                );
+                return;
+            }
+
+            toolbar(ui, theme, icons, state);
+            if let Some(name) = state.inline.new_folder.clone() {
+                ui.add_space(8.0);
+                new_folder_row(ui, theme, icons, state, name);
+            }
+            ui.add_space(6.0);
+            path_bar(ui, theme, state);
+            ui.add_space(4.0);
+            list_area(ui, theme, icons, state);
+        });
+    actions
+}
+
+/// 居中大卡片（未登录 / 未初始化引导）。
+fn hero_card(
+    ui: &mut Ui,
+    theme: &Theme,
+    icons: &mut IconCache,
+    title: &str,
+    desc: &str,
+    buttons: impl FnOnce(&mut Ui, &Theme, &mut IconCache),
+) {
+    let avail_w = ui.available_width();
+    let card_w = (avail_w - 32.0).clamp(380.0, 520.0);
+    let pad = ((avail_w - card_w) * 0.5).max(0.0);
+    ui.add_space(36.0);
+    ui.horizontal(|ui| {
+        ui.add_space(pad);
+        egui::Frame::new()
+            .fill(surface(theme))
+            .stroke(Stroke::new(1.0, theme.border))
+            .corner_radius(16.0)
+            .inner_margin(Margin {
+                left: 28,
+                right: 28,
+                top: 28,
+                bottom: 26,
+            })
+            .show(ui, |ui| {
+                ui.set_width(card_w - 56.0);
+                ui.vertical_centered(|ui| {
+                    let (chip, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+                    ui.painter().rect_filled(chip, CornerRadius::same(14), alpha(theme.accent, if is_dark(theme) { 46 } else { 24 }));
+                    icons.paint_ui(ui, chip.shrink(14.0), "arch:cloud", 24.0, theme.accent);
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(title).size(18.0).strong().color(theme.text));
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(desc).size(13.0).color(theme.dim)).wrap());
+                    ui.add_space(16.0);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        buttons(ui, theme, icons);
+                    });
+                });
+            });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 顶部：当前云盘 + 同步状态 + 操作
+// ---------------------------------------------------------------------------
+
+fn header_bar(
+    ui: &mut Ui,
+    theme: &Theme,
+    icons: &mut IconCache,
+    state: &mut CloudUiState,
+    actions: &mut Vec<CloudPageAction>,
+) {
+    ui.horizontal(|ui| {
+        // 云盘图标徽标
+        let (chip, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+        let dark = is_dark(theme);
+        ui.painter()
+            .rect_filled(chip, CornerRadius::same(10), alpha(theme.accent, if dark { 46 } else { 24 }));
+        icons.paint_ui(ui, chip.shrink(10.0), "arch:cloud", 20.0, theme.accent);
+        ui.add_space(12.0);
+
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            provider_switcher(ui, theme, state, actions);
+            let sub = header_subtitle(theme, state);
+            ui.label(RichText::new(sub).size(12.0).color(theme.dim));
+        });
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let logged_out = state.is_official_active() && state.official.is_none();
+            let ready = matches!(
+                state.workspace.get(state.active_id()),
+                Some(WorkspaceState::Ready(_))
+            );
+            if logged_out || !ready {
+                return;
+            }
+            let syncing = state.syncing || state.uploading > 0;
+            if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 32.0).clicked() && !syncing {
+                state.sync_now();
+            }
+            if btn(ui, theme, icons, None, "刷新", BtnStyle::Secondary, 32.0).clicked() {
+                state.refresh();
+            }
+            sync_pill(ui, theme, state);
+        });
+    });
+}
+
+fn header_subtitle(theme: &Theme, state: &CloudUiState) -> String {
+    let _ = theme;
+    if state.is_official_active() {
+        match &state.quota {
+            Some(q) => format!(
+                "Markd 官方云盘 · 已用 {} / {}",
+                human_size(q.bytes_used),
+                q.quota_bytes.map(human_size).unwrap_or_else(|| "不限量".to_string())
+            ),
+            None => "Markd 官方云盘".to_string(),
+        }
+    } else {
+        let kind = match state.providers.iter().find(|(c, _)| c.id == state.active_id()) {
+            Some((cfg, _)) => match &cfg.kind {
+                markd_core_cloud::ProviderKind::LocalDir { .. } => "本地挂载目录",
+                markd_core_cloud::ProviderKind::WebDav { .. } => "WebDAV",
+                markd_core_cloud::ProviderKind::S3 { .. } => "S3 兼容存储",
+                markd_core_cloud::ProviderKind::Sftp { .. } => "SFTP",
+                markd_core_cloud::ProviderKind::Official { .. } => "官方云盘",
+            },
+            None => "自定义云盘",
+        };
+        let (prefix, user_dir) = state
+            .providers
+            .iter()
+            .find(|(c, _)| c.id == state.active_id())
+            .map(|(c, _)| c.prefix_parts())
+            .unwrap_or_default();
+        format!("{kind} · 云目录 {prefix}/users/{user_dir}")
+    }
+}
+
+/// 当前云盘切换：无边框标题 + 弹层选择。
+fn provider_switcher(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut CloudUiState,
+    actions: &mut Vec<CloudPageAction>,
+) {
+    let mut options: Vec<(String, String)> = vec![(OFFICIAL_PROVIDER_ID.to_string(), "Markd 官方云盘".to_string())];
+    for (c, _) in &state.providers {
+        options.push((c.id.clone(), c.name.clone()));
+    }
+    let cur = state.active_id().to_string();
+    let cur_name = state.active_name();
+    ui.scope(|ui| {
+        let hover_fill = alpha(theme.accent, 26);
+        let v = &mut ui.style_mut().visuals.widgets;
+        for w in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
+            w.bg_fill = Color32::TRANSPARENT;
+            w.weak_bg_fill = Color32::TRANSPARENT;
+            w.bg_stroke = Stroke::NONE;
+        }
+        v.hovered.weak_bg_fill = hover_fill;
+        v.active.weak_bg_fill = hover_fill;
+        v.open.weak_bg_fill = hover_fill;
+        ui.spacing_mut().button_padding = vec2(6.0, 3.0);
+        ui.style_mut().spacing.combo_width = 180.0;
+        egui::ComboBox::from_id_salt("cloud_active_provider")
+            .height(28.0)
+            .selected_text(RichText::new(cur_name).size(17.0).strong().color(theme.text))
+            .show_ui(ui, |ui| {
+                ui.set_min_width(200.0);
+                for (id, name) in &options {
+                    let selected = *id == cur;
+                    let text = RichText::new(name).color(if selected { theme.accent } else { theme.text });
+                    if ui.selectable_label(selected, text).clicked() && !selected {
+                        state.active_pending = Some(id.clone());
+                    }
+                }
+                ui.separator();
+                if ui.button("管理云盘…").clicked() {
                     actions.push(CloudPageAction::ManageProviders);
                 }
             });
-        });
-        return actions;
-    }
+    });
+}
 
-    // 用户云目录尚未初始化 → 引导
-    let ws = state.workspace.get(state.active_id()).cloned();
-    let not_ready = matches!(ws, None | Some(WorkspaceState::NotInitialized))
-        || (state.is_official_active() && ws.is_none());
-    if not_ready && !state.is_official_active() {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(format!("「{}」还没有初始化用户云目录", state.active_name()))
-                    .size(16.0)
-                    .strong()
-                    .color(theme.text),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("初始化后会在你的云盘存储里创建专属目录（notes / assets / .markd），之后所有上传下载都在这里进行。")
-                    .color(theme.dim),
-            );
-            ui.add_space(10.0);
-            if ui
-                .add_enabled(!state.initializing, egui::Button::new(if state.initializing { "正在初始化…" } else { "初始化用户云目录" }))
-                .clicked()
+/// 同步状态胶囊：淡底 + 圆点 + 文字。
+fn sync_pill(ui: &mut Ui, theme: &Theme, state: &CloudUiState) {
+    let pending = state.sync_state.pending_uploads + state.sync_state.pending_downloads;
+    let (text, color) = if state.syncing || state.uploading > 0 {
+        ("正在同步…".to_string(), theme.accent)
+    } else if pending > 0 {
+        (format!("待同步 {pending}"), theme.accent)
+    } else if state.sync_state.offline {
+        ("离线".to_string(), theme.dim)
+    } else {
+        ("已同步".to_string(), GREEN)
+    };
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(text, font, color);
+    let w = galley.size().x + 34.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(13), alpha(color, if is_dark(theme) { 40 } else { 24 }));
+    ui.painter().circle_filled(pos2(rect.left() + 13.0, rect.center().y), 3.5, color);
+    ui.painter().galley(
+        pos2(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    let _ = resp;
+}
+
+// ---------------------------------------------------------------------------
+// 工具栏
+// ---------------------------------------------------------------------------
+
+fn toolbar(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 32.0).clicked() {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter("Markdown", &["md", "markdown"])
+                .pick_files()
             {
-                state.init_workspace();
+                for f in files {
+                    state.upload_file(f);
+                }
             }
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("位置：{}", cloud_dir_hint(state))).small().color(theme.dim));
+        }
+        if btn(ui, theme, icons, Some("arch:folder-4-line"), "上传文件夹", BtnStyle::Secondary, 32.0).clicked() {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                state.upload_dir(dir);
+            }
+        }
+        if btn(ui, theme, icons, Some("ui:add"), "新建文件夹", BtnStyle::Secondary, 32.0).clicked() {
+            state.inline.new_folder = Some(String::new());
+        }
+        if state.uploading > 0 {
+            ui.label(RichText::new(format!("正在上传 ×{}", state.uploading)).size(12.5).color(theme.accent));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if state.inline.search.is_empty() {
+                input_field(ui, theme, &mut state.inline.search, "搜索当前目录", 228.0, 32.0, Some("search"), icons);
+            } else {
+                let resp = input_field(ui, theme, &mut state.inline.search, "搜索当前目录", 228.0, 32.0, Some("search"), icons);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    state.inline.search.clear();
+                }
+            }
         });
-        return actions;
-    }
-    if let Some(WorkspaceState::OccupiedByOther { existing_account }) = &ws {
-        banner(
-            ui,
-            theme,
-            Color32::from_rgb(209, 73, 73),
-            &format!("这个云目录已被账号 {existing_account} 占用，请更换用户目录名后重新初始化。"),
-            None,
-        );
-        return actions;
-    }
+    });
+}
 
-    path_bar(ui, theme, state);
-    ui.add_space(6.0);
-    list_area(ui, theme, state);
-    actions
+fn new_folder_row(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState, name: String) {
+    egui::Frame::new()
+        .fill(surface(theme))
+        .stroke(Stroke::new(1.0, theme.border))
+        .corner_radius(10.0)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(0.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                icons.paint_ui(ui, r.shrink(2.0), "arch:folder-4-line", 16.0, theme.accent);
+                ui.label(RichText::new("新建文件夹").size(13.0).color(theme.dim));
+                let mut buf = name;
+                let resp = input_field(ui, theme, &mut buf, "文件夹名称", 220.0, 30.0, None, icons);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                state.inline.new_folder = Some(buf.clone());
+                if btn(ui, theme, icons, None, "创建", BtnStyle::Primary, 30.0).clicked() || enter {
+                    let trimmed = buf.trim().to_string();
+                    if !trimmed.is_empty() {
+                        state.create_folder(trimmed);
+                        state.inline.new_folder = None;
+                    }
+                }
+                if btn(ui, theme, icons, None, "取消", BtnStyle::Ghost, 30.0).clicked() {
+                    state.inline.new_folder = None;
+                }
+            });
+        });
+}
+
+// ---------------------------------------------------------------------------
+// 路径面包屑
+// ---------------------------------------------------------------------------
+
+fn path_bar(ui: &mut Ui, theme: &Theme, state: &mut CloudUiState) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let root_label = state.active_name();
+        let mut target: Option<String> = None;
+        if crumb(ui, theme, &root_label, state.cwd.is_empty()).clicked() && !state.cwd.is_empty() {
+            target = Some(String::new());
+        }
+        let cwd = state.cwd.clone();
+        let mut acc = String::new();
+        for seg in cwd.split('/').filter(|s| !s.is_empty()) {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            chevron(ui, theme);
+            let is_last = acc.len() == cwd.len();
+            if crumb(ui, theme, seg, is_last).clicked() && !is_last {
+                target = Some(acc.clone());
+            }
+        }
+        let q = state.inline.search.trim().to_lowercase();
+        let shown = state
+            .files
+            .iter()
+            .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
+            .count();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !state.files.is_empty() {
+                let label = if q.is_empty() {
+                    format!("共 {shown} 项")
+                } else {
+                    format!("匹配 {shown} / {} 项", state.files.len())
+                };
+                ui.label(RichText::new(label).size(12.0).color(theme.dim));
+            } else {
+                // 目录没有子项时也把右端占住，避免布局抖动
+                ui.label(RichText::new("").size(12.0));
+            }
+        });
+        if let Some(t) = target {
+            state.enter_dir(t);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 列表卡片
+// ---------------------------------------------------------------------------
+
+const ROW_H: f32 = 42.0;
+const HEAD_H: f32 = 34.0;
+const PAD_X: f32 = 16.0;
+const GAP: f32 = 8.0;
+const ACTIONS_W: f32 = 190.0;
+const STATUS_W: f32 = 84.0;
+const TIME_W: f32 = 134.0;
+const SIZE_W: f32 = 72.0;
+
+struct Cols {
+    name_w: f32,
+    size_x: f32,
+    time_x: f32,
+    status_x: f32,
+    actions_x: f32,
+}
+
+fn columns(w: f32) -> Cols {
+    let actions_x = w - PAD_X - ACTIONS_W;
+    let status_x = actions_x - STATUS_W;
+    let time_x = status_x - TIME_W;
+    let size_x = time_x - SIZE_W;
+    let name_w = (size_x - PAD_X - GAP).max(120.0);
+    Cols {
+        name_w,
+        size_x,
+        time_x,
+        status_x,
+        actions_x,
+    }
+}
+
+fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
+    let w = ui.available_width().max(320.0);
+    let card_h = ui.available_height().max(220.0);
+    let cols = columns(w);
+
+    egui::Frame::new()
+        .fill(surface(theme))
+        .stroke(Stroke::new(1.0, theme.border))
+        .corner_radius(12.0)
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            ui.set_width(w);
+            ui.set_min_height(card_h - 2.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+            // 表头
+            let (head_rect, _) = ui.allocate_exact_size(vec2(w, HEAD_H), Sense::hover());
+            let head_bg = if is_dark(theme) { theme.panel } else { theme.table_head };
+            ui.painter().rect_filled(
+                head_rect,
+                CornerRadius {
+                    nw: 11,
+                    ne: 11,
+                    sw: 0,
+                    se: 0,
+                },
+                head_bg,
+            );
+            let hfont = FontId::proportional(12.0);
+            let hy = head_rect.center().y;
+            let hx = head_rect.left();
+            ui.painter().text(pos2(hx + PAD_X, hy), Align2::LEFT_CENTER, "名称", hfont.clone(), theme.dim);
+            ui.painter().text(pos2(hx + cols.size_x, hy), Align2::LEFT_CENTER, "大小", hfont.clone(), theme.dim);
+            ui.painter().text(pos2(hx + cols.time_x, hy), Align2::LEFT_CENTER, "修改时间", hfont.clone(), theme.dim);
+            ui.painter().text(pos2(hx + cols.status_x, hy), Align2::LEFT_CENTER, "状态", hfont.clone(), theme.dim);
+            ui.painter().text(pos2(hx + cols.actions_x, hy), Align2::LEFT_CENTER, "操作", hfont, theme.dim);
+            ui.painter().line_segment(
+                [pos2(hx, head_rect.bottom()), pos2(hx + w, head_rect.bottom())],
+                Stroke::new(1.0, hairline(theme)),
+            );
+
+            // 加载中
+            if state.listing && state.files.is_empty() {
+                empty_box(ui, theme, icons, true, "", "", |_, _, _| {});
+                return;
+            }
+
+            let filter = state.inline.search.trim().to_lowercase();
+            let files: Vec<CloudFileMeta> = state
+                .files
+                .iter()
+                .filter(|f| filter.is_empty() || f.name.to_lowercase().contains(&filter))
+                .cloned()
+                .collect();
+
+            if files.is_empty() {
+                let (title, desc) = if state.files.is_empty() {
+                    ("这个文件夹还是空的", "把本地 Markdown 上传到云盘，或点击下方按钮开始")
+                } else {
+                    ("没有匹配的文件", "换个关键字试试，或清空搜索框查看全部")
+                };
+                empty_box(ui, theme, icons, false, title, desc, |ui, theme, icons| {
+                    if state.files.is_empty()
+                        && btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 32.0).clicked()
+                    {
+                        if let Some(picked) = rfd::FileDialog::new().add_filter("Markdown", &["md", "markdown"]).pick_files() {
+                            for f in picked {
+                                state.upload_file(f);
+                            }
+                        }
+                    }
+                });
+                return;
+            }
+
+            let mut open_id: Option<String> = None;
+            let mut enter_id: Option<String> = None;
+            let mut delete_id: Option<String> = None;
+            let mut version_req: Option<(String, i64)> = None;
+
+            let scroll_h = (ui.available_height() - 2.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("cloud_page_list")
+                .auto_shrink([false, false])
+                .max_height(scroll_h)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    let row_w = ui.available_width();
+                    let cols = columns(row_w);
+                    let total = files.len();
+                    for (idx, f) in files.iter().enumerate() {
+                        let is_dir = f.is_dir();
+                        let (rect, row_resp) =
+                            ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click());
+                        let hovered = row_resp.contains_pointer();
+                        if hovered {
+                            ui.painter().rect_filled(
+                                rect.shrink2(vec2(5.0, 1.5)),
+                                CornerRadius::same(8),
+                                alpha(theme.accent, if is_dark(theme) { 30 } else { 14 }),
+                            );
+                        }
+                        let mut action_taken = false;
+                        let mut row_disabled_click = false;
+
+                        // 名称列
+                        let renamed = state.inline.rename.clone().filter(|(id, _)| *id == f.file_id);
+                        if let Some((_, cur)) = renamed {
+                            row_disabled_click = true;
+                            let mut buf = cur;
+                            let edit_w = (cols.name_w - 132.0).clamp(140.0, 260.0);
+                            let box_rect = Rect::from_min_max(
+                                pos2(rect.left() + PAD_X, rect.center().y - 15.0),
+                                pos2(rect.left() + PAD_X + edit_w, rect.center().y + 15.0),
+                            );
+                            // 先画底与描边，再让子 Ui 画文字
+                            ui.painter().rect_filled(box_rect, CornerRadius::same(8), surface(theme));
+                            let inner = box_rect.shrink2(vec2(8.0, 1.0));
+                            let mut child = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(inner)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            child.style_mut().visuals.weak_text_color = Some(theme.dim);
+                            let resp = child.add(
+                                egui::TextEdit::singleline(&mut buf)
+                                    .frame(egui::Frame::NONE)
+                                    .margin(Margin::same(0))
+                                    .font(FontId::proportional(13.5))
+                                    .text_color(theme.text)
+                                    .min_size(vec2(inner.width(), inner.height()))
+                                    .align(Align2::LEFT_CENTER)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            let focused = resp.has_focus();
+                            ui.painter().rect_stroke(
+                                box_rect,
+                                CornerRadius::same(8),
+                                Stroke::new(1.0, if focused { theme.accent } else { theme.border }),
+                                StrokeKind::Inside,
+                            );
+                            if !focused && ui.ctx().memory(|m| m.focused().is_none()) {
+                                resp.request_focus();
+                            }
+                            state.inline.rename = Some((f.file_id.clone(), buf.clone()));
+                            let enter = focused && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let esc = focused && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            let btns_rect = Rect::from_min_max(
+                                pos2(box_rect.right() + 8.0, rect.top()),
+                                pos2(box_rect.right() + 128.0, rect.bottom()),
+                            );
+                            let mut child2 = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(btns_rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            child2.spacing_mut().item_spacing.x = 4.0;
+                            if btn(&mut child2, theme, icons, None, "保存", BtnStyle::Primary, 26.0).clicked() || enter {
+                                let t = buf.trim().to_string();
+                                if !t.is_empty() && t != f.name {
+                                    state.rename_entry(&f.file_id, t);
+                                }
+                                state.inline.rename = None;
+                                action_taken = true;
+                            }
+                            if btn(&mut child2, theme, icons, None, "取消", BtnStyle::Ghost, 26.0).clicked() || esc {
+                                state.inline.rename = None;
+                                action_taken = true;
+                            }
+                        } else {
+                            // 图标
+                            let icon_rect = Rect::from_center_size(
+                                pos2(rect.left() + PAD_X + 10.0, rect.center().y),
+                                vec2(20.0, 20.0),
+                            );
+                            if is_dir {
+                                icons.paint_ui(ui, icon_rect, "arch:folder-4-line", 19.0, theme.accent);
+                            } else if f.name.to_ascii_lowercase().ends_with(".md")
+                                || f.name.to_ascii_lowercase().ends_with(".markdown")
+                            {
+                                icons.paint_color_icon(ui, icon_rect, "arch:markdown");
+                            } else {
+                                icons.paint_ui(ui, icon_rect, "arch:file-3-line", 18.0, theme.dim);
+                            }
+                            // 名称文字（带状态后缀）
+                            let progress = state.progress.get(&f.file_id).copied();
+                            let pending = state.pending_open.contains_key(&f.file_id);
+                            let suffix = if let Some((done, total)) = progress {
+                                let pct = total
+                                    .filter(|t| *t > 0)
+                                    .map(|t| done as f64 / t as f64 * 100.0)
+                                    .unwrap_or(0.0);
+                                format!("  下载中 {pct:.0}%")
+                            } else if pending {
+                                "  正在打开…".to_string()
+                            } else {
+                                String::new()
+                            };
+                            let name_w = (cols.name_w - 34.0).max(60.0);
+                            let name_color = if is_dir { theme.text } else { theme.text };
+                            let galley = ellipsis_galley(ui, &f.name, 14.0, name_color, name_w - 74.0);
+                            let name_x = rect.left() + PAD_X + 26.0;
+                            ui.painter().galley(
+                                pos2(name_x, rect.center().y - galley.size().y * 0.5),
+                                galley.clone(),
+                                name_color,
+                            );
+                            if !suffix.is_empty() {
+                                ui.painter().text(
+                                    pos2(name_x + galley.size().x + 2.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &suffix,
+                                    FontId::proportional(12.0),
+                                    if progress.is_some() { theme.accent } else { theme.dim },
+                                );
+                            }
+                        }
+
+                        // 大小
+                        let size_text = if is_dir { "—".to_string() } else { human_size(f.size) };
+                        ui.painter().text(
+                            pos2(rect.left() + cols.size_x, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            size_text,
+                            FontId::proportional(12.5),
+                            theme.dim,
+                        );
+                        // 修改时间
+                        ui.painter().text(
+                            pos2(rect.left() + cols.time_x, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            fmt_time(f.updated_at_ms),
+                            FontId::proportional(12.5),
+                            theme.dim,
+                        );
+                        // 状态胶囊
+                        if !is_dir {
+                            let cached = state.cached_ids.contains(&f.file_id);
+                            let (txt, color) = if cached {
+                                ("已缓存", GREEN)
+                            } else {
+                                ("仅云端", theme.dim)
+                            };
+                            let g = ui.painter().layout_no_wrap(txt.to_string(), FontId::proportional(11.5), color);
+                            let pill_w = g.size().x + 18.0;
+                            let pill = Rect::from_min_size(
+                                pos2(rect.left() + cols.status_x, rect.center().y - 10.0),
+                                vec2(pill_w, 20.0),
+                            );
+                            ui.painter().rect_filled(
+                                pill,
+                                CornerRadius::same(10),
+                                alpha(color, if is_dark(theme) { 44 } else { 26 }),
+                            );
+                            ui.painter().galley(
+                                pos2(pill.left() + 9.0, pill.center().y - g.size().y * 0.5),
+                                g,
+                                color,
+                            );
+                        }
+
+                        // 操作列（右对齐）
+                        let act_rect = Rect::from_min_max(
+                            pos2(rect.left() + cols.actions_x - 4.0, rect.top()),
+                            pos2(rect.right() - PAD_X + 6.0, rect.bottom()),
+                        );
+                        let mut act_ui = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(act_rect)
+                                .layout(Layout::right_to_left(Align::Center)),
+                        );
+                        act_ui.spacing_mut().item_spacing.x = 2.0;
+                        let confirm = state.inline.delete_confirm.as_deref() == Some(f.file_id.as_str());
+                        if confirm {
+                            if btn(&mut act_ui, theme, icons, None, "确认删除", BtnStyle::DangerSoft, 26.0).clicked() {
+                                delete_id = Some(f.file_id.clone());
+                                state.inline.delete_confirm = None;
+                                action_taken = true;
+                            }
+                            if btn(&mut act_ui, theme, icons, None, "取消", BtnStyle::Ghost, 26.0).clicked() {
+                                state.inline.delete_confirm = None;
+                                action_taken = true;
+                            }
+                        } else {
+                            if btn(&mut act_ui, theme, icons, None, "删除", BtnStyle::GhostDanger, 26.0).clicked() {
+                                state.inline.delete_confirm = Some(f.file_id.clone());
+                                action_taken = true;
+                            }
+                            if btn(&mut act_ui, theme, icons, None, "重命名", BtnStyle::Ghost, 26.0).clicked() {
+                                state.inline.rename = Some((f.file_id.clone(), f.name.clone()));
+                                action_taken = true;
+                            }
+                            if !is_dir && btn(&mut act_ui, theme, icons, None, "下载到…", BtnStyle::Ghost, 26.0).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    state.download_to(&f.file_id, dir);
+                                }
+                                action_taken = true;
+                            }
+                            if !is_dir && f.rev > 1 && btn(&mut act_ui, theme, icons, None, "历史", BtnStyle::Ghost, 26.0).clicked() {
+                                version_req = Some((f.file_id.clone(), f.rev - 1));
+                                action_taken = true;
+                            }
+                        }
+
+                        // 行点击：目录进入 / 文件秒开
+                        if !action_taken && !row_disabled_click && row_resp.clicked() {
+                            if is_dir {
+                                enter_id = Some(f.file_id.clone());
+                            } else {
+                                open_id = Some(f.file_id.clone());
+                            }
+                        }
+                        if !action_taken && !row_disabled_click && hovered {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        // 行分隔线（最后一行不画）
+                        if idx + 1 < total {
+                            let y = rect.bottom();
+                            ui.painter().line_segment(
+                                [pos2(rect.left() + PAD_X, y), pos2(rect.right() - PAD_X, y)],
+                                Stroke::new(1.0, hairline(theme)),
+                            );
+                        }
+                    }
+                });
+
+            if let Some(id) = enter_id {
+                if let Some(f) = files.iter().find(|f| f.file_id == id) {
+                    let rel = if state.cwd.is_empty() {
+                        f.name.clone()
+                    } else {
+                        format!("{}/{}", state.cwd, f.name)
+                    };
+                    state.enter_dir(rel);
+                }
+            }
+            if let Some(id) = open_id {
+                state.open_file(&id);
+            }
+            if let Some(id) = delete_id {
+                state.delete_entry(&id);
+            }
+            if let Some((id, rev)) = version_req {
+                state.read_version(&id, rev);
+            }
+        });
+
+    // 版本预览浮层
+    if let Some((fid, rev, text)) = state.version_preview.clone() {
+        let _ = fid;
+        let mut open = true;
+        egui::Window::new(format!("历史版本 r{rev}"))
+            .id(egui::Id::unique("cloud_version_preview"))
+            .open(&mut open)
+            .default_width(520.0)
+            .default_height(360.0)
+            .collapsible(false)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&text).monospace().size(12.5)).wrap());
+                });
+            });
+        if !open {
+            state.version_preview = None;
+        }
+    }
+}
+
+/// 卡片内的空态 / 加载态。
+fn empty_box(
+    ui: &mut Ui,
+    theme: &Theme,
+    icons: &mut IconCache,
+    loading: bool,
+    title: &str,
+    desc: &str,
+    actions: impl FnOnce(&mut Ui, &Theme, &mut IconCache),
+) {
+    let h = (ui.available_height() - 6.0).max(200.0);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::top_down(Align::Center), |ui| {
+        ui.add_space((h * 0.22).min(90.0));
+        if loading {
+            let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+            let _ = rect;
+            ui.add(egui::Spinner::new().size(22.0).color(theme.accent));
+            ui.add_space(10.0);
+            ui.label(RichText::new(title).size(13.5).color(theme.dim));
+            return;
+        }
+        let (chip, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+        ui.painter().rect_filled(chip, CornerRadius::same(14), alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }));
+        icons.paint_ui(ui, chip.shrink(14.0), "arch:cloud", 24.0, theme.accent);
+        ui.add_space(12.0);
+        ui.label(RichText::new(title).size(15.0).strong().color(theme.text));
+        ui.add_space(4.0);
+        ui.label(RichText::new(desc).size(12.5).color(theme.dim));
+        ui.add_space(12.0);
+        actions(ui, theme, icons);
+    });
 }
 
 fn cloud_dir_hint(state: &CloudUiState) -> String {
@@ -166,371 +1264,5 @@ fn cloud_dir_hint(state: &CloudUiState) -> String {
             }
             None => String::new(),
         }
-    }
-}
-
-fn header_bar(ui: &mut Ui, theme: &Theme, state: &mut CloudUiState, actions: &mut Vec<CloudPageAction>) {
-    ui.horizontal(|ui| {
-        // 当前云盘下拉
-        let mut options: Vec<(String, String)> = vec![(OFFICIAL_PROVIDER_ID.to_string(), "Markd 官方云盘".to_string())];
-        for (c, _) in &state.providers {
-            options.push((c.id.clone(), c.name.clone()));
-        }
-        let cur = state.active_id().to_string();
-        let cur_name = state.active_name();
-        egui::ComboBox::from_id_salt("cloud_active_provider")
-            .selected_text(RichText::new(cur_name).strong().color(theme.text))
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for (id, name) in &options {
-                    if ui.selectable_label(*id == cur, name).clicked() {
-                        // 切换走 cfg 由调用方同步；这里用文案变量暂存，主应用会读 cloud_active_pending
-                        state.active_pending = Some(id.clone());
-                    }
-                }
-                ui.separator();
-                if ui.button("管理云盘提供方…").clicked() {
-                    actions.push(CloudPageAction::ManageProviders);
-                }
-            });
-
-        if state.is_official_active() {
-            if let Some(q) = &state.quota {
-                ui.label(
-                    RichText::new(format!(
-                        "{} / {}",
-                        human_size(q.bytes_used),
-                        q.quota_bytes.map(human_size).unwrap_or_else(|| "不限量".to_string())
-                    ))
-                        .small()
-                        .color(theme.dim),
-                );
-            }
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // 同步状态胶囊
-            let (text, color) = if state.syncing || state.uploading > 0 {
-                ("⟳ 同步中".to_string(), cloud_accent(theme))
-            } else if state.sync_state.pending_uploads + state.sync_state.pending_downloads > 0 {
-                (
-                    format!(
-                        "⟳ 待同步 {}",
-                        state.sync_state.pending_uploads + state.sync_state.pending_downloads
-                    ),
-                    cloud_accent(theme),
-                )
-            } else if state.sync_state.offline {
-                ("离线".to_string(), theme.dim)
-            } else {
-                ("✓ 已同步".to_string(), Color32::from_rgb(16, 174, 96))
-            };
-            ui.label(RichText::new(text).small().color(color));
-            if ui.button("立即同步").clicked() {
-                state.sync_now();
-            }
-            if ui.button("刷新").clicked() {
-                state.refresh();
-            }
-        });
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui.button("＋ 新建文件夹").clicked() {
-            state.inline.new_folder = Some(String::new());
-        }
-        if ui.button("上传文件").clicked() {
-            if let Some(files) = rfd::FileDialog::new()
-                .add_filter("Markdown", &["md", "markdown"])
-                .pick_files()
-            {
-                for f in files {
-                    state.upload_file(f);
-                }
-            }
-        }
-        if ui.button("上传文件夹").clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                state.upload_dir(dir);
-            }
-        }
-        if state.uploading > 0 {
-            ui.label(RichText::new(format!("上传中 ×{}", state.uploading)).small().color(cloud_accent(theme)));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let hint = "搜索当前目录";
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut state.inline.search)
-                    .hint_text(hint)
-                    .desired_width(160.0),
-            );
-            let _ = resp;
-        });
-    });
-    // 新建文件夹输入行
-    if let Some(name) = state.inline.new_folder.clone() {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("文件夹名：");
-            let mut buf = name;
-            let resp = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(200.0));
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            state.inline.new_folder = Some(buf.clone());
-            if ui.button("创建").clicked() || enter {
-                let trimmed = buf.trim().to_string();
-                if !trimmed.is_empty() {
-                    state.create_folder(trimmed);
-                } else {
-                    state.inline.new_folder = None;
-                }
-            }
-            if ui.button("取消").clicked() {
-                state.inline.new_folder = None;
-            }
-        });
-    }
-}
-
-fn path_bar(ui: &mut Ui, theme: &Theme, state: &mut CloudUiState) {
-    ui.horizontal(|ui| {
-        let root_label = format!("{} / 笔记", state.active_name());
-        let mut target: Option<String> = None;
-        if ui.selectable_label(state.cwd.is_empty(), RichText::new(root_label).strong().color(theme.text)).clicked() && !state.cwd.is_empty() {
-            target = Some(String::new());
-        }
-        let cwd = state.cwd.clone();
-        let mut acc = String::new();
-        for seg in cwd.split('/').filter(|s| !s.is_empty()) {
-            if !acc.is_empty() {
-                acc.push('/');
-            }
-            acc.push_str(seg);
-            ui.label(RichText::new("/").color(theme.dim));
-            let is_last = acc.len() == cwd.len();
-            if ui
-                .selectable_label(is_last, RichText::new(seg).color(if is_last { theme.text } else { theme.accent }))
-                .clicked()
-                && !is_last
-            {
-                target = Some(acc.clone());
-            }
-        }
-        if let Some(t) = target {
-            state.enter_dir(t);
-        }
-    });
-}
-
-fn list_area(ui: &mut Ui, theme: &Theme, state: &mut CloudUiState) {
-    if state.listing && state.files.is_empty() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("正在加载云盘文件…").color(theme.dim));
-        });
-        return;
-    }
-    let filter = state.inline.search.trim().to_lowercase();
-    let files: Vec<CloudFileMeta> = state
-        .files
-        .iter()
-        .filter(|f| filter.is_empty() || f.name.to_lowercase().contains(&filter))
-        .cloned()
-        .collect();
-
-    // 返回上一级
-    if !state.cwd.is_empty() {
-        ui.horizontal(|ui| {
-            if ui.button("⬆ 返回上一级").clicked() {
-                state.go_up();
-            }
-        });
-        ui.add_space(2.0);
-    }
-
-    if files.is_empty() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("这个文件夹还是空的").size(15.0).color(theme.text));
-            ui.add_space(4.0);
-            ui.label(RichText::new("点击上方「上传文件」把本地 Markdown 同步到云盘，或直接把文件拖进来。").small().color(theme.dim));
-        });
-        return;
-    }
-
-    let mut open_id: Option<String> = None;
-    let mut enter_id: Option<String> = None;
-    let mut delete_id: Option<String> = None;
-    let mut version_req: Option<(String, i64)> = None;
-    let header_bg = subtle_bg(theme);
-    // 列表头
-    egui::Frame::new().fill(header_bg).inner_margin(egui::Margin::symmetric(10, 5)).corner_radius(6.0).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_sized([ui.available_width() * 0.44, 18.0], egui::Label::new(RichText::new("名称").small().color(theme.dim)));
-            ui.add_sized([90.0, 18.0], egui::Label::new(RichText::new("大小").small().color(theme.dim)));
-            ui.add_sized([150.0, 18.0], egui::Label::new(RichText::new("修改时间").small().color(theme.dim)));
-            ui.label(RichText::new("状态 / 操作").small().color(theme.dim));
-        });
-    });
-    ui.add_space(2.0);
-
-    egui::ScrollArea::vertical().id_salt("cloud_page_list").auto_shrink([false, false]).show(ui, |ui| {
-        for f in &files {
-            let is_dir = f.is_dir();
-            ui.horizontal(|ui| {
-                let icon = if is_dir { "📁" } else { "📄" };
-                let name_w = (ui.available_width() * 0.44).max(160.0);
-                // 名称（点击：目录进入 / 文件秒开）
-                let renamed = state.inline.rename.clone().filter(|(id, _)| *id == f.file_id);
-                if let Some((_, cur)) = renamed {
-                    let mut buf = cur;
-                    let resp = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(name_w - 80.0));
-                    resp.request_focus();
-                    state.inline.rename = Some((f.file_id.clone(), buf.clone()));
-                    if ui.small_button("确定").clicked() {
-                        let t = buf.trim().to_string();
-                        if !t.is_empty() {
-                            state.rename_entry(&f.file_id, t);
-                        } else {
-                            state.inline.rename = None;
-                        }
-                    }
-                    if ui.small_button("取消").clicked() {
-                        state.inline.rename = None;
-                    }
-                } else {
-                    let progress = state.progress.get(&f.file_id).copied();
-                    let pending = state.pending_open.contains_key(&f.file_id);
-                    let label = if is_dir {
-                        format!("{icon} {}", f.name)
-                    } else if let Some((done, total)) = progress {
-                        let pct = total.filter(|t| *t > 0).map(|t| done as f64 / t as f64 * 100.0).unwrap_or(0.0);
-                        format!("{icon} {}   ↓ {:.0}%", f.name, pct)
-                    } else if pending {
-                        format!("{icon} {}   ☁ 正在打开…", f.name)
-                    } else {
-                        format!("{icon} {}", f.name)
-                    };
-                    let resp = ui.add_sized(
-                        [name_w, 24.0],
-                        egui::Label::new(RichText::new(label).color(theme.text)).sense(egui::Sense::click()),
-                    );
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        if is_dir {
-                            enter_id = Some(f.file_id.clone());
-                        } else {
-                            open_id = Some(f.file_id.clone());
-                        }
-                    }
-                    resp.on_hover_text(if is_dir { "点击进入文件夹" } else { "点击直接打开（已缓存秒开，未缓存首段优先下载）" });
-                }
-                // 大小
-                let size_text = if is_dir { "—".to_string() } else { human_size(f.size) };
-                ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new(size_text).small().color(theme.dim)));
-                // 修改时间
-                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(fmt_time(f.updated_at_ms)).small().color(theme.dim)));
-                // 状态
-                if !is_dir {
-                    if state.cached_ids.contains(&f.file_id) {
-                        ui.label(RichText::new("⬇ 已缓存").small().color(Color32::from_rgb(16, 174, 96)));
-                    } else {
-                        ui.label(RichText::new("☁ 仅云端").small().color(theme.dim));
-                    }
-                }
-                // 操作
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let confirm = state.inline.delete_confirm.as_deref() == Some(f.file_id.as_str());
-                    if confirm {
-                        if ui.small_button(RichText::new("确认删除").color(Color32::from_rgb(209, 73, 73))).clicked() {
-                            delete_id = Some(f.file_id.clone());
-                        }
-                        if ui.small_button("取消").clicked() {
-                            state.inline.delete_confirm = None;
-                        }
-                    } else {
-                        if ui.small_button("删除").clicked() {
-                            state.inline.delete_confirm = Some(f.file_id.clone());
-                        }
-                        if ui.small_button("重命名").clicked() {
-                            state.inline.rename = Some((f.file_id.clone(), f.name.clone()));
-                        }
-                        if !is_dir && ui.small_button("下载到…").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                state.download_to(&f.file_id, dir);
-                            }
-                        }
-                        if !is_dir && f.rev > 1 && ui.small_button("历史版本").clicked() {
-                            let prev = f.rev - 1;
-                            version_req = Some((f.file_id.clone(), prev));
-                        }
-                    }
-                });
-            });
-            ui.separator();
-        }
-    });
-
-    if let Some(id) = enter_id {
-        if let Some(f) = files.iter().find(|f| f.file_id == id) {
-            let rel = if state.cwd.is_empty() {
-                f.name.clone()
-            } else {
-                format!("{}/{}", state.cwd, f.name)
-            };
-            state.enter_dir(rel);
-        }
-    }
-    if let Some(id) = open_id {
-        state.open_file(&id);
-    }
-    if let Some(id) = delete_id {
-        state.delete_entry(&id);
-    }
-    if let Some((id, rev)) = version_req {
-        state.read_version(&id, rev);
-    }
-
-    // 版本预览浮层
-    if let Some((fid, rev, text)) = state.version_preview.clone() {
-        let mut open = true;
-        egui::Window::new(format!("历史版本 r{rev}"))
-            .id(egui::Id::new("cloud_version_preview"))
-            .open(&mut open)
-            .default_width(520.0)
-            .default_height(360.0)
-            .collapsible(false)
-            .show(ui.ctx(), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&text).monospace().size(12.5)).wrap());
-                });
-            });
-        if !open {
-            state.version_preview = None;
-        }
-        let _ = fid;
-    }
-}
-
-fn banner(ui: &mut Ui, theme: &Theme, color: Color32, text: &str, _cb: Option<&mut dyn FnMut()>) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(if theme.kind.is_dark() { 0.25 } else { 0.12 }))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5)))
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .corner_radius(6.0)
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(if theme.kind.is_dark() { Color32::from_rgb(255, 200, 200) } else { color }));
-        });
-}
-
-fn fmt_time(ms: i64) -> String {
-    use chrono::TimeZone;
-    if ms <= 0 {
-        return "—".to_string();
-    }
-    let dt = chrono::Local.timestamp_millis_opt(ms).single();
-    match dt {
-        Some(d) => d.format("%Y-%m-%d %H:%M").to_string(),
-        None => "—".to_string(),
     }
 }

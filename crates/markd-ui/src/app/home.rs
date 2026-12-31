@@ -1937,7 +1937,7 @@ impl MarkdApp {
                 }
                 if nav == HOME_NAV_CLOUD {
                     if cloud_sub == HOME_CLOUD_SUB_MARKD {
-                        for a in markd_ui_cloud::cloud_page(ui, theme, cloud_state) {
+                        for a in markd_ui_cloud::cloud_page(ui, theme, icons, cloud_state) {
                             match a {
                                 markd_ui_cloud::CloudPageAction::ManageProviders => cloud_open_settings = true,
                                 markd_ui_cloud::CloudPageAction::LoginOfficial => cloud_login = true,
