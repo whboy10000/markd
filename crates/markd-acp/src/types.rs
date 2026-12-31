@@ -133,6 +133,15 @@ impl AgentConfig {
             AgentConfig::qoder(),
         ]
     }
+
+    /// 启动命令当前是否仍在本机可用（绝对路径看文件，否则查 PATH 与常见 bin 目录）。
+    ///
+    /// 智能体被卸载后配置条目不会消失（内置预设在每次载入时还会补齐），
+    /// UI 必须据此把已卸载的智能体从「已安装 / 对话窗口」里过滤掉。
+    pub fn is_installed(&self) -> bool {
+        let cmd = self.command.trim();
+        !cmd.is_empty() && crate::registry::command_on_path(cmd)
+    }
 }
 
 /// `~/.markd/acp/config.json` 的结构。

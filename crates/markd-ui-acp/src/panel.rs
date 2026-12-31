@@ -325,6 +325,8 @@ pub struct AcpPanel {
     config_path: PathBuf,
     sessions_dir: PathBuf,
     config: AcpConfig,
+    /// 判断启动命令是否在本机可用（默认查 PATH，单测可替换为固定结果）。
+    command_probe: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
     selected_agent_id: Option<String>,
     draft: Option<AgentDraft>,
     show_config: bool,
@@ -403,13 +405,13 @@ impl AcpPanel {
             let _ = fresh.save(&self.config_path);
         }
         self.config = fresh;
+        let installed = self.installed_commands();
         let selected_valid = self
             .selected_agent_id
             .as_deref()
-            .and_then(|id| self.config.agent(id))
-            .is_some();
+            .is_some_and(|id| self.agent_available(id, &installed));
         if !self.is_connected() || !selected_valid {
-            self.selected_agent_id = self.config.default_agent_id();
+            self.selected_agent_id = self.fallback_available_agent_id(&installed);
         }
     }
 
@@ -464,6 +466,7 @@ impl AcpPanel {
             config_path,
             sessions_dir,
             config,
+            command_probe: std::sync::Arc::new(markd_acp::registry::command_on_path),
             selected_agent_id,
             draft: None,
             show_config: false,
@@ -544,9 +547,96 @@ impl AcpPanel {
     }
 
     fn selected_agent(&self) -> Option<&AgentConfig> {
-        self.selected_agent_id
+        let id = self.selected_agent_id.as_deref()?;
+        self.config
+            .agents
+            .iter()
+            .find(|a| a.id == id && a.enabled && (self.command_probe)(a.command.trim()))
+    }
+
+    /// 每个已配置智能体的启动命令当前是否可用（已卸载的智能体为 false）。
+    fn installed_commands(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut out = std::collections::BTreeMap::new();
+        for agent in &self.config.agents {
+            let cmd = agent.command.trim();
+            out.entry(cmd.to_string())
+                .or_insert_with(|| (self.command_probe)(cmd));
+        }
+        out
+    }
+
+    /// 已启用且本机仍安装着的智能体：对话窗口只列出这些，已卸载的不再出现。
+    fn available_agents(
+        &self,
+        installed: &std::collections::BTreeMap<String, bool>,
+    ) -> Vec<AgentConfig> {
+        self.config
+            .agents
+            .iter()
+            .filter(|a| {
+                a.enabled
+                    && installed
+                        .get(a.command.trim())
+                        .copied()
+                        .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn agent_available(
+        &self,
+        id: &str,
+        installed: &std::collections::BTreeMap<String, bool>,
+    ) -> bool {
+        self.config.agents.iter().any(|a| {
+            a.id == id
+                && a.enabled
+                && installed
+                    .get(a.command.trim())
+                    .copied()
+                    .unwrap_or(false)
+        })
+    }
+
+    /// 选中的智能体不可用（被卸载或被禁用）时，回落到仍可用的默认 / 上次使用 / 第一个。
+    fn fallback_available_agent_id(
+        &self,
+        installed: &std::collections::BTreeMap<String, bool>,
+    ) -> Option<String> {
+        self.config
+            .default_agent_id()
+            .filter(|id| self.agent_available(id, installed))
+            .or_else(|| {
+                self.config
+                    .last_agent_id
+                    .clone()
+                    .filter(|id| self.agent_available(id, installed))
+            })
+            .or_else(|| {
+                self.config
+                    .agents
+                    .iter()
+                    .find(|a| {
+                        a.enabled
+                            && installed
+                                .get(a.command.trim())
+                                .copied()
+                                .unwrap_or(false)
+                    })
+                    .map(|a| a.id.clone())
+            })
+    }
+
+    /// 当前选中的智能体已不可用时自动切换，避免对话窗口停在已卸载的智能体上。
+    fn reconcile_selected_agent(&mut self, installed: &std::collections::BTreeMap<String, bool>) {
+        let still_available = self
+            .selected_agent_id
             .as_deref()
-            .and_then(|id| self.config.agent(id))
+            .is_some_and(|id| self.agent_available(id, installed));
+        if !still_available {
+            self.selected_agent_id = self.fallback_available_agent_id(installed);
+        }
     }
 
     fn current_session_mut(&mut self) -> Option<&mut SessionView> {
@@ -2385,7 +2475,17 @@ impl AcpPanel {
     /// 连接当前选中的 Agent（面板「连接」按钮与测试共用）。
     pub fn connect_selected(&mut self) {
         let Some(agent) = self.selected_agent().cloned() else {
-            self.notice = Some("没有可用的 Agent，请先在配置中添加".to_string());
+            let missing = self
+                .selected_agent_id
+                .as_deref()
+                .and_then(|id| self.config.agents.iter().find(|a| a.id == id))
+                .map(|a| a.name.clone());
+            self.notice = Some(match missing {
+                Some(name) => format!(
+                    "{name} 未安装或启动命令不可用，请在「设置 → 智能体」重新安装或选择其它智能体"
+                ),
+                None => "没有可用的智能体，请先在「设置 → 智能体」中安装并启用".to_string(),
+            });
             return;
         };
         if agent.command.trim().is_empty() {
@@ -2809,12 +2909,9 @@ impl AcpPanel {
 
         // ---------- 智能体选择 + 连接按钮 ----------
         ui.add_space(8.0);
-        let agents = self.config.agents.clone();
-        let enabled_agents: Vec<AgentConfig> = agents
-            .iter()
-            .filter(|a| a.enabled)
-            .cloned()
-            .collect();
+        let installed = self.installed_commands();
+        self.reconcile_selected_agent(&installed);
+        let enabled_agents: Vec<AgentConfig> = self.available_agents(&installed);
         let selected_agent = self.selected_agent().cloned();
         let initial_selected = self.selected_agent_id.clone();
         let mut selected = initial_selected.clone();
@@ -3507,13 +3604,8 @@ impl AcpPanel {
         actions: &mut Vec<UiAction>,
     ) {
         let pal = acp_palette(theme);
-        let agents: Vec<AgentConfig> = self
-            .config
-            .agents
-            .iter()
-            .filter(|a| a.enabled)
-            .cloned()
-            .collect();
+        let installed = self.installed_commands();
+        let agents: Vec<AgentConfig> = self.available_agents(&installed);
         let selected_agent_id = self.selected_agent_id.clone();
         let selected_agent = selected_agent_id
             .as_deref()
@@ -5435,6 +5527,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        assume_agents_installed(&mut panel);
         panel.conn = ConnectionState::Ready;
         panel.agent_name = "OpenCode".into();
         panel.agent_version = "2.6.7".into();
@@ -5532,6 +5625,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        assume_agents_installed(&mut panel);
         panel.selected_agent_id = Some("opencode".into());
         panel.conn = ConnectionState::Disconnected;
         let options = vec![
@@ -5624,6 +5718,11 @@ mod tests {
         }
     }
 
+    /// 测试环境不依赖本机 PATH：把所有已配置智能体视为本机已安装。
+    fn assume_agents_installed(panel: &mut AcpPanel) {
+        panel.command_probe = std::sync::Arc::new(|_| true);
+    }
+
     #[test]
     fn panel_starts_disconnected_and_loads_config() {
         let dir = std::env::temp_dir().join(format!("markd-ui-acp-panel-{}", std::process::id()));
@@ -5632,6 +5731,85 @@ mod tests {
         assert_eq!(panel.connection_state(), ConnectionState::Disconnected);
         assert_eq!(panel.selected_agent_id.as_deref(), Some("codebuddy"));
         assert!(panel.current_session_id().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 已卸载的智能体不应出现在对话窗口（顶部选择栏 / 模型选择器），
+    /// 也不应被选中或连接；选中项会自动回落到仍可用的智能体。
+    #[test]
+    fn uninstalled_agent_is_hidden_from_chat_and_selection_falls_back() {
+        use crate::host::FsHost;
+        use markd_core_theme::theme::{Theme, ThemeKind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "markd-ui-acp-uninstalled-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        // 模拟 Qoder CLI 已卸载：只有它的启动命令在本机查不到。
+        panel.command_probe = std::sync::Arc::new(|cmd| cmd != "qoderclicn");
+        panel.selected_agent_id = Some("qoder".into());
+        panel.model_picker_open = true;
+
+        let ctx = egui::Context::default();
+        let theme = Theme::get(ThemeKind::Light);
+        let mut host = FsHost::new(dir.clone());
+        let mut input = String::new();
+        let mut focus = false;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |root| {
+            let ctx_clone = root.ctx().clone();
+            egui::CentralPanel::default().show(root, |ui| {
+                ui.set_width(340.0);
+                panel.show(ui, &ctx_clone, &mut host, &mut input, &mut focus, &theme);
+            });
+        });
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .into_iter()
+            .flat_map(|cs| flatten_shape_text(cs.shape))
+            .collect();
+
+        assert_ne!(
+            panel.selected_agent_id.as_deref(),
+            Some("qoder"),
+            "已卸载的智能体不应继续被选中：{texts:?}"
+        );
+        assert_eq!(
+            panel.selected_agent_id.as_deref(),
+            Some("codebuddy"),
+            "应自动回落到仍可用的默认智能体"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Qoder CLI")),
+            "已卸载的智能体不应出现在对话窗口与模型选择器：{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("尚未加载 Qoder CLI 的模型")),
+            "模型选择器不应再为已卸载的智能体提示加载模型：{texts:?}"
+        );
+
+        // 直接对已卸载的智能体发起连接也应被拒绝，并提示去设置页重装。
+        panel.selected_agent_id = Some("qoder".into());
+        panel.connect_selected();
+        assert_eq!(panel.connection_state(), ConnectionState::Disconnected);
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("未安装") && n.contains("Qoder CLI")),
+            "连接已卸载的智能体应提示未安装：{:?}",
+            panel.notice
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
     use crate::host::DocumentSnapshot;
@@ -6739,6 +6917,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut panel, panel_dir) = panel_with_assistant_reply("# 一篇文章\n\n正文");
+        assume_agents_installed(&mut panel);
         panel.sessions[0].busy = false;
         let ctx = egui::Context::default();
         let theme = Theme::get(ThemeKind::Light);

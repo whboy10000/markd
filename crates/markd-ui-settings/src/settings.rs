@@ -8231,6 +8231,11 @@ impl Settings {
         if self.acp_detected.is_none() && sync_detected_registry_agents(&mut config) {
             changed = true;
         }
+        // 提前完成本机检测：默认智能体下拉与下方「已安装 / 可安装」列表共用同一份结果。
+        if self.acp_detected.is_none() {
+            self.acp_detected = Some(detect_acp_commands(&config.agents));
+        }
+        let detected = self.acp_detected.clone().unwrap_or_default();
 
         // ---------- 默认智能体 + 权限 ----------
         changed |= setting_group(ui, theme, |ui| {
@@ -8252,7 +8257,7 @@ impl Settings {
                     let choices: Vec<(String, String)> = config
                         .agents
                         .iter()
-                        .filter(|a| a.enabled)
+                        .filter(|a| a.enabled && acp_agent_detected(a, &detected))
                         .map(|a| (a.id.clone(), a.name.clone()))
                         .collect();
                     egui::ComboBox::from_id_salt("settings_acp_default_agent")
@@ -8323,10 +8328,6 @@ impl Settings {
         }
 
         // ---------- 已安装 ----------
-        if self.acp_detected.is_none() {
-            self.acp_detected = Some(detect_acp_commands(&config.agents));
-        }
-        let detected = self.acp_detected.clone().unwrap_or_default();
         let detected_count = config
             .agents
             .iter()
@@ -8393,8 +8394,12 @@ impl Settings {
             ui.add_space(4.0);
             changed |= setting_group(ui, theme, |ui| {
                 let mut group_changed = false;
+                let registry = markd_acp::registry::registry_agents();
                 for (idx, agent) in config.agents.iter_mut().enumerate() {
-                    let is_detected = detected.get(&agent.command).copied().unwrap_or(false);
+                    let is_detected = acp_agent_detected(agent, &detected);
+                    if !acp_installed_visible(agent, &detected, &registry) {
+                        continue;
+                    }
                     group_changed |= acp_agent_row(
                         ui,
                         theme,
@@ -8411,10 +8416,7 @@ impl Settings {
         }
 
         // ---------- 可安装（ACP 官方注册表） ----------
-        let installable: Vec<RegistryAgent> = markd_acp::registry::installable_registry_agents()
-            .into_iter()
-            .filter(|reg| !config.agents.iter().any(|a| reg.matches_config(a)))
-            .collect();
+        let installable: Vec<RegistryAgent> = acp_installable_agents(&config, &detected);
         let npx_available = command_on_path("npx");
         let uvx_available = command_on_path("uvx");
         ui.add_space(10.0);
@@ -10940,6 +10942,42 @@ fn sync_detected_registry_agents(config: &mut AcpConfig) -> bool {
 
 fn command_on_path(command: &str) -> bool {
     markd_acp::registry::command_on_path(command)
+}
+
+/// 某个已配置智能体的启动命令当前是否被本机检测到（在 PATH 上）。
+fn acp_agent_detected(
+    agent: &markd_acp::AgentConfig,
+    detected: &std::collections::BTreeMap<String, bool>,
+) -> bool {
+    detected.get(&agent.command).copied().unwrap_or(false)
+}
+
+/// 「已安装」列表是否展示该智能体：官方注册表里的智能体一旦本机检测不到（被卸载）
+/// 就移出「已安装」，改由「可安装」列表引导重装；自定义智能体命令暂不可用时仍保留，
+/// 方便用户把路径改回正确的值。
+fn acp_installed_visible(
+    agent: &markd_acp::AgentConfig,
+    detected: &std::collections::BTreeMap<String, bool>,
+    registry: &[RegistryAgent],
+) -> bool {
+    acp_agent_detected(agent, detected) || !registry.iter().any(|reg| reg.matches_config(agent))
+}
+
+/// 「可安装」列表：官方注册表条目里还没有「已配置且本机检测到」对应项的部分。
+/// 已卸载但配置里仍留着旧条目的智能体会重新出现在这里。
+fn acp_installable_agents(
+    config: &AcpConfig,
+    detected: &std::collections::BTreeMap<String, bool>,
+) -> Vec<RegistryAgent> {
+    markd_acp::registry::installable_registry_agents()
+        .into_iter()
+        .filter(|reg| {
+            !config
+                .agents
+                .iter()
+                .any(|a| reg.matches_config(a) && acp_agent_detected(a, detected))
+        })
+        .collect()
 }
 
 fn detect_acp_commands(

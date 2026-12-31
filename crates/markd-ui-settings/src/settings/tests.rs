@@ -3152,13 +3152,97 @@ fn list_page_shows_defaults_and_theme_preview() {
     );
 }
 
+/// 把所有已配置智能体都标记为本机已检测到（单测不依赖真实 PATH）。
+fn all_detected(acp: &markd_acp::AcpConfig) -> std::collections::BTreeMap<String, bool> {
+    acp.agents
+        .iter()
+        .map(|a| (a.command.clone(), true))
+        .collect()
+}
+
+/// 已卸载的官方注册表智能体：从「已安装」移出，回到「可安装」列表里引导重装；
+/// 重新安装后（检测恢复）再回到「已安装」；自定义智能体命令找不到时仍留在「已安装」。
+#[test]
+fn uninstalled_registry_agent_moves_from_installed_to_installable() {
+    let acp = markd_acp::AcpConfig::default();
+    let registry = markd_acp::registry::registry_agents();
+
+    // 初始：四个内置预设都已检测到 → 都显示在「已安装」，且都不在「可安装」。
+    let detected = all_detected(&acp);
+    for agent in &acp.agents {
+        assert!(
+            acp_installed_visible(agent, &detected, &registry),
+            "已检测到的 {} 应显示在已安装",
+            agent.id
+        );
+    }
+    let installable = acp_installable_agents(&acp, &detected);
+    assert!(
+        !installable.iter().any(|reg| reg.matches_config(&markd_acp::AgentConfig::qoder())),
+        "已安装的 Qoder CLI 不应出现在可安装列表"
+    );
+
+    // 卸载 Qoder CLI：它的启动命令检测不到。
+    let mut detected = detected;
+    detected.insert("qoderclicn".to_string(), false);
+    let qoder = acp
+        .agents
+        .iter()
+        .find(|a| a.id == "qoder")
+        .expect("默认配置应包含 Qoder CLI 预设");
+    assert!(
+        !acp_installed_visible(qoder, &detected, &registry),
+        "已卸载的 Qoder CLI 不应留在已安装列表"
+    );
+    let others: Vec<bool> = acp
+        .agents
+        .iter()
+        .filter(|a| a.id != "qoder")
+        .map(|a| acp_installed_visible(a, &detected, &registry))
+        .collect();
+    assert!(others.iter().all(|v| *v), "其余已安装的智能体应继续显示");
+    let installable = acp_installable_agents(&acp, &detected);
+    let qoder_reg = markd_acp::registry::registry_agent("qoder").unwrap();
+    assert!(
+        installable.iter().any(|reg| reg.id == qoder_reg.id),
+        "已卸载的 Qoder CLI 应重新出现在可安装列表"
+    );
+    let others_installable = installable.iter().any(|reg| {
+        ["opencode", "github-copilot-cli", "codebuddy-code"]
+            .iter()
+            .any(|id| reg.id == *id)
+    });
+    assert!(!others_installable, "仍安装着的智能体不应出现在可安装列表");
+
+    // 重新安装后恢复原样。
+    detected.insert("qoderclicn".to_string(), true);
+    assert!(acp_installed_visible(qoder, &detected, &registry));
+    assert!(
+        !acp_installable_agents(&acp, &detected)
+            .iter()
+            .any(|reg| reg.id == qoder_reg.id),
+        "重装检测到后应重新从可安装列表移出"
+    );
+
+    // 自定义智能体的命令找不到时仍保留在已安装，方便用户改回正确路径。
+    let mut custom = markd_acp::AgentConfig::opencode();
+    custom.id = "my-custom-agent".into();
+    custom.name = "我的自定义智能体".into();
+    custom.command = "definitely-not-installed-cmd".into();
+    assert!(
+        acp_installed_visible(&custom, &detected, &registry),
+        "自定义智能体不应被当成已卸载的注册表条目隐藏"
+    );
+}
+
 /// 智能体页应包含默认智能体、权限、已安装（可启用/检测）和官方注册表可安装列表。
 #[test]
 fn agents_page_renders_default_permission_installed_and_installable() {
     let mut cfg = Config::default();
     let mut s = Settings::default();
-    s.acp_config = Some(markd_acp::AcpConfig::default());
-    s.acp_detected = Some(Default::default());
+    let acp = markd_acp::AcpConfig::default();
+    s.acp_detected = Some(all_detected(&acp));
+    s.acp_config = Some(acp);
     let ts = texts(&render_whole_page_with(&mut s, Page::Agents, &mut cfg));
     for expected in [
         "默认智能体",
@@ -3179,9 +3263,14 @@ fn agents_page_renders_default_permission_installed_and_installable() {
         );
     }
     let cfg_default = markd_acp::AcpConfig::default();
+    let detected = all_detected(&cfg_default);
     let expected_installable = markd_acp::registry::installable_registry_agents()
         .iter()
-        .filter(|reg| !cfg_default.agents.iter().any(|a| reg.matches_config(a)))
+        .filter(|reg| {
+            !cfg_default.agents.iter().any(|a| {
+                reg.matches_config(a) && acp_agent_detected(a, &detected)
+            })
+        })
         .count();
     let expected_count = format!("{expected_installable} 智能体");
     assert!(
@@ -3496,8 +3585,9 @@ fn installed_agents_section_can_collapse() {
     let mut s = Settings::default();
     s.open = true;
     s.page = Some(Page::Agents);
-    s.acp_config = Some(markd_acp::AcpConfig::default());
-    s.acp_detected = Some(Default::default());
+    let acp = markd_acp::AcpConfig::default();
+    s.acp_detected = Some(all_detected(&acp));
+    s.acp_config = Some(acp);
     let mut h = Frames::new();
     let before = h.idle(&mut s, &mut cfg, 3);
     assert!(
