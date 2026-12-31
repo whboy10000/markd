@@ -30,6 +30,12 @@ impl MarkdApp {
         let refreshed = self.account.take_cloud_token_refreshed();
         let token_ready = self.account.ensure_cloud_token(ctx);
         let base = self.official_base_url();
+        // 把最新登录态同步给设置页的「官方云盘测试连接与同步」按钮。
+        self.settings.cloud_panel.set_official_context(
+            base.clone(),
+            self.account.account.as_ref().map(|a| a.tokens.access_token.clone()),
+            self.cloud.device_id().to_string(),
+        );
         let has_account = self.account.account.is_some();
         if token_ready || !has_account || base.is_empty() {
             let auth = match (&self.account.account, base.is_empty()) {

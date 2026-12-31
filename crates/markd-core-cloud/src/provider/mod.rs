@@ -13,6 +13,7 @@ use crate::model::{ProviderConfig, ProviderKind};
 use crate::paths::now_ms;
 
 pub mod local_dir;
+pub mod official_probe;
 pub mod s3;
 #[cfg(feature = "sftp")]
 pub mod sftp;

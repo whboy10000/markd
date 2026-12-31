@@ -48,7 +48,7 @@ pub use model::{
 pub use paths::CloudPaths;
 pub use provider::{
     Caps, ProbeReport, ProbeStep, RemoteEntry, RemoteStat, StorageProvider, WriteCond, build_provider,
-    run_probe,
+    official_probe::probe_official, run_probe,
 };
 pub use sync::{ConflictCopy, OpenEvent, OpenOutcome, SyncConfig, SyncEngine, SyncReport};
 pub use transfer::{DownloadProgress, DownloadResult};

@@ -211,6 +211,11 @@ pub struct CloudSettingsPanel {
     pub form: AddForm,
     probe_rx: Option<Receiver<Result<ProbeReport, String>>>,
     probe_for: Option<String>,
+    probe_kind: ProbeKind,
+    /// 主应用每帧同步的官方云盘上下文（测试连接与同步用）。
+    official_base_url: String,
+    official_token: Option<String>,
+    official_device_id: String,
     /// 已发出「初始化用户目录」、等待后台回传结果的提供方：(provider_id, 名称)。
     init_pending: Option<(String, String)>,
     /// 操作结果轻弹窗（测试连接 / 初始化目录 / 设为当前等），自动消失。
@@ -225,6 +230,12 @@ enum PopupKind {
     Loading,
     Success,
     Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeKind {
+    Provider,
+    Official,
 }
 
 #[derive(Clone)]
@@ -260,6 +271,10 @@ impl Default for CloudSettingsPanel {
             form: AddForm::default(),
             probe_rx: None,
             probe_for: None,
+            probe_kind: ProbeKind::Provider,
+            official_base_url: String::new(),
+            official_token: None,
+            official_device_id: String::new(),
             init_pending: None,
             popup: None,
             pending_requests: Vec::new(),
@@ -293,12 +308,20 @@ impl CloudSettingsPanel {
         std::mem::take(&mut self.pending_requests)
     }
 
+    /// 主应用每帧同步官方云盘登录态，供「测试连接与同步」按钮发起探测。
+    pub fn set_official_context(&mut self, base_url: String, token: Option<String>, device_id: String) {
+        self.official_base_url = base_url;
+        self.official_token = token;
+        self.official_device_id = device_id;
+    }
+
     pub fn poll(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.probe_rx {
             match rx.try_recv() {
                 Ok(res) => {
                     self.probe_rx = None;
                     let name = self.probe_for.clone().unwrap_or_default();
+                    let official = self.probe_kind == ProbeKind::Official;
                     match res {
                         Ok(report) => {
                             let failed: Vec<String> = report
@@ -309,20 +332,31 @@ impl CloudSettingsPanel {
                                 .collect();
                             if report.all_ok() {
                                 let rtt = report.rtt_ms.map(|ms| format!(" · 往返约 {ms} ms")).unwrap_or_default();
-                                self.popup = Some(ActionPopup::success(
-                                    "连接测试通过",
-                                    format!("{name} · {} 项检测全部通过{rtt}", report.steps.len()),
-                                ));
+                                self.popup = Some(if official {
+                                    ActionPopup::success(
+                                        "官方云盘测试通过",
+                                        format!("{name} · 连通与数据同步 {} 项检测全部通过{rtt}", report.steps.len()),
+                                    )
+                                } else {
+                                    ActionPopup::success(
+                                        "连接测试通过",
+                                        format!("{name} · {} 项检测全部通过{rtt}", report.steps.len()),
+                                    )
+                                });
                             } else {
                                 self.popup = Some(ActionPopup::error(
-                                    "连接测试存在失败项",
+                                    if official { "官方云盘测试存在失败项" } else { "连接测试存在失败项" },
                                     name,
                                     failed,
                                 ));
                             }
                         }
                         Err(e) => {
-                            self.popup = Some(ActionPopup::error("连接测试失败", name, vec![e]));
+                            self.popup = Some(ActionPopup::error(
+                                if official { "官方云盘测试失败" } else { "连接测试失败" },
+                                name,
+                                vec![e],
+                            ));
                         }
                     }
                 }
@@ -332,7 +366,12 @@ impl CloudSettingsPanel {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.probe_rx = None;
                     let name = self.probe_for.clone().unwrap_or_default();
-                    self.popup = Some(ActionPopup::error("连接测试失败", name, vec!["连接测试线程异常退出".into()]));
+                    let official = self.probe_kind == ProbeKind::Official;
+                    self.popup = Some(ActionPopup::error(
+                        if official { "官方云盘测试失败" } else { "连接测试失败" },
+                        name,
+                        vec!["连接测试线程异常退出".into()],
+                    ));
                 }
             }
         }
@@ -380,10 +419,31 @@ impl CloudSettingsPanel {
         let (tx, rx) = std::sync::mpsc::channel();
         let name = config.name.clone();
         self.probe_for = Some(name.clone());
+        self.probe_kind = ProbeKind::Provider;
         self.popup = Some(ActionPopup::loading("正在测试连接", name));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let res = probe_provider(config, secret);
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+        self.probe_rx = Some(rx);
+    }
+
+    fn start_official_probe(&mut self, base_url: String, token: String, device_id: String, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let name = "Markd 官方云盘".to_string();
+        self.probe_for = Some(name.clone());
+        self.probe_kind = ProbeKind::Official;
+        self.popup = Some(ActionPopup::loading("正在测试官方云盘", format!("{name} · 验证连通性与数据同步")));
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let client = markd_core_cloud::CloudClient::new(
+                &base_url,
+                std::sync::Arc::new(markd_core_cloud::StaticToken(token)),
+                &device_id,
+            );
+            let res = Ok(markd_core_cloud::probe_official(&client, &device_id));
             let _ = tx.send(res);
             ctx.request_repaint();
         });
@@ -410,6 +470,7 @@ impl CloudSettingsPanel {
         };
 
         // ── 当前云盘 ──
+        let mut official_test_clicked = false;
         egui::Frame::new().fill(card).corner_radius(8.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("当前云盘").strong().color(theme.text));
@@ -424,7 +485,7 @@ impl CloudSettingsPanel {
                 cfg.cloud_active_provider.clone()
             };
             let cur_name = options.iter().find(|(id, _)| *id == cur).map(|(_, n)| n.clone()).unwrap_or_else(|| cur.clone());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("激活：");
                 egui::ComboBox::from_id_salt("cloud_settings_active_provider")
                     .selected_text(cur_name)
@@ -439,9 +500,45 @@ impl CloudSettingsPanel {
                             }
                         }
                     });
+                if cur == OFFICIAL_PROVIDER_ID {
+                    ui.add_space(4.0);
+                    if ui
+                        .small_button("测试连接与同步")
+                        .on_hover_text("测试官方云盘是否能够连通，并验证云端文档能否正常上传、读回与删除（测试完成后自动清理）")
+                        .clicked()
+                    {
+                        official_test_clicked = true;
+                    }
+                }
                 ui.label(RichText::new("自定义云盘不占 Markd 配额，只受你自己存储的容量限制").small().color(theme.dim));
             });
         });
+        if official_test_clicked {
+            let base = if cfg.cloud_official_base_url.trim().is_empty() {
+                self.official_base_url.trim().trim_end_matches('/').to_string()
+            } else {
+                cfg.cloud_official_base_url.trim().trim_end_matches('/').to_string()
+            };
+            match self.official_token.clone() {
+                Some(token) if !token.is_empty() && !base.is_empty() => {
+                    self.start_official_probe(base, token, self.official_device_id.clone(), ui.ctx());
+                }
+                Some(_) if base.is_empty() => {
+                    self.popup = Some(ActionPopup::error(
+                        "无法测试官方云盘",
+                        "未配置服务地址",
+                        vec!["请填写官方云盘服务地址，或先登录 Markd 账号".into()],
+                    ));
+                }
+                _ => {
+                    self.popup = Some(ActionPopup::error(
+                        "无法测试官方云盘",
+                        "尚未登录 Markd 账号",
+                        vec!["请先登录 Markd 账号，再回来测试官方云盘".into()],
+                    ));
+                }
+            }
+        }
         ui.add_space(10.0);
 
         // ── 同步选项 ──
