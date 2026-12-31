@@ -471,8 +471,6 @@ pub fn cloud_page(
                 return;
             }
 
-            toolbar(ui, theme, icons, state);
-            ui.add_space(6.0);
             path_bar(ui, theme, state);
             ui.add_space(4.0);
             list_area(ui, theme, icons, state);
@@ -578,6 +576,48 @@ fn header_bar(
                 state.folder_panel_open = !state.folder_panel_open;
                 if state.folder_panel_open {
                     state.folder_refresh();
+                }
+            }
+            // 文件操作（上传文件 / 上传文件夹 / 新建文件夹 / 搜索），放在「云功能设置」前面同一行，高度更紧凑。
+            // right_to_left 布局：先加的在右，故按「搜索 → 新建文件夹 → 上传文件夹 → 上传文件」顺序添加。
+            if !logged_out && ready {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let resp = input_field(
+                    ui,
+                    theme,
+                    &mut state.inline.search,
+                    "搜索当前目录",
+                    168.0,
+                    26.0,
+                    Some("search"),
+                    icons,
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    state.inline.search.clear();
+                }
+                if btn(ui, theme, icons, Some("ui:add"), "新建文件夹", BtnStyle::Secondary, 26.0).clicked() {
+                    // 在列表顶部原地插入一行「新建文件夹」：默认名称已全选，直接输入即可覆盖
+                    state.inline.new_folder = Some("新建文件夹".to_string());
+                    state.inline.new_folder_fresh = true;
+                    state.inline.new_file = None;
+                }
+                if btn(ui, theme, icons, Some("arch:folder-4-line"), "上传文件夹", BtnStyle::Secondary, 26.0).clicked() {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        state.upload_dir(dir);
+                    }
+                }
+                if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 26.0).clicked() {
+                    if let Some(files) = rfd::FileDialog::new()
+                        .add_filter("Markdown", &["md", "markdown"])
+                        .pick_files()
+                    {
+                        for f in files {
+                            state.upload_file(f);
+                        }
+                    }
+                }
+                if state.uploading > 0 {
+                    ui.label(RichText::new(format!("上传中 ×{}", state.uploading)).size(11.5).color(theme.accent));
                 }
             }
         });
@@ -692,46 +732,6 @@ fn sync_pill(ui: &mut Ui, theme: &Theme, state: &CloudUiState) {
 // ---------------------------------------------------------------------------
 // 工具栏
 // ---------------------------------------------------------------------------
-
-fn toolbar(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 32.0).clicked() {
-            if let Some(files) = rfd::FileDialog::new()
-                .add_filter("Markdown", &["md", "markdown"])
-                .pick_files()
-            {
-                for f in files {
-                    state.upload_file(f);
-                }
-            }
-        }
-        if btn(ui, theme, icons, Some("arch:folder-4-line"), "上传文件夹", BtnStyle::Secondary, 32.0).clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                state.upload_dir(dir);
-            }
-        }
-        if btn(ui, theme, icons, Some("ui:add"), "新建文件夹", BtnStyle::Secondary, 32.0).clicked() {
-            // 在列表顶部原地插入一行「新建文件夹」：默认名称已全选，直接输入即可覆盖
-            state.inline.new_folder = Some("新建文件夹".to_string());
-            state.inline.new_folder_fresh = true;
-            state.inline.new_file = None;
-        }
-        if state.uploading > 0 {
-            ui.label(RichText::new(format!("正在上传 ×{}", state.uploading)).size(12.5).color(theme.accent));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if state.inline.search.is_empty() {
-                input_field(ui, theme, &mut state.inline.search, "搜索当前目录", 228.0, 32.0, Some("search"), icons);
-            } else {
-                let resp = input_field(ui, theme, &mut state.inline.search, "搜索当前目录", 228.0, 32.0, Some("search"), icons);
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    state.inline.search.clear();
-                }
-            }
-        });
-    });
-}
 
 // ---------------------------------------------------------------------------
 // 路径面包屑
