@@ -2,15 +2,13 @@
 
 use super::*;
 
-/// 左侧导航栏宽度：物理 5 厘米。
-/// pt 与厘米不是固定换算——同一 pt 数在不同 DPI、不同缩放档位的屏幕上
-/// 物理宽度不同，所以按主显示器的真实毫米数运行时折算（见
-/// `markd_platform::display`），并夹在合理区间防特殊显示器给出离谱值。
-const HOME_RAIL_MIN_W: f32 = 330.0;
+/// 左侧导航栏宽度：默认 280pt（比原来 330 更紧凑），仍可拖动调整。
+const HOME_RAIL_DEFAULT_W: f32 = 280.0;
+const HOME_RAIL_MIN_W: f32 = 240.0;
 const HOME_RAIL_MAX_W: f32 = 530.0;
 
-fn rail_width(ctx: &egui::Context) -> f32 {
-    markd_platform::display::cm_to_pt_for_window(ctx, 5.0).clamp(HOME_RAIL_MIN_W, HOME_RAIL_MAX_W)
+fn rail_width(_ctx: &egui::Context) -> f32 {
+    HOME_RAIL_DEFAULT_W.clamp(HOME_RAIL_MIN_W, HOME_RAIL_MAX_W)
 }
 /// 参考图里的主按钮绿色。
 const PRIMARY_GREEN: egui::Color32 = egui::Color32::from_rgb(16, 174, 96);

@@ -391,6 +391,12 @@ pub struct CloudUiState {
     store_stamp: Option<std::time::SystemTime>,
 
     // ── 云功能设置（文档云同步 / 同步文件夹）──
+    /// 云盘主页是否使用网格视图（false = 列表视图）。
+    pub cloud_view_grid: bool,
+    /// 云盘列表排序键：0 名称、1 大小、2 修改时间。
+    pub cloud_sort_key: u8,
+    /// 云盘列表是否降序（文件夹始终优先）。
+    pub cloud_sort_desc: bool,
     /// 首页「云功能设置」弹窗是否打开。
     pub folder_panel_open: bool,
     /// 全部「同步文件夹」关联及运行状态（由后台线程推送）。
@@ -410,6 +416,8 @@ pub struct CloudUiState {
     pub doc_sync_interval_secs: u64,
     /// 新本地文档首次自动同步进入的云端默认目录（空串 = 根目录）。
     pub doc_sync_folder: String,
+    /// 「默认同步目录」分段控件是否切到「新文档首次同步」（自定义目录）一侧。
+    pub doc_sync_custom_segment: bool,
     /// 冲突策略字符串（"copy" / "cloud" / "local"）。
     pub conflict_policy: String,
     /// 文档云同步开关 / 间隔 / 默认同步目录待主应用写回配置。
@@ -541,6 +549,9 @@ impl CloudUiState {
             shortcuts,
             active_pending: None,
             store_stamp,
+            cloud_view_grid: false,
+            cloud_sort_key: 0,
+            cloud_sort_desc: false,
             folder_panel_open: false,
             folder_links: Vec::new(),
             folder_section_open: true,
@@ -554,6 +565,10 @@ impl CloudUiState {
                 cfg.cloud_doc_sync_interval_secs,
             ),
             doc_sync_folder: cfg.cloud_doc_sync_folder.trim().to_string(),
+            doc_sync_custom_segment: {
+                let f = cfg.cloud_doc_sync_folder.trim();
+                !f.is_empty() && f != "本地文档"
+            },
             conflict_policy: cfg.cloud_conflict_policy.clone(),
             prefs_pending: None,
             prefs_sent: None,
@@ -1010,7 +1025,11 @@ impl CloudUiState {
         // 本地文档尚无主云盘映射：先弹「上传到」确认面板让用户选目标文件夹。
         if source.is_none() {
             if let Some(lp) = local_path.as_deref() {
-                if self.local_docs.target(Path::new(lp), &provider_id).is_none() {
+                if self
+                    .local_docs
+                    .target(Path::new(lp), &provider_id)
+                    .is_none()
+                {
                     let default_parent = self.doc_sync_folder.trim().trim_matches('/').to_string();
                     self.tab_upload_dialog = Some(TabUploadDialog {
                         tab_uid,
@@ -2548,8 +2567,7 @@ impl CloudUiState {
                         format!("「{target}」")
                     };
                     if !failed.is_empty() {
-                        self.last_error =
-                            Some(format!("部分文件上传失败：{}", failed.join("；")));
+                        self.last_error = Some(format!("部分文件上传失败：{}", failed.join("；")));
                     }
                     if uploaded > 0 || skipped > 0 {
                         let mut msg = format!("已上传 {uploaded} 个文件到{place}");
@@ -3629,7 +3647,8 @@ mod local_sync_state_tests {
         assert!(state.tab_upload_state_for(uid, 7).is_some());
         assert!(!state.mark_tab_aligned_if_hash(uid, 8, b"edited meanwhile", &hash, true));
         assert!(state.tab_upload_state_for(uid, 8).is_none());
-    }    #[test]
+    }
+    #[test]
     fn upload_dialog_defaults_to_current_folder_and_validates_official_files() {
         let dir = tempfile::tempdir().unwrap();
         let md = dir.path().join("方案.md");
@@ -3675,7 +3694,9 @@ mod local_sync_state_tests {
         let mut state =
             CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
         state.uploading = 1;
-        state.last_upload_dirs.insert("official".into(), "资料".into());
+        state
+            .last_upload_dirs
+            .insert("official".into(), "资料".into());
         let mut out = Vec::new();
         state.apply_event(
             CloudEvent::UploadBatchDone {
@@ -3794,7 +3815,10 @@ mod local_sync_state_tests {
             state.workspace.get("official"),
             Some(WorkspaceState::Ready(info)) if info.workspace_id == "ws-1"
         ));
-        assert!(state.upload_block_reason().is_none(), "探测为已就绪后不应再阻止上传");
+        assert!(
+            state.upload_block_reason().is_none(),
+            "探测为已就绪后不应再阻止上传"
+        );
 
         // 探测到确实未初始化时仍保持提示
         state.apply_event(
@@ -3809,5 +3833,4 @@ mod local_sync_state_tests {
             Some("云盘尚未就绪，请先完成初始化")
         );
     }
-
 }
