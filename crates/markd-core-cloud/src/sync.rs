@@ -595,6 +595,77 @@ impl SyncEngine {
         Ok(meta)
     }
 
+    /// 上传文件到云端目录：**同名文件已存在时更新它（增量、rev+1），否则新建**。
+    ///
+    /// 用于「上传文件 / 上传文件夹 / 标签页小云上传」等显式上传入口——从云端打开、本地改完后
+    /// 再上传同一文件时，不应该报「已存在同名项目」，而是把修改写回原文件。
+    ///
+    /// - `target_file_id`：文档来自云盘工作副本时传入，优先更新该 `file_id`（即使它的名字/目录
+    ///   已变，也跟随它）；为空或该文件已删除时按 `parent + name` 查找同名存活文件。
+    /// - 显式上传视为用户确认覆盖：更新时基线用云端当前 `rev`，不做冲突报错（并发冲突由自动
+    ///   同步的 push 流程按冲突策略处理）。
+    /// - 返回的 bool 表示本次是「更新已有文件」（true）还是「新建文件」（false）。
+    pub fn save_or_update_file(
+        &self,
+        parent: &str,
+        name: &str,
+        data: &[u8],
+        target_file_id: Option<&str>,
+    ) -> Result<(CloudFileMeta, bool)> {
+        let pid = self.pid();
+        let parent = normalize_rel(parent)?;
+        validate_name(name)?;
+
+        let mut existing: Option<CloudFileMeta> = None;
+        if let Some(fid) = target_file_id.filter(|s| !s.is_empty()) {
+            existing = self.backend.stat(fid)?.filter(|m| !m.deleted && !m.is_dir());
+        }
+        if existing.is_none() {
+            let rel = crate::model::join_rel(&parent, name);
+            existing = self.backend.find_by_rel(&rel)?.filter(|m| !m.deleted && !m.is_dir());
+        }
+
+        let (meta, updated) = match existing {
+            Some(head) => {
+                let req = UploadRequest::update(
+                    head.file_id.clone(),
+                    head.rev,
+                    data.to_vec(),
+                    self.config.device_id.clone(),
+                );
+                let out = self.backend.upload(req)?;
+                (out.meta, true)
+            }
+            None => {
+                let req =
+                    UploadRequest::new_file(parent.clone(), name, data.to_vec(), self.config.device_id.clone());
+                let out = self.backend.upload(req)?;
+                (out.meta, false)
+            }
+        };
+
+        // 本地工作副本同步成刚上传的内容，并更新索引（刚上传的内容即最新基线、不再标脏）
+        let path = transfer::write_work_file(&self.paths, pid, &meta.file_id, &meta.name, data)?;
+        let mut e = match self.index.get(pid, &meta.file_id)? {
+            Some(old) if updated => old,
+            _ => IndexEntry::from_meta(pid, &meta),
+        };
+        e.parent = meta.parent.clone();
+        e.name = meta.name.clone();
+        e.size = meta.size;
+        e.hash = if meta.hash.is_empty() { sha256_hex(data) } else { meta.hash.clone() };
+        e.rev = meta.rev;
+        e.updated_at_ms = meta.updated_at_ms;
+        e.deleted = false;
+        e.is_dir = false;
+        e.local_hash = sha256_hex(data);
+        e.local_mtime_ms = transfer::file_mtime_ms(&path);
+        e.dirty = false;
+        e.last_sync_ms = now_ms();
+        self.index.put(&e)?;
+        Ok((meta, updated))
+    }
+
     /// 在云端新建目录（同时写入索引）。
     pub fn create_folder(&self, parent: &str, name: &str) -> Result<CloudFileMeta> {
         let pid = self.pid();

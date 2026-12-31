@@ -20,6 +20,7 @@ fn upload_doc_reports_success_with_tag_and_failure_with_error() {
             name: "未命名.md".into(),
             data: b"x".to_vec(),
             tag: 7,
+            file_id: None,
         })
         .unwrap();
     let ev = handle
@@ -67,6 +68,7 @@ fn upload_doc_reports_success_with_tag_and_failure_with_error() {
             name: "周报.md".into(),
             data: "# 周报\n\n- 完成了小云上传".as_bytes().to_vec(),
             tag: 42,
+            file_id: None,
         })
         .unwrap();
     let ev = handle
@@ -98,4 +100,131 @@ fn upload_doc_reports_success_with_tag_and_failure_with_error() {
     }
     let path = found.expect("云盘中应存在 周报.md");
     assert_eq!(std::fs::read_to_string(path).unwrap(), "# 周报\n\n- 完成了小云上传");
+}
+
+/// 回归：从云端打开的文件改完再次上传，不应报「已存在同名项目」，
+/// 而是更新原文件（rev+1、内容为新内容、云端仅一份文件）。
+#[test]
+fn reupload_same_name_updates_existing_file_instead_of_conflicting() {
+    let root = tempfile::tempdir().unwrap();
+    let paths_dir = tempfile::tempdir().unwrap();
+    let handle = CloudHandle::spawn(CloudPaths::new(paths_dir.path().join("cloud"))).unwrap();
+    let cfg = ProviderConfig {
+        id: "p-upd".into(),
+        name: "重复上传测试".into(),
+        kind: ProviderKind::LocalDir {
+            root: root.path().to_string_lossy().to_string(),
+            root_prefix: "Markd".into(),
+            user_dir: "u_upd".into(),
+        },
+        lan_endpoint: None,
+    };
+    handle
+        .send(CloudRequest::RegisterProvider { config: cfg, secret: String::new() })
+        .unwrap();
+    handle
+        .send(CloudRequest::InitWorkspace {
+            provider_id: "p-upd".into(),
+            account_id: "acct-upd".into(),
+            device_name: "Mac".into(),
+        })
+        .unwrap();
+    handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::WorkspaceReady { .. }))
+        .expect("等待初始化");
+
+    // 1) 首次上传：新建
+    handle
+        .send(CloudRequest::UploadDoc {
+            provider_id: "p-upd".into(),
+            parent: String::new(),
+            name: "day03-笔记.md".into(),
+            data: b"v1".to_vec(),
+            tag: 1,
+            file_id: None,
+        })
+        .unwrap();
+    let ev = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::DocUploaded { tag: 1, .. }))
+        .expect("首次上传应完成");
+    match ev {
+        CloudEvent::DocUploaded { error, .. } => assert!(error.is_none(), "首次上传失败：{error:?}"),
+        _ => unreachable!(),
+    }
+
+    // 2) 修改内容后再次上传同名（模拟标签页小云上传，按同名查找原文件）：应更新而不是报错
+    handle
+        .send(CloudRequest::UploadDoc {
+            provider_id: "p-upd".into(),
+            parent: String::new(),
+            name: "day03-笔记.md".into(),
+            data: b"v2-edited".to_vec(),
+            tag: 2,
+            file_id: None,
+        })
+        .unwrap();
+    let ev = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::DocUploaded { tag: 2, .. }))
+        .expect("再次上传应完成");
+    match ev {
+        CloudEvent::DocUploaded { error, .. } => assert!(error.is_none(), "再次上传不应报冲突：{error:?}"),
+        _ => unreachable!(),
+    }
+
+    // 3) 云端只应有一份文件，内容为新版本
+    handle
+        .send(CloudRequest::ListRemote {
+            provider_id: "p-upd".into(),
+            prefix: String::new(),
+            recursive: true,
+        })
+        .unwrap();
+    let listed = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::Listed { .. }))
+        .expect("应返回列表");
+    let files: Vec<_> = match listed {
+        CloudEvent::Listed { files, .. } => files.into_iter().filter(|f| !f.deleted && !f.is_dir()).collect(),
+        _ => unreachable!(),
+    };
+    let same: Vec<_> = files.iter().filter(|f| f.name == "day03-笔记.md").collect();
+    assert_eq!(same.len(), 1, "云端只应保留一份同名文件，实际：{files:?}");
+    assert_eq!(same[0].rev, 2, "更新后 rev 应递增为 2");
+
+    // 4) 带 file_id 上传（从云端打开的工作副本）：即使 parent 不同也更新原文件
+    let fid = same[0].file_id.clone();
+    handle
+        .send(CloudRequest::UploadDoc {
+            provider_id: "p-upd".into(),
+            parent: "其他目录".into(),
+            name: "改过名.md".into(),
+            data: b"v3-edited".to_vec(),
+            tag: 3,
+            file_id: Some(fid.clone()),
+        })
+        .unwrap();
+    let ev = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::DocUploaded { tag: 3, .. }))
+        .expect("带 file_id 上传应完成");
+    match ev {
+        CloudEvent::DocUploaded { error, .. } => assert!(error.is_none(), "带 file_id 上传失败：{error:?}"),
+        _ => unreachable!(),
+    }
+    handle
+        .send(CloudRequest::ListRemote {
+            provider_id: "p-upd".into(),
+            prefix: String::new(),
+            recursive: true,
+        })
+        .unwrap();
+    let listed = handle
+        .wait_for(Duration::from_secs(10), |e| matches!(e, CloudEvent::Listed { .. }))
+        .expect("应返回列表");
+    let files: Vec<_> = match listed {
+        CloudEvent::Listed { files, .. } => files.into_iter().filter(|f| !f.deleted && !f.is_dir()).collect(),
+        _ => unreachable!(),
+    };
+    assert_eq!(files.len(), 1, "带 file_id 上传应更新原文件而不是新增：{files:?}");
+    assert_eq!(files[0].file_id, fid);
+    assert_eq!(files[0].name, "day03-笔记.md", "仍更新原文件，不新建到其他目录");
+    assert_eq!(files[0].rev, 3);
 }

@@ -119,7 +119,9 @@ impl MarkdApp {
             None => format!("{}.md", self.tab_display_label(tab_idx)),
         };
         let data = self.doc.source().into_bytes();
-        self.cloud.upload_document(uid, name, data);
+        // 从云端打开的工作副本：记录 (provider_id, file_id)，上传时更新原文件而不是同名新建
+        let source = tab.path.as_ref().and_then(|p| self.cloud.file_id_for_path(p));
+        self.cloud.upload_document(uid, name, data, source);
     }
 
     /// 打开首页「云文件 → Markd 云盘」。

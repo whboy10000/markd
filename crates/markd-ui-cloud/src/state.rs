@@ -346,17 +346,34 @@ impl CloudUiState {
         });
     }
 
-    /// 标签页小云按钮：把文档内容上传到当前云盘（当前目录下），结果以 `DocUploaded` 事件回传。
-    pub fn upload_document(&mut self, tab_uid: u64, name: String, data: Vec<u8>) {
-        let pid = self.active_id().to_string();
+    /// 标签页小云按钮：把文档内容上传到云盘，结果以 `DocUploaded` 事件回传。
+    ///
+    /// `source` 为 `Some((provider_id, file_id))` 表示文档来自云盘工作副本（从云端打开的）：
+    /// 此时上传是「更新原文件」（云端 `rev+1`），而不是在当前目录按同名新建；否则上传为当前
+    /// 云盘当前目录下的新文件（同名则覆盖更新）。
+    pub fn upload_document(
+        &mut self,
+        tab_uid: u64,
+        name: String,
+        data: Vec<u8>,
+        source: Option<(String, String)>,
+    ) {
         self.ensure_handle();
         self.tab_upload.insert(tab_uid, TabUploadState::Uploading);
+        let (provider_id, parent, file_id) = match source {
+            Some((pid, fid)) => {
+                let parent = if pid == self.active_id() { self.cwd.clone() } else { String::new() };
+                (pid, parent, Some(fid))
+            }
+            None => (self.active_id().to_string(), self.cwd.clone(), None),
+        };
         self.send(CloudRequest::UploadDoc {
-            provider_id: pid,
-            parent: self.cwd.clone(),
+            provider_id,
+            parent,
             name,
             data,
             tag: tab_uid,
+            file_id,
         });
     }
 

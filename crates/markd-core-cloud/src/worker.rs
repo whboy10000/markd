@@ -115,7 +115,15 @@ pub enum CloudRequest {
     /// 后台线程内部回调：一轮文件夹同步结束。
     FolderSyncFinished { link_id: String, result: std::result::Result<FolderSyncReport, String> },
     /// 标签页小云按钮：把当前文档内容上传为云端文件（`tag` 为标签页 uid，用于回传结果）。
-    UploadDoc { provider_id: String, parent: String, name: String, data: Vec<u8>, tag: u64 },
+    UploadDoc {
+        provider_id: String,
+        parent: String,
+        name: String,
+        data: Vec<u8>,
+        tag: u64,
+        /// 文档来自云盘工作副本时带上原 `file_id`：优先更新该文件而不是按同名新建。
+        file_id: Option<String>,
+    },
     /// 界面同步过来的同步偏好（文档自动同步 / 文件夹自动同步 / 冲突策略）。
     SetSyncPrefs { sync_enabled: bool, auto_sync: bool, conflict_policy: ConflictPolicy },
     /// 停止线程。
@@ -444,8 +452,9 @@ impl CloudWorker {
                 data,
             } => {
                 let Some(engine) = self.engine(&provider_id) else { return };
-                match engine.save_new_file(&parent, &name, &data) {
-                    Ok(meta) => self.emit(CloudEvent::Meta { provider_id, meta }),
+                // 上传入口统一走「同名即更新」：重复上传同名文件应覆盖为新内容而不是报已存在
+                match engine.save_or_update_file(&parent, &name, &data, None) {
+                    Ok((meta, _updated)) => self.emit(CloudEvent::Meta { provider_id, meta }),
                     Err(e) => self.emit_error(&provider_id, "save_new", e),
                 }
             }
@@ -478,9 +487,10 @@ impl CloudWorker {
                 name,
                 data,
                 tag,
+                file_id,
             } => match self.engine(&provider_id) {
-                Some(engine) => match engine.save_new_file(&parent, &name, &data) {
-                    Ok(meta) => self.emit(CloudEvent::DocUploaded {
+                Some(engine) => match engine.save_or_update_file(&parent, &name, &data, file_id.as_deref()) {
+                    Ok((meta, _updated)) => self.emit(CloudEvent::DocUploaded {
                         provider_id,
                         tag,
                         name: meta.name,
