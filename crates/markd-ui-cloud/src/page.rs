@@ -5,7 +5,7 @@
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Pos2, Rect,
     Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
 use markd_core_cloud::model::{CloudFileMeta, OFFICIAL_PROVIDER_ID};
@@ -712,6 +712,7 @@ fn toolbar(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudU
             // 在列表顶部原地插入一行「新建文件夹」：默认名称已全选，直接输入即可覆盖
             state.inline.new_folder = Some("新建文件夹".to_string());
             state.inline.new_folder_fresh = true;
+            state.inline.new_file = None;
         }
         if state.uploading > 0 {
             ui.label(RichText::new(format!("正在上传 ×{}", state.uploading)).size(12.5).color(theme.accent));
@@ -819,6 +820,7 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
     let w = ui.available_width().max(320.0);
     let card_h = ui.available_height().max(220.0);
     let cols = columns(w);
+    let mut blank_menu_at: Option<Pos2> = None;
 
     egui::Frame::new()
         .fill(surface(theme))
@@ -858,9 +860,14 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
 
             let creating = state.inline.new_folder.clone();
 
-            // 加载中（正在新建文件夹时保留列表区，让新建行立即可见）
-            if state.listing && state.files.is_empty() && creating.is_none() {
-                empty_box(ui, theme, icons, true, "", "", |_, _, _| {});
+            let creating_file = state.inline.new_file.clone();
+
+            // 加载中（正在新建文件夹 / 文件时保留列表区，让新建行立即可见）
+            if state.listing && state.files.is_empty() && creating.is_none() && creating_file.is_none() {
+                let r = empty_box(ui, theme, icons, true, "", "", |_, _, _| {});
+                if r.secondary_clicked() {
+                    blank_menu_at = r.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                }
                 return;
             }
 
@@ -872,13 +879,13 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                 .cloned()
                 .collect();
 
-            if files.is_empty() && creating.is_none() {
+            if files.is_empty() && creating.is_none() && creating_file.is_none() {
                 let (title, desc) = if state.files.is_empty() {
                     ("这个文件夹还是空的", "把本地 Markdown 上传到云盘，或点击下方按钮开始")
                 } else {
                     ("没有匹配的文件", "换个关键字试试，或清空搜索框查看全部")
                 };
-                empty_box(ui, theme, icons, false, title, desc, |ui, theme, icons| {
+                let r = empty_box(ui, theme, icons, false, title, desc, |ui, theme, icons| {
                     if state.files.is_empty()
                         && btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 32.0).clicked()
                     {
@@ -889,6 +896,9 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                         }
                     }
                 });
+                if r.secondary_clicked() {
+                    blank_menu_at = r.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                }
                 return;
             }
 
@@ -906,9 +916,20 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let row_w = ui.available_width();
                     let cols = columns(row_w);
-                    // 列表顶部原地插入的「新建文件夹」行：输入名称 → 回车 / 点「创建」即建目录
-                    if let Some(name) = creating {
-                        new_folder_inline_row(ui, theme, icons, state, name, row_w, &cols);
+                    // 列表顶部原地插入的「新建文件 / 新建文件夹」行：输入名称 → 回车 / 点「创建」即创建
+                    let has_creating = creating.is_some() || creating_file.is_some();
+                    if let Some(name) = creating_file.clone() {
+                        new_entry_inline_row(ui, theme, icons, state, false, name, row_w, &cols);
+                        if !files.is_empty() || creating.is_some() {
+                            let sep = Rect::from_min_size(ui.cursor().min, vec2(row_w, 1.0));
+                            ui.painter().line_segment(
+                                [sep.left_center(), sep.right_center()],
+                                Stroke::new(1.0, hairline(theme)),
+                            );
+                        }
+                    }
+                    if let Some(name) = creating.clone() {
+                        new_entry_inline_row(ui, theme, icons, state, true, name, row_w, &cols);
                         if !files.is_empty() {
                             let sep = Rect::from_min_size(ui.cursor().min, vec2(row_w, 1.0));
                             ui.painter().line_segment(
@@ -917,8 +938,8 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                             );
                         }
                     }
-                    if files.is_empty() {
-                        // 目录原本为空、正在新建文件夹：在新建行下方给一行轻提示
+                    if files.is_empty() && has_creating {
+                        // 目录原本为空、正在新建：在新建行下方给一行轻提示
                         let (r, _) = ui.allocate_exact_size(vec2(row_w, 44.0), Sense::hover());
                         ui.painter().text(
                             pos2(r.left() + PAD_X, r.center().y),
@@ -1164,6 +1185,15 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                             );
                         }
                     }
+                    // 行尾到列表底部之间的空白：右键也能弹出菜单
+                    let used = ui.min_rect().height();
+                    let remain = (scroll_h - used).max(0.0);
+                    if remain > 1.0 {
+                        let (_, blank) = ui.allocate_exact_size(vec2(row_w, remain), Sense::click());
+                        if blank.secondary_clicked() {
+                            blank_menu_at = blank.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                        }
+                    }
                 });
 
             if let Some(id) = enter_id {
@@ -1186,6 +1216,47 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                 state.read_version(&id, rev);
             }
         });
+
+    // 列表空白处右键菜单
+    let just_opened = blank_menu_at.is_some();
+    if let Some(pos) = blank_menu_at {
+        state.blank_menu = Some(pos);
+    }
+    if let Some(pos) = state.blank_menu {
+        let (action, keep_open) = blank_context_menu(ui.ctx(), theme, pos, just_opened);
+        if !keep_open {
+            state.blank_menu = None;
+        }
+        if let Some(action) = action {
+            state.blank_menu = None;
+            match action {
+                BlankMenuAction::NewFile => {
+                    state.inline.new_file = Some("未命名.md".to_string());
+                    state.inline.new_file_fresh = true;
+                    state.inline.new_folder = None;
+                    state.inline.new_folder_fresh = false;
+                }
+                BlankMenuAction::UploadFile => {
+                    if let Some(picked) = rfd::FileDialog::new()
+                        .add_filter("Markdown", &["md", "markdown"])
+                        .pick_files()
+                    {
+                        for f in picked {
+                            state.upload_file(f);
+                        }
+                    }
+                }
+                BlankMenuAction::UploadFolder => {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        state.upload_dir(dir);
+                    }
+                }
+                BlankMenuAction::Refresh => {
+                    state.refresh();
+                }
+            }
+        }
+    }
 
     // 版本预览浮层
     if let Some((fid, rev, text)) = state.version_preview.clone() {
@@ -1217,28 +1288,32 @@ fn empty_box(
     title: &str,
     desc: &str,
     actions: impl FnOnce(&mut Ui, &Theme, &mut IconCache),
-) {
+) -> Response {
     let h = (ui.available_height() - 6.0).max(200.0);
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::top_down(Align::Center), |ui| {
-        ui.add_space((h * 0.22).min(90.0));
-        if loading {
-            let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-            let _ = rect;
-            ui.add(egui::Spinner::new().size(22.0).color(theme.accent));
-            ui.add_space(10.0);
-            ui.label(RichText::new(title).size(13.5).color(theme.dim));
-            return;
-        }
-        let (chip, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
-        ui.painter().rect_filled(chip, CornerRadius::same(14), alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }));
-        icons.paint_ui(ui, chip.shrink(14.0), "arch:cloud", 24.0, theme.accent);
-        ui.add_space(12.0);
-        ui.label(RichText::new(title).size(15.0).strong().color(theme.text));
-        ui.add_space(4.0);
-        ui.label(RichText::new(desc).size(12.5).color(theme.dim));
-        ui.add_space(12.0);
-        actions(ui, theme, icons);
-    });
+    // 先占位一块带点击感的背景：空白处右键可弹出菜单，内部按钮后注册仍然优先响应
+    let (bg_rect, bg_resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(bg_rect)
+            .layout(Layout::top_down(Align::Center)),
+    );
+    child.add_space((h * 0.22).min(90.0));
+    if loading {
+        child.add(egui::Spinner::new().size(22.0).color(theme.accent));
+        child.add_space(10.0);
+        child.label(RichText::new(title).size(13.5).color(theme.dim));
+        return bg_resp;
+    }
+    let (chip, _) = child.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+    child.painter().rect_filled(chip, CornerRadius::same(14), alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }));
+    icons.paint_ui(&mut child, chip.shrink(14.0), "arch:cloud", 24.0, theme.accent);
+    child.add_space(12.0);
+    child.label(RichText::new(title).size(15.0).strong().color(theme.text));
+    child.add_space(4.0);
+    child.label(RichText::new(desc).size(12.5).color(theme.dim));
+    child.add_space(12.0);
+    actions(&mut child, theme, icons);
+    bg_resp
 }
 
 fn cloud_dir_hint(state: &CloudUiState) -> String {
@@ -1832,17 +1907,128 @@ fn ellipsis_str(s: &str, max_chars: usize) -> String {
 }
 
 
+#[derive(Clone, Copy)]
+enum BlankMenuAction {
+    NewFile,
+    UploadFile,
+    UploadFolder,
+    Refresh,
+}
+
+/// 列表空白处右键菜单：新建文件 / 上传文件 / 上传文件夹 / 刷新。
+/// 返回 (选中的动作, 菜单是否保持打开)。
+fn blank_context_menu(
+    ctx: &egui::Context,
+    theme: &Theme,
+    click_pos: Pos2,
+    just_opened: bool,
+) -> (Option<BlankMenuAction>, bool) {
+    const MENU_W: f32 = 176.0;
+    const ITEM_H: f32 = 30.0;
+    const PAD: f32 = 6.0;
+    const EST_H: f32 = PAD * 2.0 + ITEM_H * 4.0 + 11.0;
+    let screen = ctx.viewport_rect();
+    let pos = pos2(
+        click_pos.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0)),
+        click_pos.y.clamp(screen.top() + 8.0, (screen.bottom() - EST_H - 8.0).max(screen.top() + 8.0)),
+    );
+    let dark = is_dark(theme);
+    let fill = if dark { Color32::from_rgb(30, 32, 37) } else { Color32::WHITE };
+    let border = if dark { Color32::from_rgb(58, 63, 76) } else { Color32::from_rgb(224, 228, 236) };
+    let mut action: Option<BlankMenuAction> = None;
+    let area = egui::Area::new(egui::Id::unique("cloud_blank_context_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(fill)
+                .stroke(Stroke::new(1.0, border))
+                .corner_radius(10.0)
+                .inner_margin(Margin::same(PAD as i8))
+                .shadow(egui::Shadow {
+                    offset: [0, 5],
+                    blur: 16,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 40 }),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(MENU_W - PAD * 2.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    let item = |ui: &mut Ui, label: &str| -> bool {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), ITEM_H),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(6),
+                                if dark {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                                } else {
+                                    alpha(theme.accent, 18)
+                                },
+                            );
+                        }
+                        ui.painter().text(
+                            pos2(rect.left() + 10.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(13.5),
+                            theme.text,
+                        );
+                        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                    };
+                    if item(ui, "新建文件") {
+                        action = Some(BlankMenuAction::NewFile);
+                    }
+                    if item(ui, "上传文件") {
+                        action = Some(BlankMenuAction::UploadFile);
+                    }
+                    if item(ui, "上传文件夹") {
+                        action = Some(BlankMenuAction::UploadFolder);
+                    }
+                    // 分隔线
+                    let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [pos2(sep.left() + 2.0, sep.center().y), pos2(sep.right() - 2.0, sep.center().y)],
+                        Stroke::new(1.0, hairline(theme)),
+                    );
+                    if item(ui, "刷新") {
+                        action = Some(BlankMenuAction::Refresh);
+                    }
+                });
+        });
+    let rect = area.response.rect;
+    let mut keep = true;
+    if !just_opened {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside = ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| !rect.contains(p));
+        if esc || outside {
+            keep = false;
+        }
+    }
+    if action.is_some() {
+        keep = false;
+    }
+    (action, keep)
+}
+
 // ---------------------------------------------------------------------------
 // 列表内「新建文件夹」行
 // ---------------------------------------------------------------------------
 
-/// 列表顶部原地出现的「新建文件夹」行：文件夹图标 + 自动聚焦/全选的名称输入框 +
+/// 列表顶部原地出现的「新建文件 / 新建文件夹」行：图标 + 自动聚焦/全选的名称输入框 +
 /// 时间列 + 操作列（创建 / 取消）。回车或点「创建」提交，Esc 或点「取消」关闭。
-fn new_folder_inline_row(
+fn new_entry_inline_row(
     ui: &mut Ui,
     theme: &Theme,
     icons: &mut IconCache,
     state: &mut CloudUiState,
+    is_dir: bool,
     name: String,
     row_w: f32,
     cols: &Cols,
@@ -1856,12 +2042,16 @@ fn new_folder_inline_row(
     );
     let _ = row_resp;
 
-    // 文件夹图标
+    // 图标：文件夹 / Markdown 文件
     let icon_rect = Rect::from_center_size(
         pos2(rect.left() + PAD_X + 10.0, rect.center().y),
         vec2(20.0, 20.0),
     );
-    icons.paint_ui(ui, icon_rect, "arch:folder-4-line", 19.0, theme.accent);
+    if is_dir {
+        icons.paint_ui(ui, icon_rect, "arch:folder-4-line", 19.0, theme.accent);
+    } else {
+        icons.paint_color_icon(ui, icon_rect, "arch:markdown");
+    }
 
     // 名称输入框：占满名称列（至少 160 宽）
     let box_l = rect.left() + PAD_X + 26.0;
@@ -1893,10 +2083,11 @@ fn new_folder_inline_row(
                 .min_size(vec2(inner.width(), inner.height()))
                 .align(Align2::LEFT_CENTER)
                 .desired_width(f32::INFINITY)
-                .hint_text(RichText::new("新建文件夹").size(13.5).color(theme.dim)),
+                .hint_text(RichText::new(if is_dir { "新建文件夹" } else { "新建文件.md" }).size(13.5).color(theme.dim)),
         );
         let mut has_focus = resp.has_focus();
-        if state.inline.new_folder_fresh {
+        let fresh = if is_dir { state.inline.new_folder_fresh } else { state.inline.new_file_fresh };
+        if fresh {
             // 打开首帧：聚焦并把默认名称整体选中，直接打字即可替换
             resp.request_focus();
             let id = resp.id;
@@ -1907,7 +2098,11 @@ fn new_folder_inline_row(
                 egui::text::CCursor::new(n),
             )));
             ts.store(ui.ctx(), id);
-            state.inline.new_folder_fresh = false;
+            if is_dir {
+                state.inline.new_folder_fresh = false;
+            } else {
+                state.inline.new_file_fresh = false;
+            }
             has_focus = true;
         }
         focused = has_focus;
@@ -1982,22 +2177,43 @@ fn new_folder_inline_row(
     }
 
     if cancel {
-        state.inline.new_folder = None;
-        state.inline.new_folder_fresh = false;
-        return;
-    }
-    if submit {
-        let trimmed = buf.trim().to_string();
-        if trimmed.is_empty() {
-            // 名称为空时不提交，保持输入状态
-            state.inline.new_folder = Some(buf);
-        } else if trimmed.chars().count() > 120 || trimmed.contains('/') || trimmed.contains('\\') {
-            // 非法名称：留在原地让用户修改（与云端校验口径一致）
-            state.inline.new_folder = Some(buf);
+        if is_dir {
+            state.inline.new_folder = None;
+            state.inline.new_folder_fresh = false;
         } else {
-            state.create_folder(trimmed);
+            state.inline.new_file = None;
+            state.inline.new_file_fresh = false;
         }
         return;
     }
-    state.inline.new_folder = Some(buf);
+    if submit {
+        let mut trimmed = buf.trim().to_string();
+        if !is_dir {
+            // 新建文件统一落在 Markdown 扩展名上，便于创建后直接打开
+            let lower = trimmed.to_ascii_lowercase();
+            if !lower.ends_with(".md") && !lower.ends_with(".markdown") {
+                trimmed.push_str(".md");
+            }
+        }
+        let invalid = trimmed.is_empty() || trimmed.eq_ignore_ascii_case(".md")
+            || trimmed.chars().count() > 120 || trimmed.contains('/') || trimmed.contains('\\');
+        if invalid {
+            // 名称不合法：留在原地让用户修改（与云端校验口径一致）
+            if is_dir {
+                state.inline.new_folder = Some(buf);
+            } else {
+                state.inline.new_file = Some(buf);
+            }
+        } else if is_dir {
+            state.create_folder(trimmed);
+        } else {
+            state.create_file(trimmed);
+        }
+        return;
+    }
+    if is_dir {
+        state.inline.new_folder = Some(buf);
+    } else {
+        state.inline.new_file = Some(buf);
+    }
 }

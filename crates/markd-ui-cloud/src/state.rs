@@ -64,6 +64,10 @@ pub struct InlineEdit {
     pub new_folder: Option<String>,
     /// 新建文件夹行刚打开：下一帧自动聚焦并全选默认名称。
     pub new_folder_fresh: bool,
+    /// 新建文件输入框是否展开及其内容。
+    pub new_file: Option<String>,
+    /// 新建文件行刚打开：下一帧自动聚焦并全选默认名称。
+    pub new_file_fresh: bool,
     /// 正在重命名的条目：(file_id, 输入内容)。
     pub rename: Option<(String, String)>,
     /// 正在确认删除的条目。
@@ -88,6 +92,10 @@ pub struct CloudUiState {
 
     /// 当前目录（逻辑路径，根为 ""）。
     pub cwd: String,
+    /// 列表空白处右键菜单的屏幕坐标（`None` 表示未打开）。
+    pub blank_menu: Option<egui::Pos2>,
+    /// 新建文件后待自动打开：(parent, name)。
+    pending_open_new: Option<(String, String)>,
     /// 云端列表（当前 cwd 下，含目录与文件）。
     pub files: Vec<CloudFileMeta>,
     /// 每个提供方是否已初始化用户云目录。
@@ -182,6 +190,8 @@ impl CloudUiState {
             official: None,
             official_registered: None,
             cwd: String::new(),
+            blank_menu: None,
+            pending_open_new: None,
             files: Vec::new(),
             workspace: HashMap::new(),
             initializing: false,
@@ -742,6 +752,21 @@ impl CloudUiState {
         });
     }
 
+    /// 在当前目录新建一个空的 Markdown 文件；成功后自动打开成编辑器标签页。
+    pub fn create_file(&mut self, name: String) {
+        let pid = self.active_id().to_string();
+        let parent = self.cwd.clone();
+        self.inline.new_file = None;
+        self.inline.new_file_fresh = false;
+        self.pending_open_new = Some((parent.clone(), name.clone()));
+        self.uploading += 1;
+        self.send(CloudRequest::CreateFile {
+            provider_id: pid,
+            parent,
+            name,
+        });
+    }
+
     pub fn create_folder(&mut self, name: String) {
         let pid = self.active_id().to_string();
         let parent = self.cwd.clone();
@@ -950,9 +975,14 @@ impl CloudUiState {
                     } else {
                         self.uploading = self.uploading.saturating_sub(1);
                         self.refresh();
-                        if self.files.iter().any(|f| f.name == meta.name && f.parent == meta.parent) {
-                            // 同名覆盖：提示
-                            self.last_notice = Some(format!("已上传：{}", meta.name));
+                        let created = self
+                            .pending_open_new
+                            .as_ref()
+                            .is_some_and(|(p, n)| *p == meta.parent && *n == meta.name);
+                        if created {
+                            self.pending_open_new = None;
+                            self.last_notice = Some(format!("已新建：{}", meta.name));
+                            self.open_file(&meta.file_id);
                         } else {
                             self.last_notice = Some(format!("已上传：{}", meta.name));
                         }
@@ -1020,6 +1050,10 @@ impl CloudUiState {
                 }
                 if op == "list" {
                     self.listing = false;
+                }
+                if op == "create_file" || op == "save_new" {
+                    self.pending_open_new = None;
+                    self.uploading = self.uploading.saturating_sub(1);
                 }
                 if op == "register" || op == "init_workspace" {
                     if provider_id == "official" {

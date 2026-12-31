@@ -92,6 +92,8 @@ pub enum CloudRequest {
     ListLocal { provider_id: String },
     /// 新建目录。
     Mkdir { provider_id: String, parent: String, name: String },
+    /// 新建一个空的云端 Markdown 文件（同名已存在时报错，不覆盖原内容）。
+    CreateFile { provider_id: String, parent: String, name: String },
     /// 重命名/移动。
     Rename { provider_id: String, file_id: String, parent: String, name: String },
     /// 删除。
@@ -418,6 +420,20 @@ impl CloudWorker {
                 match engine.create_folder(&parent, &name) {
                     Ok(meta) => self.emit(CloudEvent::Meta { provider_id, meta }),
                     Err(e) => self.emit_error(&provider_id, "mkdir", e),
+                }
+            }
+            CloudRequest::CreateFile { provider_id, parent, name } => {
+                let Some(engine) = self.engine(&provider_id) else { return };
+                let rel = crate::model::join_rel(&parent, &name);
+                match engine.backend().find_by_rel(&rel) {
+                    Ok(Some(m)) if !m.deleted => {
+                        self.emit_error(&provider_id, "create_file", CloudError::AlreadyExists(format!("已存在同名文件或文件夹：{name}")));
+                    }
+                    Ok(_) => match engine.save_or_update_file(&parent, &name, b"", None) {
+                        Ok((meta, _)) => self.emit(CloudEvent::Meta { provider_id, meta }),
+                        Err(e) => self.emit_error(&provider_id, "create_file", e),
+                    },
+                    Err(e) => self.emit_error(&provider_id, "create_file", e),
                 }
             }
             CloudRequest::Rename {
