@@ -185,12 +185,12 @@ fn paint_file_row_hover(ui: &mut egui::Ui, theme: &Theme) {
     }
 }
 
-/// `HOME_NAV_SECTIONS` 展平后的导航下标（最近 0 / 星标 1 / 共享 2 / 工作空间 3）。
+/// `HOME_NAV_SECTIONS` 展平后的导航下标（最近 0 / 星标 1 / 共享 2 / 工作空间 3 / 团队空间 4 / 云文件 5）。
 const HOME_NAV_STAR: usize = 1;
 const HOME_NAV_SHARE: usize = 2;
 const HOME_NAV_WORKSPACE: usize = 3;
-pub(super) const HOME_NAV_CLOUD: usize = 4;
-const HOME_NAV_TEAM: usize = 5;
+const HOME_NAV_TEAM: usize = 4;
+pub(super) const HOME_NAV_CLOUD: usize = 5;
 /// 「云盘」分组里的「标签」入口。
 const HOME_NAV_TAG: usize = 9;
 /// 「云盘」分组展平后的下标范围：我的云文档 / 知识库 / 我的设备 / 标签 / 回收站。
@@ -225,7 +225,6 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
         collapsible: Some(("arch:map-pin", 0)),
         items: &[
             ("home", "工作空间"),
-            ("cloud", "云文件"),
             ("team", "团队空间"),
         ],
     },
@@ -233,6 +232,7 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
         title: Some("云盘"),
         collapsible: Some(("arch:cloud", 1)),
         items: &[
+            ("cloud", "云文件"),
             ("folder", "我的云文档"),
             ("bulb", "知识库"),
             ("device", "我的设备"),

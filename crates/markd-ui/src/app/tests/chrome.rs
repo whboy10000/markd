@@ -688,7 +688,6 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "Cargo.toml",
         // 侧栏功能栏：保留原有分组并补上参考图里的导航项。
         "工作空间",
-        "云文件",
         "团队空间",
         "常用",
         "最近",
@@ -713,6 +712,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     );
     // 云盘/本地默认折叠：子项与默认标签都不渲染，只露出分组头。
     for text in [
+        "云文件",
         "我的云文档",
         "知识库",
         "我的设备",
@@ -738,6 +738,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     // 展开后导航变长，滚到底部检查后续导航项与默认标签。
     let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
     for text in [
+        "云文件",
         "我的云文档",
         "知识库",
         "我的设备",
@@ -1175,6 +1176,8 @@ fn home_nav_click_only_moves_highlight() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
+    // 「云文件」现在位于默认折叠的「云盘」分组内，先展开再找这一行。
+    app.home_nav_groups[1] = true;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.home_nav, 0, "默认应高亮第一项「最近」");
 
@@ -1211,7 +1214,7 @@ fn home_nav_click_only_moves_highlight() {
             modifiers: Default::default(),
         }],
     );
-    assert_eq!(app.home_nav, 4, "点击「云文件」后高亮应挪过去");
+    assert_eq!(app.home_nav, 5, "点击「云文件」后高亮应挪过去");
     assert!(app.home, "点占位导航不应离开主界面");
 }
 
@@ -1221,7 +1224,7 @@ fn home_cloud_shows_ftp_connect_form() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.home_nav = 4;
+    app.home_nav = 5;
     app.home_ftp.clear_host_for_test();
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
@@ -1279,7 +1282,7 @@ fn home_cloud_connected_browser_lists_remote_files() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.home_nav = 4;
+    app.home_nav = 5;
     use crate::remote::{EntryKind, FtpEntry};
     app.home_ftp.seed_connected_for_test(
         "/docs",
@@ -1342,7 +1345,7 @@ fn ftp_pending_open_opens_document_cleanly() {
     std::fs::write(&path, "# 远端笔记\n\n云端下载后直接打开。").unwrap();
 
     app.home = true;
-    app.home_nav = 4;
+    app.home_nav = 5;
     app.config.workspace = Some(ws.to_string_lossy().to_string());
     app.config.show_sidebar = true;
     app.config.source_mode = true;
@@ -1373,7 +1376,8 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.home_nav = 4;
+    app.home_nav = 5;
+    app.home_nav_groups[1] = true;
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
@@ -1410,7 +1414,7 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     // 点击「光压网盘」：右侧切到光鸭云盘凭证连接页。
     let pos = text_pos(&shapes, "光压网盘").expect("应有光压网盘子项");
     click(&ctx, &mut app, &mut frame, pos);
-    assert_eq!(app.home_nav, 4);
+    assert_eq!(app.home_nav, 5);
     assert_eq!(app.home_cloud_sub, 1, "应切到光压网盘子页");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "光压网盘"), "光压网盘页应显示标题");
@@ -1596,7 +1600,7 @@ fn home_star_and_share_show_placeholder() {
         }
         assert!(!has(&shapes, "最近文档"), "星标/标签页不应显示最近文档");
     }
-    for nav in [5usize, 6, 7, 8, 10] {
+    for nav in [4usize, 6, 7, 8, 10] {
         // 团队空间 / 云盘分组五项（云文件已是真实 FTP 页面）
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -3016,7 +3020,7 @@ fn workspace_upload_dialog_renders_target_preview_without_password_when_connecte
         .set_origin_for_test(&local, "192.168.10.100", 21, "root", "/home/ftpuser");
     app.config.workspace = Some(ws.to_string_lossy().to_string());
     app.home = true;
-    app.home_nav = 4;
+    app.home_nav = 5;
     app.open_workspace_upload_dialog(&ctx, local.clone());
 
     let mut shapes = Vec::new();
