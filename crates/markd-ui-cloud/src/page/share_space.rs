@@ -1,16 +1,17 @@
-//! 第三轮云盘：「分享与团队空间」面板（`CLOUD_DRIVE_P3.md` 第 5 章）。
+//! 云盘「分享链接」弹窗（`CLOUD_DRIVE_P3.md` 第 5 章）。
 //!
 //! 与云功能设置、传输队列共用同一套视觉语言：无系统标题栏、圆角卡片、主题色徽标。
 //! 所有网络请求都经 `CloudUiState::share_space_call` 交给后台 worker，结果由
-//! `CloudEvent::ApiResult / ApiError` 回写 `ShareSpaceUi`。
+//! `CloudEvent::ApiResult / ApiError` 回写 `ShareSpaceUi`。团队空间已迁到首页
+//! 侧栏「位置 → 团队空间」的独立页面（见 `team_space.rs`）。
 
 use super::settings_controls::{CsBtnKind, CsPal, cs_button, cs_icon_button, cs_label};
 use super::style::*;
 use super::*;
 
-const WIN_W: f32 = 760.0;
+const WIN_W: f32 = 720.0;
 
-fn jstr(v: &serde_json::Value, key: &str) -> String {
+pub(super) fn jstr(v: &serde_json::Value, key: &str) -> String {
     match v.get(key) {
         Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Number(n)) => n.to_string(),
@@ -19,15 +20,15 @@ fn jstr(v: &serde_json::Value, key: &str) -> String {
     }
 }
 
-fn jopt(v: &serde_json::Value, key: &str) -> Option<String> {
+pub(super) fn jopt(v: &serde_json::Value, key: &str) -> Option<String> {
     let s = jstr(v, key);
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn fmt_ms(ms: Option<i64>) -> String {
+pub(super) fn fmt_ms(ms: Option<i64>) -> String {
     let Some(ms) = ms else { return "永久".into() };
     let secs = ms / 1000;
-    // 轻量时间格式：YYYY-MM-DD HH:MM（UTC 偏移估算不做时区库依赖，仅展示日期）
+    // 轻量时间格式：YYYY-MM-DD（UTC 偏移估算不做时区库依赖，仅展示日期）
     let days = secs.div_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
@@ -46,7 +47,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn role_label(role: &str) -> &'static str {
+pub(super) fn role_label(role: &str) -> &'static str {
     match role {
         "owner" => "所有者",
         "admin" => "管理员",
@@ -100,7 +101,18 @@ fn text_input(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password:
     ui.add(ed);
 }
 
-/// 分享与团队空间弹窗。
+pub(super) fn short_id(id: &str) -> String {
+    if id.len() > 8 { format!("{}…", &id[..8]) } else { id.to_string() }
+}
+
+pub(super) fn now_millis_local() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 分享链接弹窗。
 pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut CloudUiState) {
     if !state.share_space.open {
         return;
@@ -113,10 +125,7 @@ pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut
     };
     let win_frame = egui::Frame::new()
         .fill(pal.panel)
-        .stroke(Stroke::new(
-            1.0,
-            if is_dark(theme) { pal.border_strong } else { pal.border_strong },
-        ))
+        .stroke(Stroke::new(1.0, pal.border_strong))
         .corner_radius(18.0)
         .inner_margin(Margin::same(0))
         .shadow(egui::Shadow {
@@ -127,7 +136,7 @@ pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut
         });
 
     let mut close = false;
-    egui::Window::new("分享与团队空间")
+    egui::Window::new("分享链接")
         .id(egui::Id::unique("cloud_share_space_panel"))
         .title_bar(false)
         .collapsible(false)
@@ -145,7 +154,7 @@ pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut
                     left: 20,
                     right: 14,
                     top: 16,
-                    bottom: 10,
+                    bottom: 12,
                 })
                 .show(ui, |ui| {
                     ui.set_width(WIN_W - 34.0);
@@ -164,10 +173,10 @@ pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut
                         ui.add_space(11.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
-                            cs_label(ui, "分享与团队空间", 16.0, pal.text, true);
+                            cs_label(ui, "分享链接", 16.0, pal.text, true);
                             cs_label(
                                 ui,
-                                "创建并管理分享链接，邀请协作者加入团队空间",
+                                "创建并管理文件分享链接，可设置访问密码、有效期与下载上限",
                                 11.0,
                                 pal.muted_text,
                                 false,
@@ -181,27 +190,6 @@ pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut
                                 state.refresh_share_space();
                             }
                         });
-                    });
-                    ui.add_space(12.0);
-                    // Tabs
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for (i, label) in ["分享链接", "团队空间"].iter().enumerate() {
-                            let active = state.share_space.tab as usize == i;
-                            let text = if active {
-                                format!("{label}  ")
-                            } else {
-                                format!("{label}  ")
-                            };
-                            let kind = if active {
-                                CsBtnKind::Primary
-                            } else {
-                                CsBtnKind::Text
-                            };
-                            if cs_button(ui, &pal, &text, kind, 28.0).clicked() {
-                                state.share_space.tab = i as u8;
-                            }
-                        }
                     });
                 });
 
@@ -260,11 +248,7 @@ pub(super) fn share_space_dialog(ctx: &egui::Context, theme: &Theme, state: &mut
                         .show(ui, |ui| {
                             ui.set_width(WIN_W - 40.0);
                             ui.spacing_mut().item_spacing = vec2(0.0, 9.0);
-                            if state.share_space.tab == 0 {
-                                share_tab(ui, theme, &pal, state);
-                            } else {
-                                space_tab(ui, theme, &pal, state);
-                            }
+                            share_tab(ui, theme, &pal, state);
                         });
                 });
         });
@@ -292,18 +276,6 @@ fn share_tab(ui: &mut Ui, theme: &Theme, pal: &CsPal, state: &mut CloudUiState) 
                 }
             } else {
                 pill(ui, &ss.share_file_name, pal.brand);
-            }
-            let scope_text = if ss.share_scope_kind == "space" {
-                "范围：团队空间"
-            } else {
-                "范围：个人云盘"
-            };
-            if cs_button(ui, pal, scope_text, CsBtnKind::Outline, 26.0).clicked() {
-                state.share_space.share_scope_kind = if ss.share_scope_kind == "space" {
-                    "personal".into()
-                } else {
-                    "space".into()
-                };
             }
         });
         ui.horizontal(|ui| {
@@ -436,276 +408,4 @@ fn share_tab(ui: &mut Ui, theme: &Theme, pal: &CsPal, state: &mut CloudUiState) 
         });
     }
     let _ = theme;
-}
-
-fn space_tab(ui: &mut Ui, theme: &Theme, pal: &CsPal, state: &mut CloudUiState) {
-    let _ = theme;
-    let ss = state.share_space.clone();
-    // ── 团队空间列表 ──
-    ui.horizontal(|ui| {
-        cs_label(ui, "我的团队空间", 13.0, pal.text, true);
-        ui.add_space(6.0);
-        cs_label(ui, &format!("共 {} 个", ss.spaces.len()), 11.0, pal.muted_text, false);
-        if ss.loading {
-            ui.add_space(6.0);
-            ui.add(egui::Spinner::new().size(12.0).color(pal.brand));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ss.space_id.is_some()
-                && cs_button(ui, pal, "返回个人", CsBtnKind::Text, 24.0).clicked()
-            {
-                state.select_space(None);
-            }
-        });
-    });
-    if ss.spaces.is_empty() {
-        egui::Frame::new()
-            .fill(pal.surface_soft)
-            .corner_radius(12.0)
-            .inner_margin(Margin::same(16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                cs_label(ui, "还没有加入任何团队空间，可在下方创建或粘贴邀请链接加入", 12.0, pal.muted_text, false);
-            });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for sp in &ss.spaces {
-                let sid = jstr(sp, "space_id");
-                let name = jstr(sp, "name");
-                let role = jstr(sp, "role");
-                let active = ss.space_id.as_deref() == Some(sid.as_str());
-                let kind = if active { CsBtnKind::Primary } else { CsBtnKind::Outline };
-                if cs_button(ui, pal, &format!("{name} · {}", role_label(&role)), kind, 28.0).clicked() {
-                    if active {
-                        state.select_space(None);
-                    } else {
-                        state.select_space(Some(sid));
-                    }
-                }
-            }
-        });
-    }
-
-    // ── 新建团队空间 ──
-    card_frame(pal).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        cs_label(ui, "新建团队空间", 12.5, pal.text, true);
-        ui.add_space(7.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let mut name = ss.new_space_name.clone();
-            text_input(ui, &mut name, "空间名称", 180.0, false);
-            if name != ss.new_space_name { state.share_space.new_space_name = name; }
-            let mut desc = ss.new_space_desc.clone();
-            text_input(ui, &mut desc, "简介（可选）", 260.0, false);
-            if desc != ss.new_space_desc { state.share_space.new_space_desc = desc; }
-            if cs_button(ui, pal, "创建", CsBtnKind::Primary, 28.0).clicked() {
-                state.submit_space_create();
-            }
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            cs_label(ui, "加入空间", 11.5, pal.muted_text, false);
-            let mut tok = ss.invite_token_input.clone();
-            text_input(ui, &mut tok, "粘贴邀请链接或令牌", 240.0, false);
-            if tok != ss.invite_token_input { state.share_space.invite_token_input = tok; }
-            if cs_button(ui, pal, "接受邀请", CsBtnKind::Outline, 26.0).clicked() {
-                state.submit_invite_accept();
-            }
-        });
-    });
-
-    if ss.space_id.is_none() {
-        return;
-    }
-    let current_name = ss
-        .spaces
-        .iter()
-        .find(|sp| jstr(sp, "space_id") == ss.space_id.clone().unwrap_or_default())
-        .map(|sp| jstr(sp, "name"))
-        .unwrap_or_else(|| "团队空间".into());
-
-    // ── 成员管理 ──
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        cs_label(ui, &format!("{current_name} · 成员（{}）", ss.members.len()), 13.0, pal.text, true);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if cs_button(ui, pal, "删除空间", CsBtnKind::DangerText, 24.0).clicked() {
-                if let Some(sid) = ss.space_id.clone() {
-                    state.share_space_call("space_delete", serde_json::json!({"space_id": sid}));
-                }
-            }
-            if cs_button(ui, pal, "退出空间", CsBtnKind::DangerSoft, 24.0).clicked() {
-                if let Some(sid) = ss.space_id.clone() {
-                    state.share_space_call("space_leave", serde_json::json!({"space_id": sid}));
-                }
-            }
-        });
-    });
-    for m in &ss.members {
-        let uid = m.get("user_id").and_then(|v| v.as_i64()).unwrap_or(0);
-        let role = jstr(m, "role");
-        let nickname = {
-            let n = jstr(m, "nickname");
-            if n.is_empty() { jstr(m, "username") } else { n }
-        };
-        let email = jstr(m, "email");
-        card_frame(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                cs_label(ui, &format!("#{uid} {nickname}"), 12.0, pal.text, true);
-                if !email.is_empty() {
-                    cs_label(ui, &email, 11.0, pal.muted_text, false);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if role != "owner" {
-                        if cs_button(ui, pal, "移除", CsBtnKind::DangerText, 24.0).clicked() {
-                            state.share_space_call(
-                                "space_member_remove",
-                                serde_json::json!({"space_id": ss.space_id, "user_id": uid}),
-                            );
-                        }
-                    }
-                    // 简化角色切换：查看 → 编辑 → 管理 循环
-                    let next = match role.as_str() {
-                        "viewer" => "editor",
-                        "editor" => "admin",
-                        "admin" => "viewer",
-                        _ => "",
-                    };
-                    if !next.is_empty() {
-                        if cs_button(ui, pal, &format!("{} → {}", role_label(&role), role_label(next)), CsBtnKind::Outline, 24.0).clicked() {
-                            state.share_space_call(
-                                "space_member_role",
-                                serde_json::json!({"space_id": ss.space_id, "user_id": uid, "role": next}),
-                            );
-                        }
-                    }
-                    pill(ui, role_label(&role), pal.brand);
-                });
-            });
-        });
-    }
-
-    // ── 邀请链接 ──
-    ui.add_space(4.0);
-    cs_label(ui, "邀请链接", 13.0, pal.text, true);
-    card_frame(pal).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            cs_label(ui, "角色", 11.5, pal.muted_text, false);
-            for r in ["viewer", "editor", "admin"] {
-                let active = ss.invite_role.as_str() == r || (ss.invite_role.is_empty() && r == "viewer");
-                let kind = if active { CsBtnKind::Primary } else { CsBtnKind::Outline };
-                if cs_button(ui, pal, role_label(r), kind, 26.0).clicked() {
-                    state.share_space.invite_role = r.into();
-                }
-            }
-            cs_label(ui, "次数上限", 11.5, pal.muted_text, false);
-            let mut maxu = ss.invite_max_uses.clone();
-            text_input(ui, &mut maxu, "不限", 70.0, false);
-            if maxu != ss.invite_max_uses { state.share_space.invite_max_uses = maxu; }
-            if cs_button(ui, pal, "生成邀请链接", CsBtnKind::Primary, 28.0).clicked() {
-                state.submit_invite_create();
-            }
-        });
-        if let Some(link) = ss.invite_link {
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                cs_label(ui, "链接", 11.5, pal.muted_text, false);
-                ui.add(egui::Label::new(RichText::new(link.clone()).size(11.5).color(pal.brand)).wrap());
-                if cs_button(ui, pal, "复制", CsBtnKind::Outline, 24.0).clicked() {
-                    ui.ctx().copy_text(link.clone());
-                    state.last_notice = Some("邀请链接已复制".into());
-                }
-            });
-        }
-    });
-    for inv in &ss.invites {
-        let iid = jstr(inv, "invite_id");
-        let role = jstr(inv, "role");
-        let expires = inv.get("expires_at_ms").and_then(|v| v.as_i64());
-        let max_uses = jopt(inv, "max_uses");
-        let used = jstr(inv, "used_count");
-        let revoked = inv.get("revoked_at_ms").map(|v| !v.is_null()).unwrap_or(false);
-        let expired = expires.is_some_and(|t| t < now_millis_local());
-        let (label, color) = if revoked {
-            ("已撤销", Color32::from_rgb(148, 163, 184))
-        } else if expired {
-            ("已过期", Color32::from_rgb(217, 119, 6))
-        } else if max_uses.as_deref().and_then(|m| m.parse::<i32>().ok()).is_some_and(|m| used.parse::<i32>().unwrap_or(0) >= m) {
-            ("已满额", Color32::from_rgb(217, 119, 6))
-        } else {
-            ("可用", Color32::from_rgb(22, 163, 74))
-        };
-        card_frame(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                pill(ui, &format!("{} · {}", role_label(&role), label), color);
-                cs_label(ui, &format!("到期 {}", fmt_ms(expires)), 11.0, pal.muted_text, false);
-                let use_text = match max_uses {
-                    Some(m) => format!("已用 {used}/{m}"),
-                    None => format!("已用 {used}"),
-                };
-                cs_label(ui, &use_text, 11.0, pal.muted_text, false);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !revoked {
-                        if cs_button(ui, pal, "撤销", CsBtnKind::DangerText, 24.0).clicked() {
-                            state.share_space_call(
-                                "space_invite_revoke",
-                                serde_json::json!({"space_id": ss.space_id, "invite_id": iid}),
-                            );
-                        }
-                    }
-                });
-            });
-        });
-    }
-
-    // ── 空间文件（只读浏览） ──
-    ui.add_space(4.0);
-    cs_label(ui, &format!("空间文件（{}）", ss.space_files.len()), 13.0, pal.text, true);
-    if ss.space_files.is_empty() {
-        egui::Frame::new()
-            .fill(pal.surface_soft)
-            .corner_radius(12.0)
-            .inner_margin(Margin::same(16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                cs_label(ui, "空间里还没有文件", 12.0, pal.muted_text, false);
-            });
-    }
-    for f in &ss.space_files {
-        let name = jstr(f, "name");
-        let rel = jstr(f, "rel_path");
-        let is_dir = jstr(f, "is_dir") == "true";
-        let size = f.get("size").and_then(|v| v.as_i64()).unwrap_or(0);
-        card_frame(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                cs_label(ui, if is_dir { "目录" } else { "文件" }, 10.5, pal.muted_text, false);
-                cs_label(ui, &name, 12.0, pal.text, true);
-                cs_label(ui, &rel, 11.0, pal.muted_text, false);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !is_dir {
-                        cs_label(ui, &format!("{} B", size), 11.0, pal.muted_text, false);
-                    }
-                });
-            });
-        });
-    }
-}
-
-fn short_id(id: &str) -> String {
-    if id.len() > 8 { format!("{}…", &id[..8]) } else { id.to_string() }
-}
-
-fn now_millis_local() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }

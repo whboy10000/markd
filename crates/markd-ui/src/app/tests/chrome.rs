@@ -712,8 +712,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     // 默认状态对齐 sidebar.html：位置/云盘展开，本地折叠；标签与云文件子项默认收起。
     for text in [
         "云文件",
-        "我的云文档",
-        "知识库",
+        "知识群",
         "我的设备",
         "标签",
         "回收站",
@@ -744,7 +743,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "点击「云盘」分组头应折叠云盘分组"
     );
     let shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
-    for text in ["云文件", "我的云文档", "知识库", "我的设备", "标签", "回收站"] {
+    for text in ["云文件", "知识群", "我的设备", "标签", "回收站"] {
         assert!(!has_in(&shapes, text), "折叠云盘后不应渲染「{text}」");
     }
 
@@ -755,8 +754,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
     for text in [
         "云文件",
-        "我的云文档",
-        "知识库",
+        "知识群",
         "我的设备",
         "标签",
         "回收站",
@@ -852,7 +850,7 @@ fn home_file_row_hover_bg_is_f5f5f5() {
 fn home_tags_plus_opens_new_tag_dialog_and_saves_tag() {
     let ctx = egui::Context::default();
     let mut app = test_app();
-    app.home_nav = 9; // 标签
+    app.home_nav = 8; // 标签
     let mut frame = eframe::Frame::_new_kittest();
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
@@ -1598,7 +1596,7 @@ fn home_star_and_share_show_placeholder() {
     app.config
         .file_tags
         .insert(doc.clone(), vec!["DS".to_string()]);
-    for nav in [1usize, 9] {
+    for nav in [1usize, 8] {
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
         let want = if nav == 1 { "星标" } else { "所有标签" };
@@ -1615,13 +1613,22 @@ fn home_star_and_share_show_placeholder() {
                 assert!(has(&shapes, col), "星标页表头应与最近页一致，显示「{col}」");
             }
         }
-        if nav == 9 {
+        if nav == 8 {
             assert!(has(&shapes, "DS"), "标签页应显示用户添加的标签");
         }
         assert!(!has(&shapes, "最近文档"), "星标/标签页不应显示最近文档");
     }
-    for nav in [4usize, 6, 7, 8, 10] {
-        // 团队空间 / 云盘分组五项（云文件已是真实 FTP 页面）
+    // 团队空间已迁到独立页面：未登录时展示登录引导（不再落到占位提示）。
+    app.home_nav = 4;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        has(&shapes, "登录 Markd 账号后使用团队空间"),
+        "团队空间页应展示登录引导或空间内容"
+    );
+    assert!(!has(&shapes, "正在开发中，请稍后"), "团队空间不应再是占位页");
+    assert!(!has(&shapes, "最近文档"), "团队空间页不应显示最近文档");
+    for nav in [6usize, 7, 9] {
+        // 云盘分组（云文件已是真实云盘页面，标签页单独测试）
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
         assert!(

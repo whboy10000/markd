@@ -208,13 +208,13 @@ impl TransferTaskState {
     }
 }
 
-/// 第三轮云盘「分享与团队空间」面板状态（设计文档 CLOUD_DRIVE_P3 §5）。
+/// 云盘「分享链接」弹窗与「团队空间」页面共用的状态（设计文档 CLOUD_DRIVE_P3 §5）。
 #[derive(Clone, Debug, Default)]
 pub struct ShareSpaceUi {
     pub open: bool,
-    /// 0 = 分享，1 = 团队空间。
-    pub tab: u8,
     pub loading: bool,
+    /// 团队空间页面是否已经发起过首次加载（避免每帧重复拉取）。
+    pub team_loaded: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
     pub base_url: String,
@@ -226,7 +226,6 @@ pub struct ShareSpaceUi {
     pub space_files: Vec<serde_json::Value>,
     pub share_file_id: String,
     pub share_file_name: String,
-    pub share_scope_kind: String,
     pub share_password: String,
     pub share_expires_hours: String,
     pub share_allow_download: bool,
@@ -1811,10 +1810,9 @@ impl CloudUiState {
         }
     }
 
-    /// 打开「分享与团队空间」面板并拉取列表；`tab`: 0 分享、1 团队空间。
-    pub fn share_space_open(&mut self, tab: u8) {
+    /// 打开「分享链接」弹窗并拉取分享列表。
+    pub fn share_space_open(&mut self) {
         self.share_space.open = true;
-        self.share_space.tab = tab;
         self.share_space.error = None;
         self.share_space.notice = None;
         self.share_space.base_url = self
@@ -1827,10 +1825,9 @@ impl CloudUiState {
 
     /// 从文件右键「分享」进入：预填该文件并打开分享面板。
     pub fn share_space_open_for_file(&mut self, file_id: &str, name: &str) {
-        self.share_space_open(0);
+        self.share_space_open();
         self.share_space.share_file_id = file_id.to_string();
         self.share_space.share_file_name = name.to_string();
-        self.share_space.share_scope_kind = "personal".into();
     }
 
     pub fn share_space_close(&mut self) {
@@ -1839,9 +1836,30 @@ impl CloudUiState {
         self.share_space.notice = None;
     }
 
+    /// 只刷新分享链接列表（「分享链接」弹窗用）。
     pub fn refresh_share_space(&mut self) {
         self.share_space.loading = true;
         self.share_space_call("share_list", serde_json::json!({}));
+    }
+
+    /// 首次进入「团队空间」页面时按需拉取一次数据。
+    pub fn ensure_team_space_loaded(&mut self) {
+        if self.share_space.team_loaded {
+            return;
+        }
+        self.share_space.team_loaded = true;
+        self.refresh_team_space();
+    }
+
+    /// 刷新「团队空间」页面：空间列表、当前空间成员 / 邀请 / 文件。
+    pub fn refresh_team_space(&mut self) {
+        self.share_space.loading = true;
+        self.share_space.error = None;
+        self.share_space.base_url = self
+            .official
+            .as_ref()
+            .map(|o| o.base_url.trim_end_matches('/').to_string())
+            .unwrap_or_default();
         self.share_space_call("space_list", serde_json::json!({}));
         if let Some(sid) = self.share_space.space_id.clone() {
             self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
@@ -1879,7 +1897,7 @@ impl CloudUiState {
         }
     }
 
-    /// 按当前表单创建分享链接。
+    /// 按当前表单创建分享链接（个人云盘文件）。
     pub fn submit_share_create(&mut self) {
         let file_id = self.share_space.share_file_id.trim().to_string();
         if file_id.is_empty() {
@@ -1888,16 +1906,9 @@ impl CloudUiState {
         }
         let mut req = serde_json::json!({
             "file_id": file_id,
-            "scope_kind": if self.share_space.share_scope_kind == "space" { "space" } else { "personal" },
+            "scope_kind": "personal",
             "allow_download": self.share_space.share_allow_download,
         });
-        if self.share_space.share_scope_kind == "space" {
-            let Some(sid) = self.share_space.space_id.clone() else {
-                self.share_space.error = Some("请选择团队空间后再创建空间内分享".into());
-                return;
-            };
-            req["space_id"] = serde_json::json!(sid);
-        }
         let pwd = self.share_space.share_password.trim();
         if !pwd.is_empty() {
             req["password"] = serde_json::json!(pwd);
@@ -1988,10 +1999,12 @@ impl CloudUiState {
             None => {
                 self.official = None;
                 self.official_registered = None;
+                self.reset_team_space_cache();
             }
             Some(a) => {
                 let key = format!("{}|{}|{}", a.base_url, a.token, a.device_name);
                 if self.official_registered.as_deref() != Some(key.as_str()) {
+                    self.reset_team_space_cache();
                     self.send(CloudRequest::RegisterOfficial {
                         base_url: a.base_url.clone(),
                         token: a.token.clone(),
@@ -2008,6 +2021,20 @@ impl CloudUiState {
                 self.official = Some(a);
             }
         }
+    }
+
+    /// 账号登录态切换时清空团队空间缓存，回到页面后重新拉取。
+    fn reset_team_space_cache(&mut self) {
+        let ss = &mut self.share_space;
+        ss.team_loaded = false;
+        ss.spaces.clear();
+        ss.space_id = None;
+        ss.members.clear();
+        ss.invites.clear();
+        ss.space_files.clear();
+        ss.invite_link = None;
+        ss.error = None;
+        ss.notice = None;
     }
 
     /// 重新加载 providers.json 并把新出现的自定义云盘注册进后台线程。
@@ -3716,8 +3743,10 @@ impl CloudUiState {
                     let msg = friendly_cloud_error(&message);
                     self.share_space.loading = false;
                     self.share_space.error = Some(msg.clone());
-                    if !self.share_space.open {
-                        self.last_error = Some(format!("分享 / 团队空间：{msg}"));
+                    // 分享弹窗关闭后的异步错误落到云盘页横幅；团队空间页自己展示
+                    // `share_space.error`，不再污染云盘页的 last_error。
+                    if !self.share_space.open && !op.starts_with("space_") {
+                        self.last_error = Some(format!("分享：{msg}"));
                     }
                 }
                 let _ = op;

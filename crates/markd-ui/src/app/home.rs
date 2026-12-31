@@ -366,13 +366,13 @@ const HOME_NAV_WORKSPACE: usize = 3;
 const HOME_NAV_TEAM: usize = 4;
 pub(super) const HOME_NAV_CLOUD: usize = 5;
 /// 「云盘」分组里的「标签」入口。
-const HOME_NAV_TAG: usize = 9;
-/// 「云盘」分组展平后的下标范围：我的云文档 / 知识库 / 我的设备 / 标签 / 回收站。
+const HOME_NAV_TAG: usize = 8;
+/// 「云盘」分组展平后的下标范围：知识群 / 我的设备 / 标签 / 回收站。
 const HOME_NAV_DRIVE_FIRST: usize = 6;
-const HOME_NAV_DRIVE_LAST: usize = 10;
+const HOME_NAV_DRIVE_LAST: usize = 9;
 /// 「本地」分组：桌面 / 文稿。
-pub(super) const HOME_NAV_DESKTOP: usize = 11;
-pub(super) const HOME_NAV_DOCUMENTS: usize = 12;
+pub(super) const HOME_NAV_DESKTOP: usize = 10;
+pub(super) const HOME_NAV_DOCUMENTS: usize = 11;
 /// 「云文件」分组下的子页面：云服务器（FTP）/ 光压网盘（光鸭云盘）。
 const HOME_CLOUD_SUB_FTP: usize = 0;
 const HOME_CLOUD_SUB_DRIVE: usize = 1;
@@ -407,8 +407,7 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
         collapsible: Some(("arch:cloud", 1)),
         items: &[
             ("cloud", "云文件"),
-            ("folder", "我的云文档"),
-            ("bulb", "知识库"),
+            ("bulb", "知识群"),
             ("device", "我的设备"),
             ("tag", "标签"),
             ("trash", "回收站"),
@@ -2281,6 +2280,16 @@ impl MarkdApp {
                     }
                     return;
                 }
+                if nav == HOME_NAV_TEAM {
+                    for a in markd_ui_cloud::team_space_page(ui, theme, cloud_state) {
+                        match a {
+                            markd_ui_cloud::CloudPageAction::ManageProviders => cloud_open_settings = true,
+                            markd_ui_cloud::CloudPageAction::LoginOfficial => cloud_login = true,
+                            markd_ui_cloud::CloudPageAction::None => {}
+                        }
+                    }
+                    return;
+                }
                 if nav == HOME_NAV_TAG {
                     tags_page(
                         ui,
@@ -2293,8 +2302,8 @@ impl MarkdApp {
                     return;
                 }
                 let drive_item = (HOME_NAV_DRIVE_FIRST..=HOME_NAV_DRIVE_LAST).contains(&nav);
-                if matches!(nav, HOME_NAV_SHARE | HOME_NAV_CLOUD | HOME_NAV_TEAM) || drive_item {
-                    let msg = if matches!(nav, HOME_NAV_CLOUD | HOME_NAV_TEAM) || drive_item {
+                if matches!(nav, HOME_NAV_SHARE | HOME_NAV_CLOUD) || drive_item {
+                    let msg = if nav == HOME_NAV_CLOUD || drive_item {
                         "正在开发中，请稍后"
                     } else {
                         "功能开发中，请稍后"

@@ -56,7 +56,9 @@ mod settings;
 mod settings_controls;
 mod share_space;
 mod style;
+mod team_space;
 mod view;
 
 pub use dialogs::tab_upload_dialog;
+pub use team_space::team_space_page;
 pub use view::cloud_page;
