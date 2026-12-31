@@ -2182,16 +2182,16 @@ fn export_cloud_file(menu: &ItemMenuState, format: ExportFormat, state: &mut Clo
     state.export_file(&menu.file_id, menu.rev, &menu.name, format, dst);
 }
 
-/// 链接路径：逐段做最小百分号转义（空格 / 中文等保留可读字符，只转义分隔与保留字符）。
+/// 链接路径：逐字符做最小百分号转义（空格 / 中文等保留可读字符，只转义分隔与保留字符）。
 fn encode_link_path(rel: &str) -> String {
     let mut out = String::new();
-    for b in rel.as_bytes() {
-        match *b {
-            b' ' => out.push_str("%20"),
-            b'#' => out.push_str("%23"),
-            b'?' => out.push_str("%3F"),
-            b'%' => out.push_str("%25"),
-            _ => out.push(*b as char),
+    for ch in rel.chars() {
+        match ch {
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            '%' => out.push_str("%25"),
+            _ => out.push(ch),
         }
     }
     out
@@ -3251,5 +3251,26 @@ fn new_entry_inline_row(
         state.inline.new_folder = Some(buf);
     } else {
         state.inline.new_file = Some(buf);
+    }
+}
+
+
+#[cfg(test)]
+mod link_encode_tests {
+    use super::encode_link_path;
+
+    #[test]
+    fn encode_link_path_preserves_chinese_utf8() {
+        let rel = "资料/day03-LangChain与向量数据库.md";
+        assert_eq!(encode_link_path(rel), rel);
+        assert!(encode_link_path(rel).chars().any(|c| c == '与'));
+    }
+
+    #[test]
+    fn encode_link_path_escapes_reserved_chars_only() {
+        assert_eq!(
+            encode_link_path("笔记/a b#c?d%e/中文.md"),
+            "笔记/a%20b%23c%3Fd%25e/中文.md"
+        );
     }
 }
