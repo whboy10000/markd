@@ -693,10 +693,9 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "最近",
         "星标",
         "共享",
-        // 三个可折叠分组头默认都在（位置默认展开，云盘/本地默认折叠）。
+        // 折叠分组头：位置/云盘默认展开，本地折叠（在导航滚动区底部，滚动后可看到）。
         "位置",
         "云盘",
-        "本地",
     ] {
         assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
     }
@@ -710,7 +709,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
         )),
         "主界面底部不应再显示汇总提示栏"
     );
-    // 云盘/本地默认折叠：子项与默认标签都不渲染，只露出分组头。
+    // 默认状态对齐 sidebar.html：位置/云盘展开，本地折叠；标签与云文件子项默认收起。
     for text in [
         "云文件",
         "我的云文档",
@@ -718,24 +717,41 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "我的设备",
         "标签",
         "回收站",
+    ] {
+        assert!(has_in(&shapes, text), "默认展开的云盘分组应渲染「{text}」");
+    }
+    for text in [
+        "Markd 云盘",
+        "云服务器",
+        "光压网盘",
         "桌面",
         "文稿",
         "红色",
         "橙色",
     ] {
-        assert!(!has_in(&shapes, text), "默认折叠分组里的「{text}」不应渲染");
+        assert!(
+            !has_in(&shapes, text),
+            "默认收起的分组/标签子项「{text}」不应渲染"
+        );
     }
 
-    // 点「云盘」分组头展开：只展开云盘，本地仍保持折叠。
+    // 点「云盘」分组头折叠：子项隐藏，其它分组保持不变。
     let p = center_in(&shapes, "云盘");
     click_sidebar_text(&ctx, &mut app, &mut frame, p);
     assert_eq!(
         app.home_nav_groups,
-        [true, true, false],
-        "点击「云盘」分组头应只展开云盘分组"
+        [true, false, false],
+        "点击「云盘」分组头应折叠云盘分组"
     );
+    let shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    for text in ["云文件", "我的云文档", "知识库", "我的设备", "标签", "回收站"] {
+        assert!(!has_in(&shapes, text), "折叠云盘后不应渲染「{text}」");
+    }
 
-    // 展开后导航变长，滚到底部检查后续导航项与默认标签。
+    // 再点「云盘」重新展开，滚动检查后续导航项与本地分组。
+    let p = center_in(&shapes, "云盘");
+    click_sidebar_text(&ctx, &mut app, &mut frame, p);
+    assert_eq!(app.home_nav_groups, [true, true, false]);
     let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
     for text in [
         "云文件",
@@ -743,18 +759,21 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "知识库",
         "我的设备",
         "标签",
-        "红色",
-        "橙色",
-        "黄色",
-        "绿色",
-        "蓝色",
-        "灰色",
         "回收站",
         "本地",
     ] {
+        assert!(has_in(&shapes, text), "展开后应渲染导航项「{text}」");
+    }
+
+    // 点「标签」展开二级标签列表：默认彩色标签出现。
+    let p = center_in(&shapes, "标签");
+    click_sidebar_text(&ctx, &mut app, &mut frame, p);
+    assert!(app.home_tags_expanded, "点击「标签」应展开默认标签列表");
+    let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
+    for text in ["红色", "橙色", "黄色", "绿色", "蓝色", "灰色"] {
         assert!(
             has_in(&shapes, text),
-            "滚动后应渲染当前视口外的导航项或默认标签「{text}」"
+            "展开标签后应渲染默认标签「{text}」"
         );
     }
 
@@ -1378,6 +1397,7 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     let mut frame = eframe::Frame::_new_kittest();
     app.home_nav = 5;
     app.home_nav_groups[1] = true;
+    app.home_cloud_expanded = true;
     let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
@@ -1406,7 +1426,7 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
 
     // 默认展开：侧栏能看到两个子项，右侧默认是云服务器（FTP）。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(app.home_cloud_expanded, "云文件分组默认应展开");
+    assert!(app.home_cloud_expanded, "云文件分组应处于展开态");
     assert!(has(&shapes, "云服务器"), "展开后应显示「云服务器」子项");
     assert!(has(&shapes, "光压网盘"), "展开后应显示「光压网盘」子项");
     assert!(has(&shapes, "连接远程服务器"), "默认子页应是 FTP 连接页");
@@ -2520,29 +2540,28 @@ fn home_nav_row_keeps_gap_from_floating_scrollbar() {
     let row = all
         .iter()
         .find(|r| {
-            r.stroke.width == 0.0
-                && r.corner_radius.nw == 6
-                && (r.rect.height() - 30.0).abs() < 0.5
+            r.stroke.width > 0.5
+                && r.corner_radius.nw == 10
+                && (r.rect.height() - 36.0).abs() < 0.5
                 && r.rect.left() < star_label.x
                 && r.rect.right() > star_label.x
                 && (r.rect.top()..=r.rect.bottom()).contains(&star_label.y)
         })
-        .expect("选中的导航项应画出圆角背景盒子");
+        .expect("选中的导航项应画出 36 高、圆角 10 的渐变背景盒子");
     let card = all
         .iter()
         .find(|r| {
             r.stroke.width > 0.5
-                && r.corner_radius.nw == 8
+                && r.corner_radius.nw == 22
                 && r.rect.left() < 30.0
                 && r.rect.width() < 500.0
                 && r.rect.height() > 200.0
         })
-        .expect("主界面左侧应有圆角卡片边框");
-    let pad = markd_platform::display::cm_to_pt_for_window(&ctx, 0.5);
-    let gap = card.rect.right() - pad - row.rect.right();
+        .expect("主界面左侧应有圆角 22 的浮动卡片边框");
+    let gap = card.rect.right() - row.rect.right();
     assert!(
-        (9.0..=14.0).contains(&gap),
-        "导航背景盒子右缘与滚动条之间应留约 12pt 空隙，实际 {gap:.2}"
+        (10.0..=16.0).contains(&gap),
+        "导航背景盒子右缘与卡片边/滚动条之间应留约 12pt 空隙，实际 {gap:.2}"
     );
 }
 
