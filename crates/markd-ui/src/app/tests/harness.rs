@@ -71,6 +71,7 @@ pub(super) fn test_app() -> MarkdApp {
     theme.mono = config.font_size;
     let doc = Document::new("", None);
     let stats_cache = doc.stats();
+    let cloud = markd_ui_cloud::CloudUiState::new(&config);
     MarkdApp {
         stats: WritingStats::new(stats_cache.words),
         stats_cache,
@@ -113,6 +114,7 @@ pub(super) fn test_app() -> MarkdApp {
         home_rail_width: 0.0,
         home_ftp: home_ftp::FtpUiState::default(),
         home_guangyapan: home_guangyapan::GuangyaUiState::default(),
+        cloud,
         workspace_ctx_menu: None,
         workspace_upload_dialog: home_upload::WorkspaceUploadDialog::default(),
         message_drawer_open: false,

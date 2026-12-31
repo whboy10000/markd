@@ -52,6 +52,10 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
         Command::ExportWithPandoc,
     );
     let m_snapshot = mk(&mut map, "snapshot", "备份恢复", Command::Snapshot);
+    let m_cloud_page = mk(&mut map, "cloud_page", "Markd 云盘", Command::CloudOpenPage);
+    let m_cloud_sync = mk(&mut map, "cloud_sync", "立即同步云盘", Command::CloudSyncNow);
+    let m_cloud_save = mk(&mut map, "cloud_save_version", "上传当前文档到云盘", Command::CloudSaveVersion);
+    let m_cloud_versions = mk(&mut map, "cloud_versions", "云盘版本历史", Command::CloudShowVersions);
     let m_quit2 = mk(&mut map, "quit_file", "退出", Command::Quit);
     let file_menu = Submenu::with_items(
         "文件",
@@ -68,6 +72,10 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &m_export_pdf,
             &m_export_pandoc,
             &m_snapshot,
+            &m_cloud_page,
+            &m_cloud_sync,
+            &m_cloud_save,
+            &m_cloud_versions,
             &m_quit2,
         ],
     )

@@ -167,5 +167,7 @@ impl MarkdApp {
             // 主动让主窗口重画一帧，编辑区里的真实表格立即同步新样式。
             ctx.request_repaint();
         }
+        // 设置页「云盘」分组里点「初始化用户目录」等产生的请求转发给云盘后台线程。
+        self.cloud_forward_settings_requests(ctx);
     }
 }

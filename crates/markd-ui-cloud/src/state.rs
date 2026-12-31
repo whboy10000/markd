@@ -1,0 +1,798 @@
+//! 云盘界面状态：持有 `CloudHandle`（后台线程）、提供方列表、当前目录、同步状态等。
+//!
+//! 与 egui 弱耦合：只依赖 `egui::Context::request_repaint`；所有网络/磁盘操作都在
+//! `markd-core-cloud` 的后台线程里执行，这里负责发请求、消化事件。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, Quota, WorkspaceState};
+use markd_core_cloud::paths::CloudPaths;
+use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest};
+use markd_core_cloud::{ConflictCopy, SyncState};
+use markd_core_media::workspace::Config;
+
+use crate::store;
+
+/// 官方云盘登录态（由主应用的账号模块注入）。
+#[derive(Clone, Debug)]
+pub struct OfficialAuth {
+    pub base_url: String,
+    pub token: String,
+    pub account_id: String,
+    pub device_name: String,
+}
+
+/// 主应用需要响应的事件（`poll` 的返回值）。
+#[derive(Clone, Debug)]
+pub enum CloudUiEvent {
+    /// 秒开完成：把该本地工作副本路径交给主应用打开成标签页。
+    OpenRequested { path: PathBuf, file_id: String, from_cache: bool },
+    /// 同步完成（用于 toast / 状态栏刷新）。
+    Synced {
+        provider_id: String,
+        uploaded: usize,
+        applied: usize,
+        conflicts: Vec<ConflictCopy>,
+    },
+    /// 后台出错（页面顶部红条 + toast）。
+    Error { op: String, message: String },
+    /// 某个下载任务完成（「下载到…」复制到了目标路径）。
+    Downloaded { file_id: String, path: PathBuf },
+}
+
+/// 当前页内的小编辑态。
+#[derive(Clone, Debug, Default)]
+pub struct InlineEdit {
+    /// 新建文件夹输入框是否展开及其内容。
+    pub new_folder: Option<String>,
+    /// 正在重命名的条目：(file_id, 输入内容)。
+    pub rename: Option<(String, String)>,
+    /// 正在确认删除的条目。
+    pub delete_confirm: Option<String>,
+    /// 页面内搜索关键字。
+    pub search: String,
+}
+
+pub struct CloudUiState {
+    paths: CloudPaths,
+    device_id: String,
+    pub handle: Option<CloudHandle>,
+    /// 已注册给后台线程（engine 就绪）的提供方 id。
+    registered: Vec<String>,
+    /// 自定义云盘配置与明文凭证（从 providers.json 加载）。
+    pub providers: Vec<(ProviderConfig, String)>,
+    /// 当前激活的云盘 id（空串等价于 official）。
+    pub active: String,
+    /// 官方云盘登录态；`None` 表示未登录（官方云盘不可用，自定义云盘不受影响）。
+    pub official: Option<OfficialAuth>,
+    official_registered: Option<String>,
+
+    /// 当前目录（逻辑路径，根为 ""）。
+    pub cwd: String,
+    /// 云端列表（当前 cwd 下，含目录与文件）。
+    pub files: Vec<CloudFileMeta>,
+    /// 每个提供方是否已初始化用户云目录。
+    pub workspace: HashMap<String, WorkspaceState>,
+    /// 初始化请求正在路上。
+    pub initializing: bool,
+    /// 列表刷新中。
+    pub listing: bool,
+    /// 同步中（已发 SyncNow 尚未收到 Synced）。
+    pub syncing: bool,
+    /// 同步状态（待上传/待下载）。
+    pub sync_state: SyncState,
+    /// 官方云盘配额。
+    pub quota: Option<Quota>,
+    /// 下载进度（file_id → (已下载, 总量)）。
+    pub progress: HashMap<String, (u64, Option<u64>)>,
+    /// 秒开占位（file_id → 元数据），正在拉首段的文件。
+    pub pending_open: HashMap<String, CloudFileMeta>,
+    /// 最近一次错误（页面顶部展示，可关闭）。
+    pub last_error: Option<String>,
+    /// 最近一次成功提示（「已同步：上传 1，应用 2」）。
+    pub last_notice: Option<String>,
+    /// 本地已有工作副本的条目（离线可用）：file_id 集合。
+    pub cached_ids: std::collections::HashSet<String>,
+    /// 页内编辑态。
+    pub inline: InlineEdit,
+    /// 主应用排队的「下载到…」目标目录（file_id → 目录）；该文件 Opened 后复制。
+    download_targets: HashMap<String, PathBuf>,
+    /// 待上传的本机文件路径（后台读取并保存到云端，避免 UI 线程读大文件）。
+    pub uploading: usize,
+    /// 版本历史查看（file_id → 已下载的内容）。
+    pub version_preview: Option<(String, i64, String)>,
+    /// 页面上刚选了新的当前云盘（等主应用取走后调用 `set_active` 写回配置）。
+    pub active_pending: Option<String>,
+    /// 上一次与 store 同步时的 providers.json 修改时间。
+    store_stamp: Option<std::time::SystemTime>,
+}
+
+impl CloudUiState {
+    pub fn new(cfg: &Config) -> Self {
+        let paths = CloudPaths::default_paths();
+        let device_id = store::device_id(&paths);
+        let (pf, providers) = store::load(&paths);
+        let active = if !cfg.cloud_active_provider.is_empty() {
+            cfg.cloud_active_provider.clone()
+        } else {
+            pf.active.clone()
+        };
+        let store_stamp = std::fs::metadata(paths.providers_file()).and_then(|m| m.modified()).ok();
+        let mut me = Self {
+            paths,
+            device_id,
+            handle: None,
+            registered: Vec::new(),
+            providers,
+            active,
+            official: None,
+            official_registered: None,
+            cwd: String::new(),
+            files: Vec::new(),
+            workspace: HashMap::new(),
+            initializing: false,
+            listing: false,
+            syncing: false,
+            sync_state: SyncState::default(),
+            quota: None,
+            progress: HashMap::new(),
+            pending_open: HashMap::new(),
+            last_error: None,
+            last_notice: None,
+            cached_ids: Default::default(),
+            inline: InlineEdit::default(),
+            download_targets: HashMap::new(),
+            uploading: 0,
+            version_preview: None,
+            active_pending: None,
+            store_stamp,
+        };
+        // 后台线程惰性启动：第一次 `send` 时才 spawn（测试 / 仅浏览首页不产生线程与磁盘写入）
+        let _ = &mut me;
+        me
+    }
+
+    /// 页面选择了新的当前云盘：主应用取走并调用 `set_active`。
+    pub fn take_active_pending(&mut self) -> Option<String> {
+        self.active_pending.take()
+    }
+
+    pub fn paths(&self) -> &CloudPaths {
+        &self.paths
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    /// 当前生效的提供方 id（空串归一为 `official`）。
+    pub fn active_id(&self) -> &str {
+        if self.active.is_empty() {
+            markd_core_cloud::model::OFFICIAL_PROVIDER_ID
+        } else {
+            &self.active
+        }
+    }
+
+    pub fn is_official_active(&self) -> bool {
+        self.active_id() == markd_core_cloud::model::OFFICIAL_PROVIDER_ID
+    }
+
+    /// 当前云盘的显示名。
+    pub fn active_name(&self) -> String {
+        if self.is_official_active() {
+            return "Markd 官方云盘".to_string();
+        }
+        self.providers
+            .iter()
+            .find(|(c, _)| c.id == self.active_id())
+            .map(|(c, _)| c.name.clone())
+            .unwrap_or_else(|| "未知云盘".to_string())
+    }
+
+    /// 惰性启动后台线程；之后每帧 `poll` 驱动。
+    pub fn ensure_handle(&mut self) {
+        if self.handle.is_some() {
+            return;
+        }
+        store::persist_device_id(&self.paths, &self.device_id);
+        match CloudHandle::spawn(self.paths.clone()) {
+            Ok(h) => self.handle = Some(h),
+            Err(e) => self.last_error = Some(format!("启动云盘后台线程失败：{e}")),
+        }
+    }
+
+    /// 供主应用转发其它模块（设置页）产生的请求。
+    pub fn send_request(&mut self, req: CloudRequest) {
+        self.send(req);
+    }
+
+    /// 把配置里当前云盘与界面状态对齐（设置页改了「当前云盘」后调用）。
+    pub fn sync_from_config(&mut self, cfg: &mut Config) {
+        let want = if cfg.cloud_active_provider.is_empty() {
+            "official".to_string()
+        } else {
+            cfg.cloud_active_provider.clone()
+        };
+        if want != self.active_id() {
+            self.active = if want == "official" { String::new() } else { want };
+            self.cwd.clear();
+            self.files.clear();
+            self.refresh();
+        }
+    }
+
+    fn send(&mut self, req: CloudRequest) {
+        self.ensure_handle();
+        if let Some(h) = &self.handle {
+            if let Err(e) = h.send(req) {
+                self.last_error = Some(format!("云盘后台线程不可用：{e}"));
+            }
+        }
+    }
+
+    /// 注入官方云盘登录态（账号登录 / 刷新 token 后调用；重复调用无副作用）。
+    pub fn set_official_auth(&mut self, auth: Option<OfficialAuth>) {
+        match auth {
+            None => {
+                self.official = None;
+                self.official_registered = None;
+            }
+            Some(a) => {
+                let key = format!("{}|{}|{}", a.base_url, a.token, a.device_name);
+                if self.official_registered.as_deref() != Some(key.as_str()) {
+                    self.send(CloudRequest::RegisterOfficial {
+                        base_url: a.base_url.clone(),
+                        token: a.token.clone(),
+                        device_id: self.device_id.clone(),
+                        device_name: a.device_name.clone(),
+                    });
+                    self.official_registered = Some(key);
+                    // 注册后立刻探测一次（未初始化则页面给出「初始化」引导）
+                    self.workspace.remove("official");
+                }
+                self.official = Some(a);
+            }
+        }
+    }
+
+    /// 重新加载 providers.json 并把新出现的自定义云盘注册进后台线程。
+    pub fn sync_providers_from_store(&mut self) {
+        let stamp = std::fs::metadata(self.paths.providers_file()).and_then(|m| m.modified()).ok();
+        if stamp == self.store_stamp && !self.providers.is_empty() {
+            // 仍然确保每个提供方都注册过
+        } else {
+            let (_pf, list) = store::load(&self.paths);
+            self.providers = list;
+            self.store_stamp = stamp;
+        }
+        let providers = self.providers.clone();
+        for (cfg, secret) in providers {
+            if self.registered.iter().any(|id| id == &cfg.id) {
+                continue;
+            }
+            self.send(CloudRequest::RegisterProvider {
+                config: cfg.clone(),
+                secret: secret.clone(),
+            });
+            self.registered.push(cfg.id.clone());
+        }
+    }
+
+    /// 保存提供方列表到 providers.json（并让后台线程注册）。
+    pub fn save_providers(&mut self) {
+        let list: Vec<(ProviderConfig, String)> = self
+            .providers
+            .iter()
+            .filter(|(c, _)| !c.is_official())
+            .cloned()
+            .collect();
+        if let Err(e) = store::save(&self.paths, &self.active, &list) {
+            self.last_error = Some(format!("保存云盘配置失败：{e}"));
+        }
+        self.store_stamp = std::fs::metadata(self.paths.providers_file()).and_then(|m| m.modified()).ok();
+        let providers = self.providers.clone();
+        for (cfg, secret) in providers {
+            if self.registered.iter().any(|id| id == &cfg.id) {
+                continue;
+            }
+            self.send(CloudRequest::RegisterProvider {
+                config: cfg.clone(),
+                secret,
+            });
+            self.registered.push(cfg.id.clone());
+        }
+    }
+
+    /// 添加/更新一个自定义云盘；`secret` 为密码/密钥明文。
+    pub fn upsert_provider(&mut self, config: ProviderConfig, secret: String) {
+        let id = config.id.clone();
+        if let Some(slot) = self.providers.iter_mut().find(|(c, _)| c.id == id) {
+            *slot = (config, secret);
+            // 配置变了：旧 engine 作废，等后台事件/下一次注册
+            self.registered.retain(|x| x != &id);
+        } else {
+            self.providers.push((config, secret));
+        }
+        self.save_providers();
+    }
+
+    /// 删除本机配置（不删除云端文件）。
+    pub fn remove_provider(&mut self, id: &str) {
+        self.providers.retain(|(c, _)| c.id != id);
+        self.registered.retain(|x| x != id);
+        if self.active == id {
+            self.active.clear();
+        }
+        self.save_providers();
+    }
+
+    /// 切换当前云盘。
+    pub fn set_active(&mut self, id: &str, cfg: &mut Config) {
+        let norm = if id == markd_core_cloud::model::OFFICIAL_PROVIDER_ID {
+            String::new()
+        } else {
+            id.to_string()
+        };
+        if self.active == norm {
+            return;
+        }
+        self.active = norm.clone();
+        cfg.cloud_active_provider = norm;
+        self.cwd.clear();
+        self.files.clear();
+        self.inline = InlineEdit::default();
+        self.workspace.clear();
+        self.sync_state = SyncState::default();
+        let list: Vec<(ProviderConfig, String)> = self
+            .providers
+            .iter()
+            .filter(|(c, _)| !c.is_official())
+            .cloned()
+            .collect();
+        let _ = store::save(&self.paths, &self.active, &list);
+        self.refresh();
+    }
+
+    // ── 请求 ──────────────────────────────────────────────────────────
+
+    pub fn refresh(&mut self) {
+        let pid = self.active_id().to_string();
+        if pid.is_empty() {
+            return;
+        }
+        self.listing = true;
+        let prefix = self.cwd.clone();
+        self.send(CloudRequest::ListRemote {
+            provider_id: pid.clone(),
+            prefix,
+            recursive: false,
+        });
+        self.send(CloudRequest::ListLocal { provider_id: pid.clone() });
+        self.send(CloudRequest::Status { provider_id: pid });
+    }
+
+    pub fn enter_dir(&mut self, rel: String) {
+        self.cwd = rel;
+        self.inline = InlineEdit::default();
+        self.refresh();
+    }
+
+    pub fn go_up(&mut self) {
+        let parent = match self.cwd.rsplit_once('/') {
+            Some((p, _)) => p.to_string(),
+            None => String::new(),
+        };
+        self.enter_dir(parent);
+    }
+
+    pub fn sync_now(&mut self) {
+        let pid = self.active_id().to_string();
+        self.syncing = true;
+        self.last_notice = None;
+        self.send(CloudRequest::SyncNow { provider_id: pid });
+    }
+
+    pub fn init_workspace(&mut self) {
+        let pid = self.active_id().to_string();
+        let account = if pid == "official" {
+            self.official
+                .as_ref()
+                .map(|a| a.account_id.clone())
+                .unwrap_or_else(|| "markd-user".to_string())
+        } else {
+            store::suggested_user_dir(&self.paths)
+        };
+        let device_name = hostname();
+        self.initializing = true;
+        self.send(CloudRequest::InitWorkspace {
+            provider_id: pid,
+            account_id: account,
+            device_name,
+        });
+    }
+
+    /// 秒开某个云端文件：命中本地缓存立即返回，否则首段优先下载。
+    pub fn open_file(&mut self, file_id: &str) {
+        let pid = self.active_id().to_string();
+        self.last_error = None;
+        self.send(CloudRequest::Open {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+        });
+    }
+
+    /// 「下载到…」：先把云端文件拉到本地缓存，完成后复制到 `dst_dir`。
+    pub fn download_to(&mut self, file_id: &str, dst_dir: PathBuf) {
+        if let Some(meta) = self.files.iter().find(|f| f.file_id == file_id).cloned() {
+            let target = dst_dir.join(&meta.name);
+            self.download_targets.insert(file_id.to_string(), target);
+            self.open_file(file_id);
+        }
+    }
+
+    /// 把本机文件上传到当前目录（后台读文件，避免卡 UI）。
+    pub fn upload_file(&mut self, path: PathBuf) {
+        let pid = self.active_id().to_string();
+        let parent = self.cwd.clone();
+        let Some(name) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
+            return;
+        };
+        let display = path.display().to_string();
+        let Some(h) = self.handle.as_ref() else {
+            self.last_error = Some("云盘后台线程不可用".into());
+            return;
+        };
+        // 后台读取 + 发送请求
+        let tx = h.sender();
+        self.uploading += 1;
+        std::thread::spawn(move || {
+            match std::fs::read(&path) {
+                Ok(data) => {
+                    let _ = tx.send(CloudRequest::SaveNew {
+                        provider_id: pid,
+                        parent,
+                        name,
+                        data,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(CloudRequest::Status {
+                        provider_id: String::new(),
+                    });
+                    eprintln!("[cloud] 读取待上传文件失败 {display}: {e}");
+                }
+            }
+        });
+    }
+
+    /// 批量上传：目录递归（保留相对目录结构，逐级建目录再上传文件）。
+    pub fn upload_dir(&mut self, dir: PathBuf) {
+        let pid = self.active_id().to_string();
+        let base = self.cwd.clone();
+        let Some(h) = self.handle.as_ref() else {
+            return;
+        };
+        let tx = h.sender();
+        self.uploading += 1;
+        std::thread::spawn(move || {
+            fn walk(
+                tx: &std::sync::mpsc::Sender<CloudRequest>,
+                pid: &str,
+                base: &str,
+                dir: &Path,
+                rel_dir: &str,
+            ) {
+                let Ok(rd) = std::fs::read_dir(dir) else { return };
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for e in entries {
+                    let p = e.path();
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    let rel = if rel_dir.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{rel_dir}/{name}")
+                    };
+                    if p.is_dir() {
+                        let _ = tx.send(CloudRequest::Mkdir {
+                            provider_id: pid.to_string(),
+                            parent: join_rel(base, rel_dir),
+                            name: name.clone(),
+                        });
+                        walk(tx, pid, base, &p, &rel);
+                    } else if let Ok(data) = std::fs::read(&p) {
+                        let _ = tx.send(CloudRequest::SaveNew {
+                            provider_id: pid.to_string(),
+                            parent: join_rel(base, rel_dir),
+                            name,
+                            data,
+                        });
+                    }
+                }
+            }
+            walk(&tx, &pid, &base, &dir, "");
+            let _ = tx.send(CloudRequest::Status { provider_id: pid });
+        });
+    }
+
+    pub fn create_folder(&mut self, name: String) {
+        let pid = self.active_id().to_string();
+        let parent = self.cwd.clone();
+        self.inline.new_folder = None;
+        self.send(CloudRequest::Mkdir {
+            provider_id: pid,
+            parent,
+            name,
+        });
+    }
+
+    pub fn rename_entry(&mut self, file_id: &str, new_name: String) {
+        let pid = self.active_id().to_string();
+        let parent = self.cwd.clone();
+        self.inline.rename = None;
+        self.send(CloudRequest::Rename {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            parent,
+            name: new_name,
+        });
+    }
+
+    pub fn delete_entry(&mut self, file_id: &str) {
+        let pid = self.active_id().to_string();
+        self.inline.delete_confirm = None;
+        self.send(CloudRequest::Delete {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+        });
+    }
+
+    pub fn read_version(&mut self, file_id: &str, rev: i64) {
+        let pid = self.active_id().to_string();
+        self.send(CloudRequest::ReadVersion {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            rev,
+        });
+    }
+
+    /// 编辑器保存了某个文件（若它是云盘工作副本且开启自动同步 → 上传）。
+    pub fn notify_saved_path(&mut self, path: &Path, cfg: &Config) {
+        if !cfg.cloud_sync_enabled || !cfg.cloud_auto_sync {
+            return;
+        }
+        let Some((pid, file_id)) = self.file_id_for_path(path) else {
+            return;
+        };
+        self.send(CloudRequest::NotifySaved { provider_id: pid, file_id });
+    }
+
+    /// 从本地工作副本路径反查 (provider_id, file_id)：
+    /// `~/.markd/cloud/files/<provider>/<file_id>/<name>`。
+    pub fn file_id_for_path(&self, path: &Path) -> Option<(String, String)> {
+        let base = self.paths.files_dir();
+        let rel = path.strip_prefix(&base).ok()?;
+        let mut it = rel.components();
+        let pid = it.next()?.as_os_str().to_string_lossy().to_string();
+        let fid = it.next()?.as_os_str().to_string_lossy().to_string();
+        Some((pid, fid))
+    }
+
+    /// 某个标签页路径所属的云盘 file_id（状态栏/标签页云朵图标用）。
+    pub fn cloud_file_of_path(&self, path: &Path) -> Option<String> {
+        self.file_id_for_path(path).map(|(_, f)| f)
+    }
+
+    // ── 事件 ──────────────────────────────────────────────────────────
+
+    /// 每帧调用：消化后台事件、同步 providers.json，返回需要主应用响应的事件。
+    pub fn poll(&mut self, ctx: &egui::Context) -> Vec<CloudUiEvent> {
+        self.sync_providers_from_store();
+        let mut out = Vec::new();
+        let mut n = 0;
+        loop {
+            let ev = match self.handle.as_ref().and_then(|h| h.try_recv()) {
+                Some(e) => e,
+                None => break,
+            };
+            n += 1;
+            if n > 200 {
+                ctx.request_repaint();
+                break;
+            }
+            self.apply_event(ev, &mut out);
+        }
+        if n > 0 {
+            ctx.request_repaint();
+        }
+        out
+    }
+
+    fn apply_event(&mut self, ev: CloudEvent, out: &mut Vec<CloudUiEvent>) {
+        match ev {
+            CloudEvent::Listed { provider_id, files } => {
+                if provider_id == self.active_id() {
+                    // 只保留当前目录直接子项（部分提供方会返回更深层）
+                    let cwd = self.cwd.clone();
+                    self.files = files
+                        .into_iter()
+                        .filter(|f| f.parent == cwd && !f.deleted)
+                        .collect();
+                    self.files.sort_by(|a, b| {
+                        b.is_dir()
+                            .cmp(&a.is_dir())
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
+                    self.listing = false;
+                }
+            }
+            CloudEvent::LocalListed { provider_id, entries } => {
+                if provider_id == self.active_id() {
+                    self.cached_ids = entries.into_iter().map(|e| e.0).collect();
+                }
+            }
+            CloudEvent::Opened { provider_id, file_id, path, from_cache } => {
+                self.progress.remove(&file_id);
+                self.pending_open.remove(&file_id);
+                if provider_id == self.active_id() {
+                    self.cached_ids.insert(file_id.clone());
+                }
+                if let Some(target) = self.download_targets.remove(&file_id) {
+                    // 「下载到…」：复制到用户选的目录
+                    if let Some(parent) = target.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::copy(&path, &target) {
+                        Ok(_) => out.push(CloudUiEvent::Downloaded { file_id, path: target }),
+                        Err(e) => {
+                            self.last_error = Some(format!("保存到目标目录失败：{e}"));
+                        }
+                    }
+                    return;
+                }
+                if provider_id == self.active_id() {
+                    out.push(CloudUiEvent::OpenRequested { path, file_id, from_cache });
+                }
+            }
+            CloudEvent::Placeholder { provider_id, file_id, meta } => {
+                if provider_id == self.active_id() {
+                    self.pending_open.insert(file_id, meta);
+                }
+            }
+            CloudEvent::Progress { provider_id, file_id, downloaded, total } => {
+                if provider_id == self.active_id() {
+                    self.progress.insert(file_id, (downloaded, total));
+                }
+            }
+            CloudEvent::Synced { provider_id, uploaded, applied, conflicts, errors } => {
+                if provider_id == self.active_id() {
+                    self.syncing = false;
+                    self.uploading = self.uploading.saturating_sub(1);
+                }
+                if !errors.is_empty() {
+                    self.last_error = Some(format!("同步出错：{}", errors.join("；")));
+                    out.push(CloudUiEvent::Error {
+                        op: "sync".into(),
+                        message: errors.join("；"),
+                    });
+                }
+                if !conflicts.is_empty() {
+                    let names: Vec<String> = conflicts.iter().map(|c| c.copy_name.clone()).collect();
+                    self.last_notice = Some(format!("检测到云端并发修改，已保存冲突副本：{}", names.join("、")));
+                } else if uploaded > 0 || applied > 0 {
+                    self.last_notice = Some(format!("已同步：上传 {uploaded} 个，应用 {applied} 条变更"));
+                }
+                if uploaded > 0 || applied > 0 || !conflicts.is_empty() {
+                    out.push(CloudUiEvent::Synced {
+                        provider_id: provider_id.clone(),
+                        uploaded,
+                        applied,
+                        conflicts,
+                    });
+                    if provider_id == self.active_id() {
+                        self.refresh();
+                    }
+                }
+            }
+            CloudEvent::Status { provider_id, state } => {
+                if provider_id == self.active_id() || provider_id.is_empty() {
+                    self.sync_state = state;
+                }
+                if provider_id.is_empty() {
+                    self.uploading = self.uploading.saturating_sub(1);
+                }
+            }
+            CloudEvent::WorkspaceReady { provider_id, info } => {
+                self.initializing = false;
+                let state = WorkspaceState::Ready(info);
+                if provider_id == self.active_id() {
+                    self.workspace.insert(provider_id.clone(), state);
+                    self.refresh();
+                    self.send(CloudRequest::SyncNow { provider_id });
+                } else {
+                    self.workspace.insert(provider_id, state);
+                }
+            }
+            CloudEvent::Meta { provider_id, meta } => {
+                if provider_id == self.active_id() {
+                    if meta.is_dir() {
+                        // 新建目录后直接刷新列表
+                        self.refresh();
+                    } else {
+                        self.uploading = self.uploading.saturating_sub(1);
+                        self.refresh();
+                        if self.files.iter().any(|f| f.name == meta.name && f.parent == meta.parent) {
+                            // 同名覆盖：提示
+                            self.last_notice = Some(format!("已上传：{}", meta.name));
+                        } else {
+                            self.last_notice = Some(format!("已上传：{}", meta.name));
+                        }
+                    }
+                }
+            }
+            CloudEvent::Version { file_id, rev, data, .. } => {
+                let text = String::from_utf8_lossy(&data).to_string();
+                self.version_preview = Some((file_id, rev, text));
+            }
+            CloudEvent::Error { provider_id, op, message } => {
+                self.initializing = false;
+                if op == "list" {
+                    self.listing = false;
+                }
+                if op == "register" || op == "init_workspace" {
+                    if provider_id == "official" {
+                        self.workspace.insert(provider_id.clone(), WorkspaceState::NotInitialized);
+                    }
+                }
+                if provider_id == self.active_id() || provider_id.is_empty() {
+                    self.last_error = Some(format!("{message}"));
+                }
+                out.push(CloudUiEvent::Error {
+                    op,
+                    message: format!("{}：{message}", self.active_name()),
+                });
+            }
+        }
+    }
+
+    /// 取走背景线程仍排队中的请求统计：给主应用决定是否请求重绘（有进度时）。
+    pub fn wants_repaint(&self) -> bool {
+        self.listing || self.syncing || self.initializing || !self.progress.is_empty() || !self.pending_open.is_empty() || self.uploading > 0
+    }
+}
+
+fn join_rel(base: &str, rel: &str) -> String {
+    if base.is_empty() {
+        rel.to_string()
+    } else if rel.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}/{rel}")
+    }
+}
+
+fn hostname() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{}", std::env::consts::OS))
+}
+
+/// 供外部构造 provider 引擎（设置页的「测试连接」用同一套 `build_provider + run_probe`）。
+pub fn probe_provider(config: ProviderConfig, secret: String) -> Result<markd_core_cloud::ProbeReport, String> {
+    let provider = markd_core_cloud::provider::build_provider(&config, &secret).map_err(|e| e.to_string())?;
+    let report = markd_core_cloud::provider::run_probe(&*provider);
+    if report.steps.is_empty() {
+        return Err("探针没有返回任何步骤".into());
+    }
+    Ok(report)
+}
+
+/// 共享的 `Arc` 包装（设置页后台线程与 UI 状态互不持有锁）。
+pub type SharedHandle = Arc<CloudHandle>;

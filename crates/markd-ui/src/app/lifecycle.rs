@@ -239,6 +239,7 @@ impl MarkdApp {
             }
             markd_core::backup::cleanup_stale_tmps(&dirs, 24 * 3600, now_secs());
         }
+        let cloud = markd_ui_cloud::CloudUiState::new(&config);
         let mut app = Self {
             stats: writing,
             stats_cache,
@@ -275,6 +276,7 @@ impl MarkdApp {
             home_cloud_expanded: true,
             home_nav_groups: [true, false, false],
             home_cloud_sub: 0,
+            cloud,
             home_tag_filter: None,
             home_nav: 0,
             home_rail_width: 0.0,

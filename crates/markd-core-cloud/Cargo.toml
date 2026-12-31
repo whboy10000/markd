@@ -1,0 +1,30 @@
+[package]
+name = "markd-core-cloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 云盘同步核心：本地优先缓存、StorageProvider（官方/S3/WebDAV/SFTP/本地目录）、用户云目录、同步引擎"
+
+[features]
+default = ["sftp"]
+# SFTP 提供方会引入 russh（纯 Rust SSH）；不需要的用户/平台可以关掉，减小体积。
+sftp = ["dep:russh", "dep:russh-sftp", "dep:tokio"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+base64.workspace = true
+chrono.workspace = true
+zstd.workspace = true
+rusqlite.workspace = true
+ureq.workspace = true
+markd-core-net.workspace = true
+uuid.workspace = true
+russh = { version = "0.67", optional = true }
+russh-sftp = { version = "4.0.0", optional = true }
+tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "io-util", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -27,6 +27,7 @@ markd-ui-acp.workspace = true
 markd-acp = { path = "../markd-acp" }
 markd-ui-architecture.workspace = true
 markd-ui-chart.workspace = true
+markd-ui-cloud.workspace = true
 markd-ui-code.workspace = true
 markd-ui-clipboard.workspace = true
 markd-ui-editor.workspace = true

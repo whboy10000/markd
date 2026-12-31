@@ -1,0 +1,18 @@
+[package]
+name = "markd-ui-cloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 云盘同步界面层：云盘页面、提供方配置、同步胶囊与设置项"
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+chrono.workspace = true
+markd-core-theme.workspace = true
+markd-core-cloud = { path = "../markd-core-cloud" }
+markd-core-media = { path = "../markd-core-media" }
+uuid.workspace = true
+markd-ui-color-picker.workspace = true

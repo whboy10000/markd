@@ -109,6 +109,10 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::ExportPdf,
             Command::ExportWithPandoc,
             Command::Snapshot,
+            Command::CloudOpenPage,
+            Command::CloudSyncNow,
+            Command::CloudSaveVersion,
+            Command::CloudShowVersions,
             Command::Quit,
         ],
         MenuKind::Edit => vec![

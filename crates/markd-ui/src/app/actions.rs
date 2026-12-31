@@ -651,6 +651,24 @@ impl MarkdApp {
             Command::Stats => self.stats.open = true,
             Command::Shortcuts => self.settings.open_shortcuts(ctx),
             Command::Settings => self.settings.open(ctx),
+            Command::CloudOpenPage => self.open_cloud_page(ctx),
+            Command::CloudSyncNow => {
+                self.cloud.sync_now();
+                self.pending_notice = Some("正在同步云盘…".into());
+            }
+            Command::CloudSaveVersion => {
+                let Some(path) = self.doc.path.clone() else {
+                    self.pending_notice = Some("当前文档还没有保存路径，先保存到云盘目录".into());
+                    return;
+                };
+                if self.cloud.cloud_file_of_path(&path).is_some() {
+                    self.save();
+                    self.cloud.sync_now();
+                } else {
+                    self.pending_notice = Some("当前文档不在云盘目录中".into());
+                }
+            }
+            Command::CloudShowVersions => self.open_cloud_page(ctx),
             Command::About => self.about = true,
             Command::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             Command::ToggleMaximize => {

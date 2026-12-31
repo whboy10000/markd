@@ -1,0 +1,107 @@
+//! Markd 云盘在 MarkdApp 里的宿主适配：登录态注入、事件轮询、页面跳转与命令。
+
+use super::*;
+use markd_ui_cloud::{CloudUiEvent, OfficialAuth};
+
+fn cloud_device_name() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| std::env::consts::OS.to_string())
+}
+
+impl MarkdApp {
+    /// 官方云盘服务地址：配置里填了用配置，否则跟当前登录账号的后端地址一致。
+    fn official_base_url(&self) -> String {
+        let from_cfg = self.config.cloud_official_base_url.trim().trim_end_matches('/').to_string();
+        if !from_cfg.is_empty() {
+            return from_cfg;
+        }
+        self.account
+            .account
+            .as_ref()
+            .map(|a| a.base_url.trim_end_matches('/').to_string())
+            .unwrap_or_default()
+    }
+
+    /// 每帧调用：注入登录态、对齐配置、消化后台事件。
+    pub(super) fn cloud_poll(&mut self, ctx: &egui::Context) {
+        // 1) 官方云盘登录态
+        let base = self.official_base_url();
+        let auth = match (&self.account.account, base.is_empty()) {
+            (Some(a), false) => Some(OfficialAuth {
+                base_url: base,
+                token: a.tokens.access_token.clone(),
+                account_id: format!("user:{}", a.user.id),
+                device_name: cloud_device_name(),
+            }),
+            _ => None,
+        };
+        self.cloud.set_official_auth(auth);
+        // 2) 首页下拉里切换了云盘
+        if let Some(id) = self.cloud.take_active_pending() {
+            self.cloud.set_active(&id, &mut self.config);
+            self.config.save();
+            ctx.request_repaint();
+        }
+        // 3) 设置页里改了「当前云盘」
+        self.cloud.sync_from_config(&mut self.config);
+        // 4) 后台事件
+        let events = self.cloud.poll(ctx);
+        for ev in events {
+            match ev {
+                CloudUiEvent::OpenRequested { path, from_cache, .. } => {
+                    self.open_file(path);
+                    if !from_cache {
+                        self.pending_notice = Some("已从云端打开（首段优先加载）".into());
+                    }
+                }
+                CloudUiEvent::Downloaded { path, .. } => {
+                    self.pending_notice = Some(format!("已下载到 {}", path.display()));
+                }
+                CloudUiEvent::Synced { conflicts, .. } => {
+                    if !conflicts.is_empty() {
+                        self.pending_notice = Some(format!(
+                            "云端有并发修改：已生成 {} 份冲突副本",
+                            conflicts.len()
+                        ));
+                    }
+                }
+                CloudUiEvent::Error { op, message } => {
+                    if op != "list" {
+                        self.pending_notice = Some(format!("云盘：{message}"));
+                    }
+                }
+            }
+        }
+        if self.cloud.wants_repaint() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// 打开首页「云文件 → Markd 云盘」。
+    pub(super) fn open_cloud_page(&mut self, ctx: &egui::Context) {
+        self.home = true;
+        self.home_nav = home::HOME_NAV_CLOUD;
+        self.home_cloud_expanded = true;
+        self.home_cloud_sub = home::HOME_CLOUD_SUB_MARKD;
+        if self.cloud.is_official_active() && self.cloud.official.is_some() {
+            self.cloud.refresh();
+        } else if !self.cloud.is_official_active() {
+            self.cloud.refresh();
+        }
+        ctx.request_repaint();
+    }
+
+    /// 设置页里的云盘「初始化用户目录」等请求转发给云盘后台线程。
+    pub(super) fn cloud_forward_settings_requests(&mut self, ctx: &egui::Context) {
+        let reqs = self.settings.cloud_panel.take_requests();
+        let had = !reqs.is_empty();
+        for req in reqs {
+            self.cloud.send_request(req);
+        }
+        if had {
+            ctx.request_repaint();
+        }
+    }
+}

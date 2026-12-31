@@ -47,6 +47,8 @@ enum Page {
     Agents,
     /// 续写：云端 API、ACP 兜底、本地 Ollama 与自动补全开关。
     Completion,
+    /// 云盘：同步开关、自定义云盘提供方与官方云盘设置。
+    Cloud,
 }
 
 /// 导航分组。
@@ -56,13 +58,15 @@ enum Group {
     Features,
     Content,
     Agents,
+    Cloud,
 }
 
-const GROUPS: [Group; 4] = [
+const GROUPS: [Group; 5] = [
     Group::General,
     Group::Features,
     Group::Content,
     Group::Agents,
+    Group::Cloud,
 ];
 
 impl Group {
@@ -72,6 +76,7 @@ impl Group {
             Group::Features => "功能",
             Group::Content => "内容",
             Group::Agents => "智能体",
+            Group::Cloud => "云盘",
         }
     }
 
@@ -81,11 +86,12 @@ impl Group {
             Group::Features => 1,
             Group::Content => 2,
             Group::Agents => 3,
+            Group::Cloud => 4,
         }
     }
 }
 
-const PAGES: [Page; 18] = [
+const PAGES: [Page; 19] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
@@ -104,6 +110,7 @@ const PAGES: [Page; 18] = [
     Page::Export,
     Page::Agents,
     Page::Completion,
+    Page::Cloud,
 ];
 
 impl Page {
@@ -128,6 +135,7 @@ impl Page {
             Page::Export => "导出",
             Page::Agents => "智能体",
             Page::Completion => "续写",
+            Page::Cloud => "云盘",
         }
     }
 
@@ -146,6 +154,7 @@ impl Page {
             | Page::Markdown
             | Page::Export => Group::Content,
             Page::Agents | Page::Completion => Group::Agents,
+            Page::Cloud => Group::Cloud,
         }
     }
 
@@ -172,6 +181,7 @@ impl Page {
             Page::Export => "ui:settings-export",
             Page::Agents => "ui:settings-advanced",
             Page::Completion => "ui:settings-editor",
+            Page::Cloud => "ui:settings-files",
         }
     }
 }
@@ -460,6 +470,16 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "本地补全模型",
         "续写 补全 本地 ollama 小模型 qwen",
         Page::Completion,
+    ),
+    (
+        "云盘",
+        "云盘 云同步 同步 秒开 官方云盘 Markd 云盘 NAS 云服务器 S3 WebDAV SFTP 本地目录 提供方 当前云盘",
+        Page::Cloud,
+    ),
+    (
+        "云盘提供方",
+        "云盘 提供方 添加 测试连接 初始化用户目录 云目录 凭证 冲突 缓存 流量策略",
+        Page::Cloud,
     ),
 ];
 
@@ -5183,7 +5203,7 @@ pub struct Settings {
     /// 本次编辑是否已点「完成」保存。
     profile_saved: bool,
     /// 左侧导航分组的折叠状态（false = 展开）。仅在本次运行内保留。
-    collapsed_groups: [bool; 4],
+    collapsed_groups: [bool; 5],
     /// 智能体页从 `~/.markd/acp/config.json` 读出的配置缓存（打开设置/进入页面时重读）。
     acp_config: Option<AcpConfig>,
     /// 已安装智能体命令检测缓存（command -> 是否在 PATH 中找到）。
@@ -5230,6 +5250,8 @@ pub struct Settings {
     ipv6_probe_pending: bool,
     /// 本次打开设置是否已自动探测过一次。
     ipv6_auto_checked: bool,
+    /// 「云盘」分组的界面状态（由 markd-ui-cloud 提供：提供方管理、测试连接、清空缓存）。
+    pub cloud_panel: markd_ui_cloud::CloudSettingsPanel,
 }
 
 impl Settings {
@@ -5246,6 +5268,11 @@ impl Settings {
     pub fn open_table_settings(&mut self, ctx: &egui::Context) {
         self.focus = Some("表格快捷工具条".to_string());
         self.goto(ctx, Some(Page::Table));
+    }
+
+    /// 打开设置并直接停在「云盘」页（云盘页 / 菜单「管理云盘提供方」入口）。
+    pub fn open_cloud_page(&mut self, ctx: &egui::Context) {
+        self.goto(ctx, Some(Page::Cloud));
     }
 
     fn goto(&mut self, ctx: &egui::Context, page: Option<Page>) {
@@ -8172,6 +8199,11 @@ impl Settings {
         changed
     }
 
+    /// 「云盘」页：同步选项 + 自定义云盘提供方管理（markd-ui-cloud 提供正文）。
+    fn show_cloud_page(&mut self, ui: &mut egui::Ui, theme: &Theme, cfg: &mut Config) -> bool {
+        self.cloud_panel.ui(ui, theme, cfg)
+    }
+
     fn show_agents_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
         // 先收取后台注册表更新结果，再决定本帧列表内容。
         let mut registry_updated = false;
@@ -9150,6 +9182,9 @@ impl Settings {
         if page == Page::Completion {
             return self.show_completion_page(ui, theme);
         }
+        if page == Page::Cloud {
+            return self.show_cloud_page(ui, theme, cfg);
+        }
         let mut changed = false;
         // 页名只在内容区顶部写一次，各页里不再重复。
         let pal = settings_palette(theme);
@@ -9176,7 +9211,7 @@ impl Settings {
         ui.add_space(if compact_header { 4.0 } else { 8.0 });
         match page {
             // 个人资料页与字体库页已在上方提前返回。
-            Page::Profile | Page::Fonts | Page::Agents | Page::Completion => {}
+            Page::Profile | Page::Fonts | Page::Agents | Page::Completion | Page::Cloud => {}
             Page::General => {
                 let lang = cfg.language;
                 let mut picked = lang;

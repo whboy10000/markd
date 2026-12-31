@@ -91,6 +91,8 @@ zstd = "0.14.6"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 directories = "6.0.0"
 toml = "1.2.3"
+# 云盘：稳定文件 ID（UUID v4）与客户端清单/索引。
+uuid = { version = "1", features = ["v4", "serde"] }
 markd-core = { path = "crates/markd-core" }
 markd-core-ast = { path = "crates/markd-core-ast" }
 markd-core-command = { path = "crates/markd-core-command" }
@@ -101,6 +103,7 @@ markd-core-net = { path = "crates/markd-core-net" }
 markd-core-backup = { path = "crates/markd-core-backup" }
 markd-core-pandoc = { path = "crates/markd-core-pandoc" }
 markd-core-remote = { path = "crates/markd-core-remote" }
+markd-core-cloud = { path = "crates/markd-core-cloud" }
 markd-formula-ocr = { path = "crates/markd-formula-ocr" }
 markd-core-theme = { path = "crates/markd-core-theme" }
 markd-core-font = { path = "crates/markd-core-font" }
@@ -125,6 +128,7 @@ markd-ui-mindmap = { path = "crates/markd-ui-mindmap" }
 markd-ui-selbar = { path = "crates/markd-ui-selbar" }
 markd-ui-render = { path = "crates/markd-ui-render" }
 markd-ui-settings = { path = "crates/markd-ui-settings" }
+markd-ui-cloud = { path = "crates/markd-ui-cloud" }
 markd-ui-shared = { path = "crates/markd-ui-shared" }
 markd-ui-table = { path = "crates/markd-ui-table" }
 markd-ui-terminal = { path = "crates/markd-ui-terminal" }

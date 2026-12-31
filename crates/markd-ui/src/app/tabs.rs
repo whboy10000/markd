@@ -546,6 +546,8 @@ impl MarkdApp {
                 self.refresh_tree();
                 // 折叠状态随文档路径一起落盘（覆盖「首次另存为」后才确定路径的情况）。
                 editor::save_folds(&path, &self.doc, &self.editor.folded);
+                // 云盘工作副本：保存后通知同步引擎（开启自动同步时立即上传）。
+                self.cloud.notify_saved_path(&path, &self.config);
                 self.status = match backup_err {
                     Some(e) => format!("已保存，但{e}"),
                     None => "已保存".to_string(),

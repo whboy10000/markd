@@ -96,6 +96,8 @@ impl eframe::App for MarkdApp {
         self.home_ftp.poll(&ctx);
         // 云文件（光压网盘 / 光鸭云盘）后台线程事件。
         self.home_guangyapan.poll(&ctx);
+        // Markd 云盘：注入登录态、对齐当前云盘、消化同步 / 秒开事件。
+        self.cloud_poll(&ctx);
         if let Some(path) = self.home_ftp.take_pending_open() {
             let mut cfg_changed = false;
             // 远程文档打开后同样进入即时渲染编辑视图；侧栏由 open_file 按三态落位。

@@ -132,6 +132,14 @@ pub enum Command {
     Stats,
     Shortcuts,
     Settings,
+    /// 打开首页「云文件 → Markd 云盘」。
+    CloudOpenPage,
+    /// 立即同步当前云盘（拉取 + 上传）。
+    CloudSyncNow,
+    /// 上传当前文档到云盘并保留版本。
+    CloudSaveVersion,
+    /// 查看当前云盘文档的版本历史。
+    CloudShowVersions,
     About,
     Minimize,
     ToggleMaximize,
@@ -228,7 +236,11 @@ impl Command {
             Command::Stats => "写作统计",
             Command::Shortcuts => "快捷键一览",
             Command::Settings => "偏好设置…",
-            Command::About => "关于",
+            Command::CloudOpenPage => "Markd 云盘",
+    Command::CloudSyncNow => "立即同步云盘",
+    Command::CloudSaveVersion => "上传当前文档到云盘（保留版本）",
+    Command::CloudShowVersions => "云盘版本历史",
+    Command::About => "关于",
             Command::Minimize => "最小化窗口",
             Command::ToggleMaximize => "最大化 / 还原窗口",
             Command::Quit => "退出",
@@ -329,6 +341,10 @@ impl Command {
             Command::Shortcuts,
             Command::Settings,
             Command::About,
+            Command::CloudOpenPage,
+            Command::CloudSyncNow,
+            Command::CloudSaveVersion,
+            Command::CloudShowVersions,
             Command::Minimize,
             Command::ToggleMaximize,
             Command::Quit,

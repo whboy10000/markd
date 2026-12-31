@@ -191,7 +191,7 @@ fn paint_file_row_hover(ui: &mut egui::Ui, theme: &Theme) {
 const HOME_NAV_STAR: usize = 1;
 const HOME_NAV_SHARE: usize = 2;
 const HOME_NAV_WORKSPACE: usize = 3;
-const HOME_NAV_CLOUD: usize = 4;
+pub(super) const HOME_NAV_CLOUD: usize = 4;
 const HOME_NAV_TEAM: usize = 5;
 /// 「云盘」分组里的「标签」入口。
 const HOME_NAV_TAG: usize = 9;
@@ -204,6 +204,8 @@ pub(super) const HOME_NAV_DOCUMENTS: usize = 12;
 /// 「云文件」分组下的子页面：云服务器（FTP）/ 光压网盘（光鸭云盘）。
 const HOME_CLOUD_SUB_FTP: usize = 0;
 const HOME_CLOUD_SUB_DRIVE: usize = 1;
+/// 云文件分组第 3 项：Markd 云盘（设计文档 7.1，列表里放最前）。
+pub(super) const HOME_CLOUD_SUB_MARKD: usize = 2;
 
 /// 侧栏导航分组。`title` 为 `None` 的分组直接接在顶部，不显示分组标题。
 /// 「位置 / 云盘 / 本地」是可折叠分组：标题行左侧图标 + 分组名 + 右侧折叠箭头，
@@ -1526,6 +1528,9 @@ impl MarkdApp {
         };
         let ftp_state = &mut self.home_ftp;
         let guangya_state = &mut self.home_guangyapan;
+        let cloud_state = &mut self.cloud;
+        let mut cloud_open_settings = false;
+        let mut cloud_login = false;
         // 云文件里双击 .md 时，无感下载到工作空间（未配置则默认 ~/Markd）。
         let ftp_workspace_dir = workspace::resolve_workspace(self.config.workspace.as_deref());
         let theme = &self.theme;
@@ -1841,6 +1846,7 @@ impl MarkdApp {
                         }
                         if is_cloud && cloud_expanded {
                             for (sub, sub_icon, sub_label) in [
+                                (HOME_CLOUD_SUB_MARKD, "arch:cloud", "Markd 云盘"),
                                 (HOME_CLOUD_SUB_FTP, "arch:cloud", "云服务器"),
                                 (HOME_CLOUD_SUB_DRIVE, "arch:folder-4-line", "光压网盘"),
                             ] {
@@ -1930,7 +1936,15 @@ impl MarkdApp {
                     return;
                 }
                 if nav == HOME_NAV_CLOUD {
-                    if cloud_sub == HOME_CLOUD_SUB_DRIVE {
+                    if cloud_sub == HOME_CLOUD_SUB_MARKD {
+                        for a in markd_ui_cloud::cloud_page(ui, theme, cloud_state) {
+                            match a {
+                                markd_ui_cloud::CloudPageAction::ManageProviders => cloud_open_settings = true,
+                                markd_ui_cloud::CloudPageAction::LoginOfficial => cloud_login = true,
+                                markd_ui_cloud::CloudPageAction::None => {}
+                            }
+                        }
+                    } else if cloud_sub == HOME_CLOUD_SUB_DRIVE {
                         home_guangyapan::guangya_page(ui, ctx, theme, icons, guangya_state);
                     } else {
                         home_ftp::ftp_page(ui, ctx, theme, icons, ftp_state, &ftp_workspace_dir);
@@ -2206,6 +2220,12 @@ impl MarkdApp {
                 });
         }
 
+        if cloud_open_settings {
+            self.settings.open_cloud_page(ctx);
+        }
+        if cloud_login {
+            self.account.open_login();
+        }
         self.message_drawer_open = drawer_open;
         self.home_search = search;
         self.home_sort = sort;

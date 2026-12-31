@@ -589,6 +589,32 @@ pub struct Config {
     /// 留空或等于默认值时使用内置备用列表；只影响设置页状态提示，不影响主功能。
     #[serde(default = "default_ipv6_probe_endpoint")]
     pub ipv6_probe_endpoint: String,
+
+    // ---- 云盘同步（docs/CLOUD_SYNC.md 第 7.4 / 10.3 节；全部带默认值兼容旧配置） ----
+    /// 当前云盘提供方 id：空串或 `"official"` = Markd 官方云盘；其他 = 自定义云盘。
+    #[serde(default)]
+    pub cloud_active_provider: String,
+    /// 云盘同步总开关：关闭时不做自动上传 / 拉取（仍可手动下载）。
+    #[serde(default = "default_true")]
+    pub cloud_sync_enabled: bool,
+    /// 自动同步：保存后自动上传；关闭后仅手动「同步到云盘」。
+    #[serde(default = "default_true")]
+    pub cloud_auto_sync: bool,
+    /// 工作副本缓存上限（MB）。
+    #[serde(default = "default_cloud_cache_limit_mb")]
+    pub cloud_cache_limit_mb: u64,
+    /// 列表空闲时预取最近文件。
+    #[serde(default = "default_true")]
+    pub cloud_prefetch: bool,
+    /// 流量策略：`always` / `wifi` / `never`。
+    #[serde(default = "default_cloud_traffic_policy")]
+    pub cloud_traffic_policy: String,
+    /// 冲突处理：`copy`（保留冲突副本，默认）/ `cloud` / `local`。
+    #[serde(default = "default_cloud_conflict_policy")]
+    pub cloud_conflict_policy: String,
+    /// 官方云盘服务地址（留空 = 默认官方地址；自建/测试后端可填自己的）。
+    #[serde(default)]
+    pub cloud_official_base_url: String,
 }
 
 fn default_ipv6_probe_endpoint() -> String {
@@ -677,6 +703,16 @@ fn default_ui_scale() -> f32 {
 }
 fn default_image_webp_quality() -> u8 {
     85
+}
+
+fn default_cloud_cache_limit_mb() -> u64 {
+    500
+}
+fn default_cloud_traffic_policy() -> String {
+    "always".to_string()
+}
+fn default_cloud_conflict_policy() -> String {
+    "copy".to_string()
 }
 
 fn default_assets_dir() -> String {
@@ -878,6 +914,14 @@ impl Default for Config {
             emoji_recent: Vec::new(),
             tag_color: default_tag_color(),
             ipv6_probe_endpoint: default_ipv6_probe_endpoint(),
+            cloud_active_provider: String::new(),
+            cloud_sync_enabled: true,
+            cloud_auto_sync: true,
+            cloud_cache_limit_mb: default_cloud_cache_limit_mb(),
+            cloud_prefetch: true,
+            cloud_traffic_policy: default_cloud_traffic_policy(),
+            cloud_conflict_policy: default_cloud_conflict_policy(),
+            cloud_official_base_url: String::new(),
         }
     }
 }
