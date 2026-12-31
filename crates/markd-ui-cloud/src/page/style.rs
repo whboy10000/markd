@@ -312,6 +312,7 @@ pub(super) enum DIcon {
     List,
     Grid,
     History,
+    Share,
     Download,
     Rename,
     Delete,
@@ -390,6 +391,11 @@ pub(super) fn paint_dicon(
                 let r = Rect::from_min_max(p(x, y), p(x + 7.0, y + 7.0));
                 painter.rect_stroke(r, CornerRadius::same(2), st, StrokeKind::Inside);
             }
+        }
+        DIcon::Share => {
+            line(&[(12.0, 5.0), (12.0, 14.0)]);
+            line(&[(8.0, 9.0), (12.0, 5.0), (16.0, 9.0)]);
+            line(&[(5.0, 14.0), (5.0, 19.0), (19.0, 19.0), (19.0, 14.0)]);
         }
         DIcon::History => {
             let c = p(12.0, 12.0);

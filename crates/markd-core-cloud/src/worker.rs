@@ -203,6 +203,13 @@ pub enum CloudRequest {
     },
     /// 查询同步状态。
     Status { provider_id: String },
+    /// 云盘第三轮通用 API 调用（分享 / 团队空间 / 空间文件），仅官方云盘支持。
+    /// `op` 为操作名（如 `share_create` / `space_list` / `space_files_list`），`params` 为该操作的 JSON 参数。
+    ApiCall {
+        provider_id: String,
+        op: String,
+        params: serde_json::Value,
+    },
     /// 读取某历史版本内容。
     ReadVersion {
         provider_id: String,
@@ -312,6 +319,18 @@ pub enum CloudEvent {
         file_id: String,
         downloaded: u64,
         total: Option<u64>,
+    },
+    /// 云盘第三轮通用 API 调用成功结果。
+    ApiResult {
+        provider_id: String,
+        op: String,
+        data: serde_json::Value,
+    },
+    /// 云盘第三轮通用 API 调用失败。
+    ApiError {
+        provider_id: String,
+        op: String,
+        message: String,
     },
     Synced {
         provider_id: String,
@@ -525,6 +544,8 @@ pub struct CloudWorker {
     /// 多服务器备份：主云盘 id 与启用的备份云盘 id 列表。
     replication_primary: String,
     replication_backups: Vec<String>,
+    /// 官方云盘 API 客户端（分享 / 团队空间 / 空间文件浏览）。
+    official_clients: HashMap<String, CloudClient>,
     tx_self: Option<Sender<CloudRequest>>,
 }
 
@@ -544,6 +565,7 @@ impl CloudWorker {
             folder_prefs: WorkerPrefs::default(),
             replication_primary: "official".into(),
             replication_backups: Vec::new(),
+            official_clients: HashMap::new(),
             tx_self: None,
         }
     }
@@ -844,6 +866,83 @@ impl CloudWorker {
         self.engines.get(provider_id).cloned()
     }
 
+    /// 执行一次云盘第三轮 API 调用（分享链接、团队空间、空间文件浏览），结果以事件回传。
+    fn handle_api_call(&mut self, provider_id: &str, op: &str, params: &serde_json::Value) {
+        let Some(client) = self.official_clients.get(provider_id).cloned() else {
+            self.emit(CloudEvent::ApiError {
+                provider_id: provider_id.to_string(),
+                op: op.to_string(),
+                message: "该云盘不支持分享与团队空间（仅官方云盘可用）".into(),
+            });
+            return;
+        };
+        let s = |key: &str| params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let i = |key: &str| params.get(key).and_then(|v| v.as_i64());
+        let result: crate::error::Result<serde_json::Value> = match op {
+            "share_list" => {
+                let file_id = params.get("file_id").and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+                let space_id = params.get("space_id").and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+                client.list_shares(file_id, space_id)
+            }
+            "share_create" => {
+                let req = params.get("req").cloned().unwrap_or(serde_json::Value::Null);
+                client.create_share(&req)
+            }
+            "share_update" => {
+                let req = params.get("req").cloned().unwrap_or(serde_json::Value::Null);
+                client.update_share(&s("share_id"), &req)
+            }
+            "share_revoke" => client.revoke_share(&s("share_id")),
+            "share_delete" => client.delete_share(&s("share_id")),
+            "space_list" => client.list_spaces(),
+            "space_create" => client.create_space(&s("name"), &s("description")),
+            "space_update" => {
+                let req = params.get("req").cloned().unwrap_or(serde_json::Value::Null);
+                client.update_space(&s("space_id"), &req)
+            }
+            "space_delete" => client.delete_space(&s("space_id")),
+            "space_members" => client.list_space_members(&s("space_id")),
+            "space_member_role" => client.update_space_member_role(&s("space_id"), i("user_id").unwrap_or(0), &s("role")),
+            "space_member_remove" => client.remove_space_member(&s("space_id"), i("user_id").unwrap_or(0)),
+            "space_leave" => client.leave_space(&s("space_id")),
+            "space_transfer" => client.transfer_space_owner(&s("space_id"), i("user_id").unwrap_or(0)),
+            "space_invite_create" => client.create_space_invite(
+                &s("space_id"),
+                &s("role"),
+                i("expires_in_seconds"),
+                i("max_uses").map(|v| v as i32),
+            ),
+            "space_invite_list" => client.list_space_invites(&s("space_id")),
+            "space_invite_revoke" => client.revoke_space_invite(&s("space_id"), &s("invite_id")),
+            "space_invite_accept" => client.accept_space_invite(&s("token")),
+            "space_files_list" => client.list_space_files(
+                &s("space_id"),
+                &s("prefix"),
+                params.get("recursive").and_then(|v| v.as_bool()).unwrap_or(true),
+            ),
+            other => {
+                self.emit(CloudEvent::ApiError {
+                    provider_id: provider_id.to_string(),
+                    op: other.to_string(),
+                    message: format!("未知的云盘操作：{other}"),
+                });
+                return;
+            }
+        };
+        match result {
+            Ok(data) => self.emit(CloudEvent::ApiResult {
+                provider_id: provider_id.to_string(),
+                op: op.to_string(),
+                data,
+            }),
+            Err(e) => self.emit(CloudEvent::ApiError {
+                provider_id: provider_id.to_string(),
+                op: op.to_string(),
+                message: e.to_string(),
+            }),
+        }
+    }
+
     fn handle(&mut self, req: CloudRequest) {
         match req {
             CloudRequest::Shutdown => {}
@@ -867,6 +966,7 @@ impl CloudWorker {
                 device_name,
             } => {
                 let client = CloudClient::new(&base_url, Arc::new(StaticToken(token)), &device_id);
+                self.official_clients.insert("official".into(), client.clone());
                 let backend: Arc<dyn CloudBackend> = Arc::new(OfficialBackend::new(client));
                 let cfg = SyncConfig::new("official", device_id, device_name);
                 let engine = SyncEngine::new(backend, self.index.clone(), self.paths.clone(), cfg);
@@ -1462,6 +1562,9 @@ impl CloudWorker {
                     }
                     Err(e) => self.emit_error(&provider_id, "save_new", e),
                 }
+            }
+            CloudRequest::ApiCall { provider_id, op, params } => {
+                self.handle_api_call(&provider_id, &op, &params);
             }
             CloudRequest::Status { provider_id } => {
                 let Some(engine) = self.engine(&provider_id) else {

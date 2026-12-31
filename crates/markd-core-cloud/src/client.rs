@@ -598,6 +598,38 @@ impl CloudClient {
     pub fn accept_space_invite(&self, token: &str) -> Result<serde_json::Value> {
         self.api_json("POST", &format!("/invites/{token}/accept"), Some(&serde_json::json!({})))
     }
+
+    /// 列出团队空间文件（`/api/v1/cloud/spaces/{space_id}/files`）。
+    pub fn list_space_files(
+        &self,
+        space_id: &str,
+        prefix: &str,
+        recursive: bool,
+    ) -> Result<serde_json::Value> {
+        let mut path = format!(
+            "/cloud/spaces/{space_id}/files?prefix={}&recursive={}",
+            encode_query(prefix),
+            if recursive { "1" } else { "0" }
+        );
+        if path.ends_with("?prefix=&recursive=0") {
+            path = format!("/cloud/spaces/{space_id}/files");
+        }
+        self.api_json("GET", &path, None)
+    }
+}
+
+/// 极简 query 编码（团队空间路径含中文与 `/`）。
+fn encode_query(raw: &str) -> String {
+    let mut out = String::new();
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn read_all(resp: &mut ureq::http::Response<ureq::Body>) -> Result<Vec<u8>> {

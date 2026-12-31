@@ -7,6 +7,24 @@ use super::scope::*;
 use super::style::*;
 use super::*;
 
+
+/// 计算虚拟列表需要渲染的可见行区间 `[first, last)`（含 1 行上下缓冲）。
+pub(super) fn visible_row_range(
+    total: usize,
+    rows_top: f32,
+    viewport_top: f32,
+    viewport_h: f32,
+) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    let first = (((viewport_top - rows_top) / D_ROW_H).floor() as isize).max(0) as usize;
+    let visible_n = (viewport_h.max(0.0) / D_ROW_H).ceil() as usize + 2;
+    let first = first.min(total);
+    let last = (first + visible_n).min(total);
+    (first, last)
+}
+
 pub(super) fn drive_list_area(
     ui: &mut Ui,
     theme: &Theme,
@@ -665,7 +683,7 @@ pub(super) fn drive_list_area(
                     ))
                     .auto_shrink([false, false])
                     .max_height(scroll_h)
-                    .show(ui, |ui| {
+                    .show_viewport(ui, |ui, viewport| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         if list_opacity < 0.999 {
                             ui.set_opacity(list_opacity);
@@ -827,7 +845,19 @@ pub(super) fn drive_list_area(
                         }
                         let total = files.len();
                         let action_text = row_w >= 719.0;
-                        for (idx, f) in files.iter().enumerate() {
+                        // 虚拟滚动：只渲染视口内的行（10,000 文件仍保持 60fps）。
+                        let rows_top = ui.cursor().top();
+                        let (first, last) = visible_row_range(
+                            total,
+                            rows_top,
+                            viewport.top(),
+                            viewport.height(),
+                        );
+                        if first > 0 {
+                            ui.add_space(first as f32 * D_ROW_H);
+                        }
+                        for idx in first..last {
+                            let f = &files[idx];
                             let is_dir = f.is_dir();
                             let (rect, row_resp) = ui
                                 .allocate_exact_size(vec2(row_w, D_ROW_H), Sense::click_and_drag());
@@ -1262,17 +1292,8 @@ pub(super) fn drive_list_area(
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                         }
-                        // 行尾到列表底部之间的空白：右键也能弹出菜单
-                        let used = ui.min_rect().height();
-                        let remain = (scroll_h - used).max(0.0);
-                        if remain > 1.0 {
-                            let (_, blank) =
-                                ui.allocate_exact_size(vec2(row_w, remain), Sense::click());
-                            if blank.secondary_clicked() {
-                                blank_menu_at = blank
-                                    .interact_pointer_pos()
-                                    .or_else(|| ui.ctx().pointer_latest_pos());
-                            }
+                        if last < total {
+                            ui.add_space((total - last) as f32 * D_ROW_H);
                         }
                     });
             }
@@ -1448,9 +1469,7 @@ pub(super) fn drive_list_area(
                     state.inline.delete_confirm = None;
                 }
                 ItemMenuAction::Share => {
-                    let text = format!("{}（Markd 云盘 · {}）", menu.rel, state.active_name());
-                    ui.ctx().copy_text(text.clone());
-                    state.last_notice = Some(format!("已复制分享路径：{text}"));
+                    state.share_space_open_for_file(&menu.file_id, &menu.name);
                 }
                 ItemMenuAction::Open => {
                     if menu.is_dir {
@@ -1600,5 +1619,36 @@ pub(super) fn drive_list_area(
             state.version_preview = None;
             state.preview_title = None;
         }
+    }
+}
+
+
+#[cfg(test)]
+mod virtual_scroll_tests {
+    use super::*;
+
+    #[test]
+    fn empty_list_returns_empty_range() {
+        assert_eq!(visible_row_range(0, 0.0, 0.0, 600.0), (0, 0));
+    }
+
+    #[test]
+    fn ten_thousand_rows_render_only_viewport_window() {
+        let (first, last) = visible_row_range(10_000, 0.0, 0.0, 600.0);
+        assert_eq!(first, 0);
+        assert!(last <= 20, "first screen should render a small window, got {last}");
+        let (first, last) = visible_row_range(10_000, 0.0, 44.0 * 5000.0, 600.0);
+        assert_eq!(first, 5000);
+        assert!(last - first <= 20, "window too large: {}", last - first);
+        let (first, last) = visible_row_range(10_000, 0.0, 44.0 * 9999.0, 600.0);
+        assert_eq!(first, 9999);
+        assert_eq!(last, 10_000);
+    }
+
+    #[test]
+    fn overscroll_clamps_to_tail() {
+        let (first, last) = visible_row_range(100, 0.0, 44.0 * 500.0, 600.0);
+        assert_eq!(first, 100);
+        assert_eq!(last, 100);
     }
 }

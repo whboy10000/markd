@@ -5,6 +5,7 @@ use super::empty_state::*;
 use super::file_list::*;
 use super::scope::*;
 use super::settings::*;
+use super::share_space::share_space_dialog;
 use super::style::*;
 use super::*;
 
@@ -236,6 +237,7 @@ pub fn cloud_page(
     cloud_dialogs(ui.ctx(), theme, icons, state);
     cloud_enhancement_dialogs(ui.ctx(), theme, icons, state);
     sync_detail_dialog(ui.ctx(), theme, icons, state);
+    share_space_dialog(ui.ctx(), theme, state);
     if state.folder_panel_open {
         cloud_settings_window(ui.ctx(), theme, icons, state);
     }
@@ -335,6 +337,12 @@ pub(super) fn drive_toolbar_left(
             state.inline.new_folder_fresh = true;
             state.inline.new_file = None;
         }
+    }
+    if drive_button(ui, pal, "分享管理", Some(DIcon::Share), DBtnKind::Default, None).clicked() {
+        state.share_space_open(0);
+    }
+    if drive_button(ui, pal, "团队空间", Some(DIcon::Folder), DBtnKind::Default, None).clicked() {
+        state.share_space_open(1);
     }
     if state.uploading > 0 {
         ui.add_space(2.0);

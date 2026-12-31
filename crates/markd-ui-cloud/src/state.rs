@@ -208,6 +208,39 @@ impl TransferTaskState {
     }
 }
 
+/// 第三轮云盘「分享与团队空间」面板状态（设计文档 CLOUD_DRIVE_P3 §5）。
+#[derive(Clone, Debug, Default)]
+pub struct ShareSpaceUi {
+    pub open: bool,
+    /// 0 = 分享，1 = 团队空间。
+    pub tab: u8,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub base_url: String,
+    pub shares: Vec<serde_json::Value>,
+    pub spaces: Vec<serde_json::Value>,
+    pub space_id: Option<String>,
+    pub members: Vec<serde_json::Value>,
+    pub invites: Vec<serde_json::Value>,
+    pub space_files: Vec<serde_json::Value>,
+    pub share_file_id: String,
+    pub share_file_name: String,
+    pub share_scope_kind: String,
+    pub share_password: String,
+    pub share_expires_hours: String,
+    pub share_allow_download: bool,
+    pub share_max_downloads: String,
+    pub created_url: Option<String>,
+    pub new_space_name: String,
+    pub new_space_desc: String,
+    pub invite_role: String,
+    pub invite_max_uses: String,
+    pub invite_link: Option<String>,
+    pub invite_token_input: String,
+}
+
+
 /// 一条传输 / 后台任务。
 #[derive(Clone, Debug)]
 pub struct TransferTaskUi {
@@ -604,6 +637,8 @@ pub struct CloudUiState {
     pub transfers: Vec<TransferTaskUi>,
     transfer_seq: u64,
     pub transfer_panel_open: bool,
+    /// 第三轮：分享与团队空间面板。
+    pub share_space: ShareSpaceUi,
     /// 同步冲突中心。
     pub conflicts: Vec<ConflictRecord>,
     pub conflict_center_open: bool,
@@ -863,12 +898,65 @@ impl CloudUiState {
             transfers: Vec::new(),
             transfer_seq: 0,
             transfer_panel_open: false,
+            share_space: ShareSpaceUi::default(),
             conflicts: Vec::new(),
             conflict_center_open: false,
             version_diff: None,
             diff_target: None,
             diff_buf: HashMap::new(),
         };
+        // 第三轮：收藏 / 最近访问迁移到 SQLite（index.db v2）。首次升级把旧 JSON 导入，
+        // 之后以 SQLite 为准；JSON 文件保留只读备份（仍会写出，但不作为主数据源）。
+        if let Ok(idx) = markd_core_cloud::index::Index::open(&me.paths.index_db()) {
+            for (pid, ids) in me.favorites.clone() {
+                match idx.favorites_list(&pid) {
+                    Ok(rows) if rows.is_empty() && !ids.is_empty() => {
+                        let _ = idx.favorites_replace(&pid, &ids);
+                    }
+                    Ok(rows) if !rows.is_empty() => {
+                        me.favorites.insert(pid, rows);
+                    }
+                    _ => {}
+                }
+            }
+            let mut providers: HashSet<String> = HashSet::new();
+            for r in &me.recent {
+                providers.insert(r.provider_id.clone());
+            }
+            let mut rebuilt: Vec<RecentEntry> = Vec::new();
+            for pid in providers {
+                let json_rows: Vec<RecentEntry> = me
+                    .recent
+                    .iter()
+                    .filter(|r| r.provider_id == pid)
+                    .cloned()
+                    .collect();
+                match idx.recent_list(&pid, 60) {
+                    Ok(rows) if rows.is_empty() && !json_rows.is_empty() => {
+                        let pairs: Vec<(String, i64)> = json_rows
+                            .iter()
+                            .map(|r| (r.file_id.clone(), r.at_ms))
+                            .collect();
+                        let _ = idx.recent_replace(&pid, &pairs);
+                        rebuilt.extend(json_rows);
+                    }
+                    Ok(rows) if !rows.is_empty() => {
+                        for row in rows {
+                            if let Some(old) = json_rows.iter().find(|r| r.file_id == row.file_id) {
+                                let mut e = old.clone();
+                                e.at_ms = row.opened_at;
+                                rebuilt.push(e);
+                            }
+                        }
+                    }
+                    _ => rebuilt.extend(json_rows),
+                }
+            }
+            rebuilt.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+            if !rebuilt.is_empty() {
+                me.recent = rebuilt;
+            }
+        }
         // 后台线程惰性启动：第一次 `send` 时才 spawn（测试 / 仅浏览首页不产生线程与磁盘写入）
         let _ = &mut me;
         me
@@ -1692,6 +1780,168 @@ impl CloudUiState {
             }
             self.local_sync_last_scan_ms = 0;
             self.push_replication_targets();
+        }
+    }
+
+    /// 打开「分享与团队空间」面板并拉取列表；`tab`: 0 分享、1 团队空间。
+    pub fn share_space_open(&mut self, tab: u8) {
+        self.share_space.open = true;
+        self.share_space.tab = tab;
+        self.share_space.error = None;
+        self.share_space.notice = None;
+        self.share_space.base_url = self
+            .official
+            .as_ref()
+            .map(|o| o.base_url.trim_end_matches('/').to_string())
+            .unwrap_or_default();
+        self.refresh_share_space();
+    }
+
+    /// 从文件右键「分享」进入：预填该文件并打开分享面板。
+    pub fn share_space_open_for_file(&mut self, file_id: &str, name: &str) {
+        self.share_space_open(0);
+        self.share_space.share_file_id = file_id.to_string();
+        self.share_space.share_file_name = name.to_string();
+        self.share_space.share_scope_kind = "personal".into();
+    }
+
+    pub fn share_space_close(&mut self) {
+        self.share_space.open = false;
+        self.share_space.error = None;
+        self.share_space.notice = None;
+    }
+
+    pub fn refresh_share_space(&mut self) {
+        self.share_space.loading = true;
+        self.share_space_call("share_list", serde_json::json!({}));
+        self.share_space_call("space_list", serde_json::json!({}));
+        if let Some(sid) = self.share_space.space_id.clone() {
+            self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
+            self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+            self.share_space_call(
+                "space_files_list",
+                serde_json::json!({"space_id": sid, "prefix": "", "recursive": true}),
+            );
+        }
+    }
+
+    /// 发送一条第三轮 API 请求（仅官方云盘支持）。
+    pub fn share_space_call(&mut self, op: &str, params: serde_json::Value) {
+        self.send(CloudRequest::ApiCall {
+            provider_id: OFFICIAL_PROVIDER_ID.to_string(),
+            op: op.to_string(),
+            params,
+        });
+    }
+
+    /// 切换当前团队空间并拉取其成员 / 邀请 / 文件。
+    pub fn select_space(&mut self, space_id: Option<String>) {
+        self.share_space.space_id = space_id.clone();
+        self.share_space.members.clear();
+        self.share_space.invites.clear();
+        self.share_space.space_files.clear();
+        self.share_space.invite_link = None;
+        if let Some(sid) = space_id {
+            self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
+            self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+            self.share_space_call(
+                "space_files_list",
+                serde_json::json!({"space_id": sid, "prefix": "", "recursive": true}),
+            );
+        }
+    }
+
+    /// 按当前表单创建分享链接。
+    pub fn submit_share_create(&mut self) {
+        let file_id = self.share_space.share_file_id.trim().to_string();
+        if file_id.is_empty() {
+            self.share_space.error = Some("请先填写要分享的文件 ID（可从文件右键「分享」进入）".into());
+            return;
+        }
+        let mut req = serde_json::json!({
+            "file_id": file_id,
+            "scope_kind": if self.share_space.share_scope_kind == "space" { "space" } else { "personal" },
+            "allow_download": self.share_space.share_allow_download,
+        });
+        if self.share_space.share_scope_kind == "space" {
+            let Some(sid) = self.share_space.space_id.clone() else {
+                self.share_space.error = Some("请选择团队空间后再创建空间内分享".into());
+                return;
+            };
+            req["space_id"] = serde_json::json!(sid);
+        }
+        let pwd = self.share_space.share_password.trim();
+        if !pwd.is_empty() {
+            req["password"] = serde_json::json!(pwd);
+        }
+        let hrs = self.share_space.share_expires_hours.trim();
+        if let Ok(h) = hrs.parse::<i64>() {
+            if h > 0 {
+                req["expires_in_seconds"] = serde_json::json!(h * 3600);
+            }
+        }
+        let maxd = self.share_space.share_max_downloads.trim();
+        if let Ok(n) = maxd.parse::<i32>() {
+            if n > 0 {
+                req["max_downloads"] = serde_json::json!(n);
+            }
+        }
+        self.share_space.error = None;
+        self.share_space.notice = None;
+        self.share_space_call("share_create", serde_json::json!({"req": req}));
+    }
+
+    /// 创建团队空间。
+    pub fn submit_space_create(&mut self) {
+        let name = self.share_space.new_space_name.trim().to_string();
+        if name.is_empty() {
+            self.share_space.error = Some("请输入团队空间名称".into());
+            return;
+        }
+        let desc = self.share_space.new_space_desc.trim().to_string();
+        self.share_space.error = None;
+        self.share_space_call(
+            "space_create",
+            serde_json::json!({"name": name, "description": desc}),
+        );
+    }
+
+    /// 为当前空间创建邀请链接。
+    pub fn submit_invite_create(&mut self) {
+        let Some(sid) = self.share_space.space_id.clone() else {
+            self.share_space.error = Some("请先选择一个团队空间".into());
+            return;
+        };
+        let mut params = serde_json::json!({
+            "space_id": sid,
+            "role": if self.share_space.invite_role.is_empty() { "viewer" } else { self.share_space.invite_role.as_str() },
+        });
+        if let Ok(n) = self.share_space.invite_max_uses.trim().parse::<i64>() {
+            if n > 0 {
+                params["max_uses"] = serde_json::json!(n);
+            }
+        }
+        self.share_space.error = None;
+        self.share_space_call("space_invite_create", params);
+    }
+
+    /// 接受邀请 token 加入团队空间。
+    pub fn submit_invite_accept(&mut self) {
+        let token = self.share_space.invite_token_input.trim().to_string();
+        if token.is_empty() {
+            self.share_space.error = Some("请粘贴邀请链接中的令牌".into());
+            return;
+        }
+        self.share_space.error = None;
+        self.share_space_call("space_invite_accept", serde_json::json!({"token": token}));
+    }
+
+    /// 把相对分享 / 邀请链接拼成完整 URL。
+    pub fn share_abs_url(&self, rel: &str) -> String {
+        if rel.starts_with("http://") || rel.starts_with("https://") {
+            rel.to_string()
+        } else {
+            format!("{}{}", self.share_space.base_url, rel)
         }
     }
 
@@ -2652,6 +2902,12 @@ impl CloudUiState {
         if let Ok(json) = serde_json::to_string_pretty(&self.favorites) {
             let _ = std::fs::write(path, json);
         }
+        // 主数据源：SQLite（失败不阻塞界面，JSON 仍保留为只读备份）
+        if let Ok(idx) = markd_core_cloud::index::Index::open(&self.paths.index_db()) {
+            for (pid, ids) in &self.favorites {
+                let _ = idx.favorites_replace(pid, ids);
+            }
+        }
     }
 
     pub fn save_recent(&self) {
@@ -2659,6 +2915,18 @@ impl CloudUiState {
         let _ = std::fs::create_dir_all(self.paths.root());
         if let Ok(json) = serde_json::to_string_pretty(&self.recent) {
             let _ = std::fs::write(path, json);
+        }
+        if let Ok(idx) = markd_core_cloud::index::Index::open(&self.paths.index_db()) {
+            let mut by_provider: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+            for r in &self.recent {
+                by_provider
+                    .entry(r.provider_id.clone())
+                    .or_default()
+                    .push((r.file_id.clone(), r.at_ms));
+            }
+            for (pid, rows) in by_provider {
+                let _ = idx.recent_replace(&pid, &rows);
+            }
         }
     }
 
@@ -2711,6 +2979,9 @@ impl CloudUiState {
 
     pub fn clear_recent(&mut self) {
         self.recent.clear();
+        if let Ok(idx) = markd_core_cloud::index::Index::open(&self.paths.index_db()) {
+            let _ = idx.recent_clear(self.active_id());
+        }
         self.save_recent();
     }
 
@@ -3270,6 +3541,158 @@ impl CloudUiState {
                         self.finish_transfer("下载", true, None);
                     }
                 }
+            }
+            CloudEvent::ApiResult { provider_id, op, data } => {
+                if provider_id == OFFICIAL_PROVIDER_ID || provider_id == self.active_id() {
+                    let ui = &mut self.share_space;
+                    match op.as_str() {
+                        "share_list" => {
+                            ui.loading = false;
+                            ui.shares = data
+                                .get("shares")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                        }
+                        "share_create" => {
+                            ui.loading = false;
+                            let rel = data.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                            if !rel.is_empty() {
+                                let abs = if ui.base_url.is_empty() {
+                                    rel.to_string()
+                                } else {
+                                    format!("{}{}", ui.base_url, rel)
+                                };
+                                ui.created_url = Some(abs.clone());
+                                ui.notice = Some(format!("分享链接已创建：{abs}"));
+                            } else {
+                                ui.notice = Some("分享链接已创建".into());
+                            }
+                            self.share_space_call("share_list", serde_json::json!({}));
+                        }
+                        "share_update" | "share_revoke" | "share_delete" => {
+                            ui.loading = false;
+                            ui.notice = Some(match op.as_str() {
+                                "share_update" => "分享设置已更新".into(),
+                                "share_revoke" => "分享链接已撤销".into(),
+                                _ => "分享记录已删除".into(),
+                            });
+                            self.share_space_call("share_list", serde_json::json!({}));
+                        }
+                        "space_list" => {
+                            ui.loading = false;
+                            ui.spaces = data
+                                .get("spaces")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                        }
+                        "space_create" => {
+                            ui.loading = false;
+                            ui.new_space_name.clear();
+                            ui.new_space_desc.clear();
+                            ui.notice = Some("团队空间已创建".into());
+                            self.share_space_call("space_list", serde_json::json!({}));
+                        }
+                        "space_update" | "space_delete" | "space_leave" | "space_transfer" => {
+                            ui.loading = false;
+                            ui.notice = Some(match op.as_str() {
+                                "space_update" => "团队空间已更新".into(),
+                                "space_delete" => "团队空间已删除".into(),
+                                "space_leave" => "已退出团队空间".into(),
+                                _ => "所有权已转让".into(),
+                            });
+                            let keep = ui.space_id.clone();
+                            let still = ui.spaces.iter().any(|sp| {
+                                sp.get("space_id")
+                                    .and_then(|v| v.as_str())
+                                    .map(|v| Some(v.to_string()) == keep)
+                                    .unwrap_or(false)
+                            });
+                            if !still {
+                                ui.space_id = None;
+                            }
+                            self.share_space_call("space_list", serde_json::json!({}));
+                            if let Some(sid) = self.share_space.space_id.clone() {
+                                self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
+                                self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+                            }
+                        }
+                        "space_members" => {
+                            ui.members = data
+                                .get("members")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                        }
+                        "space_member_role" | "space_member_remove" => {
+                            ui.notice = Some(if op == "space_member_role" {
+                                "成员角色已更新".into()
+                            } else {
+                                "成员已移除".into()
+                            });
+                            if let Some(sid) = ui.space_id.clone() {
+                                self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
+                            }
+                        }
+                        "space_invite_list" => {
+                            ui.invites = data
+                                .get("invites")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                        }
+                        "space_invite_create" => {
+                            ui.loading = false;
+                            if let Some(tok) = data.get("token").and_then(|v| v.as_str()) {
+                                let rel = format!("/s/invite/{tok}");
+                                let abs = if ui.base_url.is_empty() {
+                                    rel
+                                } else {
+                                    format!("{}{}", ui.base_url, rel)
+                                };
+                                ui.invite_link = Some(abs.clone());
+                                ui.notice = Some(format!("邀请链接已创建：{abs}"));
+                            } else {
+                                ui.notice = Some("邀请链接已创建".into());
+                            }
+                            if let Some(sid) = ui.space_id.clone() {
+                                self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+                            }
+                        }
+                        "space_invite_revoke" => {
+                            ui.notice = Some("邀请已撤销".into());
+                            if let Some(sid) = ui.space_id.clone() {
+                                self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+                            }
+                        }
+                        "space_invite_accept" => {
+                            ui.loading = false;
+                            ui.invite_token_input.clear();
+                            ui.notice = Some("已加入团队空间".into());
+                            self.share_space_call("space_list", serde_json::json!({}));
+                        }
+                        "space_files_list" => {
+                            ui.space_files = data
+                                .get("files")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            CloudEvent::ApiError { provider_id, op, message } => {
+                if provider_id == OFFICIAL_PROVIDER_ID || provider_id == self.active_id() {
+                    let msg = friendly_cloud_error(&message);
+                    self.share_space.loading = false;
+                    self.share_space.error = Some(msg.clone());
+                    if !self.share_space.open {
+                        self.last_error = Some(format!("分享 / 团队空间：{msg}"));
+                    }
+                }
+                let _ = op;
             }
             CloudEvent::Synced {
                 provider_id,

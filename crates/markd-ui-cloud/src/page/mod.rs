@@ -53,6 +53,7 @@ mod inline_row;
 mod scope;
 mod settings;
 mod settings_controls;
+mod share_space;
 mod style;
 mod view;
 
