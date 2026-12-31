@@ -22,7 +22,9 @@ use crate::model::{
 };
 use crate::paths::{CloudPaths, now_ms, sha256_hex};
 use crate::provider::build_provider;
-use crate::sync::{ConflictCopy, OpenEvent, SyncConfig, SyncEngine, SyncReport};
+use crate::sync::{
+    ConflictCopy, OpenEvent, SyncConfig, SyncEngine, SyncFileAction, SyncReport, SyncedFile,
+};
 use crate::trash;
 
 /// 自动同步间隔。
@@ -317,6 +319,8 @@ pub enum CloudEvent {
         applied: usize,
         conflicts: Vec<ConflictCopy>,
         errors: Vec<String>,
+        /// 本次同步逐文件明细（文件名 + 动作），供「查看同步详情」展示。
+        files: Vec<SyncedFile>,
     },
     Listed {
         provider_id: String,
@@ -1153,12 +1157,23 @@ impl CloudWorker {
                             succeeded: 1,
                             failed: Vec::new(),
                         });
+                        let files = metas
+                            .first()
+                            .map(|m| SyncedFile {
+                                file_id: m.file_id.clone(),
+                                name: m.name.clone(),
+                                rel_path: m.rel_path(),
+                                action: SyncFileAction::Update,
+                            })
+                            .into_iter()
+                            .collect();
                         self.emit(CloudEvent::Synced {
                             provider_id: provider_id.clone(),
                             uploaded: 0,
                             applied: 1,
                             conflicts: Vec::new(),
                             errors: Vec::new(),
+                            files,
                         });
                     }
                     Err(e) => self.emit_error(&provider_id, "restore", e),
@@ -1282,6 +1297,7 @@ impl CloudWorker {
                         applied: succeeded,
                         conflicts: Vec::new(),
                         errors: Vec::new(),
+                        files: Vec::new(),
                     });
                 }
                 self.emit_trash_list(&provider_id);
@@ -1394,12 +1410,26 @@ impl CloudWorker {
                 };
                 match self.delete_with_trash(&provider_id, &engine, &file_id) {
                     Ok(()) => {
+                        let files = engine
+                            .index()
+                            .get(&provider_id, &file_id)
+                            .ok()
+                            .flatten()
+                            .map(|e| SyncedFile {
+                                file_id: e.file_id.clone(),
+                                name: e.name.clone(),
+                                rel_path: e.rel_path(),
+                                action: SyncFileAction::Delete,
+                            })
+                            .into_iter()
+                            .collect();
                         self.emit(CloudEvent::Synced {
                             provider_id: provider_id.clone(),
                             uploaded: 0,
                             applied: 1,
                             conflicts: Vec::new(),
                             errors: Vec::new(),
+                            files,
                         });
                         self.emit_trash_list(&provider_id);
                         self.emit_quota(&provider_id);
@@ -2039,6 +2069,7 @@ impl CloudWorker {
                 total.changes_applied += r.changes_applied;
                 total.conflicts.extend(r.conflicts);
                 total.errors.extend(r.errors);
+                total.files.extend(r.files);
             }
             Err(e) => total.errors.push(e.to_string()),
         }
@@ -2049,6 +2080,7 @@ impl CloudWorker {
                 total.uploaded_bytes += r.uploaded_bytes;
                 total.conflicts.extend(r.conflicts);
                 total.errors.extend(r.errors);
+                total.files.extend(r.files);
                 if push_ok {
                     for fid in &dirty_ids {
                         self.enqueue_meta_replication(provider_id, fid, "upsert");
@@ -2545,6 +2577,7 @@ impl CloudWorker {
             applied: r.changes_applied,
             conflicts: r.conflicts,
             errors: r.errors,
+            files: r.files,
         });
     }
 

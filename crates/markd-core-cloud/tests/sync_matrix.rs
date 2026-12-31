@@ -8,7 +8,7 @@ use markd_core_cloud::index::Index;
 use markd_core_cloud::model::{CloudFileMeta, ProviderConfig, ProviderKind};
 use markd_core_cloud::paths::sha256_hex;
 use markd_core_cloud::provider::{build_provider, run_probe};
-use markd_core_cloud::sync::{OpenEvent, SyncConfig, SyncEngine};
+use markd_core_cloud::sync::{OpenEvent, SyncConfig, SyncEngine, SyncFileAction};
 use markd_core_cloud::{CloudPaths, Index as _IndexReexport};
 
 struct Device {
@@ -100,6 +100,10 @@ fn save_open_cache_hit_and_cross_device_sync() {
     // B 拉取变更
     let rep = b.engine.sync_pull(0).unwrap();
     assert_eq!(rep.changes_applied, 1);
+    // 同步报告记录逐文件明细（供「查看同步详情」展示）
+    assert_eq!(rep.files.len(), 1, "{:?}", rep.files);
+    assert_eq!(rep.files[0].name, "周报.md");
+    assert_eq!(rep.files[0].action, SyncFileAction::Download);
     let local = b.engine.list_local().unwrap();
     assert_eq!(local.len(), 1);
     assert_eq!(local[0].file_id, meta.file_id);
@@ -138,11 +142,17 @@ fn save_open_cache_hit_and_cross_device_sync() {
     assert_eq!(b.engine.status().unwrap().pending_uploads, 1);
     let push = b.engine.sync_push().unwrap();
     assert_eq!(push.uploaded, 1, "{push:?}");
+    assert_eq!(push.files.len(), 1, "{:?}", push.files);
+    assert_eq!(push.files[0].name, "周报.md");
+    assert_eq!(push.files[0].action, SyncFileAction::Upload);
     assert_eq!(std::fs::read_to_string(&cloud_file).unwrap(), "# 周报\n\nB 设备补充了一段。\n");
 
     // A 拉取：本地副本内容已过期 → 索引清除本地副本记录，下次打开重新下载到新内容
     let rep_a = a.engine.sync_pull(0).unwrap();
     assert_eq!(rep_a.changes_applied, 1);
+    assert_eq!(rep_a.files.len(), 1, "{:?}", rep_a.files);
+    assert_eq!(rep_a.files[0].name, "周报.md");
+    assert_eq!(rep_a.files[0].action, SyncFileAction::Download);
     let out_a2 = a.engine.open_fast(&meta.file_id).unwrap();
     assert_eq!(std::fs::read_to_string(&out_a2.path).unwrap(), "# 周报\n\nB 设备补充了一段。\n");
     assert!(!out_a2.from_cache, "stale local copy must be refetched");

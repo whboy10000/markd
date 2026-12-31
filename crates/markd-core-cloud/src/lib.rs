@@ -51,7 +51,9 @@ pub use provider::{
     Caps, ProbeReport, ProbeStep, RemoteEntry, RemoteStat, StorageProvider, WriteCond, build_provider,
     official_probe::probe_official, run_probe,
 };
-pub use sync::{ConflictCopy, OpenEvent, OpenOutcome, SyncConfig, SyncEngine, SyncReport};
+pub use sync::{
+    ConflictCopy, OpenEvent, OpenOutcome, SyncConfig, SyncEngine, SyncFileAction, SyncReport, SyncedFile,
+};
 pub use transfer::{DownloadProgress, DownloadResult};
 pub use trash::{TrashEntry, MS_PER_DAY, TRASH_RETENTION_DAYS};
 pub use worker::{BatchOp, CloudEvent, CloudHandle, CloudRequest, CloudWorker};

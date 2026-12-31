@@ -1,5 +1,7 @@
 //! 云盘弹窗：移动 / 复制 / 删除 / 标签 / 传输队列 / 冲突 / 版本对比，以及标签上传面板。
 
+use super::settings_controls::{CsBtnKind, CsPal, cs_button, cs_icon_button, cs_label, cs_text_galley};
+use crate::state::TransferTaskUi;
 use super::style::*;
 use super::*;
 
@@ -710,6 +712,229 @@ pub(super) fn cloud_dialogs(
 }
 
 /// 第二轮增强弹窗：批量删除确认、传输队列、冲突中心、历史版本 diff。
+/// 「同步详情」弹窗：展示最近一次同步涉及的文件清单（文件名 + 所在目录 + 动作），
+/// 而不是把用户带去「云功能设置」。
+pub(super) fn sync_detail_dialog(
+    ctx: &egui::Context,
+    theme: &Theme,
+    icons: &mut IconCache,
+    state: &mut CloudUiState,
+) {
+    if !state.sync_detail_open {
+        return;
+    }
+    let mut open = true;
+    let detail = state.last_sync_detail.clone();
+    let syncing = state.syncing || state.uploading > 0;
+    let pending = state.sync_state.pending_uploads + state.sync_state.pending_downloads;
+    let provider_name = detail
+        .as_ref()
+        .map(|d| state.provider_label(&d.provider_id))
+        .unwrap_or_else(|| state.active_name());
+    let mut close_clicked = false;
+    egui::Window::new("同步详情")
+        .id(egui::Id::unique("cloud_sync_detail_dialog"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(520.0)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            if syncing {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme.accent));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("正在同步「{provider_name}」…"))
+                            .size(12.5)
+                            .color(theme.text),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("待处理变更 {pending} 项，完成后这里会列出本次同步的文件。"))
+                        .size(11.5)
+                        .color(theme.dim),
+                );
+            } else if let Some(d) = &detail {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("云盘「{provider_name}」"))
+                            .size(12.5)
+                            .strong()
+                            .color(theme.text),
+                    );
+                    ui.label(
+                        RichText::new(format!("· 完成于 {}", fmt_time(d.at_ms)))
+                            .size(11.5)
+                            .color(theme.dim),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    stat_pill(ui, "上传", d.uploaded, GREEN);
+                    stat_pill(ui, "应用变更", d.applied, Color32::from_rgb(37, 99, 235));
+                    stat_pill(
+                        ui,
+                        "冲突副本",
+                        d.conflicts.len(),
+                        Color32::from_rgb(217, 119, 6),
+                    );
+                });
+                if !d.errors.is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(alpha(RED, 18))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!("同步过程中有 {} 项错误：", d.errors.len()))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(RED),
+                            );
+                            for err in &d.errors {
+                                ui.label(RichText::new(format!("· {err}")).size(11.5).color(RED));
+                            }
+                        });
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                if d.files.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("本次同步没有文件变更，所有文件均为最新。")
+                            .size(12.5)
+                            .color(theme.dim),
+                    );
+                    ui.add_space(10.0);
+                } else {
+                    ui.label(
+                        RichText::new(format!("本次同步涉及 {} 个文件", d.files.len()))
+                            .size(12.0)
+                            .color(theme.dim),
+                    );
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("cloud_sync_detail_files")
+                        .max_height(340.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                            for (idx, f) in d.files.iter().enumerate() {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 48.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter().clone();
+                                if idx % 2 == 0 {
+                                    p.rect_filled(
+                                        rect,
+                                        CornerRadius::same(6),
+                                        alpha(theme.dim, 10),
+                                    );
+                                }
+                                let (fg, pill_fill) = match f.action {
+                                    markd_core_cloud::SyncFileAction::Upload => {
+                                        (GREEN, alpha(GREEN, 24))
+                                    }
+                                    markd_core_cloud::SyncFileAction::Download => (
+                                        Color32::from_rgb(37, 99, 235),
+                                        Color32::from_rgba_unmultiplied(37, 99, 235, 24),
+                                    ),
+                                    markd_core_cloud::SyncFileAction::Update => {
+                                        (theme.accent, alpha(theme.accent, 24))
+                                    }
+                                    markd_core_cloud::SyncFileAction::Delete => (RED, alpha(RED, 24)),
+                                    markd_core_cloud::SyncFileAction::Conflict => (
+                                        Color32::from_rgb(217, 119, 6),
+                                        Color32::from_rgba_unmultiplied(217, 119, 6, 26),
+                                    ),
+                                };
+                                let pill_text = f.action.label();
+                                let pill_w = p
+                                    .layout_no_wrap(
+                                        pill_text.to_string(),
+                                        FontId::proportional(11.0),
+                                        fg,
+                                    )
+                                    .size()
+                                    .x
+                                    + 16.0;
+                                let pill_rect = Rect::from_min_size(
+                                    pos2(rect.right() - 10.0 - pill_w, rect.center().y - 10.0),
+                                    vec2(pill_w, 20.0),
+                                );
+                                p.rect_filled(pill_rect, CornerRadius::same(10), pill_fill);
+                                p.text(
+                                    pill_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    pill_text,
+                                    FontId::proportional(11.0),
+                                    fg,
+                                );
+                                p.circle_filled(
+                                    pos2(rect.left() + 12.0, rect.top() + 17.0),
+                                    3.5,
+                                    fg,
+                                );
+                                let name_w = pill_rect.left() - rect.left() - 34.0;
+                                let name = ellipsis_galley(ui, &f.name, 13.0, theme.text, name_w);
+                                p.galley(pos2(rect.left() + 22.0, rect.top() + 8.0), name, theme.text);
+                                let dir = match f.rel_path.rsplit_once('/') {
+                                    Some((parent, _)) if !parent.is_empty() => {
+                                        format!("{parent}/")
+                                    }
+                                    _ => "根目录".to_string(),
+                                };
+                                let sub = ellipsis_galley(ui, &dir, 11.0, theme.dim, name_w);
+                                p.galley(pos2(rect.left() + 22.0, rect.top() + 27.0), sub, theme.dim);
+                            }
+                        });
+                }
+            } else {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(if pending > 0 {
+                        format!("待同步：{pending} 项变更待处理，同步完成后这里会列出具体文件。")
+                    } else {
+                        "最近还没有同步记录，所有文件均为最新。".to_string()
+                    })
+                    .size(12.5)
+                    .color(theme.dim),
+                );
+                ui.add_space(6.0);
+            }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn(ui, theme, icons, None, "关闭", BtnStyle::Secondary, 30.0).clicked() {
+                    close_clicked = true;
+                }
+            });
+        });
+    if !open || close_clicked {
+        state.sync_detail_open = false;
+    }
+}
+
+/// 同步详情顶部统计小胶囊：`标签 数值`。
+fn stat_pill(ui: &mut egui::Ui, label: &str, value: usize, color: Color32) {
+    let text = format!("{label} {value}");
+    let g = ui
+        .painter()
+        .layout_no_wrap(text, FontId::proportional(11.5), color);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 22.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(11), alpha(color, 20));
+    ui.painter()
+        .galley(pos2(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5), g, color);
+}
+
 pub(super) fn cloud_enhancement_dialogs(
     ctx: &egui::Context,
     theme: &Theme,
@@ -789,116 +1014,7 @@ pub(super) fn cloud_enhancement_dialogs(
 
     // 传输 / 后台任务中心
     if state.transfer_panel_open {
-        let mut open = true;
-        let tasks = state.transfers.clone();
-        let active = tasks
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t.state,
-                    TransferTaskState::Running | TransferTaskState::Queued
-                )
-            })
-            .count();
-        egui::Window::new("传输队列")
-            .id(egui::Id::unique("cloud_transfer_center"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(480.0)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_width(480.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("进行中 {active} 项 · 共 {} 条记录", tasks.len()))
-                            .size(12.0)
-                            .color(theme.dim),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn(
-                            ui,
-                            theme,
-                            icons,
-                            None,
-                            "清除已完成",
-                            BtnStyle::Secondary,
-                            26.0,
-                        )
-                        .clicked()
-                        {
-                            state.clear_finished_transfers();
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                if tasks.is_empty() {
-                    ui.label(
-                        RichText::new("暂无上传 / 下载 / 同步任务")
-                            .size(12.5)
-                            .color(theme.dim),
-                    );
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("cloud_transfer_center_list")
-                        .max_height(340.0)
-                        .show(ui, |ui| {
-                            for t in &tasks {
-                                let (dot, fg) = match t.state {
-                                    TransferTaskState::Running => (theme.accent, theme.accent),
-                                    TransferTaskState::Queued => (theme.dim, theme.dim),
-                                    TransferTaskState::Done => (GREEN, GREEN),
-                                    TransferTaskState::Failed => (RED, RED),
-                                    TransferTaskState::Canceled => (theme.dim, theme.dim),
-                                };
-                                let (rect, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 54.0),
-                                    Sense::hover(),
-                                );
-                                let p = ui.painter().clone();
-                                p.line_segment(
-                                    [
-                                        pos2(rect.left(), rect.bottom()),
-                                        pos2(rect.right(), rect.bottom()),
-                                    ],
-                                    Stroke::new(1.0, alpha(theme.dim, 45)),
-                                );
-                                p.circle_filled(
-                                    pos2(rect.left() + 10.0, rect.top() + 17.0),
-                                    4.0,
-                                    dot,
-                                );
-                                p.text(
-                                    pos2(rect.left() + 22.0, rect.top() + 17.0),
-                                    Align2::LEFT_CENTER,
-                                    format!("[{}] {} · {}", t.kind, t.title, t.state.label()),
-                                    FontId::proportional(12.5),
-                                    if t.state == TransferTaskState::Failed {
-                                        RED
-                                    } else {
-                                        theme.text
-                                    },
-                                );
-                                let detail = if let Some((done, total)) = t.progress {
-                                    format!(
-                                        "{} · {:.0}%（{} / {}）",
-                                        t.detail,
-                                        done as f32 / total.max(1) as f32 * 100.0,
-                                        human_size(done),
-                                        human_size(total)
-                                    )
-                                } else {
-                                    t.detail.clone()
-                                };
-                                let g = ellipsis_galley(ui, &detail, 11.5, fg, rect.width() - 30.0);
-                                p.galley(pos2(rect.left() + 22.0, rect.top() + 31.0), g, fg);
-                            }
-                        });
-                }
-            });
-        if !open {
-            state.transfer_panel_open = false;
-        }
+        transfer_center_dialog(ctx, theme, state);
     }
 
     // 冲突中心
@@ -1106,3 +1222,367 @@ pub(super) fn cloud_enhancement_dialogs(
 }
 
 // ---------------------------------------------------------------------------
+
+/// 传输队列弹窗：与云功能设置同一套设计语言（无系统标题栏、圆角卡片、主题色徽标）。
+fn transfer_center_dialog(ctx: &egui::Context, theme: &Theme, state: &mut CloudUiState) {
+    const WIN_W: f32 = 520.0;
+    let pal = CsPal::new(theme);
+    let tasks = state.transfers.clone();
+    let active = tasks
+        .iter()
+        .filter(|t| matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued))
+        .count();
+    let done = tasks.iter().filter(|t| t.state == TransferTaskState::Done).count();
+    let failed = tasks.iter().filter(|t| t.state == TransferTaskState::Failed).count();
+
+    let shadow = if is_dark(theme) {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+    } else {
+        Color32::from_rgba_unmultiplied(37, 99, 235, 40)
+    };
+    let win_frame = egui::Frame::new()
+        .fill(pal.panel)
+        .stroke(Stroke::new(
+            1.0,
+            if is_dark(theme) {
+                pal.border_strong
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 242)
+            },
+        ))
+        .corner_radius(18.0)
+        .inner_margin(Margin::same(0))
+        .shadow(egui::Shadow {
+            offset: [0, 16],
+            blur: 44,
+            spread: 0,
+            color: shadow,
+        });
+
+    let mut close_clicked = false;
+    let mut clear_clicked = false;
+    egui::Window::new("传输队列")
+        .id(egui::Id::unique("cloud_transfer_center"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(win_frame)
+        .default_width(WIN_W)
+        .show(ctx, |ui| {
+            ui.set_width(WIN_W);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+            // ── 头部：图标 + 标题 + 进行中计数 + 关闭 ──
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 16,
+                    top: 18,
+                    bottom: 14,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(WIN_W - 36.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                        let (tile, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+                        ui.painter().rect_filled(tile, CornerRadius::same(11), pal.brand_soft);
+                        ui.painter().rect_stroke(
+                            tile,
+                            CornerRadius::same(11),
+                            Stroke::new(1.0, pal.brand_border),
+                            StrokeKind::Inside,
+                        );
+                        paint_dicon(
+                            ui.painter(),
+                            tile.shrink(10.0),
+                            DIcon::Upload,
+                            pal.brand,
+                            2.0,
+                        );
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                            cs_label(ui, "传输队列", 16.5, pal.text, true);
+                            let sub = if active > 0 {
+                                format!("{active} 个任务进行中 · 共 {} 条记录", tasks.len())
+                            } else {
+                                format!("当前没有进行中的任务 · 共 {} 条记录", tasks.len())
+                            };
+                            cs_label(ui, &sub, 11.5, pal.muted_text, false);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if cs_icon_button(ui, &pal, 30.0, true).clicked() {
+                                close_clicked = true;
+                            }
+                        });
+                    });
+                });
+            dialog_divider(ui, WIN_W, pal.border);
+
+            // ── 任务列表 / 空状态 ──
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 14,
+                    bottom: 16,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(WIN_W - 40.0);
+                    if tasks.is_empty() {
+                        transfer_empty_state(ui, &pal);
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("cloud_transfer_center_list")
+                            .max_height(336.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
+                                for t in &tasks {
+                                    transfer_task_card(ui, &pal, t);
+                                }
+                            });
+                    }
+                });
+            dialog_divider(ui, WIN_W, pal.border);
+
+            // ── 底栏：统计 + 清除已完成 / 关闭 ──
+            egui::Frame::new()
+                .fill(if is_dark(theme) {
+                    pal.header_bg
+                } else {
+                    pal.surface_soft
+                })
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 12,
+                    bottom: 14,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(WIN_W - 40.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                        let stats = if tasks.is_empty() {
+                            "暂无任务记录".to_string()
+                        } else {
+                            format!(
+                                "进行中 {active} · 已完成 {done}{}",
+                                if failed > 0 {
+                                    format!(" · 失败 {failed}")
+                                } else {
+                                    String::new()
+                                }
+                            )
+                        };
+                        cs_label(ui, &stats, 11.5, pal.muted_text, false);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if cs_button(ui, &pal, "关闭", CsBtnKind::Primary, 30.0).clicked() {
+                                close_clicked = true;
+                            }
+                            ui.add_space(8.0);
+                            if cs_button(ui, &pal, "清除已完成", CsBtnKind::Outline, 30.0).clicked() {
+                                clear_clicked = true;
+                            }
+                        });
+                    });
+                });
+        });
+    if clear_clicked {
+        state.clear_finished_transfers();
+    }
+    if close_clicked {
+        state.transfer_panel_open = false;
+    }
+}
+
+/// 弹窗内横向分隔线（贯穿整窗宽度）。
+fn dialog_divider(ui: &mut egui::Ui, width: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+    let y = rect.center().y.round() + 0.5;
+    ui.painter().line_segment(
+        [pos2(rect.left(), y), pos2(rect.right(), y)],
+        Stroke::new(1.0, color),
+    );
+}
+
+/// 传输队列空状态：柔和圆形图标 + 标题 + 说明。
+fn transfer_empty_state(ui: &mut egui::Ui, pal: &CsPal) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 176.0), Sense::hover());
+    let p = ui.painter().clone();
+    let center = pos2(rect.center().x, rect.top() + 56.0);
+    p.circle_filled(center, 30.0, pal.surface_soft);
+    p.circle_stroke(center, 30.0, Stroke::new(1.0, pal.border));
+    paint_dicon(
+        &p,
+        Rect::from_center_size(center + vec2(0.0, 0.5), vec2(24.0, 24.0)),
+        DIcon::History,
+        pal.muted_text,
+        1.8,
+    );
+    let title_g = cs_text_galley(ui, "暂无传输任务", 13.5, pal.secondary, true);
+    p.galley(
+        pos2(
+            rect.center().x - title_g.size().x * 0.5,
+            rect.top() + 101.0,
+        ),
+        title_g,
+        pal.secondary,
+    );
+    let desc_g = cs_text_galley(ui, "上传、下载或同步文件时，任务会显示在这里", 11.5, pal.muted_text, false);
+    p.galley(
+        pos2(
+            rect.center().x - desc_g.size().x * 0.5,
+            rect.top() + 126.0,
+        ),
+        desc_g,
+        pal.muted_text,
+    );
+}
+
+/// 单条传输任务卡片：状态图标 + 类型徽标 + 标题 + 右侧状态 + 详情 + 可选进度条。
+fn transfer_task_card(ui: &mut egui::Ui, pal: &CsPal, t: &TransferTaskUi) {
+    let fg = match t.state {
+        TransferTaskState::Running => pal.brand,
+        TransferTaskState::Queued => pal.muted_text,
+        TransferTaskState::Done => pal.success,
+        TransferTaskState::Failed => pal.danger,
+        TransferTaskState::Canceled => pal.muted_text,
+    };
+    let progress = t.progress.filter(|(_, total)| *total > 0);
+    let card_h = if progress.is_some() { 76.0 } else { 62.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), card_h), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, CornerRadius::same(12), pal.surface_soft);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(12),
+        Stroke::new(
+            1.0,
+            if resp.hovered() {
+                pal.border_strong
+            } else {
+                pal.border
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    // 左侧状态图标块
+    let tile = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), vec2(34.0, 34.0));
+    p.rect_filled(tile, CornerRadius::same(10), alpha(fg, if is_dark_ui(pal) { 38 } else { 20 }));
+    let icon_rect = tile.shrink(8.0);
+    match t.state {
+        TransferTaskState::Done => {
+            paint_dicon(&p, icon_rect, DIcon::Check, fg, 2.2);
+        }
+        TransferTaskState::Failed => {
+            let st = Stroke::new(1.8, fg);
+            let c = icon_rect.center();
+            let d = icon_rect.width() * 0.26;
+            p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], st);
+            p.line_segment([c + vec2(d, -d), c + vec2(-d, d)], st);
+        }
+        TransferTaskState::Canceled => {
+            let c = icon_rect.center();
+            let d = icon_rect.width() * 0.26;
+            p.line_segment([c + vec2(-d, 0.0), c + vec2(d, 0.0)], Stroke::new(1.8, fg));
+        }
+        TransferTaskState::Running | TransferTaskState::Queued => {
+            let icon = if t.kind.contains("下载") {
+                DIcon::Download
+            } else if t.kind.contains("上传") {
+                DIcon::Upload
+            } else {
+                DIcon::Refresh
+            };
+            paint_dicon(&p, icon_rect, icon, fg, 2.0);
+        }
+    }
+
+    // 右侧状态文字
+    let right = rect.right() - 14.0;
+    let state_g = cs_text_galley(
+        ui,
+        t.state.label(),
+        11.5,
+        if t.state == TransferTaskState::Failed {
+            pal.danger
+        } else {
+            fg
+        },
+        t.state == TransferTaskState::Running,
+    );
+    let state_w = state_g.size().x;
+    p.galley(
+        pos2(right - state_w, rect.top() + 13.0),
+        state_g,
+        fg,
+    );
+
+    // 第一行：类型徽标 + 标题
+    let text_x = tile.right() + 11.0;
+    let kind_g = cs_text_galley(ui, &t.kind, 10.5, fg, true);
+    let badge_w = kind_g.size().x + 12.0;
+    let badge = Rect::from_min_size(pos2(text_x, rect.top() + 11.0), vec2(badge_w, 18.0));
+    p.rect_filled(badge, CornerRadius::same(6), alpha(fg, if is_dark_ui(pal) { 34 } else { 22 }));
+    p.galley(
+        pos2(badge.center().x - kind_g.size().x * 0.5, badge.center().y - kind_g.size().y * 0.5),
+        kind_g,
+        fg,
+    );
+    let title_x = badge.right() + 7.0;
+    let title_max = (right - state_w - 8.0 - title_x).max(40.0);
+    let title = ellipsis_galley(ui, &t.title, 13.0, pal.text, title_max);
+    let title_y = rect.top() + 21.0 - title.size().y * 0.5;
+    p.galley(pos2(title_x, title_y), title.clone(), pal.text);
+    p.galley(pos2(title_x + 0.3, title_y), title, pal.text);
+
+    // 第二行：详情 / 进度文字
+    let detail = if let Some((done, total)) = progress {
+        format!(
+            "{} · {:.0}%（{} / {}）",
+            t.detail,
+            done as f32 / total.max(1) as f32 * 100.0,
+            human_size(done),
+            human_size(total)
+        )
+    } else {
+        t.detail.clone()
+    };
+    let detail_max = (right - text_x).max(60.0);
+    let detail_g = ellipsis_galley(
+        ui,
+        &detail,
+        11.5,
+        if t.state == TransferTaskState::Running {
+            pal.secondary
+        } else {
+            pal.muted_text
+        },
+        detail_max,
+    );
+    p.galley(pos2(text_x, rect.top() + 35.0), detail_g, pal.muted_text);
+
+    // 可选进度条
+    if let Some((done, total)) = progress {
+        let track = Rect::from_min_max(
+            pos2(text_x, rect.bottom() - 15.0),
+            pos2(right, rect.bottom() - 11.0),
+        );
+        p.rect_filled(track, CornerRadius::same(2), pal.muted);
+        let ratio = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+        let fill_w = (track.width() * ratio).max(4.0).min(track.width());
+        if ratio > 0.0 {
+            let fill = Rect::from_min_size(track.min, vec2(fill_w, track.height()));
+            p.rect_filled(fill, CornerRadius::same(2), fg);
+        }
+    }
+}
+
+/// 判断当前配色是否为深色（依据文字亮度，避免额外传 Theme）。
+fn is_dark_ui(pal: &CsPal) -> bool {
+    pal.text.r() > 200
+}

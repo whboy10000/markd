@@ -15,7 +15,7 @@ use markd_core_cloud::paths::CloudPaths;
 use markd_core_cloud::worker::{
     BatchOp, CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus, UploadConflictPolicy,
 };
-use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState, TrashEntry};
+use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState, SyncedFile, TrashEntry};
 use markd_core_media::workspace::{Config, clamp_cloud_doc_sync_interval_secs};
 
 use serde::{Deserialize, Serialize};
@@ -220,6 +220,22 @@ pub struct TransferTaskUi {
     /// `(已处理, 总量)`；未知总量时为 `None`。
     pub progress: Option<(u64, u64)>,
     pub at_ms: i64,
+}
+
+/// 最近一次同步的逐文件明细（「查看同步详情」弹窗展示）。
+#[derive(Clone, Debug, Default)]
+pub struct SyncDetail {
+    pub provider_id: String,
+    /// 同步完成时刻（毫秒时间戳）。
+    pub at_ms: i64,
+    pub uploaded: usize,
+    pub applied: usize,
+    /// 本次产生的冲突副本名。
+    pub conflicts: Vec<String>,
+    /// 本次同步中的错误信息。
+    pub errors: Vec<String>,
+    /// 本次同步涉及的文件（文件名 + 相对路径 + 动作）。
+    pub files: Vec<SyncedFile>,
 }
 
 /// 同步冲突记录（冲突中心展示）。
@@ -478,6 +494,10 @@ pub struct CloudUiState {
     pub syncing: bool,
     /// 同步状态（待上传/待下载）。
     pub sync_state: SyncState,
+    /// 最近一次同步的逐文件明细（「查看同步详情」）。
+    pub last_sync_detail: Option<SyncDetail>,
+    /// 「同步详情」弹窗是否打开。
+    pub sync_detail_open: bool,
     /// 官方云盘配额。
     pub quota: Option<Quota>,
     /// 下载进度（file_id → (已下载, 总量)）。
@@ -781,6 +801,8 @@ impl CloudUiState {
             list_reveal_start: None,
             syncing: false,
             sync_state: SyncState::default(),
+            last_sync_detail: None,
+            sync_detail_open: false,
             quota: None,
             progress: HashMap::new(),
             pending_open: HashMap::new(),
@@ -2045,6 +2067,7 @@ impl CloudUiState {
         let pid = self.active_id().to_string();
         self.syncing = true;
         self.last_notice = None;
+        self.last_sync_detail = None;
         self.send(CloudRequest::SyncNow {
             provider_id: pid.clone(),
         });
@@ -3254,11 +3277,21 @@ impl CloudUiState {
                 applied,
                 conflicts,
                 errors,
+                files,
             } => {
                 if provider_id == self.active_id() {
                     self.syncing = false;
                     self.uploading = self.uploading.saturating_sub(1);
                     self.finish_transfer("同步", errors.is_empty(), None);
+                    self.last_sync_detail = Some(SyncDetail {
+                        provider_id: provider_id.clone(),
+                        at_ms: now_millis(),
+                        uploaded,
+                        applied,
+                        conflicts: conflicts.iter().map(|c| c.copy_name.clone()).collect(),
+                        errors: errors.clone(),
+                        files,
+                    });
                     if uploaded > 0 || applied > 0 || !conflicts.is_empty() {
                         self.invalidate_folder_tree();
                     }

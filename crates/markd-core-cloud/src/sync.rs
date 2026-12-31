@@ -70,6 +70,43 @@ pub struct ConflictCopy {
     pub copy_name: String,
 }
 
+/// 本次同步中一个文件的处理动作（用于「同步详情」逐文件展示）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncFileAction {
+    /// 本机修改已上传到云端。
+    Upload,
+    /// 云端新增 / 修改已拉取到本机索引。
+    Download,
+    /// 全量核对时更新的条目。
+    Update,
+    /// 云端删除已同步到本机。
+    Delete,
+    /// 因并发修改生成了冲突副本。
+    Conflict,
+}
+
+impl SyncFileAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            SyncFileAction::Upload => "上传",
+            SyncFileAction::Download => "下载",
+            SyncFileAction::Update => "更新",
+            SyncFileAction::Delete => "删除",
+            SyncFileAction::Conflict => "冲突副本",
+        }
+    }
+}
+
+/// 本次同步涉及的一个文件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncedFile {
+    pub file_id: String,
+    pub name: String,
+    /// 相对云盘根的路径（`a/b.md`）。
+    pub rel_path: String,
+    pub action: SyncFileAction,
+}
+
 /// 一次同步的报告。
 #[derive(Clone, Debug, Default)]
 pub struct SyncReport {
@@ -78,6 +115,8 @@ pub struct SyncReport {
     pub uploaded_bytes: u64,
     pub conflicts: Vec<ConflictCopy>,
     pub errors: Vec<String>,
+    /// 本次同步逐文件明细（文件名 + 动作）。
+    pub files: Vec<SyncedFile>,
 }
 
 #[derive(Clone)]
@@ -309,12 +348,54 @@ impl SyncEngine {
         let page = self.backend.changes(cursor, wait_secs)?;
         let mut max_seq = cursor;
         for ch in &page.changes {
+            let before = self.index.get(&pid, &ch.file_id)?;
+            let stale = before
+                .as_ref()
+                .is_some_and(|e| e.rev > ch.rev && ch.kind != crate::model::ChangeKind::Delete);
+            let name = if !ch.name.is_empty() {
+                ch.name.clone()
+            } else {
+                before.as_ref().map(|e| e.name.clone()).unwrap_or_default()
+            };
+            let parent = if !ch.parent.is_empty() {
+                ch.parent.clone()
+            } else {
+                before.as_ref().map(|e| e.parent.clone()).unwrap_or_default()
+            };
+            let rel_path = crate::model::join_rel(&parent, &name);
+            let is_delete = ch.kind == crate::model::ChangeKind::Delete;
             match self.apply_change(ch) {
                 Ok(Some(conflict)) => {
+                    report.files.push(SyncedFile {
+                        file_id: ch.file_id.clone(),
+                        name: name.clone(),
+                        rel_path: rel_path.clone(),
+                        action: SyncFileAction::Conflict,
+                    });
+                    report.files.push(SyncedFile {
+                        file_id: conflict.copy_file_id.clone(),
+                        name: conflict.copy_name.clone(),
+                        rel_path: crate::model::join_rel(&parent, &conflict.copy_name),
+                        action: SyncFileAction::Conflict,
+                    });
                     report.conflicts.push(conflict);
                     report.changes_applied += 1;
                 }
-                Ok(None) => report.changes_applied += 1,
+                Ok(None) => {
+                    report.changes_applied += 1;
+                    if !stale && !name.is_empty() {
+                        report.files.push(SyncedFile {
+                            file_id: ch.file_id.clone(),
+                            name,
+                            rel_path,
+                            action: if is_delete {
+                                SyncFileAction::Delete
+                            } else {
+                                SyncFileAction::Download
+                            },
+                        });
+                    }
+                }
                 Err(e) => report.errors.push(format!("{}：{e}", ch.file_id)),
             }
             max_seq = max_seq.max(ch.seq);
@@ -497,12 +578,35 @@ impl SyncEngine {
             if !needs {
                 continue;
             }
+            let rel_path = meta.rel_path();
+            let name = meta.name.clone();
+            let file_id = meta.file_id.clone();
             match self.apply_incoming_meta(meta, existing) {
                 Ok(Some(c)) => {
+                    report.files.push(SyncedFile {
+                        file_id: file_id.clone(),
+                        name: name.clone(),
+                        rel_path: rel_path.clone(),
+                        action: SyncFileAction::Conflict,
+                    });
+                    report.files.push(SyncedFile {
+                        file_id: c.copy_file_id.clone(),
+                        name: c.copy_name.clone(),
+                        rel_path: c.copy_name.clone(),
+                        action: SyncFileAction::Conflict,
+                    });
                     report.conflicts.push(c);
                     report.changes_applied += 1;
                 }
-                Ok(None) => report.changes_applied += 1,
+                Ok(None) => {
+                    report.changes_applied += 1;
+                    report.files.push(SyncedFile {
+                        file_id,
+                        name,
+                        rel_path,
+                        action: SyncFileAction::Update,
+                    });
+                }
                 Err(e) => report.errors.push(e.to_string()),
             }
         }
@@ -520,6 +624,12 @@ impl SyncEngine {
                     ne.last_sync_ms = now_ms();
                     self.index.put(&ne)?;
                     report.changes_applied += 1;
+                    report.files.push(SyncedFile {
+                        file_id: e.file_id.clone(),
+                        name: e.name.clone(),
+                        rel_path: e.rel_path(),
+                        action: SyncFileAction::Delete,
+                    });
                     continue;
                 }
                 let _ = transfer::remove_work_copy(&self.paths, pid, &e.file_id);
@@ -530,6 +640,12 @@ impl SyncEngine {
                 ne.last_sync_ms = now_ms();
                 self.index.put(&ne)?;
                 report.changes_applied += 1;
+                report.files.push(SyncedFile {
+                    file_id: e.file_id.clone(),
+                    name: e.name.clone(),
+                    rel_path: e.rel_path(),
+                    action: SyncFileAction::Delete,
+                });
             }
         }
         Ok(report)
@@ -549,9 +665,29 @@ impl SyncEngine {
                 Ok(PushOutcome::Uploaded { bytes }) => {
                     report.uploaded += 1;
                     report.uploaded_bytes += bytes;
+                    report.files.push(SyncedFile {
+                        file_id: e.file_id.clone(),
+                        name: e.name.clone(),
+                        rel_path: e.rel_path(),
+                        action: SyncFileAction::Upload,
+                    });
                 }
                 Ok(PushOutcome::Unchanged) | Ok(PushOutcome::LocalMissing) => {}
-                Ok(PushOutcome::Conflict(c)) => report.conflicts.push(c),
+                Ok(PushOutcome::Conflict(c)) => {
+                    report.files.push(SyncedFile {
+                        file_id: e.file_id.clone(),
+                        name: e.name.clone(),
+                        rel_path: e.rel_path(),
+                        action: SyncFileAction::Conflict,
+                    });
+                    report.files.push(SyncedFile {
+                        file_id: c.copy_file_id.clone(),
+                        name: c.copy_name.clone(),
+                        rel_path: crate::model::join_rel(&e.parent, &c.copy_name),
+                        action: SyncFileAction::Conflict,
+                    });
+                    report.conflicts.push(c);
+                }
                 Err(err) => report.errors.push(format!("{}：{err}", e.rel_path())),
             }
         }

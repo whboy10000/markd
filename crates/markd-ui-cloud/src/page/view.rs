@@ -235,6 +235,7 @@ pub fn cloud_page(
         });
     cloud_dialogs(ui.ctx(), theme, icons, state);
     cloud_enhancement_dialogs(ui.ctx(), theme, icons, state);
+    sync_detail_dialog(ui.ctx(), theme, icons, state);
     if state.folder_panel_open {
         cloud_settings_window(ui.ctx(), theme, icons, state);
     }
@@ -587,9 +588,8 @@ pub(super) fn drive_sync_notice(ui: &mut Ui, pal: &DrivePal, state: &mut CloudUi
         );
     }
     if lresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        // 打开「云功能设置」查看本次同步与自动同步状态
-        state.folder_panel_open = true;
-        state.folder_refresh();
+        // 打开「同步详情」：列出本次同步具体涉及了哪些文件，而不是跳去云功能设置
+        state.sync_detail_open = true;
     }
 }
 
