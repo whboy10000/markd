@@ -15,8 +15,8 @@ use markd_core_theme::theme::Theme;
 use markd_ui_icons::icons::IconCache;
 
 use crate::state::{
-    CloudUiState, DeleteDialog, DragEntry, ExportFormat, ItemMenuState, TagDialog, TransferMode,
-    split_name_ext,
+    CloudScope, CloudUiState, DeleteDialog, DiffKind, DragEntry, ExportFormat,
+    ItemMenuState, TagDialog, TransferMode, TransferTaskState, split_name_ext,
 };
 
 /// 页面里产生、需要主应用处理的动作。
@@ -1271,9 +1271,41 @@ pub fn cloud_page(
             state.ensure_folder_tree_loaded();
             let can_operate = !state.is_read_only_view();
 
+            // 云盘页快捷键（焦点不在输入框时）：⌘/Ctrl+A 全选，Delete 批量删除，Esc 取消多选。
+            if !ui.ctx().egui_wants_keyboard_input() {
+                let (cmd, select_all, delete_pressed, esc) = ui.ctx().input(|i| {
+                    (
+                        i.modifiers.command || i.modifiers.ctrl,
+                        (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::A),
+                        i.key_pressed(egui::Key::Delete)
+                            || ((i.modifiers.command || i.modifiers.ctrl)
+                                && i.key_pressed(egui::Key::Backspace)),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
+                let _ = cmd;
+                if esc && (!state.batch_selected.is_empty() || state.batch_delete_dialog.is_some()) {
+                    state.clear_batch_selection();
+                    state.batch_delete_dialog = None;
+                }
+                if select_all && state.cloud_scope != CloudScope::Trash {
+                    for f in state.files.clone() {
+                        state.batch_selected.insert(f.file_id);
+                    }
+                }
+                if delete_pressed
+                    && !state.batch_selected.is_empty()
+                    && state.cloud_scope != CloudScope::Trash
+                    && state.batch_delete_dialog.is_none()
+                {
+                    state.open_batch_delete_dialog();
+                }
+            }
+
             // 操作工具栏（上传文件 / 上传文件夹 / 新建文件夹 + 搜索 + 视图切换）
             drive_toolbar(ui, &pal, state, can_operate);
-            ui.add_space(12.0);
+            ui.add_space(10.0);
+            drive_scope_bar(ui, &pal, state);
 
             // 同步提示条
             drive_sync_notice(ui, &pal, state);
@@ -1285,11 +1317,16 @@ pub fn cloud_page(
                 ui.add_space(8.0);
             }
 
-            drive_list_area(ui, theme, icons, &pal, state, can_operate);
+            if state.cloud_scope == CloudScope::Trash {
+                drive_trash_area(ui, theme, &pal, state, can_operate);
+            } else {
+                drive_list_area(ui, theme, icons, &pal, state, can_operate);
+            }
                 });
             });
         });
     cloud_dialogs(ui.ctx(), theme, icons, state);
+    cloud_enhancement_dialogs(ui.ctx(), theme, icons, state);
     if state.folder_panel_open {
         cloud_settings_window(ui.ctx(), theme, icons, state);
     }
@@ -1496,7 +1533,7 @@ fn drive_search_box(ui: &mut Ui, pal: &DrivePal, state: &mut CloudUiState) -> Re
             .margin(Margin::same(0))
             .font(FontId::proportional(12.0))
             .text_color(pal.text)
-            .hint_text(RichText::new("搜索文件…").size(12.0).color(pal.muted))
+            .hint_text(RichText::new("全盘搜索文件名 / 路径…").size(11.5).color(pal.muted))
             .min_size(vec2(inner.width(), inner.height()))
             .desired_width(f32::INFINITY)
             .align(Align2::LEFT_CENTER),
@@ -2296,6 +2333,475 @@ fn drive_status_badge(
     }
 }
 
+/// 顶部范围标签：全部文件 / 最近访问 / 收藏 / 回收站 + 类型 / 时间过滤 + 传输 / 冲突中心入口。
+fn drive_scope_bar(ui: &mut Ui, pal: &DrivePal, state: &mut CloudUiState) {
+    let conflict_count = state.conflicts.iter().filter(|c| !c.resolved).count();
+    let active_tasks = state
+        .transfers
+        .iter()
+        .filter(|t| matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued))
+        .count();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for scope in [
+            CloudScope::Files,
+            CloudScope::Recent,
+            CloudScope::Favorites,
+            CloudScope::Trash,
+        ] {
+            let active = state.cloud_scope == scope;
+            let label = match scope {
+                CloudScope::Trash if !state.trash_entries.is_empty() => {
+                    format!("{} {}", scope.label(), state.trash_entries.len())
+                }
+                _ => scope.label().to_string(),
+            };
+            if drive_button(
+                ui,
+                pal,
+                &label,
+                None,
+                if active { DBtnKind::Primary } else { DBtnKind::Default },
+                None,
+            )
+            .clicked()
+            {
+                state.set_cloud_scope(scope);
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let tlabel = if active_tasks > 0 {
+                format!("传输队列 · {active_tasks}")
+            } else {
+                "传输队列".to_string()
+            };
+            if drive_button(
+                ui,
+                pal,
+                &tlabel,
+                Some(DIcon::Download),
+                DBtnKind::Sm,
+                None,
+            )
+            .clicked()
+            {
+                state.transfer_panel_open = !state.transfer_panel_open;
+                state.conflict_center_open = false;
+            }
+            if conflict_count > 0
+                && drive_button(
+                    ui,
+                    pal,
+                    &format!("冲突 {conflict_count}"),
+                    None,
+                    DBtnKind::SmDanger,
+                    None,
+                )
+                .clicked()
+            {
+                state.conflict_center_open = !state.conflict_center_open;
+                state.transfer_panel_open = false;
+            }
+        });
+    });
+    if state.cloud_scope != CloudScope::Trash {
+        ui.add_space(7.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let kind_label = match state.filter_kind {
+                1 => "类型：文件夹",
+                2 => "类型：Markdown",
+                3 => "类型：其他",
+                _ => "类型：全部",
+            };
+            if drive_button(ui, pal, kind_label, None, DBtnKind::Sm, None).clicked() {
+                state.filter_kind = (state.filter_kind + 1) % 4;
+            }
+            let time_label = match state.filter_time {
+                1 => "时间：7 天内",
+                2 => "时间：30 天内",
+                _ => "时间：不限",
+            };
+            if drive_button(ui, pal, time_label, None, DBtnKind::Sm, None).clicked() {
+                state.filter_time = (state.filter_time + 1) % 3;
+            }
+            if state.cloud_scope == CloudScope::Recent
+                && drive_button(ui, pal, "清空最近记录", None, DBtnKind::Sm, None).clicked()
+            {
+                state.clear_recent();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("按住 ⌘/Ctrl 点击条目可多选")
+                        .size(11.0)
+                        .color(pal.muted),
+                );
+            });
+        });
+    }
+}
+
+fn now_ms_page() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn trash_entry_matches_kind_time(
+    e: &markd_core_cloud::TrashEntry,
+    filter_kind: u8,
+    filter_time: u8,
+    now: i64,
+) -> bool {
+    let kind_ok = match filter_kind {
+        1 => e.is_dir,
+        2 => !e.is_dir && (e.name.ends_with(".md") || e.name.ends_with(".markdown")),
+        3 => !e.is_dir && !(e.name.ends_with(".md") || e.name.ends_with(".markdown")),
+        _ => true,
+    };
+    let time_ok = match filter_time {
+        1 => e.deleted_at_ms >= now - 7 * 24 * 60 * 60 * 1000,
+        2 => e.deleted_at_ms >= now - 30 * 24 * 60 * 60 * 1000,
+        _ => true,
+    };
+    kind_ok && time_ok
+}
+
+/// 回收站面板：列表 + 恢复 / 彻底删除 / 清空（均带二次确认）。
+fn drive_trash_area(
+    ui: &mut Ui,
+    _theme: &Theme,
+    pal: &DrivePal,
+    state: &mut CloudUiState,
+    can_operate: bool,
+) {
+    let pal = *pal;
+    let w = ui.available_width().max(320.0);
+    let card_h = ui.available_height().max(280.0);
+    let now = now_ms_page();
+    let query = state.inline.search.trim().to_lowercase();
+    let entries: Vec<markd_core_cloud::TrashEntry> = state
+        .trash_entries
+        .iter()
+        .filter(|e| {
+            (query.is_empty()
+                || e.name.to_lowercase().contains(&query)
+                || e.parent.to_lowercase().contains(&query))
+                && trash_entry_matches_kind_time(e, state.filter_kind, state.filter_time, now)
+        })
+        .cloned()
+        .collect();
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(12)
+        .inner_margin(Margin::same(0))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: pal.shadow,
+        })
+        .show(ui, |ui| {
+            ui.set_width(w);
+            ui.set_min_height((card_h - 2.0).max(260.0));
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let (head, _) = ui.allocate_exact_size(vec2(w, D_CARD_HEAD_H), Sense::hover());
+            let hp = ui.painter().clone();
+            let f_ic = Rect::from_center_size(
+                pos2(head.left() + D_PAD + 7.5, head.center().y),
+                vec2(15.0, 15.0),
+            );
+            paint_dicon(&hp, f_ic, DIcon::Delete, pal.primary, 1.9);
+            paint_dtext(
+                &hp,
+                pos2(head.left() + D_PAD + 22.0, head.center().y),
+                Align2::LEFT_CENTER,
+                "回收站",
+                13.5,
+                pal.text,
+                true,
+            );
+            paint_dtext(
+                &hp,
+                pos2(head.left() + D_PAD + 72.0, head.center().y),
+                Align2::LEFT_CENTER,
+                &format!("共 {} 项 · 默认保留 30 天", entries.len()),
+                11.0,
+                pal.muted,
+                false,
+            );
+            // 右侧清空按钮
+            let mut clear_now = false;
+            ui.scope_builder(
+                UiBuilder::new().max_rect(Rect::from_min_max(
+                    pos2(head.right() - D_PAD - 112.0, head.top() + 7.0),
+                    pos2(head.right() - D_PAD, head.bottom() - 7.0),
+                )),
+                |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if state.trash_confirm_empty {
+                            if drive_button(
+                                ui,
+                                &pal,
+                                "确认清空",
+                                None,
+                                DBtnKind::SmDanger,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                clear_now = true;
+                            }
+                            if drive_button(ui, &pal, "取消", None, DBtnKind::Sm, None).clicked() {
+                                state.trash_confirm_empty = false;
+                            }
+                        } else if drive_button(
+                            ui,
+                            &pal,
+                            "清空回收站",
+                            Some(DIcon::Delete),
+                            DBtnKind::Sm,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            state.trash_confirm_empty = true;
+                        }
+                    });
+                },
+            );
+            if clear_now && can_operate {
+                state.empty_trash();
+                state.trash_confirm_empty = false;
+            }
+            hp.line_segment(
+                [head.left_bottom(), head.right_bottom()],
+                Stroke::new(1.0, pal.border),
+            );
+            if state.trash_loading {
+                drive_empty_state(
+                    ui,
+                    &pal,
+                    true,
+                    false,
+                    false,
+                    card_h - D_CARD_HEAD_H,
+                    false,
+                    state,
+                    can_operate,
+                    &mut None,
+                );
+                return;
+            }
+            if entries.is_empty() {
+                drive_empty_state(
+                    ui,
+                    &pal,
+                    false,
+                    false,
+                    true,
+                    card_h - D_CARD_HEAD_H,
+                    false,
+                    state,
+                    can_operate,
+                    &mut None,
+                );
+                ui.painter().text(
+                    pos2(ui.min_rect().center().x, ui.min_rect().center().y + 80.0),
+                    Align2::CENTER_CENTER,
+                    "回收站是空的",
+                    FontId::proportional(13.0),
+                    pal.muted,
+                );
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(format!("cloud_drive_trash:{}", state.active_id()))
+                .auto_shrink([false, false])
+                .max_height(card_h - D_CARD_HEAD_H - D_FOOT_H)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for (idx, e) in entries.iter().enumerate() {
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(w, 58.0), Sense::hover());
+                        let p = ui.painter().clone();
+                        if idx % 2 == 1 {
+                            p.rect_filled(rect, 0.0, pal.row_hover);
+                        }
+                        p.line_segment(
+                            [
+                                pos2(rect.left() + D_PAD, rect.bottom()),
+                                pos2(rect.right() - D_PAD, rect.bottom()),
+                            ],
+                            Stroke::new(1.0, pal.row_line),
+                        );
+                        let ir = Rect::from_center_size(
+                            pos2(rect.left() + D_PAD + 15.0, rect.center().y),
+                            vec2(26.0, 26.0),
+                        );
+                        paint_drive_file_icon(&p, ir, &pal, e.is_dir, &e.name);
+                        let tx = rect.left() + D_PAD + 40.0;
+                        let max_w = (w - D_PAD * 2.0 - 40.0 - 200.0).max(120.0);
+                        let g = ellipsis_galley(ui, &e.name, 12.5, pal.text, max_w);
+                        p.galley(pos2(tx, rect.center().y - 15.0), g, pal.text);
+                        let where_txt = if e.parent.is_empty() {
+                            "根目录".to_string()
+                        } else {
+                            e.parent.clone()
+                        };
+                        let mut meta = format!(
+                            "{} · 剩余 {} 天",
+                            where_txt,
+                            e.remaining_days(now)
+                        );
+                        if e.is_dir {
+                            meta.push_str(&format!(" · {} 个文件", e.item_count));
+                        } else {
+                            meta.push_str(&format!(" · {}", human_size(e.size)));
+                        }
+                        let mg = ellipsis_galley(ui, &meta, 11.0, pal.muted, max_w);
+                        p.galley(pos2(tx, rect.center().y + 4.0), mg, pal.muted);
+                        // 右侧操作按钮
+                        let btn_rect = Rect::from_min_max(
+                            pos2(rect.right() - D_PAD - 178.0, rect.top() + 14.0),
+                            pos2(rect.right() - D_PAD, rect.bottom() - 14.0),
+                        );
+                        let mut restore = false;
+                        let mut purge = false;
+                        let mut cancel = false;
+                        let confirming =
+                            state.trash_confirm_purge.as_deref() == Some(e.file_id.as_str());
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(btn_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        child.spacing_mut().item_spacing.x = 6.0;
+                        if confirming {
+                            if drive_button(&mut child, &pal, "确认删除", None, DBtnKind::SmDanger, None)
+                                .clicked()
+                            {
+                                purge = true;
+                            }
+                            if drive_button(&mut child, &pal, "取消", None, DBtnKind::Sm, None).clicked()
+                            {
+                                cancel = true;
+                            }
+                        } else {
+                            if drive_button(
+                                &mut child,
+                                &pal,
+                                "恢复",
+                                None,
+                                DBtnKind::SmPrimary,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                restore = true;
+                            }
+                            if drive_button(
+                                &mut child,
+                                &pal,
+                                "彻底删除",
+                                None,
+                                DBtnKind::SmDanger,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                state.trash_confirm_purge = Some(e.file_id.clone());
+                            }
+                        }
+                        if restore && can_operate {
+                            state.restore_trash(&e.file_id, &e.name);
+                        }
+                        if purge && can_operate {
+                            state.purge_trash(&e.file_id);
+                            state.trash_confirm_purge = None;
+                        }
+                        if cancel {
+                            state.trash_confirm_purge = None;
+                        }
+                    }
+                });
+            // footer
+            let (foot, _) = ui.allocate_exact_size(vec2(w, D_FOOT_H), Sense::hover());
+            let fp = ui.painter().clone();
+            fp.rect_filled(
+                foot,
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 11,
+                    se: 11,
+                },
+                pal.foot_bg,
+            );
+            fp.line_segment(
+                [foot.left_top(), foot.right_top()],
+                Stroke::new(1.0, pal.border),
+            );
+            fp.text(
+                pos2(foot.left() + D_PAD, foot.center().y),
+                Align2::LEFT_CENTER,
+                "删除的文件会先进入回收站，到期后自动清理",
+                FontId::proportional(11.0),
+                pal.muted,
+            );
+        });
+}
+
+/// 多选批量操作条（已选 N 项 + 收藏 / 移动 / 复制 / 删除 / 取消）。
+fn drive_batch_bar(ui: &mut Ui, pal: &DrivePal, state: &mut CloudUiState, w: f32) -> bool {
+    let count = state.batch_selected.len();
+    if count == 0 {
+        return false;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, 0.0, pal.primary_soft);
+    p.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, pal.border),
+    );
+    let items = state.selected_batch_items();
+    let inner = rect.shrink2(vec2(D_PAD, 7.0));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 6.0;
+    child.label(
+        RichText::new(format!("已选 {count} 项"))
+            .size(12.0)
+            .strong()
+            .color(pal.primary),
+    );
+    if drive_button(&mut child, pal, "收藏", None, DBtnKind::Sm, None).clicked() {
+        state.batch_toggle_favorite();
+    }
+    if drive_button(&mut child, pal, "移动", None, DBtnKind::Sm, None).clicked() {
+        state.open_batch_transfer_dialog(TransferMode::Move, items.clone());
+    }
+    if drive_button(&mut child, pal, "复制", None, DBtnKind::Sm, None).clicked() {
+        state.open_batch_transfer_dialog(TransferMode::Copy, items.clone());
+    }
+    if drive_button(&mut child, pal, "删除", None, DBtnKind::SmDanger, None).clicked() {
+        state.open_batch_delete_dialog();
+    }
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if drive_button(ui, pal, "取消选择", None, DBtnKind::Sm, None).clicked() {
+            state.clear_batch_selection();
+        }
+    });
+    true
+}
+
 fn drive_list_area(
     ui: &mut Ui,
     theme: &Theme,
@@ -2314,12 +2820,57 @@ fn drive_list_area(
     let creating = state.inline.new_folder.clone();
     let creating_file = state.inline.new_file.clone();
     let filter = state.inline.search.trim().to_lowercase();
-    let mut files: Vec<CloudFileMeta> = state
-        .files
-        .iter()
-        .filter(|f| filter.is_empty() || f.name.to_lowercase().contains(&filter))
-        .cloned()
+    let scope = state.cloud_scope;
+    let now = now_ms_page();
+    let kind_filter = state.filter_kind;
+    let time_filter = state.filter_time;
+    let base: Vec<CloudFileMeta> = match scope {
+        CloudScope::Files => {
+            if filter.is_empty() {
+                state.files.clone()
+            } else if state.all_files.is_empty() {
+                state.files.clone()
+            } else {
+                state.all_files.clone()
+            }
+        }
+        CloudScope::Recent => state.recent_metas(),
+        CloudScope::Favorites => state.favorite_metas(),
+        CloudScope::Trash => Vec::new(),
+    };
+    let day_ms = 24 * 60 * 60 * 1000i64;
+    let mut files: Vec<CloudFileMeta> = base
+        .into_iter()
+        .filter(|f| {
+            if f.deleted {
+                return false;
+            }
+            let query_ok = filter.is_empty()
+                || f.name.to_lowercase().contains(&filter)
+                || f.rel_path().to_lowercase().contains(&filter);
+            let kind_ok = match kind_filter {
+                1 => f.is_dir(),
+                2 => {
+                    !f.is_dir()
+                        && (f.name.to_lowercase().ends_with(".md")
+                            || f.name.to_lowercase().ends_with(".markdown"))
+                }
+                3 => {
+                    !f.is_dir()
+                        && !(f.name.to_lowercase().ends_with(".md")
+                            || f.name.to_lowercase().ends_with(".markdown"))
+                }
+                _ => true,
+            };
+            let time_ok = match time_filter {
+                1 => f.updated_at_ms >= now - 7 * day_ms,
+                2 => f.updated_at_ms >= now - 30 * day_ms,
+                _ => true,
+            };
+            query_ok && kind_ok && time_ok
+        })
         .collect();
+    let global_view = !filter.is_empty() || matches!(scope, CloudScope::Recent | CloudScope::Favorites);
     let sort_key = state.cloud_sort_key;
     let sort_desc = state.cloud_sort_desc;
     files.sort_by(|a, b| {
@@ -2342,7 +2893,10 @@ fn drive_list_area(
     });
     let filtered_count = files.len();
     let has_creating = creating.is_some() || creating_file.is_some();
-    let search_active = !filter.is_empty();
+    let search_active = !filter.is_empty()
+        || !matches!(scope, CloudScope::Files)
+        || kind_filter > 0
+        || time_filter > 0;
 
     egui::Frame::new()
         .fill(pal.surface)
@@ -2368,11 +2922,21 @@ fn drive_list_area(
                 vec2(15.0, 15.0),
             );
             paint_dicon(&hp, f_ic, DIcon::Folder, pal.primary, 1.9);
+            let header_title = if !filter.is_empty() {
+                format!("搜索：{}", state.inline.search.trim())
+            } else {
+                match scope {
+                    CloudScope::Files => state.active_name(),
+                    CloudScope::Recent => "最近访问".to_string(),
+                    CloudScope::Favorites => "收藏".to_string(),
+                    CloudScope::Trash => "回收站".to_string(),
+                }
+            };
             paint_dtext(
                 &hp,
                 pos2(head.left() + D_PAD + 22.0, head.center().y),
                 Align2::LEFT_CENTER,
-                &state.active_name(),
+                &header_title,
                 13.5,
                 pal.text,
                 true,
@@ -2399,6 +2963,11 @@ fn drive_list_area(
                 cg,
                 pal.secondary,
             );
+
+            // ---- 多选批量操作条 ----
+            if drive_batch_bar(ui, &pal, state, w) {
+                // 批量条自带底部分隔线；继续渲染列表 / 网格
+            }
 
             // ---- 列表表头（仅列表视图显示） ----
             let save_cols = d_columns(w);
@@ -2519,7 +3088,7 @@ fn drive_list_area(
                 // ================= 网格视图 =================
                 let scroll_opacity = state.list_reveal_opacity();
                 egui::ScrollArea::vertical()
-                    .id_salt("cloud_drive_grid")
+                    .id_salt(format!("cloud_drive_grid:{}:{}:{:?}", state.active_id(), state.cwd, state.cloud_scope))
                     .auto_shrink([false, false])
                     .max_height(body_h)
                     .show(ui, |ui| {
@@ -2590,8 +3159,9 @@ fn drive_list_area(
                                     Sense::click(),
                                 );
                                 let hovered = resp.hovered();
+                                let selected = state.batch_selected.contains(&f.file_id);
                                 let painter = ui.painter().clone();
-                                if hovered {
+                                if hovered || selected {
                                     // 0 6px 14px rgba(37,99,235,.08)
                                     painter.rect_filled(
                                         card.translate(vec2(0.0, 4.0)).expand(1.0),
@@ -2599,13 +3169,19 @@ fn drive_list_area(
                                         Color32::from_rgba_unmultiplied(37, 99, 235, 20),
                                     );
                                 }
-                                painter.rect_filled(card, CornerRadius::same(10), pal.surface);
+                                painter.rect_filled(
+                                    card,
+                                    CornerRadius::same(10),
+                                    if selected { pal.primary_soft } else { pal.surface },
+                                );
                                 painter.rect_stroke(
                                     card,
                                     CornerRadius::same(10),
                                     Stroke::new(
                                         1.0,
-                                        if hovered {
+                                        if selected {
+                                            pal.primary
+                                        } else if hovered {
                                             Color32::from_rgb(195, 214, 255)
                                         } else {
                                             pal.border
@@ -2613,6 +3189,20 @@ fn drive_list_area(
                                     ),
                                     StrokeKind::Inside,
                                 );
+                                if selected {
+                                    let chk = Rect::from_center_size(
+                                        pos2(card.right() - 17.0, card.top() + 17.0),
+                                        vec2(16.0, 16.0),
+                                    );
+                                    painter.circle_filled(chk.center(), 8.0, pal.primary);
+                                    paint_dicon(
+                                        &painter,
+                                        chk.shrink(3.0),
+                                        DIcon::Check,
+                                        Color32::WHITE,
+                                        2.4,
+                                    );
+                                }
                                 if resp.secondary_clicked() {
                                     if let Some(pos) = resp
                                         .interact_pointer_pos()
@@ -2622,7 +3212,7 @@ fn drive_list_area(
                                             file_id: f.file_id.clone(),
                                             name: f.name.clone(),
                                             is_dir,
-                                            rel: state.rel_in_cwd(&f.name),
+                                            rel: f.rel_path(),
                                             rev: f.rev,
                                             pos,
                                         });
@@ -2672,6 +3262,17 @@ fn drive_list_area(
                                         if cached { "已缓存" } else { "仅云端" }.to_string(),
                                         if cached { pal.success } else { pal.primary },
                                     )
+                                };
+                                let left_meta = if global_view {
+                                    let rel = f.rel_path();
+                                    let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                                    if parent.is_empty() {
+                                        left_meta
+                                    } else {
+                                        parent.to_string()
+                                    }
+                                } else {
+                                    left_meta
                                 };
                                 painter.text(
                                     pos2(name_x, meta_y),
@@ -2804,10 +3405,18 @@ fn drive_list_area(
                                     bx += 22.0;
                                 }
                                 if !action_taken && resp.clicked() {
-                                    if is_dir {
-                                        enter_id = Some(f.file_id.clone());
+                                    let multi = ui.input(|i| {
+                                        i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift
+                                    });
+                                    if multi {
+                                        state.toggle_batch_select(&f.file_id);
                                     } else {
-                                        open_id = Some(f.file_id.clone());
+                                        state.clear_batch_selection();
+                                        if is_dir {
+                                            enter_id = Some(f.file_id.clone());
+                                        } else {
+                                            open_id = Some(f.file_id.clone());
+                                        }
                                     }
                                 }
                                 if hovered && !action_taken {
@@ -2833,7 +3442,7 @@ fn drive_list_area(
                 let scroll_h = body_h;
                 let list_opacity = state.list_reveal_opacity();
                 egui::ScrollArea::vertical()
-                    .id_salt("cloud_drive_list")
+                    .id_salt(format!("cloud_drive_list:{}:{}:{:?}", state.active_id(), state.cwd, state.cloud_scope))
                     .auto_shrink([false, false])
                     .max_height(scroll_h)
                     .show(ui, |ui| {
@@ -3007,7 +3616,7 @@ fn drive_list_area(
                                     file_id: f.file_id.clone(),
                                     name: f.name.clone(),
                                     is_dir,
-                                    rel: state.rel_in_cwd(&f.name),
+                                    rel: f.rel_path(),
                                 });
                             }
                             if row_resp.dragged() {
@@ -3037,14 +3646,17 @@ fn drive_list_area(
                                         file_id: f.file_id.clone(),
                                         name: f.name.clone(),
                                         is_dir,
-                                        rel: state.rel_in_cwd(&f.name),
+                                        rel: f.rel_path(),
                                         rev: f.rev,
                                         pos,
                                     });
                                 }
                             }
                             let hovered = row_resp.contains_pointer();
-                            if hovered && !drop_hot {
+                            let selected = state.batch_selected.contains(&f.file_id);
+                            if selected {
+                                ui.painter().rect_filled(rect, 0.0, pal.primary_soft);
+                            } else if hovered && !drop_hot {
                                 ui.painter().rect_filled(rect, 0.0, pal.row_hover);
                             }
                             // 行分隔线
@@ -3410,12 +4022,20 @@ fn drive_list_area(
                                 }
                             }
 
-                            // 行点击：目录进入 / 文件秒开
+                            // 行点击：目录进入 / 文件秒开；按住 ⌘/Ctrl（或 Shift）点击多选
                             if !action_taken && !row_disabled_click && row_resp.clicked() {
-                                if is_dir {
-                                    enter_id = Some(f.file_id.clone());
+                                let multi = ui.input(|i| {
+                                    i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift
+                                });
+                                if multi {
+                                    state.toggle_batch_select(&f.file_id);
                                 } else {
-                                    open_id = Some(f.file_id.clone());
+                                    state.clear_batch_selection();
+                                    if is_dir {
+                                        enter_id = Some(f.file_id.clone());
+                                    } else {
+                                        open_id = Some(f.file_id.clone());
+                                    }
                                 }
                             }
                             if !action_taken && !row_disabled_click && hovered {
@@ -3466,8 +4086,12 @@ fn drive_list_area(
                 FontId::proportional(11.0),
                 pal.muted,
             );
-            let total_count = state.files.len();
-            let total_bytes: u64 = state.files.iter().map(|f| f.size).sum();
+            let total_count = filtered_count;
+            let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+            let quota_info = state
+                .quota
+                .as_ref()
+                .map(|q| (q.bytes_used, q.quota_bytes));
             let fmt_sec = |color: Color32, _strong: bool| TextFormat {
                 font_id: FontId::proportional(11.0),
                 color,
@@ -3477,6 +4101,21 @@ fn drive_list_area(
             job.append(&format!("{total_count}"), 0.0, fmt_sec(pal.secondary, true));
             job.append(" 项内容，占用 ", 0.0, fmt_sec(pal.muted, false));
             job.append(&human_size(total_bytes), 0.0, fmt_sec(pal.secondary, true));
+            if let Some((used, cap)) = quota_info {
+                job.append(" · 云端已用 ", 0.0, fmt_sec(pal.muted, false));
+                match cap {
+                    Some(limit) if limit > 0 => {
+                        job.append(
+                            &format!("{} / {}", human_size(used), human_size(limit)),
+                            0.0,
+                            fmt_sec(pal.secondary, true),
+                        );
+                    }
+                    _ => {
+                        job.append(&human_size(used), 0.0, fmt_sec(pal.secondary, true));
+                    }
+                }
+            }
             let fg = fp.layout_job(job);
             fp.galley(
                 pos2(
@@ -3513,12 +4152,7 @@ fn drive_list_area(
             }
             if let Some(id) = enter_id {
                 if let Some(f) = files.iter().find(|f| f.file_id == id) {
-                    let rel = if state.cwd.is_empty() {
-                        f.name.clone()
-                    } else {
-                        format!("{}/{}", state.cwd, f.name)
-                    };
-                    state.enter_dir(rel);
+                    state.enter_dir(f.rel_path());
                 }
             }
             if let Some(id) = open_id {
@@ -3575,7 +4209,8 @@ fn drive_list_area(
         state.blank_menu = None;
     }
     if let Some(menu) = state.item_menu.clone() {
-        let (action, keep_open) = item_context_menu(ui.ctx(), theme, &menu, just_opened_item);
+        let (action, keep_open) =
+            item_context_menu(ui.ctx(), theme, &menu, just_opened_item, state.is_favorite(&menu.file_id));
         if !keep_open {
             state.item_menu = None;
         }
@@ -3705,6 +4340,9 @@ fn drive_list_area(
                         name: menu.name.clone(),
                         draft,
                     });
+                }
+                ItemMenuAction::Favorite => {
+                    state.toggle_favorite(&menu.file_id, &menu.name);
                 }
                 ItemMenuAction::Delete => {
                     state.delete_dialog = Some(DeleteDialog {
@@ -5592,6 +6230,7 @@ enum ItemMenuAction {
     CopyTo,
     AddToSync,
     Tags,
+    Favorite,
     ShortcutPin,
     ShortcutDesktop,
     Delete,
@@ -5877,12 +6516,13 @@ fn item_context_menu(
     theme: &Theme,
     menu: &ItemMenuState,
     just_opened: bool,
+    is_favorite: bool,
 ) -> (Option<ItemMenuAction>, bool) {
     const MENU_W: f32 = 204.0;
     const PAD: f32 = 6.0;
     const ITEM_H: f32 = 30.0;
     const SEP_H: f32 = 9.0;
-    let (rows, seps) = if menu.is_dir { (7.0, 4.0) } else { (13.0, 6.0) };
+    let (rows, seps) = if menu.is_dir { (8.0, 4.0) } else { (14.0, 6.0) };
     let est_h = PAD * 2.0 + 54.0 + seps * SEP_H + rows * ITEM_H;
     let screen = ctx.viewport_rect();
     let pos = pos2(
@@ -6052,6 +6692,11 @@ fn item_context_menu(
                         if r.clicked() {
                             action = Some(ItemMenuAction::Tags);
                         }
+                        let fav_label = if is_favorite { "取消收藏" } else { "收藏" };
+                        let r = draw_row(ui, CtxIcon::Shortcut, fav_label, false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Favorite);
+                        }
                         sep(ui);
                         let r = draw_row(ui, CtxIcon::Delete, "删除文件夹", false, true);
                         if r.clicked() {
@@ -6111,6 +6756,11 @@ fn item_context_menu(
                         let r = draw_row(ui, CtxIcon::Tag, "标签", false, false);
                         if r.clicked() {
                             action = Some(ItemMenuAction::Tags);
+                        }
+                        let fav_label = if is_favorite { "取消收藏" } else { "收藏" };
+                        let r = draw_row(ui, CtxIcon::Shortcut, fav_label, false, false);
+                        if r.clicked() {
+                            action = Some(ItemMenuAction::Favorite);
                         }
                         let r = draw_row(ui, CtxIcon::Shortcut, "添加快捷方式到", true, false);
                         if r.hovered() || r.clicked() {
@@ -6635,11 +7285,17 @@ fn cloud_dialogs(
         let mut cancel = false;
         let choices = state.folder_choices.clone();
         let loading = state.folder_choices_loading;
-        let src_prefix = format!("{}/", dlg.source_rel);
+        let item_prefixes: Vec<String> = dlg
+            .items
+            .iter()
+            .filter(|it| it.is_dir)
+            .map(|it| format!("{}/", it.rel))
+            .collect();
         let title = match dlg.mode {
             TransferMode::Move => "移动到",
             TransferMode::Copy => "复制到",
         };
+        let item_count = dlg.items.len().max(1);
         egui::Window::new(title)
             .id(egui::Id::unique("cloud_transfer_dialog"))
             .collapsible(false)
@@ -6650,9 +7306,13 @@ fn cloud_dialogs(
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(
-                    RichText::new(format!("选择「{}」的目标文件夹", dlg.name))
-                        .size(13.0)
-                        .color(theme.text),
+                    RichText::new(if item_count > 1 {
+                        format!("将选中的 {item_count} 项{}目标文件夹", title)
+                    } else {
+                        format!("选择「{}」的目标文件夹", dlg.name)
+                    })
+                    .size(13.0)
+                    .color(theme.text),
                 );
                 ui.add_space(8.0);
                 if loading {
@@ -6677,9 +7337,15 @@ fn cloud_dialogs(
                                 target.clear();
                             }
                             for f in &choices {
-                                if dlg.is_dir
-                                    && (*f == dlg.source_rel || f.starts_with(&src_prefix))
-                                {
+                                let blocked = dlg.items.iter().any(|it| {
+                                    it.is_dir
+                                        && !it.rel.is_empty()
+                                        && (*f == it.rel
+                                            || item_prefixes
+                                                .iter()
+                                                .any(|p| f.starts_with(p)))
+                                });
+                                if blocked {
                                     continue;
                                 }
                                 let selected = target == *f;
@@ -6741,9 +7407,9 @@ fn cloud_dialogs(
             );
             ui.add_space(4.0);
             let desc = if dlg.is_dir {
-                "文件夹及其中所有内容都会从云端删除（历史版本仍保留）。"
+                "文件夹及其中所有内容会移入回收站（默认保留 30 天，可随时恢复）。"
             } else {
-                "文件会从云端删除，历史版本仍保留。"
+                "文件会移入回收站（默认保留 30 天，可随时恢复）。"
             };
             ui.label(RichText::new(desc).size(12.0).color(theme.dim));
             ui.add_space(12.0);
@@ -6830,6 +7496,7 @@ fn cloud_dialogs(
     if let Some(dlg) = state.history_dialog.clone() {
         let mut open = true;
         let mut preview_req: Option<i64> = None;
+        let mut compare_pair: Option<(i64, i64)> = None;
         egui::Window::new(format!("历史版本 · {}", dlg.name))
             .id(egui::Id::unique("cloud_history_dialog"))
             .collapsible(false)
@@ -6903,14 +7570,398 @@ fn cloud_dialogs(
                                 }
                             }
                         });
+                    if dlg.versions.len() >= 2 {
+                        let mut revs: Vec<i64> = dlg.versions.iter().map(|v| v.rev).collect();
+                        revs.sort_unstable();
+                        let prev = revs[revs.len() - 2];
+                        let latest = revs[revs.len() - 1];
+                        ui.add_space(6.0);
+                        if ui.button(format!("对比最近两个版本（r{prev} → r{latest}）")).clicked() {
+                            compare_pair = Some((prev, latest));
+                        }
+                    }
                 }
             });
         if let Some(rev) = preview_req {
             state.preview_title = Some(format!("{} · 历史版本 r{rev}", dlg.name));
             state.read_version(&dlg.file_id, rev);
         }
+        if let Some((from, to)) = compare_pair {
+            state.compare_versions(&dlg.file_id, from, to);
+            state.history_dialog = None;
+        }
         if !open {
             state.history_dialog = None;
+        }
+    }
+}
+
+/// 第二轮增强弹窗：批量删除确认、传输队列、冲突中心、历史版本 diff。
+fn cloud_enhancement_dialogs(
+    ctx: &egui::Context,
+    theme: &Theme,
+    icons: &mut IconCache,
+    state: &mut CloudUiState,
+) {
+    // 批量删除确认
+    if let Some(dlg) = state.batch_delete_dialog.clone() {
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("批量删除")
+            .id(egui::Id::unique("cloud_batch_delete_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(400.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(
+                    RichText::new(format!(
+                        "将选中的 {} 项移入回收站？",
+                        dlg.items.len()
+                    ))
+                    .size(13.0)
+                    .color(theme.text),
+                );
+                ui.add_space(6.0);
+                let preview: Vec<String> = dlg
+                    .items
+                    .iter()
+                    .take(5)
+                    .map(|i| format!("· {}（{}）", i.name, i.rel))
+                    .collect();
+                for line in preview {
+                    ui.label(RichText::new(line).size(12.0).color(theme.dim));
+                }
+                if dlg.items.len() > 5 {
+                    ui.label(
+                        RichText::new(format!("… 以及另外 {} 项", dlg.items.len() - 5))
+                            .size(12.0)
+                            .color(theme.dim),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("删除后可在「回收站」中恢复（默认保留 30 天）。")
+                        .size(11.5)
+                        .color(theme.dim),
+                );
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, theme, icons, None, "移入回收站", BtnStyle::DangerSoft, 30.0)
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if confirm {
+            state.confirm_batch_delete();
+        } else if !open || cancel {
+            state.batch_delete_dialog = None;
+        }
+    }
+
+    // 传输 / 后台任务中心
+    if state.transfer_panel_open {
+        let mut open = true;
+        let tasks = state.transfers.clone();
+        let active = tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.state,
+                    TransferTaskState::Running | TransferTaskState::Queued
+                )
+            })
+            .count();
+        egui::Window::new("传输队列")
+            .id(egui::Id::unique("cloud_transfer_center"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(480.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "进行中 {active} 项 · 共 {} 条记录",
+                            tasks.len()
+                        ))
+                        .size(12.0)
+                        .color(theme.dim),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if btn(
+                            ui,
+                            theme,
+                            icons,
+                            None,
+                            "清除已完成",
+                            BtnStyle::Secondary,
+                            26.0,
+                        )
+                        .clicked()
+                        {
+                            state.clear_finished_transfers();
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                if tasks.is_empty() {
+                    ui.label(
+                        RichText::new("暂无上传 / 下载 / 同步任务")
+                            .size(12.5)
+                            .color(theme.dim),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("cloud_transfer_center_list")
+                        .max_height(340.0)
+                        .show(ui, |ui| {
+                            for t in &tasks {
+                                let (dot, fg) = match t.state {
+                                    TransferTaskState::Running => (theme.accent, theme.accent),
+                                    TransferTaskState::Queued => (theme.dim, theme.dim),
+                                    TransferTaskState::Done => (GREEN, GREEN),
+                                    TransferTaskState::Failed => (RED, RED),
+                                    TransferTaskState::Canceled => (theme.dim, theme.dim),
+                                };
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+                                let p = ui.painter().clone();
+                                p.line_segment(
+                                    [
+                                        pos2(rect.left(), rect.bottom()),
+                                        pos2(rect.right(), rect.bottom()),
+                                    ],
+                                    Stroke::new(1.0, alpha(theme.dim, 45)),
+                                );
+                                p.circle_filled(pos2(rect.left() + 10.0, rect.top() + 17.0), 4.0, dot);
+                                p.text(
+                                    pos2(rect.left() + 22.0, rect.top() + 17.0),
+                                    Align2::LEFT_CENTER,
+                                    format!("[{}] {} · {}", t.kind, t.title, t.state.label()),
+                                    FontId::proportional(12.5),
+                                    if t.state == TransferTaskState::Failed { RED } else { theme.text },
+                                );
+                                let detail = if let Some((done, total)) = t.progress {
+                                    format!("{} · {:.0}%（{} / {}）", t.detail, done as f32 / total.max(1) as f32 * 100.0, human_size(done), human_size(total))
+                                } else {
+                                    t.detail.clone()
+                                };
+                                let g = ellipsis_galley(ui, &detail, 11.5, fg, rect.width() - 30.0);
+                                p.galley(pos2(rect.left() + 22.0, rect.top() + 31.0), g, fg);
+                            }
+                        });
+                }
+            });
+        if !open {
+            state.transfer_panel_open = false;
+        }
+    }
+
+    // 冲突中心
+    if state.conflict_center_open {
+        let mut open = true;
+        let records = state.conflicts.clone();
+        let unresolved = records.iter().filter(|c| !c.resolved).count();
+        egui::Window::new("同步冲突中心")
+            .id(egui::Id::unique("cloud_conflict_center"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(520.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.label(
+                    RichText::new(format!(
+                        "未处理 {unresolved} 条 · 冲突副本会保留在同一文件夹中"
+                    ))
+                    .size(12.0)
+                    .color(theme.dim),
+                );
+                ui.add_space(6.0);
+                if records.is_empty() {
+                    ui.label(RichText::new("没有同步冲突").size(12.5).color(theme.dim));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("cloud_conflict_center_list")
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            for (idx, rec) in records.iter().enumerate() {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 62.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter().clone();
+                                p.line_segment(
+                                    [
+                                        pos2(rect.left(), rect.bottom()),
+                                        pos2(rect.right(), rect.bottom()),
+                                    ],
+                                    Stroke::new(1.0, alpha(theme.dim, 45)),
+                                );
+                                let title = format!(
+                                    "冲突副本：{}  {}",
+                                    rec.conflict.copy_name,
+                                    if rec.resolved { "（已处理）" } else { "" }
+                                );
+                                p.text(
+                                    pos2(rect.left() + 6.0, rect.top() + 15.0),
+                                    Align2::LEFT_CENTER,
+                                    title,
+                                    FontId::proportional(12.5),
+                                    if rec.resolved { theme.dim } else { theme.text },
+                                );
+                                p.text(
+                                    pos2(rect.left() + 6.0, rect.top() + 33.0),
+                                    Align2::LEFT_CENTER,
+                                    format!("原文件 ID：{}", rec.conflict.file_id),
+                                    FontId::proportional(10.5),
+                                    theme.dim,
+                                );
+                                ui.scope_builder(
+                                    UiBuilder::new().max_rect(Rect::from_min_max(
+                                        pos2(rect.right() - 218.0, rect.top() + 8.0),
+                                        pos2(rect.right() - 4.0, rect.top() + 38.0),
+                                    )),
+                                    |ui| {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if !rec.resolved
+                                                && btn(
+                                                    ui,
+                                                    theme,
+                                                    icons,
+                                                    None,
+                                                    "删除副本",
+                                                    BtnStyle::DangerSoft,
+                                                    24.0,
+                                                )
+                                                .clicked()
+                                            {
+                                                state.delete_entry(&rec.conflict.copy_file_id);
+                                                state.resolve_conflict(idx);
+                                            }
+                                            if !rec.resolved
+                                                && btn(
+                                                    ui,
+                                                    theme,
+                                                    icons,
+                                                    None,
+                                                    "打开副本",
+                                                    BtnStyle::Secondary,
+                                                    24.0,
+                                                )
+                                                .clicked()
+                                            {
+                                                state.open_file(&rec.conflict.copy_file_id);
+                                            }
+                                            if !rec.resolved
+                                                && btn(
+                                                    ui,
+                                                    theme,
+                                                    icons,
+                                                    None,
+                                                    "已处理",
+                                                    BtnStyle::Secondary,
+                                                    24.0,
+                                                )
+                                                .clicked()
+                                            {
+                                                state.resolve_conflict(idx);
+                                            }
+                                        });
+                                    },
+                                );
+                            }
+                        });
+                }
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, theme, icons, None, "清除已处理", BtnStyle::Secondary, 30.0)
+                        .clicked()
+                    {
+                        state.clear_resolved_conflicts();
+                    }
+                });
+            });
+        if !open {
+            state.conflict_center_open = false;
+        }
+    }
+
+    // 历史版本对比
+    if let Some(diff) = state.version_diff.clone() {
+        let mut open = true;
+        egui::Window::new(format!(
+            "版本对比 · r{} → r{}",
+            diff.from_rev, diff.to_rev
+        ))
+        .id(egui::Id::unique("cloud_version_diff"))
+        .collapsible(false)
+        .resizable(true)
+        .default_width(640.0)
+        .default_height(420.0)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&diff.summary).size(12.5).color(theme.accent));
+                ui.label(
+                    RichText::new("绿色为新增，红色为删除")
+                        .size(11.5)
+                        .color(theme.dim),
+                );
+            });
+            ui.add_space(6.0);
+            egui::ScrollArea::both()
+                .id_salt("cloud_version_diff_scroll")
+                .auto_shrink([false, false])
+                .max_height(340.0)
+                .show(ui, |ui| {
+                    for line in &diff.lines {
+                        let (bg, fg, sign) = match line.kind {
+                            DiffKind::Same => (Color32::TRANSPARENT, theme.text, " "),
+                            DiffKind::Added => (
+                                Color32::from_rgba_unmultiplied(34, 197, 94, 28),
+                                Color32::from_rgb(22, 130, 68),
+                                "+",
+                            ),
+                            DiffKind::Removed => (
+                                Color32::from_rgba_unmultiplied(239, 68, 68, 26),
+                                Color32::from_rgb(190, 58, 58),
+                                "-",
+                            ),
+                        };
+                        egui::Frame::new()
+                            .fill(bg)
+                            .inner_margin(Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{sign} {}", line.text))
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(fg),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+                });
+        });
+        if !open {
+            state.version_diff = None;
         }
     }
 }

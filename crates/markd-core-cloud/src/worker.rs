@@ -23,6 +23,7 @@ use crate::model::{
 use crate::paths::{CloudPaths, now_ms, sha256_hex};
 use crate::provider::build_provider;
 use crate::sync::{ConflictCopy, OpenEvent, SyncConfig, SyncEngine, SyncReport};
+use crate::trash;
 
 /// 自动同步间隔。
 pub const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(25);
@@ -154,6 +155,25 @@ pub enum CloudRequest {
     },
     /// 列出当前云盘所有目录（移动到 / 复制到 / 添加到同步文件夹时选择目标）。
     ListFolders { provider_id: String },
+    /// 列出全盘所有存活条目（供全盘搜索 / 最近访问 / 收藏使用）。
+    ListAll { provider_id: String },
+    /// 刷新配额与空间统计。
+    RefreshQuota { provider_id: String },
+    /// 列出本地回收站条目。
+    ListTrash { provider_id: String },
+    /// 从回收站恢复条目。
+    RestoreTrash { provider_id: String, file_id: String },
+    /// 彻底删除某个回收站条目。
+    PurgeTrash { provider_id: String, file_id: String },
+    /// 清空回收站。
+    EmptyTrash { provider_id: String },
+    /// 批量操作（多选移动 / 复制 / 删除到回收站）。
+    BatchOperate {
+        provider_id: String,
+        op: BatchOp,
+        file_ids: Vec<String>,
+        dest_parent: String,
+    },
     /// 批量下载云端条目到本地目录（目录递归，保留相对结构）。
     DownloadFolder {
         provider_id: String,
@@ -251,6 +271,26 @@ pub enum CloudRequest {
     Shutdown,
 }
 
+/// 批量操作类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchOp {
+    Move,
+    Copy,
+    Delete,
+    Restore,
+}
+
+impl BatchOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BatchOp::Move => "move",
+            BatchOp::Copy => "copy",
+            BatchOp::Delete => "delete",
+            BatchOp::Restore => "restore",
+        }
+    }
+}
+
 /// 后台线程发给界面的事件。
 #[derive(Clone, Debug)]
 pub enum CloudEvent {
@@ -332,6 +372,28 @@ pub enum CloudEvent {
     Folders {
         provider_id: String,
         folders: Vec<String>,
+    },
+    /// 全盘条目（搜索索引）。
+    AllListed {
+        provider_id: String,
+        files: Vec<CloudFileMeta>,
+    },
+    /// 配额与空间统计更新。
+    QuotaUpdated {
+        provider_id: String,
+        quota: crate::model::Quota,
+    },
+    /// 回收站列表。
+    TrashListed {
+        provider_id: String,
+        entries: Vec<crate::trash::TrashEntry>,
+    },
+    /// 批量操作完成。
+    BatchDone {
+        provider_id: String,
+        op: BatchOp,
+        succeeded: usize,
+        failed: Vec<(String, String)>,
     },
     /// 手动上传批次结果（文件 / 文件夹）。
     UploadBatchDone {
@@ -1040,6 +1102,191 @@ impl CloudWorker {
                     Err(e) => self.emit_error(&provider_id, "list_folders", e),
                 }
             }
+            CloudRequest::ListAll { provider_id } => {
+                let Some(engine) = self.engine(&provider_id) else {
+                    return;
+                };
+                match engine.list_remote("", true) {
+                    Ok(files) => self.emit(CloudEvent::AllListed { provider_id, files }),
+                    Err(e) => self.emit_error(&provider_id, "list_all", e),
+                }
+            }
+            CloudRequest::RefreshQuota { provider_id } => {
+                let Some(engine) = self.engine(&provider_id) else {
+                    return;
+                };
+                match engine.backend().usage() {
+                    Ok(quota) => self.emit(CloudEvent::QuotaUpdated { provider_id, quota }),
+                    Err(e) => self.emit_error(&provider_id, "quota", e),
+                }
+            }
+            CloudRequest::ListTrash { provider_id } => {
+                let entries = trash::list_trash(&self.paths, &provider_id);
+                self.emit(CloudEvent::TrashListed {
+                    provider_id,
+                    entries,
+                });
+            }
+            CloudRequest::RestoreTrash {
+                provider_id,
+                file_id,
+            } => {
+                let Some(engine) = self.engine(&provider_id) else {
+                    return;
+                };
+                match trash::restore_entry(engine.backend().as_ref(), &self.paths, &provider_id, &file_id) {
+                    Ok(metas) => {
+                        if let Some(root) = metas.first() {
+                            self.enqueue_replication(
+                                &provider_id,
+                                &root.file_id,
+                                "upsert",
+                                &root.rel_path(),
+                                "",
+                                &root.name,
+                                &root.hash,
+                            );
+                        }
+                        self.emit(CloudEvent::BatchDone {
+                            provider_id: provider_id.clone(),
+                            op: BatchOp::Restore,
+                            succeeded: 1,
+                            failed: Vec::new(),
+                        });
+                        self.emit(CloudEvent::Synced {
+                            provider_id: provider_id.clone(),
+                            uploaded: 0,
+                            applied: 1,
+                            conflicts: Vec::new(),
+                            errors: Vec::new(),
+                        });
+                    }
+                    Err(e) => self.emit_error(&provider_id, "restore", e),
+                }
+                self.emit_trash_list(&provider_id);
+                self.emit_quota(&provider_id);
+            }
+            CloudRequest::PurgeTrash {
+                provider_id,
+                file_id,
+            } => {
+                if let Err(e) = trash::purge_entry(&self.paths, &provider_id, &file_id) {
+                    self.emit_error(&provider_id, "purge", e);
+                }
+                self.emit_trash_list(&provider_id);
+            }
+            CloudRequest::EmptyTrash { provider_id } => {
+                if let Err(e) = trash::empty_trash(&self.paths, &provider_id) {
+                    self.emit_error(&provider_id, "empty_trash", e);
+                }
+                self.emit_trash_list(&provider_id);
+            }
+            CloudRequest::BatchOperate {
+                provider_id,
+                op,
+                file_ids,
+                dest_parent,
+            } => {
+                let Some(engine) = self.engine(&provider_id) else {
+                    return;
+                };
+                let mut succeeded = 0usize;
+                let mut failed: Vec<(String, String)> = Vec::new();
+                for file_id in &file_ids {
+                    let res: Result<()> = (|| {
+                        let old = engine
+                            .backend()
+                            .stat(file_id)?
+                            .filter(|m| !m.deleted)
+                            .ok_or_else(|| CloudError::NotFound(file_id.clone()))?;
+                        match op {
+                            BatchOp::Move => {
+                                if old.parent == dest_parent {
+                                    return Ok(());
+                                }
+                                if old.is_dir()
+                                    && trash::is_same_or_descendant(
+                                        &dest_parent,
+                                        &old.rel_path(),
+                                    )
+                                {
+                                    return Err(CloudError::InvalidPath(
+                                        "不能把文件夹移动到它自己或子文件夹里".into(),
+                                    ));
+                                }
+                                let meta = engine.rename_entry(file_id, &dest_parent, &old.name)?;
+                                self.enqueue_replication(
+                                    &provider_id,
+                                    &meta.file_id,
+                                    "rename",
+                                    &meta.rel_path(),
+                                    &old.rel_path(),
+                                    &meta.name,
+                                    &meta.hash,
+                                );
+                            }
+                            BatchOp::Copy => {
+                                let meta = engine.copy_entry(file_id, &dest_parent)?;
+                                self.enqueue_replication(
+                                    &provider_id,
+                                    &meta.file_id,
+                                    "upsert",
+                                    &meta.rel_path(),
+                                    "",
+                                    &meta.name,
+                                    &meta.hash,
+                                );
+                            }
+                            BatchOp::Restore => {
+                                return Err(CloudError::Unsupported(
+                                    "批量恢复请使用回收站恢复接口".into(),
+                                ));
+                            }
+                            BatchOp::Delete => {
+                                trash::backup_entry(
+                                    engine.backend().as_ref(),
+                                    &self.paths,
+                                    &provider_id,
+                                    &old,
+                                    now_ms(),
+                                )?;
+                                engine.delete_entry(file_id)?;
+                                self.enqueue_replication(
+                                    &provider_id,
+                                    file_id,
+                                    "delete",
+                                    &old.rel_path(),
+                                    "",
+                                    &old.name,
+                                    &old.hash,
+                                );
+                            }
+                        }
+                        Ok(())
+                    })();
+                    match res {
+                        Ok(()) => succeeded += 1,
+                        Err(e) => failed.push((file_id.clone(), e.to_string())),
+                    }
+                }
+                self.emit(CloudEvent::BatchDone {
+                    provider_id: provider_id.clone(),
+                    op,
+                    succeeded,
+                    failed,
+                });
+                if succeeded > 0 {
+                    self.emit(CloudEvent::Synced {
+                        provider_id: provider_id.clone(),
+                        uploaded: 0,
+                        applied: succeeded,
+                        conflicts: Vec::new(),
+                        errors: Vec::new(),
+                    });
+                }
+                self.emit_trash_list(&provider_id);
+                self.emit_quota(&provider_id);
+            }
             CloudRequest::DownloadFolder {
                 provider_id,
                 file_id,
@@ -1145,27 +1392,17 @@ impl CloudWorker {
                 let Some(engine) = self.engine(&provider_id) else {
                     return;
                 };
-                let old_meta = engine.backend().stat(&file_id).ok().flatten();
-                match engine.delete_entry(&file_id) {
+                match self.delete_with_trash(&provider_id, &engine, &file_id) {
                     Ok(()) => {
-                        if let Some(m) = old_meta {
-                            self.enqueue_replication(
-                                &provider_id,
-                                &file_id,
-                                "delete",
-                                &m.rel_path(),
-                                "",
-                                &m.name,
-                                &m.hash,
-                            );
-                        }
                         self.emit(CloudEvent::Synced {
-                            provider_id,
+                            provider_id: provider_id.clone(),
                             uploaded: 0,
                             applied: 1,
                             conflicts: Vec::new(),
                             errors: Vec::new(),
-                        })
+                        });
+                        self.emit_trash_list(&provider_id);
+                        self.emit_quota(&provider_id);
                     }
                     Err(e) => self.emit_error(&provider_id, "delete", e),
                 }
@@ -1503,6 +1740,57 @@ impl CloudWorker {
                 message: format!("保存同步文件夹配置失败：{e}"),
             });
         }
+    }
+
+    fn emit_trash_list(&self, provider_id: &str) {
+        let entries = trash::list_trash(&self.paths, provider_id);
+        self.emit(CloudEvent::TrashListed {
+            provider_id: provider_id.to_string(),
+            entries,
+        });
+    }
+
+    fn emit_quota(&self, provider_id: &str) {
+        if let Some(engine) = self.engine(provider_id)
+            && let Ok(quota) = engine.backend().usage()
+        {
+            self.emit(CloudEvent::QuotaUpdated {
+                provider_id: provider_id.to_string(),
+                quota,
+            });
+        }
+    }
+
+    /// 删除前先写入本地回收站快照；快照失败时中止删除，避免不可恢复的数据丢失。
+    fn delete_with_trash(
+        &mut self,
+        provider_id: &str,
+        engine: &SyncEngine,
+        file_id: &str,
+    ) -> Result<()> {
+        let meta = engine
+            .backend()
+            .stat(file_id)?
+            .filter(|m| !m.deleted)
+            .ok_or_else(|| CloudError::NotFound(file_id.to_string()))?;
+        trash::backup_entry(
+            engine.backend().as_ref(),
+            &self.paths,
+            provider_id,
+            &meta,
+            now_ms(),
+        )?;
+        engine.delete_entry(file_id)?;
+        self.enqueue_replication(
+            provider_id,
+            file_id,
+            "delete",
+            &meta.rel_path(),
+            "",
+            &meta.name,
+            &meta.hash,
+        );
+        Ok(())
     }
 
     fn emit_folder_status(&self) {

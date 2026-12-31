@@ -27,6 +27,7 @@ pub mod paths;
 pub mod provider;
 pub mod sync;
 pub mod transfer;
+pub mod trash;
 pub mod worker;
 pub mod workspace;
 
@@ -52,4 +53,5 @@ pub use provider::{
 };
 pub use sync::{ConflictCopy, OpenEvent, OpenOutcome, SyncConfig, SyncEngine, SyncReport};
 pub use transfer::{DownloadProgress, DownloadResult};
-pub use worker::{CloudEvent, CloudHandle, CloudRequest, CloudWorker};
+pub use trash::{TrashEntry, MS_PER_DAY, TRASH_RETENTION_DAYS};
+pub use worker::{BatchOp, CloudEvent, CloudHandle, CloudRequest, CloudWorker};

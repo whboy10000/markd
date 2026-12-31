@@ -13,9 +13,9 @@ use markd_core_cloud::model::{
 };
 use markd_core_cloud::paths::CloudPaths;
 use markd_core_cloud::worker::{
-    CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus, UploadConflictPolicy,
+    BatchOp, CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus, UploadConflictPolicy,
 };
-use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState};
+use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState, TrashEntry};
 use markd_core_media::workspace::{Config, clamp_cloud_doc_sync_interval_secs};
 
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,15 @@ pub enum TransferMode {
     Copy,
 }
 
+/// 批量操作选择的目标条目（也用作多选集合中的一项）。
+#[derive(Clone, Debug)]
+pub struct BatchItem {
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub rel: String,
+}
+
 /// 「移动到 / 复制到」选择目标文件夹对话框。
 #[derive(Clone, Debug)]
 pub struct TransferDialog {
@@ -132,6 +141,118 @@ pub struct TransferDialog {
     pub source_rel: String,
     /// 当前选中的目标目录（"" 表示根目录）。
     pub target: String,
+    /// 批量移动 / 复制时的全部条目（单条操作时长度为 1）。
+    pub items: Vec<BatchItem>,
+}
+
+/// 批量删除确认对话框。
+#[derive(Clone, Debug)]
+pub struct BatchDeleteDialog {
+    pub items: Vec<BatchItem>,
+}
+
+/// 云盘主页浏览范围（顶部标签）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudScope {
+    /// 当前目录（全盘搜索时展示全盘匹配）。
+    Files,
+    /// 最近访问。
+    Recent,
+    /// 收藏。
+    Favorites,
+    /// 回收站。
+    Trash,
+}
+
+impl CloudScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            CloudScope::Files => "全部文件",
+            CloudScope::Recent => "最近访问",
+            CloudScope::Favorites => "收藏",
+            CloudScope::Trash => "回收站",
+        }
+    }
+}
+
+/// 最近访问记录（本地 `recent.json`）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecentEntry {
+    pub provider_id: String,
+    pub file_id: String,
+    pub name: String,
+    pub rel: String,
+    pub is_dir: bool,
+    pub at_ms: i64,
+}
+
+/// 传输 / 后台任务中心条目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferTaskState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Canceled,
+}
+
+impl TransferTaskState {
+    pub fn label(self) -> &'static str {
+        match self {
+            TransferTaskState::Queued => "排队中",
+            TransferTaskState::Running => "进行中",
+            TransferTaskState::Done => "已完成",
+            TransferTaskState::Failed => "失败",
+            TransferTaskState::Canceled => "已取消",
+        }
+    }
+}
+
+/// 一条传输 / 后台任务。
+#[derive(Clone, Debug)]
+pub struct TransferTaskUi {
+    pub id: u64,
+    pub provider_id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub state: TransferTaskState,
+    /// `(已处理, 总量)`；未知总量时为 `None`。
+    pub progress: Option<(u64, u64)>,
+    pub at_ms: i64,
+}
+
+/// 同步冲突记录（冲突中心展示）。
+#[derive(Clone, Debug)]
+pub struct ConflictRecord {
+    pub provider_id: String,
+    pub conflict: ConflictCopy,
+    pub at_ms: i64,
+    pub resolved: bool,
+}
+
+/// 历史版本对比中的一行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Same,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+}
+
+/// 两个历史版本之间的行级差异。
+#[derive(Clone, Debug)]
+pub struct VersionDiff {
+    pub file_id: String,
+    pub from_rev: i64,
+    pub to_rev: i64,
+    pub lines: Vec<DiffLine>,
+    pub summary: String,
 }
 
 /// 手动上传前选择目标文件夹的确认面板状态。
@@ -434,6 +555,42 @@ pub struct CloudUiState {
     folder_seen_sync: HashMap<String, i64>,
     /// 标签页小云按钮的上传状态（按标签页 uid 索引）。
     pub tab_upload: HashMap<u64, TabUploadState>,
+
+    // ── 第一轮 / 第二轮增强：回收站、搜索、多选、传输中心、冲突中心 ──
+    pub cloud_scope: CloudScope,
+    /// 搜索类型过滤：0 全部、1 文件夹、2 Markdown、3 其他。
+    pub filter_kind: u8,
+    /// 修改时间过滤：0 不限、1 最近 7 天、2 最近 30 天。
+    pub filter_time: u8,
+    /// 全盘条目索引（全盘搜索 / 收藏 / 最近访问解析用）。
+    pub all_files: Vec<CloudFileMeta>,
+    pub all_files_loading: bool,
+    /// 最近访问（本地持久化）。
+    pub recent: Vec<RecentEntry>,
+    /// 收藏（provider_id → file_id 列表，本地持久化）。
+    pub favorites: HashMap<String, Vec<String>>,
+    /// 回收站条目。
+    pub trash_entries: Vec<TrashEntry>,
+    pub trash_loading: bool,
+    /// 正在二次确认彻底删除的回收站 file_id。
+    pub trash_confirm_purge: Option<String>,
+    /// 正在二次确认清空回收站。
+    pub trash_confirm_empty: bool,
+    /// 当前多选中的 file_id 集合。
+    pub batch_selected: HashSet<String>,
+    /// 批量删除确认框。
+    pub batch_delete_dialog: Option<BatchDeleteDialog>,
+    /// 传输 / 后台任务中心。
+    pub transfers: Vec<TransferTaskUi>,
+    transfer_seq: u64,
+    pub transfer_panel_open: bool,
+    /// 同步冲突中心。
+    pub conflicts: Vec<ConflictRecord>,
+    pub conflict_center_open: bool,
+    /// 历史版本行级对比结果。
+    pub version_diff: Option<VersionDiff>,
+    diff_target: Option<(String, i64, i64)>,
+    diff_buf: HashMap<i64, String>,
 }
 
 /// 静默自动上传使用的保留 tag（标签页 uid 从 1 开始，不会冲突）。
@@ -444,6 +601,87 @@ fn now_millis() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 简单的行级 LCS diff（文件历史版本对比用）。返回 `(行列表, 新增行数, 删除行数)`。
+fn line_diff(a: &str, b: &str) -> (Vec<DiffLine>, usize, usize) {
+    let al: Vec<&str> = a.lines().collect();
+    let bl: Vec<&str> = b.lines().collect();
+    // 极大文件退回逐行替换，避免 O(n*m) 内存暴涨。
+    if al.len() > 800 || bl.len() > 800 {
+        let mut out = Vec::new();
+        for l in &al {
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: (*l).to_string(),
+            });
+        }
+        for l in &bl {
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: (*l).to_string(),
+            });
+        }
+        return (out, bl.len(), al.len());
+    }
+    let n = al.len();
+    let m = bl.len();
+    let mut dp = vec![0u32; (n + 1) * (m + 1)];
+    let idx = |i: usize, j: usize| i * (m + 1) + j;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[idx(i, j)] = if al[i] == bl[j] {
+                dp[idx(i + 1, j + 1)] + 1
+            } else {
+                dp[idx(i + 1, j)].max(dp[idx(i, j + 1)])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let mut added = 0;
+    let mut removed = 0;
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if al[i] == bl[j] {
+            out.push(DiffLine {
+                kind: DiffKind::Same,
+                text: al[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[idx(i + 1, j)] >= dp[idx(i, j + 1)] {
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: al[i].to_string(),
+            });
+            removed += 1;
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: bl[j].to_string(),
+            });
+            added += 1;
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(DiffLine {
+            kind: DiffKind::Removed,
+            text: al[i].to_string(),
+        });
+        removed += 1;
+        i += 1;
+    }
+    while j < m {
+        out.push(DiffLine {
+            kind: DiffKind::Added,
+            text: bl[j].to_string(),
+        });
+        added += 1;
+        j += 1;
+    }
+    (out, added, removed)
 }
 
 fn parse_conflict_policy(s: &str) -> ConflictPolicy {
@@ -488,6 +726,16 @@ impl CloudUiState {
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
         let local_docs = LocalDocRegistry::load(paths.root().join("local_docs.json"));
+        let favorites: HashMap<String, Vec<String>> =
+            std::fs::read_to_string(paths.root().join("favorites.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        let recent: Vec<RecentEntry> =
+            std::fs::read_to_string(paths.root().join("recent.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
         let mut me = Self {
             paths,
             device_id,
@@ -577,6 +825,27 @@ impl CloudUiState {
             local_sync_last_scan_ms: 0,
             folder_seen_sync: HashMap::new(),
             tab_upload: HashMap::new(),
+            cloud_scope: CloudScope::Files,
+            filter_kind: 0,
+            filter_time: 0,
+            all_files: Vec::new(),
+            all_files_loading: false,
+            recent,
+            favorites,
+            trash_entries: Vec::new(),
+            trash_loading: false,
+            trash_confirm_purge: None,
+            trash_confirm_empty: false,
+            batch_selected: HashSet::new(),
+            batch_delete_dialog: None,
+            transfers: Vec::new(),
+            transfer_seq: 0,
+            transfer_panel_open: false,
+            conflicts: Vec::new(),
+            conflict_center_open: false,
+            version_diff: None,
+            diff_target: None,
+            diff_buf: HashMap::new(),
         };
         // 后台线程惰性启动：第一次 `send` 时才 spawn（测试 / 仅浏览首页不产生线程与磁盘写入）
         let _ = &mut me;
@@ -1571,6 +1840,17 @@ impl CloudUiState {
         self.tag_dialog = None;
         self.history_dialog = None;
         self.sync_state = SyncState::default();
+        self.cloud_scope = CloudScope::Files;
+        self.all_files.clear();
+        self.trash_entries.clear();
+        self.trash_confirm_purge = None;
+        self.trash_confirm_empty = false;
+        self.batch_selected.clear();
+        self.batch_delete_dialog = None;
+        self.transfer_dialog = None;
+        self.version_diff = None;
+        self.diff_target = None;
+        self.diff_buf.clear();
         self.refresh();
     }
 
@@ -1673,7 +1953,14 @@ impl CloudUiState {
         }
         self.refresh_listing();
         // 每次刷新同时探测云目录状态：云端已经初始化过时恢复「就绪」，不再误报未初始化。
-        self.send(CloudRequest::InspectWorkspace { provider_id: pid });
+        self.send(CloudRequest::InspectWorkspace { provider_id: pid.clone() });
+        self.send(CloudRequest::ListAll {
+            provider_id: pid.clone(),
+        });
+        self.send(CloudRequest::RefreshQuota {
+            provider_id: pid.clone(),
+        });
+        self.send(CloudRequest::ListTrash { provider_id: pid });
     }
 
     /// 只重新拉取当前目录列表与同步状态（不触发云目录状态探测，供探测回调内部使用）。
@@ -1738,6 +2025,8 @@ impl CloudUiState {
 
     pub fn enter_dir(&mut self, rel: String) {
         self.cwd = rel;
+        self.cloud_scope = CloudScope::Files;
+        self.batch_selected.clear();
         self.inline = InlineEdit::default();
         self.item_menu = None;
         self.blank_menu = None;
@@ -1756,7 +2045,10 @@ impl CloudUiState {
         let pid = self.active_id().to_string();
         self.syncing = true;
         self.last_notice = None;
-        self.send(CloudRequest::SyncNow { provider_id: pid });
+        self.send(CloudRequest::SyncNow {
+            provider_id: pid.clone(),
+        });
+        self.push_transfer(&pid, "同步", "手动同步".into(), "拉取并上传变更".into());
     }
 
     pub fn init_workspace(&mut self) {
@@ -1804,6 +2096,15 @@ impl CloudUiState {
             }
         }
         let pid = self.active_id().to_string();
+        if let Some(meta) = self
+            .files
+            .iter()
+            .chain(self.all_files.iter())
+            .find(|f| f.file_id == file_id)
+            .cloned()
+        {
+            self.record_recent(&pid, &meta);
+        }
         self.last_error = None;
         self.send(CloudRequest::Open {
             provider_id: pid,
@@ -1820,9 +2121,15 @@ impl CloudUiState {
             let pid = self.active_id().to_string();
             self.last_error = None;
             self.send(CloudRequest::Download {
-                provider_id: pid,
+                provider_id: pid.clone(),
                 file_id: file_id.to_string(),
             });
+            self.push_transfer(
+                &pid,
+                "下载",
+                format!("下载 {}", meta.name),
+                format!("保存到 {}", dst_dir.display()),
+            );
         }
     }
 
@@ -1943,13 +2250,25 @@ impl CloudUiState {
         });
         self.ensure_handle();
         self.uploading += 1;
+        let n = dlg.sources.len();
+        let dest_label = if target.is_empty() {
+            "根目录".to_string()
+        } else {
+            format!("「{target}」")
+        };
         self.send(CloudRequest::UploadLocal {
-            provider_id: pid,
+            provider_id: pid.clone(),
             sources: dlg.sources,
             target_parent: target,
             keep_root_folder: dlg.keep_root_folder,
             conflict: dlg.conflict,
         });
+        self.push_transfer(
+            &pid,
+            "上传",
+            format!("上传 {n} 项"),
+            format!("目标：{dest_label}"),
+        );
     }
 
     /// 在当前目录新建一个空的 Markdown 文件；成功后自动打开成编辑器标签页。
@@ -2053,8 +2372,37 @@ impl CloudUiState {
             file_id: file_id.to_string(),
             name: name.to_string(),
             is_dir,
-            source_rel,
+            source_rel: source_rel.clone(),
             target: String::new(),
+            items: vec![BatchItem {
+                file_id: file_id.to_string(),
+                name: name.to_string(),
+                is_dir,
+                rel: source_rel,
+            }],
+        });
+        self.request_folders();
+    }
+
+    /// 打开批量「移动到 / 复制到」对话框。
+    pub fn open_batch_transfer_dialog(&mut self, mode: TransferMode, items: Vec<BatchItem>) {
+        if items.is_empty() {
+            return;
+        }
+        let first = items[0].clone();
+        let name = if items.len() == 1 {
+            first.name.clone()
+        } else {
+            format!("{} 等 {} 项", first.name, items.len())
+        };
+        self.transfer_dialog = Some(TransferDialog {
+            mode,
+            file_id: first.file_id.clone(),
+            name,
+            is_dir: first.is_dir,
+            source_rel: first.rel.clone(),
+            target: String::new(),
+            items,
         });
         self.request_folders();
     }
@@ -2068,36 +2416,88 @@ impl CloudUiState {
             return;
         };
         let pid = self.active_id().to_string();
-        match d.mode {
-            TransferMode::Move => {
-                self.last_notice = Some(format!("正在移动「{}」…", d.name));
-                self.send(CloudRequest::Rename {
-                    provider_id: pid,
-                    file_id: d.file_id,
+        let items = if d.items.is_empty() {
+            vec![BatchItem {
+                file_id: d.file_id.clone(),
+                name: d.name.clone(),
+                is_dir: d.is_dir,
+                rel: d.source_rel.clone(),
+            }]
+        } else {
+            d.items.clone()
+        };
+        let op = match d.mode {
+            TransferMode::Move => BatchOp::Move,
+            TransferMode::Copy => BatchOp::Copy,
+        };
+        let verb = match d.mode {
+            TransferMode::Move => "移动",
+            TransferMode::Copy => "复制",
+        };
+        let target_label = if dest_parent.trim().is_empty() {
+            "根目录".to_string()
+        } else {
+            format!("「{dest_parent}」")
+        };
+        if items.len() == 1 {
+            let item = &items[0];
+            self.last_notice = Some(format!("正在{verb}「{}」到{target_label}…", item.name));
+            match d.mode {
+                TransferMode::Move => self.send(CloudRequest::Rename {
+                    provider_id: pid.clone(),
+                    file_id: item.file_id.clone(),
                     parent: dest_parent,
-                    name: d.name,
-                });
-            }
-            TransferMode::Copy => {
-                self.last_notice = Some(format!("正在复制「{}」…", d.name));
-                self.send(CloudRequest::CopyEntry {
-                    provider_id: pid,
-                    file_id: d.file_id,
+                    name: item.name.clone(),
+                }),
+                TransferMode::Copy => self.send(CloudRequest::CopyEntry {
+                    provider_id: pid.clone(),
+                    file_id: item.file_id.clone(),
                     dest_parent,
-                });
+                }),
             }
+        } else {
+            self.last_notice = Some(format!(
+                "正在{verb} {} 项到{target_label}…",
+                items.len()
+            ));
+            self.send(CloudRequest::BatchOperate {
+                provider_id: pid.clone(),
+                op,
+                file_ids: items.iter().map(|i| i.file_id.clone()).collect(),
+                dest_parent,
+            });
+            self.batch_selected.clear();
         }
+        self.push_transfer(
+            &pid,
+            verb,
+            format!("{verb} {} 项", items.len()),
+            format!("目标：{target_label}"),
+        );
     }
 
     /// 批量下载到本地目录（目录递归，保留结构）。
     pub fn batch_download(&mut self, file_id: &str, dst_dir: std::path::PathBuf) {
         let pid = self.active_id().to_string();
         self.last_notice = Some("正在下载到本地…".into());
+        let name = self
+            .files
+            .iter()
+            .chain(self.all_files.iter())
+            .find(|f| f.file_id == file_id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| "文件夹".into());
         self.send(CloudRequest::DownloadFolder {
-            provider_id: pid,
+            provider_id: pid.clone(),
             file_id: file_id.to_string(),
-            dst_dir,
+            dst_dir: dst_dir.clone(),
         });
+        self.push_transfer(
+            &pid,
+            "下载",
+            format!("下载文件夹 {name}"),
+            format!("保存到 {}", dst_dir.display()),
+        );
     }
 
     /// 保存某个条目的标签（本地 `~/.markd/cloud/tags.json`，不写回云端）。
@@ -2219,6 +2619,371 @@ impl CloudUiState {
             provider_id: pid,
             file_id: file_id.to_string(),
         });
+    }
+
+    // ── 收藏 / 最近访问 / 多选 / 批量操作 / 回收站 / 传输中心 ──────
+
+    pub fn save_favorites(&self) {
+        let path = self.paths.root().join("favorites.json");
+        let _ = std::fs::create_dir_all(self.paths.root());
+        if let Ok(json) = serde_json::to_string_pretty(&self.favorites) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    pub fn save_recent(&self) {
+        let path = self.paths.root().join("recent.json");
+        let _ = std::fs::create_dir_all(self.paths.root());
+        if let Ok(json) = serde_json::to_string_pretty(&self.recent) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    pub fn is_favorite(&self, file_id: &str) -> bool {
+        self.favorites
+            .get(self.active_id())
+            .is_some_and(|v| v.iter().any(|id| id == file_id))
+    }
+
+    pub fn toggle_favorite(&mut self, file_id: &str, name: &str) {
+        let pid = self.active_id().to_string();
+        let list = self.favorites.entry(pid).or_default();
+        if let Some(pos) = list.iter().position(|id| id == file_id) {
+            list.remove(pos);
+            self.last_notice = Some(format!("已取消收藏「{name}」"));
+        } else {
+            list.push(file_id.to_string());
+            self.last_notice = Some(format!("已收藏「{name}」"));
+        }
+        self.save_favorites();
+    }
+
+    /// 从当前云盘的全盘索引 / 当前列表中查元数据。
+    pub fn meta_by_id(&self, file_id: &str) -> Option<CloudFileMeta> {
+        self.all_files
+            .iter()
+            .chain(self.files.iter())
+            .find(|f| f.file_id == file_id && !f.deleted)
+            .cloned()
+    }
+
+    pub fn record_recent(&mut self, provider_id: &str, meta: &CloudFileMeta) {
+        self.recent.retain(|r| {
+            !(r.provider_id == provider_id && r.file_id == meta.file_id)
+        });
+        self.recent.insert(
+            0,
+            RecentEntry {
+                provider_id: provider_id.to_string(),
+                file_id: meta.file_id.clone(),
+                name: meta.name.clone(),
+                rel: meta.rel_path(),
+                is_dir: meta.is_dir(),
+                at_ms: now_millis(),
+            },
+        );
+        self.recent.truncate(60);
+        self.save_recent();
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
+        self.save_recent();
+    }
+
+    /// 收藏视图用的元数据列表（按全盘索引解析，不存在的条目自动跳过）。
+    pub fn favorite_metas(&self) -> Vec<CloudFileMeta> {
+        let ids = self
+            .favorites
+            .get(self.active_id())
+            .cloned()
+            .unwrap_or_default();
+        ids.iter()
+            .filter_map(|id| self.meta_by_id(id))
+            .collect()
+    }
+
+    /// 最近访问视图用的元数据列表（当前云盘，按时间倒序）。
+    pub fn recent_metas(&self) -> Vec<CloudFileMeta> {
+        let pid = self.active_id();
+        self.recent
+            .iter()
+            .filter(|r| r.provider_id == pid)
+            .filter_map(|r| self.meta_by_id(&r.file_id))
+            .collect()
+    }
+
+    /// 切换多选状态。
+    pub fn toggle_batch_select(&mut self, file_id: &str) {
+        if !self.batch_selected.remove(file_id) {
+            self.batch_selected.insert(file_id.to_string());
+        }
+    }
+
+    pub fn clear_batch_selection(&mut self) {
+        self.batch_selected.clear();
+    }
+
+    /// 把当前多选集合解析成批量条目（按当前视图的可见顺序优先）。
+    pub fn selected_batch_items(&self) -> Vec<BatchItem> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for m in self.files.iter().chain(self.all_files.iter()) {
+            if self.batch_selected.contains(&m.file_id) && seen.insert(m.file_id.clone()) {
+                out.push(BatchItem {
+                    file_id: m.file_id.clone(),
+                    name: m.name.clone(),
+                    is_dir: m.is_dir(),
+                    rel: m.rel_path(),
+                });
+            }
+        }
+        for id in &self.batch_selected {
+            if seen.insert(id.clone()) {
+                if let Some(m) = self.meta_by_id(id) {
+                    out.push(BatchItem {
+                        file_id: m.file_id.clone(),
+                        name: m.name.clone(),
+                        is_dir: m.is_dir(),
+                        rel: m.rel_path(),
+                    });
+                } else if let Some(r) = self.recent.iter().find(|r| &r.file_id == id) {
+                    out.push(BatchItem {
+                        file_id: id.clone(),
+                        name: r.name.clone(),
+                        is_dir: r.is_dir,
+                        rel: r.rel.clone(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// 批量删除（移入回收站），进入确认对话框。
+    pub fn open_batch_delete_dialog(&mut self) {
+        let items = self.selected_batch_items();
+        if items.is_empty() {
+            return;
+        }
+        self.batch_delete_dialog = Some(BatchDeleteDialog { items });
+    }
+
+    /// 确认批量删除。
+    pub fn confirm_batch_delete(&mut self) {
+        if self.reject_if_read_only() {
+            return;
+        }
+        let Some(dlg) = self.batch_delete_dialog.take() else {
+            return;
+        };
+        if dlg.items.is_empty() {
+            return;
+        }
+        let pid = self.active_id().to_string();
+        let n = dlg.items.len();
+        self.last_notice = Some(format!("正在将 {n} 项移入回收站…"));
+        self.send(CloudRequest::BatchOperate {
+            provider_id: pid.clone(),
+            op: BatchOp::Delete,
+            file_ids: dlg.items.iter().map(|i| i.file_id.clone()).collect(),
+            dest_parent: String::new(),
+        });
+        self.push_transfer(
+            &pid,
+            "批量操作",
+            format!("删除 {n} 项到回收站"),
+            "可在回收站中恢复".into(),
+        );
+        self.batch_selected.clear();
+    }
+
+    /// 批量收藏 / 取消收藏。
+    pub fn batch_toggle_favorite(&mut self) {
+        let items = self.selected_batch_items();
+        if items.is_empty() {
+            return;
+        }
+        let pid = self.active_id().to_string();
+        let list = self.favorites.entry(pid).or_default();
+        let all_fav = items.iter().all(|i| list.iter().any(|id| id == &i.file_id));
+        for i in &items {
+            if all_fav {
+                list.retain(|id| id != &i.file_id);
+            } else if !list.iter().any(|id| id == &i.file_id) {
+                list.push(i.file_id.clone());
+            }
+        }
+        self.save_favorites();
+        self.last_notice = Some(if all_fav {
+            format!("已取消收藏 {} 项", items.len())
+        } else {
+            format!("已收藏 {} 项", items.len())
+        });
+        self.batch_selected.clear();
+    }
+
+    // ── 回收站 ─────────────────────────────────────────────────────
+
+    pub fn set_cloud_scope(&mut self, scope: CloudScope) {
+        if self.cloud_scope == scope {
+            return;
+        }
+        self.cloud_scope = scope;
+        self.batch_selected.clear();
+        let pid = self.active_id().to_string();
+        match scope {
+            CloudScope::Trash => {
+                self.trash_loading = true;
+                self.send(CloudRequest::ListTrash { provider_id: pid });
+            }
+            CloudScope::Files => {}
+            _ => {
+                if self.all_files.is_empty() {
+                    self.all_files_loading = true;
+                    self.send(CloudRequest::ListAll { provider_id: pid });
+                }
+            }
+        }
+    }
+
+    pub fn restore_trash(&mut self, file_id: &str, name: &str) {
+        if self.reject_if_read_only() {
+            return;
+        }
+        let pid = self.active_id().to_string();
+        self.last_notice = Some(format!("正在恢复「{name}」…"));
+        self.send(CloudRequest::RestoreTrash {
+            provider_id: pid.clone(),
+            file_id: file_id.to_string(),
+        });
+        self.push_transfer(&pid, "恢复", format!("恢复 {name}"), "从回收站恢复".into());
+    }
+
+    pub fn purge_trash(&mut self, file_id: &str) {
+        let pid = self.active_id().to_string();
+        self.send(CloudRequest::PurgeTrash {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+        });
+    }
+
+    pub fn empty_trash(&mut self) {
+        let pid = self.active_id().to_string();
+        self.last_notice = Some("正在清空回收站…".into());
+        self.send(CloudRequest::EmptyTrash { provider_id: pid });
+    }
+
+    // ── 传输 / 任务中心 ─────────────────────────────────────────────
+
+    pub fn push_transfer(
+        &mut self,
+        provider_id: &str,
+        kind: &str,
+        title: String,
+        detail: String,
+    ) -> u64 {
+        self.transfer_seq = self.transfer_seq.wrapping_add(1);
+        let id = self.transfer_seq;
+        self.transfers.insert(
+            0,
+            TransferTaskUi {
+                id,
+                provider_id: provider_id.to_string(),
+                kind: kind.to_string(),
+                title,
+                detail,
+                state: TransferTaskState::Running,
+                progress: None,
+                at_ms: now_millis(),
+            },
+        );
+        if self.transfers.len() > 80 {
+            self.transfers.truncate(80);
+        }
+        id
+    }
+
+    pub fn finish_transfer(&mut self, kind: &str, ok: bool, detail: Option<String>) {
+        if let Some(t) = self
+            .transfers
+            .iter_mut()
+            .find(|t| t.kind == kind && matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued))
+        {
+            t.state = if ok {
+                TransferTaskState::Done
+            } else {
+                TransferTaskState::Failed
+            };
+            if let Some(d) = detail {
+                t.detail = d;
+            }
+        }
+    }
+
+    pub fn clear_finished_transfers(&mut self) {
+        self.transfers.retain(|t| {
+            matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued)
+        });
+    }
+
+    /// 同步到本地的进度更新（`Progress` 事件）。
+    pub fn update_download_progress(&mut self, file_id: &str, downloaded: u64, total: Option<u64>) {
+        self.progress.insert(file_id.to_string(), (downloaded, total));
+    }
+
+    // ── 冲突中心 ────────────────────────────────────────────────────
+
+    pub fn resolve_conflict(&mut self, idx: usize) {
+        let Some(rec) = self.conflicts.get_mut(idx) else {
+            return;
+        };
+        rec.resolved = true;
+    }
+
+    pub fn clear_resolved_conflicts(&mut self) {
+        self.conflicts.retain(|c| !c.resolved);
+    }
+
+    // ── 历史版本对比 ────────────────────────────────────────────────
+
+    /// 请求对比某个文件的两个版本（行级 diff）。
+    pub fn compare_versions(&mut self, file_id: &str, from_rev: i64, to_rev: i64) {
+        let pid = self.active_id().to_string();
+        self.diff_target = Some((file_id.to_string(), from_rev, to_rev));
+        self.diff_buf.clear();
+        self.send(CloudRequest::ReadVersion {
+            provider_id: pid.clone(),
+            file_id: file_id.to_string(),
+            rev: from_rev,
+        });
+        self.send(CloudRequest::ReadVersion {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            rev: to_rev,
+        });
+    }
+
+    fn maybe_compute_diff(&mut self, file_id: &str, rev: i64, text: String) {
+        let Some((target_fid, from, to)) = self.diff_target.clone() else {
+            return;
+        };
+        if target_fid != file_id || (rev != from && rev != to) {
+            return;
+        }
+        self.diff_buf.insert(rev, text);
+        if let (Some(a), Some(b)) = (self.diff_buf.get(&from), self.diff_buf.get(&to)) {
+            let (lines, added, removed) = line_diff(a, b);
+            self.version_diff = Some(VersionDiff {
+                file_id: file_id.to_string(),
+                from_rev: from,
+                to_rev: to,
+                lines,
+                summary: format!("+{added} 行 / -{removed} 行"),
+            });
+            self.diff_target = None;
+            self.diff_buf.clear();
+        }
     }
 
     pub fn read_version(&mut self, file_id: &str, rev: i64) {
@@ -2426,6 +3191,11 @@ impl CloudUiState {
                     match std::fs::copy(&path, &target) {
                         Ok(_) => {
                             self.last_notice = Some(format!("已下载到：{}", target.display()));
+                            self.finish_transfer(
+                                "下载",
+                                true,
+                                Some(format!("已保存到 {}", target.display())),
+                            );
                             out.push(CloudUiEvent::Downloaded {
                                 file_id,
                                 path: target,
@@ -2461,7 +3231,17 @@ impl CloudUiState {
                 total,
             } => {
                 if provider_id == self.active_id() {
-                    self.progress.insert(file_id, (downloaded, total));
+                    self.progress.insert(file_id.clone(), (downloaded, total));
+                    if let Some(t) = self.transfers.iter_mut().find(|t| {
+                        t.kind == "下载"
+                            && t.title.contains("下载")
+                            && matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued)
+                    }) {
+                        t.progress = total.map(|tot| (downloaded, tot.max(downloaded)));
+                    }
+                    if total.is_some_and(|t| downloaded >= t) {
+                        self.finish_transfer("下载", true, None);
+                    }
                 }
             }
             CloudEvent::Synced {
@@ -2474,8 +3254,26 @@ impl CloudUiState {
                 if provider_id == self.active_id() {
                     self.syncing = false;
                     self.uploading = self.uploading.saturating_sub(1);
+                    self.finish_transfer("同步", errors.is_empty(), None);
                     if uploaded > 0 || applied > 0 || !conflicts.is_empty() {
                         self.invalidate_folder_tree();
+                    }
+                }
+                if !conflicts.is_empty() {
+                    let now = now_millis();
+                    for c in &conflicts {
+                        self.conflicts.insert(
+                            0,
+                            ConflictRecord {
+                                provider_id: provider_id.clone(),
+                                conflict: c.clone(),
+                                at_ms: now,
+                                resolved: false,
+                            },
+                        );
+                    }
+                    if self.conflicts.len() > 50 {
+                        self.conflicts.truncate(50);
                     }
                 }
                 if !errors.is_empty() {
@@ -2555,6 +3353,11 @@ impl CloudUiState {
                 if provider_id == self.active_id() {
                     self.uploading = self.uploading.saturating_sub(1);
                     self.invalidate_folder_tree();
+                    self.finish_transfer(
+                        "上传",
+                        failed.is_empty(),
+                        Some(format!("上传 {uploaded}，跳过 {skipped}，失败 {}", failed.len())),
+                    );
                     self.refresh();
                     let target = self
                         .last_upload_dirs
@@ -2621,6 +3424,14 @@ impl CloudUiState {
                 file_id, rev, data, ..
             } => {
                 let text = String::from_utf8_lossy(&data).to_string();
+                if self
+                    .diff_target
+                    .as_ref()
+                    .is_some_and(|(fid, _, _)| fid == &file_id)
+                {
+                    self.maybe_compute_diff(&file_id, rev, text);
+                    return;
+                }
                 if let Some(job) = self.pending_export.clone() {
                     if job.file_id == file_id && job.rev == rev {
                         self.pending_export = None;
@@ -2829,6 +3640,68 @@ impl CloudUiState {
                     self.folder_tree_loaded_for = Some(provider_id);
                 }
             }
+            CloudEvent::AllListed { provider_id, files } => {
+                if provider_id == self.active_id() {
+                    let mut list: Vec<CloudFileMeta> =
+                        files.into_iter().filter(|f| !f.deleted).collect();
+                    list.sort_by(|a, b| {
+                        b.is_dir()
+                            .cmp(&a.is_dir())
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
+                    self.all_files = list;
+                    self.all_files_loading = false;
+                }
+            }
+            CloudEvent::QuotaUpdated { provider_id, quota } => {
+                if provider_id == self.active_id() {
+                    self.quota = Some(quota);
+                }
+            }
+            CloudEvent::TrashListed {
+                provider_id,
+                entries,
+            } => {
+                if provider_id == self.active_id() {
+                    self.trash_entries = entries;
+                    self.trash_loading = false;
+                }
+            }
+            CloudEvent::BatchDone {
+                provider_id,
+                op,
+                succeeded,
+                failed,
+            } => {
+                if provider_id == self.active_id() {
+                    let (kind, verb, from_trash) = match op {
+                        BatchOp::Move => ("移动", "移动", false),
+                        BatchOp::Copy => ("复制", "复制", false),
+                        BatchOp::Delete => ("批量操作", "删除", false),
+                        BatchOp::Restore => ("恢复", "恢复", false),
+                    };
+                    let ok = failed.is_empty();
+                    let detail = if failed.is_empty() {
+                        format!("{verb} {succeeded} 项完成")
+                    } else {
+                        format!(
+                            "{verb} {succeeded} 项，失败 {} 项：{}",
+                            failed.len(),
+                            failed
+                                .first()
+                                .map(|(_, e)| e.clone())
+                                .unwrap_or_default()
+                        )
+                    };
+                    self.finish_transfer(kind, ok, Some(detail.clone()));
+                    if failed.is_empty() {
+                        self.last_notice = Some(format!("{detail}"));
+                    } else {
+                        self.last_error = Some(detail);
+                    }
+                    let _ = from_trash;
+                }
+            }
             CloudEvent::BatchDownloaded {
                 provider_id,
                 name,
@@ -2836,6 +3709,16 @@ impl CloudUiState {
                 files,
                 error,
             } => {
+                if provider_id == self.active_id() {
+                    self.finish_transfer(
+                        "下载",
+                        error.is_none(),
+                        Some(match &error {
+                            Some(e) => format!("下载失败：{e}"),
+                            None => format!("已下载 {files} 个文件到 {}", dst.display()),
+                        }),
+                    );
+                }
                 if provider_id == self.active_id() {
                     if let Some(e) = error {
                         self.last_error = Some(format!("下载失败：{e}"));
@@ -3832,5 +4715,33 @@ mod local_sync_state_tests {
             state.upload_block_reason(),
             Some("云盘尚未就绪，请先完成初始化")
         );
+    }
+}
+
+#[cfg(test)]
+mod cloud_diff_tests {
+    use super::*;
+
+    #[test]
+    fn line_diff_reports_added_and_removed_lines() {
+        let (lines, added, removed) = line_diff("a\nb\nc", "a\nx\nc");
+        assert_eq!(added, 1);
+        assert_eq!(removed, 1);
+        assert_eq!(
+            lines.iter().filter(|l| l.kind == DiffKind::Same).count(),
+            2
+        );
+        assert!(lines.iter().any(|l| l.kind == DiffKind::Added && l.text == "x"));
+        assert!(lines.iter().any(|l| l.kind == DiffKind::Removed && l.text == "b"));
+    }
+
+    #[test]
+    fn line_diff_large_input_uses_fallback_without_panicking() {
+        let a: String = (0..900).map(|i| format!("old{i}\n")).collect();
+        let b: String = (0..900).map(|i| format!("new{i}\n")).collect();
+        let (lines, added, removed) = line_diff(&a, &b);
+        assert_eq!(added, 900);
+        assert_eq!(removed, 900);
+        assert_eq!(lines.len(), 1800);
     }
 }
