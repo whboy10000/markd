@@ -290,7 +290,8 @@ fn blank_click_gap_between_code_block_and_heading_requires_double_click() {
     );
 }
 
-/// 点击两块之间已有的空行：直接点亮这一行并出现光标，不改文档块数。
+/// 点击两块之间已有的 Markdown 分隔空行：单击不响应（只是排版留白），
+/// 双击才点亮这一行并出现光标，不改文档块数。
 #[allow(deprecated)]
 #[test]
 fn blank_click_on_existing_blank_line_activates_it() {
@@ -321,6 +322,7 @@ fn blank_click_on_existing_blank_line_activates_it() {
         .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
         .expect("空行块应有布局矩形");
     let len = doc.blocks.len();
+    let before_active = state.active;
     click_blank(
         &ctx,
         &mut doc,
@@ -331,13 +333,101 @@ fn blank_click_on_existing_blank_line_activates_it() {
         rect.center(),
     );
     assert_eq!(doc.blocks.len(), len, "点击已有空行不应改文档块数");
-    assert_eq!(state.active, blank_idx, "应激活被点击的空行块");
+    assert_eq!(
+        state.active, before_active,
+        "单击纯 Markdown 分隔空行不应激活/移动光标"
+    );
+    assert_ne!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 1, blank_idx))),
+        "单击分隔空行不应抢焦点"
+    );
+    // 同一位置快速再点一次（双击）：点亮该空行。
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        rect.center(),
+    );
+    assert_eq!(state.active, blank_idx, "双击应激活被点击的空行块");
     assert_eq!(
         ctx.memory(|m| m.focused()),
         Some(egui::Id::unique(("block_edit", 1, blank_idx))),
         "空行的 TextEdit 必须立即持有焦点"
     );
     assert_eq!(state.last_cursor, 0, "空行光标应在行首");
+}
+
+/// 复现用户截图：`---` 分隔线 → 空行 → `## 6. 后端接口设计`。
+/// 标题上方紧邻的留白/分隔空行单击必须无反应，不出现光标、不改变活动块；
+/// 不能把光标落到标题上方，输入时才突然重排。
+#[allow(deprecated)]
+#[test]
+fn blank_click_above_heading_separator_does_nothing() {
+    let mut doc = Document::new("---\n\n## 6. 后端接口设计", None);
+    assert_eq!(doc.blocks.len(), 3, "应为 分隔线 + 空行 + 标题");
+    assert!(matches!(doc.blocks[0], Block::Rule { .. }));
+    assert!(matches!(doc.blocks[1], Block::Blank { .. }));
+    assert!(matches!(doc.blocks[2], Block::Heading { .. }));
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..4 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let rect_of = |i: usize| -> egui::Rect {
+        let (l, t, r, b) = state
+            .last_block_rects
+            .iter()
+            .find(|(k, _)| *k == i)
+            .map(|(_, r)| *r)
+            .expect("块矩形");
+        egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b))
+    };
+    let blank_rect = rect_of(1);
+    let heading_rect = rect_of(2);
+    assert!(
+        heading_rect.top() - blank_rect.bottom() > 2.0,
+        "空行与标题之间应有标题段前距：blank={blank_rect:?} heading={heading_rect:?}"
+    );
+    let gap_pos = egui::pos2(heading_rect.center().x, heading_rect.top() - 1.5);
+    let before_active = state.active;
+    let before_cursor = state.last_cursor;
+    let before_len = doc.blocks.len();
+    let before_src = doc.source();
+    for pos in [gap_pos, blank_rect.center()] {
+        click_blank(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            pos,
+        );
+        assert_eq!(doc.blocks.len(), before_len, "单击不应插入/删除空行");
+        assert_eq!(doc.source(), before_src, "单击不应改动文档源码");
+        assert_eq!(state.active, before_active, "单击不应切换活动块");
+        assert_eq!(state.last_cursor, before_cursor, "单击不应移动光标");
+        assert_ne!(
+            state.active, 2,
+            "单击标题上方留白不应把标题激活成紧贴留白的光标行"
+        );
+        // 两次点击间隔过久不是双击：重新点一次保持单击口径。
+    }
 }
 
 /// 回归：点击两段之间已有的 Markdown 分隔空行时，空行立即按完整段落高度展开，
@@ -384,6 +474,7 @@ fn clicking_existing_blank_separator_expands_before_typing_without_jump() {
         "未激活的 Markdown 分隔空行应保持紧凑占位：{before_blank:?}"
     );
 
+    let before_active = state.active;
     click_blank(
         &ctx,
         &mut doc,
@@ -393,7 +484,21 @@ fn clicking_existing_blank_separator_expands_before_typing_without_jump() {
         &mut actions,
         before_blank.center(),
     );
-    assert_eq!(state.active, blank_idx, "点击后应激活空行块");
+    assert_eq!(
+        state.active, before_active,
+        "单击纯分隔空行不应激活/展开空行"
+    );
+    // 再点一次（双击）才点亮并展开成完整段落空行。
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        before_blank.center(),
+    );
+    assert_eq!(state.active, blank_idx, "双击后应激活空行块");
     let expanded = rect_of(&state, blank_idx);
     assert!(
         (expanded.height() - theme.blank_edit_height()).abs() <= 1.0,

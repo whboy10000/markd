@@ -61,8 +61,17 @@ pub(in crate::editor) fn detect_blank_hit(
                 .layer_id_at(*p)
                 .is_none_or(|layer| layer == ui.layer_id())
     });
+    // 纯 Markdown 分隔空行（源文件里的空行，不是回车新建、也不是文末续写空行）：
+    // 它只是排版留白，单击不应点亮/落光标；只有双击才允许把它转成可编辑空行。
+    let separator_blank = |i: usize| {
+        matches!(doc.blocks.get(i), Some(Block::Blank { .. }))
+            && !state.enter_blanks.contains(&i)
+            && doc.blocks.len() > 1
+            && i + 1 < doc.blocks.len()
+    };
     // 已存在但还没被点亮的空行（Block::Blank）：它没有编辑控件，点击矩形内部
     // 同样不能吞掉事件。按空白处理并激活这一行本身，而不是甩到文档最后。
+    // 纯分隔空行单击保持无反应（避免标题上方莫名出现光标），双击才点亮。
     let blank_block_pos = pointer
         .filter(|p| {
             ui.max_rect().contains(*p)
@@ -81,6 +90,7 @@ pub(in crate::editor) fn detect_blank_hit(
                         .get(*i)
                         .is_some_and(|b| matches!(b, Block::Blank { .. }))
                         && r.contains(p)
+                        && (!separator_blank(*i) || double_clicked)
                 })
                 .map(|(i, _)| *i)
         });
@@ -137,6 +147,13 @@ pub(in crate::editor) fn apply_blank_click(
         ..
     } = *hit;
     if blank_clicked {
+        // 纯 Markdown 分隔空行：只作排版留白，单击不响应，双击才可点亮编辑。
+        let separator_blank = |i: usize| {
+            matches!(doc.blocks.get(i), Some(Block::Blank { .. }))
+                && !state.enter_blanks.contains(&i)
+                && doc.blocks.len() > 1
+                && i + 1 < doc.blocks.len()
+        };
         // 可复用的空行：已有 Blank 块 / 空段落，不需要再插一块。
         let reusable_empty = |blocks: &[Block], i: usize| {
             matches!(blocks.get(i), Some(Block::Blank { .. }))
@@ -145,6 +162,9 @@ pub(in crate::editor) fn apply_blank_click(
                     Some(Block::Paragraph { content, .. }) if content.is_empty()
                 )
         };
+        // 能在本次点击里直接点亮的空行：分隔空行只在双击时放行。
+        let activatable_empty =
+            |i: usize| reusable_empty(&doc.blocks, i) && (!separator_blank(i) || double_clicked);
         let mut target: Option<usize> = blank_block_pos;
         let mut insert_after: Option<usize> = None;
         let mut prefer_start = false;
@@ -170,22 +190,22 @@ pub(in crate::editor) fn apply_blank_click(
                 // 直接点亮那一行，光标就出现在两块中间，不额外插空块。
                 let blank_near = match (above, below) {
                     (Some(a), Some(b)) => {
-                        if reusable_empty(&doc.blocks, a.0) && reusable_empty(&doc.blocks, b.0) {
+                        if activatable_empty(a.0) && activatable_empty(b.0) {
                             if p.y - a.1.bottom() <= b.1.top() - p.y {
                                 Some(a.0)
                             } else {
                                 Some(b.0)
                             }
-                        } else if reusable_empty(&doc.blocks, a.0) {
+                        } else if activatable_empty(a.0) {
                             Some(a.0)
-                        } else if reusable_empty(&doc.blocks, b.0) {
+                        } else if activatable_empty(b.0) {
                             Some(b.0)
                         } else {
                             None
                         }
                     }
-                    (Some(a), None) if reusable_empty(&doc.blocks, a.0) => Some(a.0),
-                    (None, Some(b)) if reusable_empty(&doc.blocks, b.0) => Some(b.0),
+                    (Some(a), None) if activatable_empty(a.0) => Some(a.0),
+                    (None, Some(b)) if activatable_empty(b.0) => Some(b.0),
                     _ => None,
                 };
                 if let Some(i) = blank_near {

@@ -1239,11 +1239,18 @@ pub fn show_editor(
                             .is_some_and(|p| {
                                 crate::render::mask_view::click_consumed_at(ctx, p, now)
                             });
+                        // 纯 Markdown 分隔空行只是排版留白：单击不激活它（否则会在
+                        // 标题上方冒出贴边光标，打字时才重排）；双击由空白点击逻辑点亮。
+                        let separator_blank = matches!(block, Block::Blank { .. })
+                            && !full_blank_at(idx)
+                            && blocks.len() > 1
+                            && idx + 1 < blocks.len();
                         if resp.clicked()
                             && !mask_click
                             && fold_h_card.is_none()
                             && !live_table_block
                             && !table_resize_busy
+                            && !separator_blank
                         {
                             new_active = Some(idx);
                             state.clicked = true;
