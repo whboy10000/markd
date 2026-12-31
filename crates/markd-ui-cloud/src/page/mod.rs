@@ -47,6 +47,7 @@ pub enum CloudPageAction {
 
 mod context_menu;
 mod dialogs;
+mod drawers;
 mod empty_state;
 mod file_list;
 mod inline_row;

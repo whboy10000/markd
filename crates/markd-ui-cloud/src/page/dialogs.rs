@@ -608,7 +608,8 @@ pub(super) fn cloud_dialogs(
     }
 
     // 历史版本列表
-    if let Some(dlg) = state.history_dialog.clone() {
+    let old_history: Option<crate::state::HistoryDialog> = None;
+    if let Some(dlg) = old_history {
         let mut open = true;
         let mut preview_req: Option<i64> = None;
         let mut compare_pair: Option<(i64, i64)> = None;
@@ -1012,10 +1013,7 @@ pub(super) fn cloud_enhancement_dialogs(
         }
     }
 
-    // 传输 / 后台任务中心
-    if state.transfer_panel_open {
-        transfer_center_dialog(ctx, theme, state);
-    }
+    // 传输队列改由右侧抽屉（drawers::cloud_drawers）呈现；旧弹窗停用。
 
     // 冲突中心
     if state.conflict_center_open {

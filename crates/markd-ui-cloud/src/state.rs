@@ -152,7 +152,7 @@ pub struct BatchDeleteDialog {
 }
 
 /// 云盘主页浏览范围（顶部标签）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CloudScope {
     /// 当前目录（全盘搜索时展示全盘匹配）。
     Files,
@@ -531,6 +531,14 @@ pub struct CloudUiState {
     pub last_sync_detail: Option<SyncDetail>,
     /// 「同步详情」弹窗是否打开。
     pub sync_detail_open: bool,
+    /// 「容量详情」侧边抽屉是否打开。
+    pub capacity_panel_open: bool,
+    /// 首页云盘列表是否显示收藏星标（云功能设置轻弹层）。
+    pub cloud_show_stars: bool,
+    /// 仅 Wi-Fi 同步（云功能设置轻弹层偏好）。
+    pub cloud_wifi_only: bool,
+    /// 多选浮动操作条的滑入动画进度（0..1）。
+    pub batch_bar_anim: f32,
     /// 官方云盘配额。
     pub quota: Option<Quota>,
     /// 下载进度（file_id → (已下载, 总量)）。
@@ -838,6 +846,10 @@ impl CloudUiState {
             sync_state: SyncState::default(),
             last_sync_detail: None,
             sync_detail_open: false,
+            capacity_panel_open: false,
+            cloud_show_stars: true,
+            cloud_wifi_only: false,
+            batch_bar_anim: 0.0,
             quota: None,
             progress: HashMap::new(),
             pending_open: HashMap::new(),
@@ -1167,6 +1179,22 @@ impl CloudUiState {
         self.prefs_pending = Some((
             enabled,
             self.doc_auto_sync,
+            self.doc_sync_interval_secs,
+            self.doc_sync_folder.clone(),
+        ));
+        self.push_prefs_to_worker();
+    }
+
+    /// 「自动同步」开关（云盘页顶部轻弹层 / 设置页共用）。
+    pub fn set_doc_auto_sync(&mut self, enabled: bool) {
+        if self.doc_auto_sync == enabled {
+            return;
+        }
+        self.doc_auto_sync = enabled;
+        self.local_sync_last_scan_ms = 0;
+        self.prefs_pending = Some((
+            self.doc_sync_enabled,
+            enabled,
             self.doc_sync_interval_secs,
             self.doc_sync_folder.clone(),
         ));

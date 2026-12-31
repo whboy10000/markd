@@ -2,8 +2,8 @@
 
 use super::*;
 
-pub(super) const GREEN: Color32 = Color32::from_rgb(22, 163, 74);
-pub(super) const RED: Color32 = Color32::from_rgb(209, 73, 73);
+pub(super) const GREEN: Color32 = Color32::from_rgb(16, 153, 102);
+pub(super) const RED: Color32 = Color32::from_rgb(224, 79, 95);
 
 pub(super) fn is_dark(theme: &Theme) -> bool {
     theme.kind.is_dark()
@@ -64,6 +64,7 @@ pub(super) struct DrivePal {
     pub(super) bg: Color32,
     pub(super) surface: Color32,
     pub(super) surface_subtle: Color32,
+    pub(super) surface_3: Color32,
     pub(super) border: Color32,
     pub(super) border_strong: Color32,
     pub(super) text: Color32,
@@ -72,8 +73,12 @@ pub(super) struct DrivePal {
     pub(super) primary: Color32,
     pub(super) primary_hover: Color32,
     pub(super) primary_soft: Color32,
+    pub(super) violet: Color32,
+    pub(super) violet_soft: Color32,
     pub(super) success: Color32,
     pub(super) success_soft: Color32,
+    pub(super) amber: Color32,
+    pub(super) amber_soft: Color32,
     pub(super) danger: Color32,
     pub(super) danger_soft: Color32,
     pub(super) row_line: Color32,
@@ -90,66 +95,81 @@ pub(super) struct DrivePal {
 }
 
 impl DrivePal {
+    /// 逐项取设计稿 markd-cloud-drive.html 的 CSS 变量色值；深色主题沿用同一结构做暗色映射。
     pub(super) fn new(theme: &Theme) -> Self {
         if is_dark(theme) {
             Self {
-                bg: Color32::from_rgb(17, 21, 31),
-                surface: Color32::from_rgb(27, 33, 48),
-                surface_subtle: Color32::from_rgb(32, 40, 58),
-                border: Color32::from_rgb(44, 53, 72),
-                border_strong: Color32::from_rgb(58, 70, 94),
-                text: Color32::from_rgb(232, 238, 247),
-                secondary: Color32::from_rgb(167, 180, 200),
-                muted: Color32::from_rgb(117, 131, 154),
-                primary: Color32::from_rgb(96, 165, 250),
-                primary_hover: Color32::from_rgb(59, 130, 246),
-                primary_soft: Color32::from_rgba_unmultiplied(59, 130, 246, 44),
-                success: Color32::from_rgb(52, 211, 153),
-                success_soft: Color32::from_rgba_unmultiplied(16, 185, 129, 36),
-                danger: Color32::from_rgb(248, 113, 113),
-                danger_soft: Color32::from_rgba_unmultiplied(248, 113, 113, 34),
-                row_line: Color32::from_rgb(38, 46, 63),
-                row_hover: Color32::from_rgb(35, 43, 60),
-                topbar: Color32::from_rgba_unmultiplied(24, 30, 43, 235),
-                foot_bg: Color32::from_rgb(24, 30, 43),
-                seg_bg: Color32::from_rgb(38, 46, 63),
-                notice_start: Color32::from_rgb(24, 50, 44),
-                notice_end: Color32::from_rgb(27, 56, 48),
-                notice_border: Color32::from_rgb(38, 88, 72),
-                notice_text: Color32::from_rgb(134, 239, 203),
+                bg: Color32::from_rgb(15, 19, 29),
+                surface: Color32::from_rgb(25, 31, 46),
+                surface_subtle: Color32::from_rgb(30, 38, 55),
+                surface_3: Color32::from_rgb(38, 47, 67),
+                border: Color32::from_rgb(43, 52, 72),
+                border_strong: Color32::from_rgb(58, 70, 96),
+                text: Color32::from_rgb(232, 238, 248),
+                secondary: Color32::from_rgb(168, 180, 201),
+                muted: Color32::from_rgb(116, 130, 156),
+                primary: Color32::from_rgb(104, 140, 255),
+                primary_hover: Color32::from_rgb(84, 120, 240),
+                primary_soft: Color32::from_rgba_unmultiplied(64, 102, 255, 46),
+                violet: Color32::from_rgb(152, 128, 255),
+                violet_soft: Color32::from_rgba_unmultiplied(118, 87, 245, 40),
+                success: Color32::from_rgb(45, 196, 139),
+                success_soft: Color32::from_rgba_unmultiplied(16, 153, 102, 40),
+                amber: Color32::from_rgb(236, 162, 62),
+                amber_soft: Color32::from_rgba_unmultiplied(217, 130, 11, 40),
+                danger: Color32::from_rgb(244, 104, 118),
+                danger_soft: Color32::from_rgba_unmultiplied(224, 79, 95, 38),
+                row_line: Color32::from_rgb(37, 45, 62),
+                row_hover: Color32::from_rgb(33, 42, 60),
+                topbar: Color32::from_rgb(24, 30, 45),
+                foot_bg: Color32::from_rgb(22, 28, 42),
+                seg_bg: Color32::from_rgb(38, 47, 67),
+                notice_start: Color32::from_rgb(20, 52, 44),
+                notice_end: Color32::from_rgb(24, 58, 49),
+                notice_border: Color32::from_rgb(36, 92, 74),
+                notice_text: Color32::from_rgb(120, 226, 184),
                 notice_link: Color32::from_rgb(94, 227, 168),
                 shadow: Color32::from_rgba_unmultiplied(0, 0, 0, 90),
             }
         } else {
             Self {
-                bg: Color32::from_rgb(244, 246, 251),
-                surface: Color32::WHITE,
-                surface_subtle: Color32::from_rgb(248, 250, 252),
-                border: Color32::from_rgb(230, 234, 242),
-                border_strong: Color32::from_rgb(215, 222, 234),
-                text: Color32::from_rgb(58, 70, 92),
-                secondary: Color32::from_rgb(117, 129, 153),
-                muted: Color32::from_rgb(161, 171, 192),
-                primary: Color32::from_rgb(37, 99, 235),
-                primary_hover: Color32::from_rgb(29, 78, 216),
-                primary_soft: Color32::from_rgb(234, 241, 255),
-                success: Color32::from_rgb(15, 157, 110),
-                success_soft: Color32::from_rgb(230, 248, 241),
-                danger: Color32::from_rgb(229, 72, 77),
-                danger_soft: Color32::from_rgb(254, 240, 240),
-                row_line: Color32::from_rgb(240, 242, 247),
-                row_hover: Color32::from_rgb(247, 250, 255),
-                topbar: Color32::from_rgba_unmultiplied(255, 255, 255, 217),
-                foot_bg: Color32::from_rgb(251, 252, 254),
-                seg_bg: Color32::from_rgb(238, 241, 247),
-                notice_start: Color32::from_rgb(237, 250, 244),
-                notice_end: Color32::from_rgb(244, 252, 248),
-                notice_border: Color32::from_rgb(211, 240, 227),
-                notice_text: Color32::from_rgb(23, 107, 82),
-                notice_link: Color32::from_rgb(21, 122, 91),
-                shadow: Color32::from_rgba_unmultiplied(24, 42, 84, 18),
+                bg: Color32::from_rgb(243, 245, 251),                 // --bg #f3f5fb
+                surface: Color32::WHITE,                              // --surface #ffffff
+                surface_subtle: Color32::from_rgb(248, 250, 255),     // --surface-2 #f8faff
+                surface_3: Color32::from_rgb(241, 244, 252),          // --surface-3 #f1f4fc
+                border: Color32::from_rgb(230, 234, 244),             // --border #e6eaf4
+                border_strong: Color32::from_rgb(214, 221, 235),      // --border-strong #d6ddeb
+                text: Color32::from_rgb(23, 32, 56),                  // --text #172038
+                secondary: Color32::from_rgb(74, 85, 112),            // --text-2 #4a5570
+                muted: Color32::from_rgb(135, 146, 171),              // --muted #8792ab
+                primary: Color32::from_rgb(48, 85, 255),              // --primary #3055ff
+                primary_hover: Color32::from_rgb(36, 69, 230),        // --primary-hover #2445e6
+                primary_soft: Color32::from_rgb(237, 241, 255),       // --primary-soft #edf1ff
+                violet: Color32::from_rgb(118, 87, 245),              // --violet #7657f5
+                violet_soft: Color32::from_rgb(241, 237, 255),        // --violet-soft #f1edff
+                success: Color32::from_rgb(16, 153, 102),             // --green #109966
+                success_soft: Color32::from_rgb(231, 248, 240),       // --green-soft #e7f8f0
+                amber: Color32::from_rgb(217, 130, 11),               // --amber #d9820b
+                amber_soft: Color32::from_rgb(255, 245, 229),         // --amber-soft #fff5e5
+                danger: Color32::from_rgb(224, 79, 95),               // --red #e04f5f
+                danger_soft: Color32::from_rgb(255, 240, 242),        // --red-soft #fff0f2
+                row_line: Color32::from_rgb(240, 243, 249),           // #f0f3f9
+                row_hover: Color32::from_rgb(248, 250, 255),          // #f8faff
+                topbar: Color32::from_rgb(249, 250, 255),             // 渐变底色近似
+                foot_bg: Color32::from_rgb(252, 253, 255),
+                seg_bg: Color32::from_rgb(241, 244, 252),             // --surface-3
+                notice_start: Color32::from_rgb(231, 248, 240),       // --green-soft
+                notice_end: Color32::from_rgb(231, 248, 240),
+                notice_border: Color32::from_rgb(205, 238, 223),      // #cdeedf
+                notice_text: Color32::from_rgb(12, 125, 85),          // #0c7d55
+                notice_link: Color32::from_rgb(12, 125, 85),
+                shadow: Color32::from_rgba_unmultiplied(31, 48, 96, 20),
             }
         }
+    }
+
+    pub(super) fn dark(&self) -> bool {
+        self.text.r() > 180 && self.bg.r() < 80
     }
 }
 
@@ -301,9 +321,10 @@ pub(super) fn dtext_galley(
     ui.painter().layout_job(job)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DIcon {
     Upload,
+    FolderUp,
     Folder,
     Plus,
     Settings,
@@ -318,9 +339,18 @@ pub(super) enum DIcon {
     Delete,
     Check,
     ArrowRight,
+    Close,
+    Back,
+    Star,
+    StarOn,
+    Queue,
+    Restore,
+    Chevron,
+    Up,
+    Down,
 }
 
-/// 按设计稿 SVG（viewBox 24）手绘的线性图标。
+/// 按设计稿 SVG（viewBox 24 / 12）手绘的线性图标。
 pub(super) fn paint_dicon(
     painter: &egui::Painter,
     rect: Rect,
@@ -344,63 +374,87 @@ pub(super) fn paint_dicon(
     match kind {
         DIcon::Upload => {
             line(&[(12.0, 16.0), (12.0, 4.0)]);
-            line(&[(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]);
-            line(&[(4.0, 16.0), (4.0, 20.0), (20.0, 20.0), (20.0, 16.0)]);
+            line(&[(8.0, 8.0), (12.0, 4.0), (16.0, 8.0)]);
+            line(&[(4.0, 15.0), (4.0, 18.0), (6.0, 20.0), (18.0, 20.0), (20.0, 18.0), (20.0, 15.0)]);
+        }
+        DIcon::FolderUp => {
+            line(&[(3.0, 7.0), (4.0, 5.0), (8.0, 5.0), (10.0, 7.0), (18.0, 7.0), (20.0, 9.0), (20.0, 18.0), (18.0, 20.0), (6.0, 20.0), (4.0, 18.0), (4.0, 7.0)]);
+            line(&[(12.0, 16.0), (12.0, 11.0)]);
+            line(&[(10.0, 13.0), (12.0, 11.0), (14.0, 13.0)]);
         }
         DIcon::Folder => {
-            line(&[
-                (3.0, 7.0),
-                (9.0, 7.0),
-                (11.0, 9.0),
-                (19.0, 9.0),
-                (21.0, 11.0),
-                (21.0, 19.0),
-                (3.0, 19.0),
-                (3.0, 7.0),
-            ]);
+            // 实心文件夹（设计稿 i-folder：fill=currentColor）
+            let tab = Rect::from_min_max(p(3.0, 5.0), p(11.5, 9.5));
+            let body = Rect::from_min_max(p(3.0, 7.5), p(21.0, 19.5));
+            let r = (2.5 / 24.0 * s).max(1.0) as u8;
+            painter.rect_filled(tab, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, color);
+            painter.rect_filled(body, CornerRadius::same(r), color);
         }
         DIcon::Plus => {
             line(&[(12.0, 5.0), (12.0, 19.0)]);
             line(&[(5.0, 12.0), (19.0, 12.0)]);
         }
         DIcon::Settings => {
-            painter.circle_stroke(p(12.0, 12.0), s * 0.13, st);
-            painter.circle_stroke(p(12.0, 12.0), s * 0.28, st);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::TAU / 8.0;
-                let inner = p(12.0 + a.cos() * 7.8, 12.0 + a.sin() * 7.8);
-                let outer = p(12.0 + a.cos() * 9.8, 12.0 + a.sin() * 9.8);
-                painter.line_segment([inner, outer], st);
+            painter.circle_stroke(p(12.0, 12.0), s * 0.125, st);
+            // 齿轮轮廓：外圈 8 个齿
+            let mut pts = Vec::new();
+            for i in 0..=64 {
+                let a = i as f32 * std::f32::consts::TAU / 64.0;
+                let tooth = (a * 8.0).sin().max(0.0).powf(3.0);
+                let rad = 7.2 + 2.2 * tooth;
+                pts.push(p(12.0 + a.cos() * rad, 12.0 + a.sin() * rad));
             }
+            painter.add(egui::Shape::line(pts, st));
         }
         DIcon::Refresh => {
-            paint_refresh_icon(painter, rect.center(), s * 0.375, 0.0, color);
+            // 设计稿 i-sync：上下两段带箭头的同步弧线
+            let c = p(12.0, 12.0);
+            let rad = s * (8.0 / 24.0);
+            let arc = |a0: f32, a1: f32| {
+                let mut pts = Vec::new();
+                for i in 0..=18 {
+                    let a = a0 + (a1 - a0) * i as f32 / 18.0;
+                    pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
+                }
+                painter.add(egui::Shape::line(pts, st));
+            };
+            arc(0.15, std::f32::consts::FRAC_PI_2 + 0.35);
+            arc(std::f32::consts::PI + 0.15, std::f32::consts::PI * 1.5 + 0.35);
+            line(&[(4.0, 4.0), (4.0, 8.5), (8.5, 8.5)]);
+            line(&[(20.0, 20.0), (20.0, 15.5), (15.5, 15.5)]);
         }
         DIcon::Search => {
             painter.circle_stroke(p(11.0, 11.0), s * (7.0 / 24.0), st);
-            line(&[(16.0, 16.0), (20.0, 20.0)]);
+            line(&[(16.2, 16.2), (20.0, 20.0)]);
         }
         DIcon::List => {
             for y in [6.0, 12.0, 18.0] {
                 line(&[(8.0, y), (21.0, y)]);
-                painter.circle_filled(p(3.5, y), (s / 24.0).max(0.8), color);
+                painter.circle_filled(p(3.5, y), (s * 0.055).max(1.0), color);
             }
         }
         DIcon::Grid => {
             for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
                 let r = Rect::from_min_max(p(x, y), p(x + 7.0, y + 7.0));
-                painter.rect_stroke(r, CornerRadius::same(2), st, StrokeKind::Inside);
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same((1.5 / 24.0 * s).max(1.0) as u8),
+                    st,
+                    StrokeKind::Inside,
+                );
             }
         }
         DIcon::Share => {
-            line(&[(12.0, 5.0), (12.0, 14.0)]);
-            line(&[(8.0, 9.0), (12.0, 5.0), (16.0, 9.0)]);
-            line(&[(5.0, 14.0), (5.0, 19.0), (19.0, 19.0), (19.0, 14.0)]);
+            painter.circle_stroke(p(6.0, 12.0), s * 0.13, st);
+            painter.circle_stroke(p(18.0, 6.0), s * 0.13, st);
+            painter.circle_stroke(p(18.0, 18.0), s * 0.13, st);
+            line(&[(7.2, 11.3), (16.8, 6.7)]);
+            line(&[(7.2, 12.7), (16.8, 17.3)]);
         }
         DIcon::History => {
             let c = p(12.0, 12.0);
             let rad = s * (9.0 / 24.0);
-            let start = -std::f32::consts::FRAC_PI_2 + 0.7;
+            let start = -std::f32::consts::FRAC_PI_2 - 0.75;
             let sweep = std::f32::consts::TAU * 0.84;
             let mut pts = Vec::new();
             for i in 0..=26 {
@@ -408,38 +462,109 @@ pub(super) fn paint_dicon(
                 pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
             }
             painter.add(egui::Shape::line(pts, st));
-            line(&[(3.0, 8.0), (3.0, 3.0), (8.0, 3.0)]);
-            line(&[(12.0, 7.0), (12.0, 12.5), (15.3, 14.5)]);
+            line(&[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)]);
+            line(&[(12.0, 7.0), (12.0, 12.0), (15.2, 14.0)]);
         }
         DIcon::Download => {
             line(&[(12.0, 4.0), (12.0, 16.0)]);
             line(&[(8.0, 12.0), (12.0, 16.0), (16.0, 12.0)]);
-            line(&[(4.0, 18.0), (4.0, 20.0), (20.0, 20.0), (20.0, 18.0)]);
+            line(&[(4.0, 16.0), (4.0, 18.0), (6.0, 20.0), (18.0, 20.0), (20.0, 18.0), (20.0, 16.0)]);
         }
         DIcon::Rename => {
-            line(&[(12.0, 20.0), (21.0, 20.0)]);
-            line(&[
-                (5.0, 19.0),
-                (6.0, 15.0),
-                (16.5, 4.5),
-                (19.5, 7.5),
-                (9.0, 18.0),
-                (5.0, 19.0),
-            ]);
+            line(&[(4.0, 20.0), (8.0, 20.0), (18.5, 9.5)]);
+            line(&[(15.5, 6.5), (18.5, 9.5)]);
+            painter.circle_filled(p(18.5, 9.5), st.width * 0.5, color);
         }
         DIcon::Delete => {
-            line(&[(3.0, 6.0), (21.0, 6.0)]);
-            line(&[(8.0, 6.0), (8.0, 4.0), (16.0, 4.0), (16.0, 6.0)]);
-            line(&[(5.0, 6.0), (6.0, 20.0), (18.0, 20.0), (19.0, 6.0)]);
+            line(&[(4.0, 7.0), (20.0, 7.0)]);
+            line(&[(9.0, 7.0), (9.0, 5.0), (15.0, 5.0), (15.0, 7.0)]);
+            line(&[(6.0, 7.0), (7.0, 19.0), (9.0, 21.0), (15.0, 21.0), (17.0, 19.0), (18.0, 7.0)]);
             line(&[(10.0, 11.0), (10.0, 17.0)]);
             line(&[(14.0, 11.0), (14.0, 17.0)]);
         }
         DIcon::Check => {
-            line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]);
+            line(&[(5.0, 12.0), (9.5, 16.5), (19.0, 7.0)]);
         }
         DIcon::ArrowRight => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
-            line(&[(13.0, 6.0), (19.0, 12.0), (13.0, 18.0)]);
+            line(&[(14.0, 7.0), (19.0, 12.0), (14.0, 17.0)]);
+        }
+        DIcon::Close => {
+            line(&[(6.0, 6.0), (18.0, 18.0)]);
+            line(&[(18.0, 6.0), (6.0, 18.0)]);
+        }
+        DIcon::Back => {
+            line(&[(19.0, 12.0), (5.0, 12.0)]);
+            line(&[(10.0, 7.0), (5.0, 12.0), (10.0, 17.0)]);
+        }
+        DIcon::Star | DIcon::StarOn => {
+            let pts: Vec<Pos2> = [
+                (12.0, 3.0), (14.7, 8.6), (20.8, 9.5), (16.4, 13.8), (17.4, 19.9),
+                (12.0, 17.1), (6.6, 19.9), (7.6, 13.8), (3.2, 9.5), (9.3, 8.6),
+            ].iter().map(|(x, y)| p(*x, *y)).collect();
+            if kind == DIcon::Star {
+                let mut closed = pts.clone();
+                closed.push(pts[0]);
+                let vst = Stroke::new(st.width.max(1.0), color);
+                painter.add(egui::Shape::line(closed, vst));
+            } else {
+                let center = p(12.0, 12.6);
+                let mut mesh = egui::epaint::Mesh::default();
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: center,
+                    uv: egui::epaint::WHITE_UV,
+                    color,
+                });
+                for pt in &pts {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: *pt,
+                        uv: egui::epaint::WHITE_UV,
+                        color,
+                    });
+                }
+                let n = pts.len() as u32;
+                for i in 0..n {
+                    mesh.indices.extend([0, 1 + i, 1 + ((i + 1) % n)]);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+            }
+        }
+        DIcon::Queue => {
+            line(&[(4.0, 6.0), (15.0, 6.0)]);
+            line(&[(4.0, 12.0), (15.0, 12.0)]);
+            line(&[(4.0, 18.0), (11.0, 18.0)]);
+            line(&[(18.0, 10.0), (18.0, 18.0)]);
+            line(&[(15.5, 15.5), (18.0, 18.0), (20.5, 15.5)]);
+        }
+        DIcon::Restore => {
+            let c = p(12.0, 12.0);
+            let rad = s * (9.0 / 24.0);
+            let start = -std::f32::consts::FRAC_PI_2 - 0.6;
+            let sweep = std::f32::consts::TAU * 0.82;
+            let mut pts = Vec::new();
+            for i in 0..=24 {
+                let a = start + sweep * i as f32 / 24.0;
+                pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
+            }
+            painter.add(egui::Shape::line(pts, st));
+            line(&[(3.0, 8.0), (3.0, 3.0), (8.0, 3.0)]);
+        }
+        DIcon::Chevron => {
+            line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);
+        }
+        DIcon::Up => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(6.0, 8.0), p(18.0, 8.0), p(12.0, 2.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        DIcon::Down => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(6.0, 4.0), p(18.0, 4.0), p(12.0, 10.0)],
+                color,
+                Stroke::NONE,
+            ));
         }
     }
 }
@@ -452,9 +577,10 @@ pub(super) enum DBtnKind {
     Sm,
     SmPrimary,
     SmDanger,
+    SmOutline,
 }
 
-/// 设计稿按钮（30px 默认 / 26px 小号 / 30px 图标，圆角 8，字号 12）。
+/// 设计稿按钮（.btn）：命令栏 33px、小号 29px；主按钮蓝渐变 + 柔蓝投影，次按钮白底描边。
 pub(super) fn drive_button(
     ui: &mut Ui,
     pal: &DrivePal,
@@ -466,26 +592,11 @@ pub(super) fn drive_button(
     let enabled = ui.is_enabled();
     let small = matches!(
         kind,
-        DBtnKind::Sm | DBtnKind::SmPrimary | DBtnKind::SmDanger
+        DBtnKind::Sm | DBtnKind::SmPrimary | DBtnKind::SmDanger | DBtnKind::SmOutline | DBtnKind::Icon
     );
-    let height = if small { 26.0 } else { 30.0 };
-    let font_size = if small { 11.5 } else { 12.0 };
-    let icon_size = if small { 12.0 } else { 13.0 };
-    let pad_x = if kind == DBtnKind::Icon
-        || kind == DBtnKind::Primary
-        || kind == DBtnKind::Default
-        || kind == DBtnKind::SmPrimary
-    {
-        if small || kind == DBtnKind::SmPrimary {
-            8.0
-        } else {
-            10.0
-        }
-    } else if kind == DBtnKind::SmDanger {
-        8.0
-    } else {
-        6.0
-    };
+    let height = if small { 29.0 } else { 33.0 };
+    let font_size = if small { 12.0 } else { 12.5 };
+    let icon_size = if small { 13.0 } else { 14.0 };
     let show_text = kind != DBtnKind::Icon && !label.is_empty();
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
@@ -493,19 +604,18 @@ pub(super) fn drive_button(
         Color32::PLACEHOLDER,
     );
     let has_icon = icon.is_some();
-    let gap = if has_icon && show_text { 5.0 } else { 0.0 };
+    let gap = if has_icon && show_text { 6.0 } else { 0.0 };
     let text_w = if show_text { galley.size().x } else { 0.0 };
     let icon_w = if has_icon { icon_size } else { 0.0 };
+    let pad_x = if small { 9.0 } else { 11.0 };
     let natural_w = if kind == DBtnKind::Icon {
-        30.0
-    } else if kind == DBtnKind::Sm || kind == DBtnKind::SmDanger {
-        (text_w + icon_w + gap + 16.0).max(height)
+        29.0
     } else {
         (text_w + icon_w + gap + pad_x * 2.0).max(height)
     };
     let w = width
         .unwrap_or(natural_w)
-        .max(if kind == DBtnKind::Icon { 30.0 } else { 24.0 });
+        .max(if kind == DBtnKind::Icon { 29.0 } else { 24.0 });
     let (rect, resp) = ui.allocate_exact_size(
         vec2(w, height),
         if enabled {
@@ -518,104 +628,120 @@ pub(super) fn drive_button(
     let down = enabled && resp.is_pointer_button_down_on();
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().clone();
-        let radius = CornerRadius::same(if small { 7 } else { 8 });
-        if matches!(kind, DBtnKind::Default | DBtnKind::Icon) {
-            // 设计稿 .btn 的极轻投影（shadow-sm）
-            painter.rect_filled(
-                rect.translate(vec2(0.0, 1.0)),
-                radius,
-                Color32::from_rgba_unmultiplied(20, 35, 70, 10),
-            );
-        }
-        let (fg, border, fill): (Color32, Option<Color32>, Option<(Color32, Color32)>) = match kind
-        {
+        let radius = CornerRadius::same(8);
+        let mut fg = pal.secondary;
+        let mut border: Option<Color32> = None;
+        let mut fill: Option<(Color32, Color32, bool)> = None; // (top, bottom, horizontal)
+        match kind {
             DBtnKind::Primary | DBtnKind::SmPrimary => {
                 let (a, b) = if down {
-                    (
-                        mix(pal.primary_hover, Color32::BLACK, 0.08),
-                        pal.primary_hover,
-                    )
+                    (Color32::from_rgb(36, 69, 230), Color32::from_rgb(30, 62, 214))
                 } else if hovered {
-                    (pal.primary, pal.primary_hover)
+                    (Color32::from_rgb(76, 108, 255), Color32::from_rgb(36, 69, 230))
                 } else {
-                    (
-                        Color32::from_rgb(47, 111, 246),
-                        Color32::from_rgb(34, 88, 228),
-                    )
+                    (Color32::from_rgb(61, 96, 255), Color32::from_rgb(43, 78, 245))
                 };
-                (Color32::WHITE, None, Some((a, b)))
+                // 底部柔蓝投影
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(rect.left() + 3.0, rect.bottom() - 1.0),
+                        pos2(rect.right() - 3.0, rect.bottom() + 4.0),
+                    ),
+                    CornerRadius::same(7),
+                    Color32::from_rgba_unmultiplied(48, 85, 255, if pal.dark() { 26 } else { 60 }),
+                );
+                fg = Color32::WHITE;
+                border = Some(if hovered {
+                    Color32::from_rgb(36, 69, 230)
+                } else {
+                    Color32::from_rgb(43, 78, 245)
+                });
+                fill = Some((a, b, false));
             }
-            DBtnKind::Default => {
+            DBtnKind::Default | DBtnKind::SmOutline => {
                 let bg = if down {
-                    Color32::from_rgb(245, 247, 252)
+                    pal.surface_3
                 } else if hovered {
-                    Color32::from_rgb(251, 252, 255)
+                    pal.surface_subtle
                 } else {
                     pal.surface
                 };
                 let bd = if hovered {
-                    Color32::from_rgb(185, 198, 220)
-                } else {
                     pal.border_strong
+                } else {
+                    pal.border
                 };
-                (pal.text, Some(bd), Some((bg, bg)))
+                fg = if hovered { pal.text } else { pal.secondary };
+                border = Some(bd);
+                fill = Some((bg, bg, false));
+                painter.rect_filled(
+                    rect.translate(vec2(0.0, 1.0)),
+                    radius,
+                    Color32::from_rgba_unmultiplied(23, 32, 56, 8),
+                );
             }
             DBtnKind::Icon => {
                 let bg = if down {
-                    Color32::from_rgb(245, 247, 252)
+                    pal.surface_3
                 } else if hovered {
-                    Color32::from_rgb(251, 252, 255)
+                    pal.surface_subtle
                 } else {
                     pal.surface
                 };
-                let bd = if hovered {
-                    Color32::from_rgb(185, 198, 220)
-                } else {
-                    pal.border_strong
-                };
-                (pal.text, Some(bd), Some((bg, bg)))
+                let bd = if hovered { pal.border_strong } else { pal.border };
+                fg = if hovered { pal.text } else { pal.secondary };
+                border = Some(bd);
+                fill = Some((bg, bg, false));
+                painter.rect_filled(
+                    rect.translate(vec2(0.0, 1.0)),
+                    radius,
+                    Color32::from_rgba_unmultiplied(23, 32, 56, 8),
+                );
             }
             DBtnKind::Sm | DBtnKind::SmDanger => {
-                let (bg, fg) = if hovered || down {
-                    if kind == DBtnKind::SmDanger {
-                        (pal.danger_soft, pal.danger)
+                if hovered || down {
+                    let bg = if down {
+                        if kind == DBtnKind::SmDanger {
+                            alpha(pal.danger, 36)
+                        } else {
+                            alpha(pal.text, 22)
+                        }
+                    } else if kind == DBtnKind::SmDanger {
+                        pal.danger_soft
                     } else {
-                        (pal.primary_soft, pal.primary)
-                    }
+                        pal.surface_3
+                    };
+                    fill = Some((bg, bg, false));
+                    fg = if kind == DBtnKind::SmDanger {
+                        pal.danger
+                    } else {
+                        pal.text
+                    };
                 } else {
-                    (Color32::TRANSPARENT, pal.secondary)
-                };
-                (
-                    fg,
-                    None,
-                    if bg == Color32::TRANSPARENT {
-                        None
+                    fg = if kind == DBtnKind::SmDanger {
+                        pal.danger
                     } else {
-                        Some((bg, bg))
-                    },
-                )
+                        pal.secondary
+                    };
+                }
             }
-        };
-        if let Some((a, b)) = fill {
+        }
+        if let Some((a, b, horizontal)) = fill {
             if a == b {
                 painter.rect_filled(rect, radius, a);
             } else {
-                gradient_round_rect(&painter, rect, radius.nw as f32, a, b, false);
+                gradient_round_rect(&painter, rect, 8.0, a, b, horizontal);
             }
         }
         if let Some(bd) = border {
             painter.rect_stroke(rect, radius, Stroke::new(1.0, bd), StrokeKind::Inside);
         }
         if kind == DBtnKind::Primary || kind == DBtnKind::SmPrimary {
-            // 主按钮底部柔蓝投影
-            let sh = Rect::from_min_max(
-                pos2(rect.left() + 4.0, rect.bottom() - 1.0),
-                pos2(rect.right() - 4.0, rect.bottom() + 4.0),
-            );
-            painter.rect_filled(
-                sh,
-                CornerRadius::same(6),
-                Color32::from_rgba_unmultiplied(37, 99, 235, 36),
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, border.unwrap_or(pal.primary_hover)),
+                StrokeKind::Inside,
             );
         }
         let content_w = text_w + icon_w + gap;
@@ -635,12 +761,197 @@ pub(super) fn drive_button(
                 fg,
             );
         }
+        if !enabled {
+            painter.rect_filled(
+                rect,
+                radius,
+                if pal.dark() {
+                    Color32::from_rgba_unmultiplied(15, 19, 29, 90)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 120)
+                },
+            );
+        }
     }
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         resp
     }
+}
+
+/// 设计稿 .check 复选框：15×15、圆角 4、选中蓝底白勾、半选横线。
+pub(super) fn paint_checkbox(
+    painter: &egui::Painter,
+    rect: Rect,
+    pal: &DrivePal,
+    state: CheckState,
+    hovered: bool,
+) {
+    let r = CornerRadius::same(4);
+    let active = state != CheckState::Off;
+    let fill = if active {
+        pal.primary
+    } else {
+        let _ = hovered;
+        pal.surface
+    };
+    painter.rect_filled(rect, r, fill);
+    let border = if active || hovered {
+        pal.primary
+    } else if pal.dark() {
+        pal.border_strong
+    } else {
+        Color32::from_rgb(201, 210, 228)
+    };
+    painter.rect_stroke(
+        rect,
+        r,
+        Stroke::new(if active { 1.0 } else { 1.5 }, border),
+        StrokeKind::Inside,
+    );
+    match state {
+        CheckState::On => {
+            paint_dicon(painter, rect.shrink(2.5), DIcon::Check, Color32::WHITE, 2.8);
+        }
+        CheckState::Indeterminate => {
+            painter.rect_filled(
+                Rect::from_center_size(rect.center(), vec2(7.0, 2.0)),
+                CornerRadius::same(1),
+                Color32::WHITE,
+            );
+        }
+        CheckState::Off => {}
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckState {
+    Off,
+    On,
+    Indeterminate,
+}
+
+/// 带顶部圆角的横向渐变顶栏（设计稿 .topbar：linear-gradient(100deg,...)）。
+pub(super) fn paint_topbar_band(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius_top: f32,
+    pal: &DrivePal,
+) {
+    let (c0, c1, c2) = if pal.dark() {
+        (Color32::from_rgb(24, 30, 45), Color32::from_rgb(26, 33, 50), Color32::from_rgb(29, 33, 52))
+    } else {
+        (Color32::from_rgb(251, 252, 255), Color32::from_rgb(246, 248, 255), Color32::from_rgb(248, 246, 255))
+    };
+    let r = radius_top.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    // 顶部两角为圆角的轮廓
+    let mut pts: Vec<Pos2> = Vec::new();
+    let arc_steps = 6usize;
+    // 左上角
+    let tl = pos2(rect.left() + r, rect.top() + r);
+    for i in 0..=arc_steps {
+        let a = std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * i as f32 / arc_steps as f32;
+        pts.push(pos2(tl.x + a.cos() * r, tl.y + a.sin() * r));
+    }
+    // 右上角
+    let tr = pos2(rect.right() - r, rect.top() + r);
+    for i in 0..=arc_steps {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_2 * i as f32 / arc_steps as f32;
+        pts.push(pos2(tr.x + a.cos() * r, tr.y + a.sin() * r));
+    }
+    pts.push(pos2(rect.right(), rect.bottom()));
+    pts.push(pos2(rect.left(), rect.bottom()));
+    // 三角扇三角化
+    let mut mesh = egui::epaint::Mesh::default();
+    let color_at = |x: f32| {
+        let t = ((x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        if t < 0.6 {
+            mix(c0, c1, t / 0.6)
+        } else {
+            mix(c1, c2, (t - 0.6) / 0.4)
+        }
+    };
+    let center = rect.center();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: egui::epaint::WHITE_UV,
+        color: color_at(center.x),
+    });
+    for p in &pts {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: *p,
+            uv: egui::epaint::WHITE_UV,
+            color: color_at(p.x),
+        });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend([0, 1 + i, 1 + ((i + 1) % n)]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// 把一段文字里的搜索关键字高亮成黄色底（设计稿 .fname mark）。
+pub(super) fn highlight_galley(
+    ui: &Ui,
+    text: &str,
+    query: &str,
+    size: f32,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::default();
+    let q = query.trim();
+    let lower = text.to_lowercase();
+    let ql = q.to_lowercase();
+    let mark_bg = Color32::from_rgb(255, 240, 168);
+    let base = TextFormat {
+        font_id: FontId::proportional(size),
+        color,
+        ..Default::default()
+    };
+    let mut pos = 0usize;
+    if !ql.is_empty() {
+        while let Some(found) = lower[pos..].find(&ql) {
+            let start = pos + found;
+            let end = start + ql.len();
+            if start > pos {
+                job.append(&text[pos..start], 0.0, base.clone());
+            }
+            let end = end.min(text.len());
+            while end > start && !text.is_char_boundary(end) {
+                // 避免大小写折叠导致字节长度变化时切到字符中间
+                break;
+            }
+            if text.is_char_boundary(start) && text.is_char_boundary(end) {
+                job.append(
+                    &text[start..end],
+                    0.0,
+                    TextFormat {
+                        background: mark_bg,
+                        ..base.clone()
+                    },
+                );
+                pos = end;
+            } else {
+                break;
+            }
+            if pos >= text.len() {
+                break;
+            }
+        }
+    }
+    if pos < text.len() {
+        job.append(&text[pos..], 0.0, base);
+    }
+    job.wrap = TextWrapping {
+        max_width: max_w.max(24.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
 }
 
 /// 设计稿 Markdown 紫色渐变「M↓」标记（viewBox 32）。
@@ -722,7 +1033,9 @@ pub(super) fn paint_md_mark(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// 文件行 / 网格卡片使用的小文件图标：设计稿实心蓝文件夹 / 白底紫渐变「M↓」。
+/// 设计稿 .ftype 文件类型图标：文件夹（浅蓝圆角底 + 蓝色文件夹）、
+/// Markdown（白底紫渐变 M↓）、其他文档（浅蓝 / 灰底 + 文件轮廓）。
+/// `rect` 为 26×26 的图标区域。
 pub(super) fn paint_drive_file_icon(
     painter: &egui::Painter,
     rect: Rect,
@@ -730,65 +1043,49 @@ pub(super) fn paint_drive_file_icon(
     is_dir: bool,
     name: &str,
 ) {
-    let s = rect.width().min(rect.height());
+    let lower = name.to_ascii_lowercase();
+    let radius = CornerRadius::same((rect.width() * 0.269).round().clamp(0.0, 255.0) as u8);
     if is_dir {
-        // 设计稿 folder-icon（viewBox 32）：M4 7H12V9.5H26A2 2 0 0 1 28 11.5V23A2 2 0 0 1 26 25H6A2 2 0 0 1 4 23Z
-        let p = |x: f32, y: f32| pos2(rect.left() + x / 32.0 * s, rect.top() + y / 32.0 * s);
-        let blue = Color32::from_rgb(24, 106, 255);
-        let shadow = Color32::from_rgba_unmultiplied(24, 106, 255, 56);
-        let body = || Rect::from_min_max(p(4.0, 9.5), p(28.0, 25.0));
-        let tab = || Rect::from_min_max(p(4.0, 7.0), p(13.0, 11.5));
-        let body_r = (2.0 / 32.0 * s).round() as u8;
-        // 轻投影
-        painter.rect_filled(
-            body().translate(vec2(0.0, s * 0.055)),
-            CornerRadius::same(body_r),
-            shadow,
-        );
-        painter.rect_filled(
-            tab().translate(vec2(0.0, s * 0.055)),
-            CornerRadius::same(body_r),
-            shadow,
-        );
-        painter.rect_filled(tab(), CornerRadius::same(body_r), blue);
-        painter.rect_filled(body(), CornerRadius::same(body_r), blue);
-        // 文件夹上沿与小标签之间的切口（保持整体实心色块）
-        painter.rect_filled(
-            Rect::from_min_max(p(12.0, 9.5), p(28.0, 25.0)),
-            CornerRadius::same(body_r),
-            blue,
-        );
-    } else if name.to_ascii_lowercase().ends_with(".md")
-        || name.to_ascii_lowercase().ends_with(".markdown")
-    {
+        // .ftype.folder { background:#e6efff; color:#2c62f5 }；深色主题用强调色淡底。
+        let bg = if pal.dark() {
+            alpha(pal.primary, 46)
+        } else {
+            Color32::from_rgb(230, 239, 255)
+        };
+        let fg = if pal.dark() {
+            pal.primary
+        } else {
+            Color32::from_rgb(44, 98, 245)
+        };
+        painter.rect_filled(rect, radius, bg);
+        let ir = Rect::from_center_size(rect.center(), vec2(rect.height() * 0.577, rect.height() * 0.577));
+        paint_dicon(painter, ir, DIcon::Folder, fg, 1.9);
+    } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
         paint_md_mark(painter, rect);
     } else {
-        // 自定义云盘可上传任意格式：用中性浅蓝灰文件图标兜底
-        let radius = (rect.width() * 0.264).round() as u8;
-        gradient_round_rect(
-            painter,
-            rect,
-            radius as f32,
-            Color32::from_rgb(241, 245, 251),
-            Color32::from_rgb(226, 233, 244),
-            false,
-        );
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(radius),
-            Stroke::new(1.0, pal.border),
-            StrokeKind::Inside,
-        );
-        let c = rect.center();
-        let w = s * 0.34;
-        let h = s * 0.42;
-        let doc = Rect::from_center_size(c, vec2(w, h));
-        painter.rect_stroke(
-            doc,
-            CornerRadius::same(2),
-            Stroke::new((s * 0.05).max(1.2), pal.secondary),
-            StrokeKind::Inside,
-        );
+        // .ftype.doc { background:#e8f3ff; color:#2b84e8 }；.ftype.other 走 surface-3 + muted
+        let (bg, fg) = if pal.dark() {
+            (pal.surface_3, pal.secondary)
+        } else if lower.ends_with(".txt") || lower.ends_with(".pdf") || lower.ends_with(".doc")
+            || lower.ends_with(".docx") || lower.ends_with(".xls") || lower.ends_with(".xlsx")
+        {
+            (Color32::from_rgb(232, 243, 255), Color32::from_rgb(43, 132, 232))
+        } else {
+            (Color32::from_rgb(241, 244, 252), pal.muted)
+        };
+        painter.rect_filled(rect, radius, bg);
+        let ir = Rect::from_center_size(rect.center(), vec2(rect.height() * 0.577, rect.height() * 0.577));
+        // 文档轮廓：左上圆角 + 右上折角 + 两条内容线
+        let s = ir.width().min(ir.height());
+        let ox = ir.left();
+        let oy = ir.top();
+        let p = |x: f32, y: f32| pos2(ox + x / 24.0 * s, oy + y / 24.0 * s);
+        let st = Stroke::new((1.8 / 24.0 * s).max(0.9), fg);
+        painter.add(egui::Shape::line(vec![p(14.0,3.0), p(7.0,3.0), p(5.0,5.0), p(5.0,19.0), p(7.0,21.0), p(17.0,21.0), p(19.0,19.0), p(19.0,8.0), p(14.0,3.0)], st));
+        painter.line_segment([p(14.0,3.0), p(14.0,8.0)], st);
+        painter.line_segment([p(14.0,8.0), p(19.0,8.0)], st);
+        painter.line_segment([p(9.0,13.0), p(15.0,13.0)], st);
+        painter.line_segment([p(9.0,17.0), p(13.0,17.0)], st);
     }
 }
 
@@ -815,6 +1112,33 @@ pub(super) fn fmt_time(ms: i64) -> String {
     match dt {
         Some(d) => d.format("%Y-%m-%d %H:%M").to_string(),
         None => "—".to_string(),
+    }
+}
+
+/// 设计稿相对时间：刚刚 / 今天 HH:MM / 昨天 HH:MM / MM-DD HH:MM。
+pub(super) fn fmt_time_rel(ms: i64) -> String {
+    use chrono::{Datelike, Local, TimeZone};
+    if ms <= 0 {
+        return "—".to_string();
+    }
+    let Some(dt) = Local.timestamp_millis_opt(ms).single() else {
+        return "—".to_string();
+    };
+    let now = Local::now();
+    let day = now.date_naive();
+    let d = dt.date_naive();
+    if d == day {
+        if (now - dt).num_minutes().abs() < 1 {
+            "刚刚".to_string()
+        } else {
+            dt.format("今天 %H:%M").to_string()
+        }
+    } else if Some(d) == day.pred_opt() {
+        dt.format("昨天 %H:%M").to_string()
+    } else if d.year() == now.year() {
+        dt.format("%m-%d %H:%M").to_string()
+    } else {
+        dt.format("%Y-%m-%d %H:%M").to_string()
     }
 }
 

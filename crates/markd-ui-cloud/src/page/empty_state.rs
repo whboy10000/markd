@@ -17,16 +17,14 @@ pub(super) fn drive_empty_state(
     blank_menu_at: &mut Option<Pos2>,
 ) {
     let w = ui.available_width();
-    let h = if in_list {
-        (body_h - 4.0).max(200.0)
-    } else {
-        (body_h - 4.0).max(200.0)
-    };
+    let _ = in_list;
+    let h = body_h.max(200.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let painter = ui.painter().clone();
-    let cy = rect.top() + (h * 0.36).min(150.0);
+    let cx = rect.center().x;
+    let cy = rect.top() + h * 0.5 - 20.0;
     if loading {
-        let sc = pos2(rect.center().x, cy);
+        let sc = pos2(cx, cy);
         painter.circle_stroke(sc, 11.0, Stroke::new(2.0, pal.border_strong));
         let t = ui.input(|i| i.time) as f32;
         let start = t * 3.2;
@@ -38,53 +36,53 @@ pub(super) fn drive_empty_state(
         painter.add(egui::Shape::line(pts, Stroke::new(2.0, pal.primary)));
         paint_dtext(
             &painter,
-            pos2(rect.center().x, cy + 38.0),
+            pos2(cx, cy + 32.0),
             Align2::CENTER_CENTER,
-            "正在加载…",
-            13.0,
+            "正在加载云端文件…",
+            12.0,
             pal.muted,
             false,
         );
+        ui.ctx().request_repaint();
         return;
     }
-    if folder_empty && !search_active {
-        let ir = Rect::from_center_size(pos2(rect.center().x, cy), vec2(54.0, 54.0));
-        let chip = ir.expand(12.0);
-        painter.rect_filled(chip, CornerRadius::same(16), pal.primary_soft);
-        paint_dicon(&painter, ir, DIcon::Folder, pal.primary, 1.6);
-        paint_dtext(
-            &painter,
-            pos2(rect.center().x, cy + 58.0),
-            Align2::CENTER_CENTER,
-            "这个文件夹还是空的",
-            15.0,
-            pal.text,
-            true,
-        );
-        paint_dtext(
-            &painter,
-            pos2(rect.center().x, cy + 82.0),
-            Align2::CENTER_CENTER,
-            "把本地 Markdown 上传到云盘，或点击上方按钮开始",
-            12.5,
-            pal.muted,
-            false,
-        );
-        let _ = can_operate;
-        let _ = state;
+    let _ = folder_empty;
+    let _ = can_operate;
+    let search_like = search_active && !state.inline.search.trim().is_empty();
+    let (title, sub, icon_kind) = if search_like {
+        ("没有找到相关文件", "试试更换关键词或清空筛选条件", DIcon::Search)
     } else {
-        let ir = Rect::from_center_size(pos2(rect.center().x, cy), vec2(28.0, 28.0));
-        paint_dicon(&painter, ir, DIcon::Search, alpha(pal.muted, 128), 2.0);
-        paint_dtext(
-            &painter,
-            pos2(rect.center().x, cy + 30.0),
-            Align2::CENTER_CENTER,
-            "没有找到匹配的文件",
-            12.5,
-            pal.muted,
-            false,
-        );
-    }
+        match state.cloud_scope {
+            CloudScope::Trash => ("回收站是空的", "删除的文件会先放在这里，可随时恢复", DIcon::Delete),
+            CloudScope::Favorites => ("还没有收藏的文件", "点击文件右侧的星标即可收藏", DIcon::Star),
+            _ => ("这里还没有文件", "点击「上传文件」或「新建文件夹」开始", DIcon::Folder),
+        }
+    };
+    let icon_col = if pal.dark() {
+        alpha(pal.muted, 150)
+    } else {
+        Color32::from_rgb(199, 209, 230)
+    };
+    let ir = Rect::from_center_size(pos2(cx, cy - 4.0), vec2(40.0, 40.0));
+    paint_dicon(&painter, ir, icon_kind, icon_col, 1.7);
+    paint_dtext(
+        &painter,
+        pos2(cx, cy + 32.0),
+        Align2::CENTER_CENTER,
+        title,
+        13.0,
+        pal.secondary,
+        true,
+    );
+    paint_dtext(
+        &painter,
+        pos2(cx, cy + 51.0),
+        Align2::CENTER_CENTER,
+        sub,
+        11.5,
+        pal.muted,
+        false,
+    );
     if resp.secondary_clicked() {
         *blank_menu_at = resp
             .interact_pointer_pos()
