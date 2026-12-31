@@ -57,6 +57,61 @@ pub enum CloudUiEvent {
     WorkspaceInit { provider_id: String, ok: bool, message: Option<String> },
 }
 
+/// 云盘内部剪贴板：右键「复制」后暂存，空白处右键「粘贴」复制到当前目录。
+#[derive(Clone, Debug)]
+pub struct ClipboardEntry {
+    pub provider_id: String,
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// 移动到 / 复制到 对话框模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferMode {
+    Move,
+    Copy,
+}
+
+/// 「移动到 / 复制到」选择目标文件夹对话框。
+#[derive(Clone, Debug)]
+pub struct TransferDialog {
+    pub mode: TransferMode,
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    /// 源条目相对云盘根的逻辑路径（用于过滤文件夹自身与子孙）。
+    pub source_rel: String,
+    /// 当前选中的目标目录（"" 表示根目录）。
+    pub target: String,
+}
+
+/// 删除确认对话框。
+#[derive(Clone, Debug)]
+pub struct DeleteDialog {
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// 标签编辑对话框。
+#[derive(Clone, Debug)]
+pub struct TagDialog {
+    pub file_id: String,
+    pub name: String,
+    pub draft: String,
+}
+
+/// 条目右键菜单状态（记录点击的条目与弹出位置）。
+#[derive(Clone, Debug)]
+pub struct ItemMenuState {
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub rel: String,
+    pub pos: egui::Pos2,
+}
+
 /// 当前页内的小编辑态。
 #[derive(Clone, Debug, Default)]
 pub struct InlineEdit {
@@ -94,6 +149,20 @@ pub struct CloudUiState {
     pub cwd: String,
     /// 列表空白处右键菜单的屏幕坐标（`None` 表示未打开）。
     pub blank_menu: Option<egui::Pos2>,
+    /// 条目右键菜单。
+    pub item_menu: Option<ItemMenuState>,
+    /// 云盘内部剪贴板（复制 / 粘贴）。
+    pub cloud_clipboard: Option<ClipboardEntry>,
+    /// 移动到 / 复制到的目标文件夹列表。
+    pub folder_choices: Vec<String>,
+    pub folder_choices_loading: bool,
+    /// 移动到 / 复制到 对话框。
+    pub transfer_dialog: Option<TransferDialog>,
+    /// 删除确认对话框。
+    pub delete_dialog: Option<DeleteDialog>,
+    /// 标签编辑对话框与本地标签存储（file_id → 标签）。
+    pub tag_dialog: Option<TagDialog>,
+    pub file_tags: HashMap<String, Vec<String>>,
     /// 新建文件后待自动打开：(parent, name)。
     pending_open_new: Option<(String, String)>,
     /// 云端列表（当前 cwd 下，含目录与文件）。
@@ -180,6 +249,10 @@ impl CloudUiState {
             pf.active.clone()
         };
         let store_stamp = std::fs::metadata(paths.providers_file()).and_then(|m| m.modified()).ok();
+        let file_tags: HashMap<String, Vec<String>> = std::fs::read_to_string(paths.root().join("tags.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let mut me = Self {
             paths,
             device_id,
@@ -191,6 +264,14 @@ impl CloudUiState {
             official_registered: None,
             cwd: String::new(),
             blank_menu: None,
+            item_menu: None,
+            cloud_clipboard: None,
+            folder_choices: Vec::new(),
+            folder_choices_loading: false,
+            transfer_dialog: None,
+            delete_dialog: None,
+            tag_dialog: None,
+            file_tags,
             pending_open_new: None,
             files: Vec::new(),
             workspace: HashMap::new(),
@@ -575,6 +656,11 @@ impl CloudUiState {
         self.cwd.clear();
         self.files.clear();
         self.inline = InlineEdit::default();
+        self.item_menu = None;
+        self.blank_menu = None;
+        self.transfer_dialog = None;
+        self.delete_dialog = None;
+        self.tag_dialog = None;
         self.workspace.clear();
         self.sync_state = SyncState::default();
         let list: Vec<(ProviderConfig, String)> = self
@@ -608,6 +694,8 @@ impl CloudUiState {
     pub fn enter_dir(&mut self, rel: String) {
         self.cwd = rel;
         self.inline = InlineEdit::default();
+        self.item_menu = None;
+        self.blank_menu = None;
         self.refresh();
     }
 
@@ -764,6 +852,135 @@ impl CloudUiState {
             provider_id: pid,
             parent,
             name,
+        });
+    }
+
+    /// 当前目录下某个名字对应的云盘逻辑路径。
+    pub fn rel_in_cwd(&self, name: &str) -> String {
+        if self.cwd.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{}", self.cwd, name)
+        }
+    }
+
+    /// 右键「复制」：暂存到云盘内部剪贴板。
+    pub fn copy_to_clipboard(&mut self, file_id: &str, name: &str, is_dir: bool) {
+        self.cloud_clipboard = Some(ClipboardEntry {
+            provider_id: self.active_id().to_string(),
+            file_id: file_id.to_string(),
+            name: name.to_string(),
+            is_dir,
+        });
+        self.last_notice = Some(format!("已复制「{name}」，到目标文件夹空白处右键选择「粘贴」"));
+    }
+
+    /// 空白处右键「粘贴」：把剪贴板里的条目复制到当前目录。
+    pub fn paste_clipboard(&mut self) {
+        let Some(c) = self.cloud_clipboard.clone() else { return };
+        if c.provider_id != self.active_id() {
+            self.last_error = Some("暂不支持跨云盘粘贴".into());
+            return;
+        }
+        let dest = self.cwd.clone();
+        self.last_notice = Some(format!("正在复制「{}」到当前目录…", c.name));
+        self.send(CloudRequest::CopyEntry {
+            provider_id: c.provider_id,
+            file_id: c.file_id,
+            dest_parent: dest,
+        });
+    }
+
+    /// 请求当前云盘的全部目录（供移动 / 复制到选择目标）。
+    pub fn request_folders(&mut self) {
+        self.folder_choices_loading = true;
+        self.folder_choices.clear();
+        let pid = self.active_id().to_string();
+        self.send(CloudRequest::ListFolders { provider_id: pid });
+    }
+
+    /// 打开「移动到 / 复制到」对话框并开始加载目录列表。
+    pub fn open_transfer_dialog(&mut self, mode: TransferMode, file_id: &str, name: &str, is_dir: bool) {
+        let source_rel = self.rel_in_cwd(name);
+        self.transfer_dialog = Some(TransferDialog {
+            mode,
+            file_id: file_id.to_string(),
+            name: name.to_string(),
+            is_dir,
+            source_rel,
+            target: String::new(),
+        });
+        self.request_folders();
+    }
+
+    /// 确认移动 / 复制到选定目录。
+    pub fn confirm_transfer(&mut self, dest_parent: String) {
+        let Some(d) = self.transfer_dialog.take() else { return };
+        let pid = self.active_id().to_string();
+        match d.mode {
+            TransferMode::Move => {
+                self.last_notice = Some(format!("正在移动「{}」…", d.name));
+                self.send(CloudRequest::Rename {
+                    provider_id: pid,
+                    file_id: d.file_id,
+                    parent: dest_parent,
+                    name: d.name,
+                });
+            }
+            TransferMode::Copy => {
+                self.last_notice = Some(format!("正在复制「{}」…", d.name));
+                self.send(CloudRequest::CopyEntry {
+                    provider_id: pid,
+                    file_id: d.file_id,
+                    dest_parent,
+                });
+            }
+        }
+    }
+
+    /// 批量下载到本地目录（目录递归，保留结构）。
+    pub fn batch_download(&mut self, file_id: &str, dst_dir: std::path::PathBuf) {
+        let pid = self.active_id().to_string();
+        self.last_notice = Some("正在下载到本地…".into());
+        self.send(CloudRequest::DownloadFolder {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            dst_dir,
+        });
+    }
+
+    /// 保存某个条目的标签（本地 `~/.markd/cloud/tags.json`，不写回云端）。
+    pub fn save_tags(&mut self, file_id: &str, draft: &str) {
+        let mut tags: Vec<String> = draft
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | ';' | '；' | '#'))
+            .map(|s| s.trim().trim_start_matches('#').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        if tags.is_empty() {
+            self.file_tags.remove(file_id);
+        } else {
+            self.file_tags.insert(file_id.to_string(), tags.clone());
+        }
+        let path = self.paths.root().join("tags.json");
+        let _ = std::fs::create_dir_all(self.paths.root());
+        match serde_json::to_string_pretty(&self.file_tags) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&path, json) {
+                    self.last_error = Some(format!("保存标签失败：{e}"));
+                    return;
+                }
+            }
+            Err(e) => {
+                self.last_error = Some(format!("保存标签失败：{e}"));
+                return;
+            }
+        }
+        self.last_notice = Some(if tags.is_empty() {
+            "已清除标签".to_string()
+        } else {
+            format!("已保存标签：{}", tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "))
         });
     }
 
@@ -1041,6 +1258,24 @@ impl CloudUiState {
                     self.refresh();
                 }
             }
+            CloudEvent::Folders { provider_id, folders } => {
+                if provider_id == self.active_id() {
+                    self.folder_choices = folders;
+                    self.folder_choices_loading = false;
+                }
+            }
+            CloudEvent::BatchDownloaded { provider_id, name, dst, files, error } => {
+                if provider_id == self.active_id() {
+                    if let Some(e) = error {
+                        self.last_error = Some(format!("下载失败：{e}"));
+                    } else {
+                        self.last_notice = Some(format!(
+                            "已下载「{name}」共 {files} 个文件到 {}",
+                            dst.display()
+                        ));
+                    }
+                }
+            }
             CloudEvent::Error { provider_id, op, message } => {
                 self.initializing = false;
                 if op == "folder_add" || op == "folder_sync" {
@@ -1050,6 +1285,9 @@ impl CloudUiState {
                 }
                 if op == "list" {
                     self.listing = false;
+                }
+                if op == "list_folders" {
+                    self.folder_choices_loading = false;
                 }
                 if op == "create_file" || op == "save_new" {
                     self.pending_open_new = None;

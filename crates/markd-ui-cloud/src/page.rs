@@ -13,7 +13,7 @@ use markd_core_cloud::WorkspaceState;
 use markd_core_theme::theme::Theme;
 use markd_ui_icons::icons::IconCache;
 
-use crate::state::CloudUiState;
+use crate::state::{CloudUiState, DeleteDialog, ItemMenuState, TagDialog, TransferMode};
 
 /// 页面里产生、需要主应用处理的动作。
 #[derive(Clone, Debug)]
@@ -475,6 +475,7 @@ pub fn cloud_page(
             ui.add_space(4.0);
             list_area(ui, theme, icons, state);
         });
+    cloud_dialogs(ui.ctx(), theme, icons, state);
     if state.folder_panel_open {
         cloud_settings_window(ui.ctx(), theme, icons, state);
     }
@@ -821,6 +822,7 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
     let card_h = ui.available_height().max(220.0);
     let cols = columns(w);
     let mut blank_menu_at: Option<Pos2> = None;
+    let mut item_menu_at: Option<ItemMenuState> = None;
 
     egui::Frame::new()
         .fill(surface(theme))
@@ -954,6 +956,17 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                         let is_dir = f.is_dir();
                         let (rect, row_resp) =
                             ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click());
+                        if row_resp.secondary_clicked() {
+                            if let Some(pos) = row_resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos()) {
+                                item_menu_at = Some(ItemMenuState {
+                                    file_id: f.file_id.clone(),
+                                    name: f.name.clone(),
+                                    is_dir,
+                                    rel: state.rel_in_cwd(&f.name),
+                                    pos,
+                                });
+                            }
+                        }
                         let hovered = row_resp.contains_pointer();
                         if hovered {
                             ui.painter().rect_filled(
@@ -1067,13 +1080,25 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                 galley.clone(),
                                 name_color,
                             );
-                            if !suffix.is_empty() {
+                            let tag_suffix = state.file_tags.get(&f.file_id).map(|tags| {
+                                let shown: Vec<String> = tags.iter().take(2).map(|t| format!("#{t}")).collect();
+                                if shown.is_empty() { String::new() } else { format!("  {}", shown.join(" ")) }
+                            }).unwrap_or_default();
+                            if !suffix.is_empty() || !tag_suffix.is_empty() {
+                                let text = format!("{suffix}{tag_suffix}");
+                                let col = if progress.is_some() || pending {
+                                    theme.accent
+                                } else if suffix.is_empty() {
+                                    theme.accent
+                                } else {
+                                    theme.dim
+                                };
                                 ui.painter().text(
                                     pos2(name_x + galley.size().x + 2.0, rect.center().y),
                                     Align2::LEFT_CENTER,
-                                    &suffix,
+                                    &text,
                                     FontId::proportional(12.0),
-                                    if progress.is_some() { theme.accent } else { theme.dim },
+                                    col,
                                 );
                             }
                         }
@@ -1221,15 +1246,18 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
     let just_opened = blank_menu_at.is_some();
     if let Some(pos) = blank_menu_at {
         state.blank_menu = Some(pos);
+        state.item_menu = None;
     }
+    let has_clipboard = state.cloud_clipboard.is_some();
     if let Some(pos) = state.blank_menu {
-        let (action, keep_open) = blank_context_menu(ui.ctx(), theme, pos, just_opened);
+        let (action, keep_open) = blank_context_menu(ui.ctx(), theme, pos, just_opened, has_clipboard);
         if !keep_open {
             state.blank_menu = None;
         }
         if let Some(action) = action {
             state.blank_menu = None;
             match action {
+                BlankMenuAction::Paste => state.paste_clipboard(),
                 BlankMenuAction::NewFile => {
                     state.inline.new_file = Some("未命名.md".to_string());
                     state.inline.new_file_fresh = true;
@@ -1253,6 +1281,82 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                 }
                 BlankMenuAction::Refresh => {
                     state.refresh();
+                }
+            }
+        }
+    }
+
+    // 条目右键菜单（文件夹 / 文件）
+    let just_opened_item = item_menu_at.is_some();
+    if let Some(m) = item_menu_at {
+        state.item_menu = Some(m);
+        state.blank_menu = None;
+    }
+    if let Some(menu) = state.item_menu.clone() {
+        let (action, keep_open) = item_context_menu(ui.ctx(), theme, &menu, just_opened_item);
+        if !keep_open {
+            state.item_menu = None;
+        }
+        if let Some(action) = action {
+            state.item_menu = None;
+            match action {
+                ItemMenuAction::Copy => {
+                    state.copy_to_clipboard(&menu.file_id, &menu.name, menu.is_dir);
+                }
+                ItemMenuAction::Rename => {
+                    state.inline.rename = Some((menu.file_id.clone(), menu.name.clone()));
+                    state.inline.delete_confirm = None;
+                }
+                ItemMenuAction::Share => {
+                    let text = format!("{}（Markd 云盘 · {}）", menu.rel, state.active_name());
+                    ui.ctx().copy_text(text.clone());
+                    state.last_notice = Some(format!("已复制分享路径：{text}"));
+                }
+                ItemMenuAction::Open => {
+                    if menu.is_dir {
+                        state.enter_dir(menu.rel.clone());
+                    } else {
+                        state.open_file(&menu.file_id);
+                    }
+                }
+                ItemMenuAction::Download => {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        state.batch_download(&menu.file_id, dir);
+                    }
+                }
+                ItemMenuAction::Move => {
+                    state.open_transfer_dialog(TransferMode::Move, &menu.file_id, &menu.name, menu.is_dir);
+                }
+                ItemMenuAction::CopyTo => {
+                    state.open_transfer_dialog(TransferMode::Copy, &menu.file_id, &menu.name, menu.is_dir);
+                }
+                ItemMenuAction::AddToSync => {
+                    if let Some(local) = rfd::FileDialog::new().pick_folder() {
+                        let pid = state.active_id().to_string();
+                        let cloud_root = if menu.is_dir {
+                            menu.rel.clone()
+                        } else {
+                            // 文件：同步其所在目录
+                            menu.rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
+                        };
+                        state.folder_add(pid, cloud_root, local.to_string_lossy().to_string());
+                        state.last_notice = Some(format!("已添加到同步文件夹：{}", menu.name));
+                    }
+                }
+                ItemMenuAction::Tags => {
+                    let draft = state.file_tags.get(&menu.file_id).map(|t| t.join(" ")).unwrap_or_default();
+                    state.tag_dialog = Some(TagDialog {
+                        file_id: menu.file_id.clone(),
+                        name: menu.name.clone(),
+                        draft,
+                    });
+                }
+                ItemMenuAction::Delete => {
+                    state.delete_dialog = Some(DeleteDialog {
+                        file_id: menu.file_id.clone(),
+                        name: menu.name.clone(),
+                        is_dir: menu.is_dir,
+                    });
                 }
             }
         }
@@ -1909,6 +2013,7 @@ fn ellipsis_str(s: &str, max_chars: usize) -> String {
 
 #[derive(Clone, Copy)]
 enum BlankMenuAction {
+    Paste,
     NewFile,
     UploadFile,
     UploadFolder,
@@ -1922,15 +2027,17 @@ fn blank_context_menu(
     theme: &Theme,
     click_pos: Pos2,
     just_opened: bool,
+    has_clipboard: bool,
 ) -> (Option<BlankMenuAction>, bool) {
     const MENU_W: f32 = 176.0;
     const ITEM_H: f32 = 30.0;
     const PAD: f32 = 6.0;
-    const EST_H: f32 = PAD * 2.0 + ITEM_H * 4.0 + 11.0;
+    let item_count = if has_clipboard { 5.0 } else { 4.0 };
+    let est_h: f32 = PAD * 2.0 + ITEM_H * item_count + 11.0;
     let screen = ctx.viewport_rect();
     let pos = pos2(
         click_pos.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0)),
-        click_pos.y.clamp(screen.top() + 8.0, (screen.bottom() - EST_H - 8.0).max(screen.top() + 8.0)),
+        click_pos.y.clamp(screen.top() + 8.0, (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0)),
     );
     let dark = is_dark(theme);
     let fill = if dark { Color32::from_rgb(30, 32, 37) } else { Color32::WHITE };
@@ -1979,6 +2086,9 @@ fn blank_context_menu(
                         );
                         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                     };
+                    if has_clipboard && item(ui, "粘贴") {
+                        action = Some(BlankMenuAction::Paste);
+                    }
                     if item(ui, "新建文件") {
                         action = Some(BlankMenuAction::NewFile);
                     }
@@ -2015,6 +2125,407 @@ fn blank_context_menu(
         keep = false;
     }
     (action, keep)
+}
+
+#[derive(Clone, Copy)]
+enum ItemMenuAction {
+    Copy,
+    Rename,
+    Share,
+    Open,
+    Download,
+    Move,
+    CopyTo,
+    AddToSync,
+    Tags,
+    Delete,
+}
+
+#[derive(Clone, Copy)]
+enum CtxIcon {
+    Copy,
+    Rename,
+    Share,
+    Open,
+    Download,
+    Move,
+    CopyTo,
+    Add,
+    Tag,
+    Delete,
+}
+
+/// 自绘右键菜单小图标（线性风格，避免引入额外图标资源）。
+fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
+    let p = ui.painter();
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) * 0.5;
+    let st = Stroke::new(1.4, color);
+    match kind {
+        CtxIcon::Copy | CtxIcon::CopyTo => {
+            let back = Rect::from_center_size(c + vec2(-s * 0.22, -s * 0.22), vec2(s * 1.25, s * 1.25));
+            let front = Rect::from_center_size(c + vec2(s * 0.22, s * 0.22), vec2(s * 1.25, s * 1.25));
+            p.rect_stroke(back, CornerRadius::same(2), st, StrokeKind::Middle);
+            p.rect_stroke(front, CornerRadius::same(2), st, StrokeKind::Middle);
+        }
+        CtxIcon::Rename => {
+            p.line_segment([c + vec2(-s * 0.62, s * 0.62), c + vec2(s * 0.55, -s * 0.55)], st);
+            p.line_segment([c + vec2(s * 0.25, -s * 0.62), c + vec2(s * 0.62, -s * 0.25)], st);
+            p.line_segment([c + vec2(-s * 0.62, s * 0.62), c + vec2(-s * 0.28, s * 0.52)], st);
+        }
+        CtxIcon::Share | CtxIcon::Open => {
+            // 方框 + 右上箭头
+            p.line_segment([c + vec2(-s * 0.55, -s * 0.15), c + vec2(-s * 0.55, s * 0.55)], st);
+            p.line_segment([c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)], st);
+            p.line_segment([c + vec2(s * 0.15, s * 0.55), c + vec2(s * 0.15, s * 0.1)], st);
+            p.line_segment([c + vec2(-s * 0.1, -s * 0.55), c + vec2(s * 0.55, -s * 0.55)], st);
+            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)], st);
+            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)], st);
+        }
+        CtxIcon::Download => {
+            p.line_segment([c + vec2(0.0, -s * 0.62), c + vec2(0.0, s * 0.22)], st);
+            p.line_segment([c + vec2(-s * 0.36, -s * 0.14), c + vec2(0.0, s * 0.22)], st);
+            p.line_segment([c + vec2(s * 0.36, -s * 0.14), c + vec2(0.0, s * 0.22)], st);
+            p.line_segment([c + vec2(-s * 0.55, s * 0.36), c + vec2(-s * 0.55, s * 0.6)], st);
+            p.line_segment([c + vec2(-s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.6)], st);
+            p.line_segment([c + vec2(s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.36)], st);
+        }
+        CtxIcon::Move => {
+            p.line_segment([c + vec2(-s * 0.6, 0.0), c + vec2(s * 0.45, 0.0)], st);
+            p.line_segment([c + vec2(s * 0.15, -s * 0.32), c + vec2(s * 0.48, 0.0)], st);
+            p.line_segment([c + vec2(s * 0.15, s * 0.32), c + vec2(s * 0.48, 0.0)], st);
+            p.line_segment([c + vec2(-s * 0.55, -s * 0.55), c + vec2(-s * 0.55, s * 0.55)], st);
+        }
+        CtxIcon::Add => {
+            p.line_segment([c + vec2(-s * 0.55, 0.0), c + vec2(s * 0.55, 0.0)], st);
+            p.line_segment([c + vec2(0.0, -s * 0.55), c + vec2(0.0, s * 0.55)], st);
+        }
+        CtxIcon::Tag => {
+            let pts = vec![
+                c + vec2(-s * 0.62, -s * 0.18),
+                c + vec2(-s * 0.15, -s * 0.62),
+                c + vec2(s * 0.62, -s * 0.62),
+                c + vec2(s * 0.62, s * 0.15),
+                c + vec2(s * 0.15, s * 0.62),
+                c + vec2(-s * 0.62, s * 0.15),
+            ];
+            for i in 0..pts.len() {
+                p.line_segment([pts[i], pts[(i + 1) % pts.len()]], st);
+            }
+            p.circle_filled(c + vec2(s * 0.28, -s * 0.28), 1.5, color);
+        }
+        CtxIcon::Delete => {
+            p.line_segment([c + vec2(-s * 0.55, -s * 0.42), c + vec2(s * 0.55, -s * 0.42)], st);
+            p.line_segment([c + vec2(-s * 0.2, -s * 0.55), c + vec2(s * 0.2, -s * 0.55)], st);
+            p.line_segment([c + vec2(-s * 0.42, -s * 0.42), c + vec2(-s * 0.34, s * 0.58)], st);
+            p.line_segment([c + vec2(s * 0.42, -s * 0.42), c + vec2(s * 0.34, s * 0.58)], st);
+            p.line_segment([c + vec2(-s * 0.34, s * 0.58), c + vec2(s * 0.34, s * 0.58)], st);
+        }
+    }
+}
+
+/// 条目右键菜单：顶部三个快捷操作（复制 / 重命名 / 分享），下方完整操作列表。
+fn item_context_menu(
+    ctx: &egui::Context,
+    theme: &Theme,
+    menu: &ItemMenuState,
+    just_opened: bool,
+) -> (Option<ItemMenuAction>, bool) {
+    const MENU_W: f32 = 204.0;
+    const PAD: f32 = 6.0;
+    const ITEM_H: f32 = 30.0;
+    const SEP_H: f32 = 9.0;
+    const EST_H: f32 = PAD * 2.0 + 54.0 + SEP_H + ITEM_H + 2.0 * SEP_H + ITEM_H * 5.0 + SEP_H + ITEM_H;
+    let screen = ctx.viewport_rect();
+    let pos = pos2(
+        menu.pos.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0)),
+        menu.pos.y.clamp(screen.top() + 8.0, (screen.bottom() - EST_H - 8.0).max(screen.top() + 8.0)),
+    );
+    let dark = is_dark(theme);
+    let fill = if dark { Color32::from_rgb(30, 32, 37) } else { Color32::WHITE };
+    let border = if dark { Color32::from_rgb(58, 63, 76) } else { Color32::from_rgb(224, 228, 236) };
+    let hover_fill = if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+    } else {
+        alpha(theme.accent, 18)
+    };
+    let inner_w = MENU_W - PAD * 2.0;
+    let mut action: Option<ItemMenuAction> = None;
+    let area = egui::Area::new(egui::Id::unique("cloud_item_context_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(fill)
+                .stroke(Stroke::new(1.0, border))
+                .corner_radius(10.0)
+                .inner_margin(Margin::same(PAD as i8))
+                .shadow(egui::Shadow {
+                    offset: [0, 5],
+                    blur: 16,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 40 }),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    // 顶部三个图标按钮：复制 / 重命名 / 分享
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let bw = (inner_w - 8.0) / 3.0;
+                        let mut quick = |ui: &mut Ui, kind: CtxIcon, label: &str, act: ItemMenuAction| {
+                            let (r, resp) = ui.allocate_exact_size(vec2(bw, 54.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(r, CornerRadius::same(7), hover_fill);
+                            }
+                            let ir = Rect::from_center_size(pos2(r.center().x, r.top() + 19.0), vec2(20.0, 20.0));
+                            paint_ctx_icon(ui, ir, kind, theme.text);
+                            ui.painter().text(
+                                pos2(r.center().x, r.top() + 40.0),
+                                Align2::CENTER_CENTER,
+                                label,
+                                FontId::proportional(11.5),
+                                theme.text,
+                            );
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                action = Some(act);
+                            }
+                        };
+                        quick(ui, CtxIcon::Copy, "复制", ItemMenuAction::Copy);
+                        quick(ui, CtxIcon::Rename, "重命名", ItemMenuAction::Rename);
+                        quick(ui, CtxIcon::Share, "分享", ItemMenuAction::Share);
+                    });
+                    let sep = |ui: &mut Ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), SEP_H), Sense::hover());
+                        ui.painter().line_segment(
+                            [pos2(r.left() + 2.0, r.center().y), pos2(r.right() - 2.0, r.center().y)],
+                            Stroke::new(1.0, hairline(theme)),
+                        );
+                    };
+                    let mut row = |ui: &mut Ui, icon: CtxIcon, label: &str, arrow: bool, act: ItemMenuAction| {
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ITEM_H), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, CornerRadius::same(6), hover_fill);
+                        }
+                        let ir = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(17.0, 17.0));
+                        let col = if matches!(icon, CtxIcon::Delete) { if resp.hovered() { RED } else { theme.text } } else { theme.text };
+                        paint_ctx_icon(ui, ir, icon, col);
+                        ui.painter().text(
+                            pos2(r.left() + 32.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(13.5),
+                            col,
+                        );
+                        if arrow {
+                            let c = pos2(r.right() - 13.0, r.center().y);
+                            let st = Stroke::new(1.3, theme.dim);
+                            ui.painter().line_segment([c + vec2(-2.5, -4.0), c + vec2(1.5, 0.0)], st);
+                            ui.painter().line_segment([c + vec2(1.5, 0.0), c + vec2(-2.5, 4.0)], st);
+                        }
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            action = Some(act);
+                        }
+                    };
+                    sep(ui);
+                    row(ui, CtxIcon::Open, "打开", false, ItemMenuAction::Open);
+                    sep(ui);
+                    row(
+                        ui,
+                        CtxIcon::Download,
+                        if menu.is_dir { "批量下载" } else { "下载到…" },
+                        false,
+                        ItemMenuAction::Download,
+                    );
+                    sep(ui);
+                    row(ui, CtxIcon::Move, "移动到", false, ItemMenuAction::Move);
+                    row(ui, CtxIcon::CopyTo, "复制到", false, ItemMenuAction::CopyTo);
+                    row(ui, CtxIcon::Add, "添加到", true, ItemMenuAction::AddToSync);
+                    row(ui, CtxIcon::Tag, "标签", false, ItemMenuAction::Tags);
+                    sep(ui);
+                    row(
+                        ui,
+                        CtxIcon::Delete,
+                        if menu.is_dir { "删除文件夹" } else { "删除文件" },
+                        false,
+                        ItemMenuAction::Delete,
+                    );
+                });
+        });
+    let rect = area.response.rect;
+    let mut keep = true;
+    if !just_opened {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside = ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| !rect.contains(p));
+        if esc || outside {
+            keep = false;
+        }
+    }
+    if action.is_some() {
+        keep = false;
+    }
+    (action, keep)
+}
+
+/// 云盘页弹窗：移动到 / 复制到 目标选择、删除确认、标签编辑。
+fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
+    // 移动到 / 复制到
+    if let Some(dlg) = state.transfer_dialog.clone() {
+        let mut open = true;
+        let mut target = dlg.target.clone();
+        let mut confirm = false;
+        let mut cancel = false;
+        let choices = state.folder_choices.clone();
+        let loading = state.folder_choices_loading;
+        let src_prefix = format!("{}/", dlg.source_rel);
+        let title = match dlg.mode {
+            TransferMode::Move => "移动到",
+            TransferMode::Copy => "复制到",
+        };
+        egui::Window::new(title)
+            .id(egui::Id::unique("cloud_transfer_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(420.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(format!("选择「{}」的目标文件夹", dlg.name)).size(13.0).color(theme.text));
+                ui.add_space(8.0);
+                if loading {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(16.0).color(theme.accent));
+                        ui.label(RichText::new("正在读取云盘目录…").size(12.0).color(theme.dim));
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("cloud_transfer_folders")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            let root_selected = target.is_empty();
+                            if ui.selectable_label(root_selected, "根目录（云盘根）").clicked() {
+                                target.clear();
+                            }
+                            for f in &choices {
+                                if dlg.is_dir && (*f == dlg.source_rel || f.starts_with(&src_prefix)) {
+                                    continue;
+                                }
+                                let selected = target == *f;
+                                if ui.selectable_label(selected, f).clicked() {
+                                    target = f.clone();
+                                }
+                            }
+                        });
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ok_label = if dlg.mode == TransferMode::Move { "移动到这里" } else { "复制到这里" };
+                    if btn(ui, theme, icons, None, ok_label, BtnStyle::Primary, 30.0).clicked() {
+                        confirm = true;
+                    }
+                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open || cancel {
+            state.transfer_dialog = None;
+        } else if confirm {
+            state.confirm_transfer(target);
+        } else if let Some(d) = state.transfer_dialog.as_mut() {
+            d.target = target;
+        }
+    }
+
+    // 删除确认
+    if let Some(dlg) = state.delete_dialog.clone() {
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new(if dlg.is_dir { "删除文件夹" } else { "删除文件" })
+            .id(egui::Id::unique("cloud_delete_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(360.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label(RichText::new(format!("确定删除「{}」吗？", dlg.name)).size(13.0).strong().color(theme.text));
+                ui.add_space(4.0);
+                let desc = if dlg.is_dir {
+                    "文件夹及其中所有内容都会从云端删除（历史版本仍保留）。"
+                } else {
+                    "文件会从云端删除，历史版本仍保留。"
+                };
+                ui.label(RichText::new(desc).size(12.0).color(theme.dim));
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, theme, icons, None, "确认删除", BtnStyle::DangerSoft, 30.0).clicked() {
+                        confirm = true;
+                    }
+                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open || cancel {
+            state.delete_dialog = None;
+        } else if confirm {
+            state.delete_dialog = None;
+            state.delete_entry(&dlg.file_id);
+        }
+    }
+
+    // 标签编辑
+    if let Some(dlg) = state.tag_dialog.clone() {
+        let mut open = true;
+        let mut draft = dlg.draft.clone();
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("标签")
+            .id(egui::Id::unique("cloud_tag_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(380.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new(format!("为「{}」设置标签", dlg.name)).size(13.0).color(theme.text));
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .hint_text("多个标签用空格或逗号分隔，例如：工作 重要")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new("标签仅保存在本机（~/.markd/cloud/tags.json），不会写入云端。").size(11.0).color(theme.dim));
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, theme, icons, None, "保存", BtnStyle::Primary, 30.0).clicked() {
+                        save = true;
+                    }
+                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open || cancel {
+            state.tag_dialog = None;
+        } else if save {
+            state.tag_dialog = None;
+            state.save_tags(&dlg.file_id, &draft);
+        } else if let Some(d) = state.tag_dialog.as_mut() {
+            d.draft = draft;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

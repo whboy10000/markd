@@ -94,6 +94,12 @@ pub enum CloudRequest {
     Mkdir { provider_id: String, parent: String, name: String },
     /// 新建一个空的云端 Markdown 文件（同名已存在时报错，不覆盖原内容）。
     CreateFile { provider_id: String, parent: String, name: String },
+    /// 复制云端条目到目标目录（目录递归复制，重名自动生成副本）。
+    CopyEntry { provider_id: String, file_id: String, dest_parent: String },
+    /// 列出当前云盘所有目录（移动到 / 复制到 / 添加到同步文件夹时选择目标）。
+    ListFolders { provider_id: String },
+    /// 批量下载云端条目到本地目录（目录递归，保留相对结构）。
+    DownloadFolder { provider_id: String, file_id: String, dst_dir: std::path::PathBuf },
     /// 重命名/移动。
     Rename { provider_id: String, file_id: String, parent: String, name: String },
     /// 删除。
@@ -149,6 +155,16 @@ pub enum CloudEvent {
     FolderStatus { links: Vec<FolderLinkStatus> },
     /// 标签页小云按钮的文档上传结果。
     DocUploaded { provider_id: String, tag: u64, name: String, error: Option<String> },
+    /// 当前云盘全部目录（用于移动到 / 复制到的目标选择）。
+    Folders { provider_id: String, folders: Vec<String> },
+    /// 批量下载结果。
+    BatchDownloaded {
+        provider_id: String,
+        name: String,
+        dst: std::path::PathBuf,
+        files: usize,
+        error: Option<String>,
+    },
     Error { provider_id: String, op: String, message: String },
 }
 
@@ -434,6 +450,90 @@ impl CloudWorker {
                         Err(e) => self.emit_error(&provider_id, "create_file", e),
                     },
                     Err(e) => self.emit_error(&provider_id, "create_file", e),
+                }
+            }
+            CloudRequest::CopyEntry { provider_id, file_id, dest_parent } => {
+                let Some(engine) = self.engine(&provider_id) else { return };
+                match engine.copy_entry(&file_id, &dest_parent) {
+                    Ok(meta) => self.emit(CloudEvent::Meta { provider_id, meta }),
+                    Err(e) => self.emit_error(&provider_id, "copy", e),
+                }
+            }
+            CloudRequest::ListFolders { provider_id } => {
+                let Some(engine) = self.engine(&provider_id) else { return };
+                match engine.list_remote("", true) {
+                    Ok(list) => {
+                        let mut folders: Vec<String> = list
+                            .into_iter()
+                            .filter(|m| m.is_dir() && !m.deleted)
+                            .map(|m| m.rel_path())
+                            .collect();
+                        folders.sort();
+                        folders.dedup();
+                        self.emit(CloudEvent::Folders { provider_id, folders });
+                    }
+                    Err(e) => self.emit_error(&provider_id, "list_folders", e),
+                }
+            }
+            CloudRequest::DownloadFolder { provider_id, file_id, dst_dir } => {
+                let Some(engine) = self.engine(&provider_id) else { return };
+                let result = (|| -> Result<(String, usize)> {
+                    let meta = engine
+                        .backend()
+                        .stat(&file_id)?
+                        .filter(|m| !m.deleted)
+                        .ok_or_else(|| CloudError::NotFound(file_id.to_string()))?;
+                    std::fs::create_dir_all(&dst_dir)?;
+                    let root = dst_dir.join(&meta.name);
+                    if !meta.is_dir() {
+                        let data = engine.backend().read(&file_id)?;
+                        std::fs::write(&root, data)?;
+                        return Ok((meta.name.clone(), 1));
+                    }
+                    std::fs::create_dir_all(&root)?;
+                    let prefix = format!("{}/", meta.rel_path());
+                    let mut entries = engine.backend().list(&meta.rel_path(), true)?;
+                    entries.sort_by_key(|m| m.rel_path().matches('/').count());
+                    let mut files = 0usize;
+                    for e in entries {
+                        if e.deleted || e.file_id == file_id {
+                            continue;
+                        }
+                        let Some(sub) = e.rel_path().strip_prefix(&prefix).map(|s| s.to_string()) else {
+                            continue;
+                        };
+                        if sub.is_empty() {
+                            continue;
+                        }
+                        let target = crate::paths::safe_local_join(&root, &sub)?;
+                        if e.is_dir() {
+                            std::fs::create_dir_all(&target)?;
+                        } else {
+                            if let Some(p) = target.parent() {
+                                std::fs::create_dir_all(p)?;
+                            }
+                            let data = engine.backend().read(&e.file_id)?;
+                            std::fs::write(&target, data)?;
+                            files += 1;
+                        }
+                    }
+                    Ok((meta.name.clone(), files))
+                })();
+                match result {
+                    Ok((name, files)) => self.emit(CloudEvent::BatchDownloaded {
+                        provider_id,
+                        name,
+                        dst: dst_dir,
+                        files,
+                        error: None,
+                    }),
+                    Err(e) => self.emit(CloudEvent::BatchDownloaded {
+                        provider_id,
+                        name: String::new(),
+                        dst: dst_dir,
+                        files: 0,
+                        error: Some(e.to_string()),
+                    }),
                 }
             }
             CloudRequest::Rename {

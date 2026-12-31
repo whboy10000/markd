@@ -702,6 +702,87 @@ impl SyncEngine {
         Ok(meta)
     }
 
+    /// 复制云端条目到目标目录（保留目录结构；同名时自动生成「副本」名称，不覆盖已有内容）。
+    pub fn copy_entry(&self, file_id: &str, dest_parent: &str) -> Result<CloudFileMeta> {
+        let dest_parent = normalize_rel(dest_parent)?;
+        let src = self
+            .backend
+            .stat(file_id)?
+            .filter(|m| !m.deleted)
+            .ok_or_else(|| CloudError::NotFound(file_id.to_string()))?;
+        let src_rel = src.rel_path();
+        if src.is_dir() {
+            let dest_rel = crate::model::join_rel(&dest_parent, &src.name);
+            // 同目录内复制会走「副本」命名，允许；只有目标落在源目录内部才拒绝。
+            if dest_rel.starts_with(&format!("{src_rel}/")) {
+                return Err(CloudError::InvalidPath("不能把文件夹复制到自身内部".into()));
+            }
+        }
+        let name = self.unique_copy_name(&dest_parent, &src.name, src.is_dir())?;
+        if !src.is_dir() {
+            let data = self.backend.read(file_id)?;
+            let (meta, _) = self.save_or_update_file(&dest_parent, &name, &data, None)?;
+            return Ok(meta);
+        }
+        // 目录：递归复制所有子孙目录与文件
+        let root = self.create_folder(&dest_parent, &name)?;
+        let mut entries: Vec<CloudFileMeta> = self
+            .backend
+            .list(&src_rel, true)?
+            .into_iter()
+            .filter(|m| !m.deleted && m.file_id != file_id)
+            .collect();
+        entries.sort_by_key(|m| m.rel_path().matches('/').count());
+        let prefix = format!("{src_rel}/");
+        for e in entries {
+            let Some(sub) = e.rel_path().strip_prefix(&prefix).map(|s| s.to_string()) else {
+                continue;
+            };
+            if sub.is_empty() {
+                continue;
+            }
+            let (parent, fname) = crate::model::split_rel(&sub);
+            let dest_p = if parent.is_empty() {
+                root.rel_path()
+            } else {
+                crate::model::join_rel(&root.rel_path(), &parent)
+            };
+            if e.is_dir() {
+                let _ = self.create_folder(&dest_p, &fname)?;
+            } else {
+                let data = self.backend.read(&e.file_id)?;
+                let _ = self.save_or_update_file(&dest_p, &fname, &data, None)?;
+            }
+        }
+        Ok(root)
+    }
+
+    /// 目标目录下为复制生成不冲突的名称：`a.md` → `a 副本.md` → `a 副本 2.md`。
+    fn unique_copy_name(&self, dest_parent: &str, name: &str, is_dir: bool) -> Result<String> {
+        if self.backend.find_by_rel(&crate::model::join_rel(dest_parent, name))?.is_none() {
+            return Ok(name.to_string());
+        }
+        let (stem, ext) = if is_dir {
+            (name.to_string(), String::new())
+        } else {
+            match name.rfind('.') {
+                Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+                _ => (name.to_string(), String::new()),
+            }
+        };
+        for n in 1..=9999 {
+            let candidate = if n == 1 {
+                format!("{stem} 副本{ext}")
+            } else {
+                format!("{stem} 副本 {n}{ext}")
+            };
+            if self.backend.find_by_rel(&crate::model::join_rel(dest_parent, &candidate))?.is_none() {
+                return Ok(candidate);
+            }
+        }
+        Err(CloudError::AlreadyExists(format!("无法为 {name} 生成副本名称")))
+    }
+
     /// 删除云端条目（本地工作副本移入本地回收站）。
     pub fn delete_entry(&self, file_id: &str) -> Result<()> {
         let pid = self.pid();
