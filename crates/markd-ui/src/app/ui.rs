@@ -382,24 +382,31 @@ impl MarkdApp {
                         let show_text = w >= 52.0;
                         // 来源标记：从云盘工作副本打开的标签显示蓝色「云端」，普通本地路径显示灰色「本地」，
                         // 未保存的新建标签不标来源。窄标签只保留图标右下角的小圆点（颜色相同），悬停仍可看完整说明。
-                        let tab_path = self.tabs[i]
-                            .path
-                            .clone()
-                            .or_else(|| self.tabs[i].state.as_ref().and_then(|st| st.doc.path.clone()));
-                        let source_badge: Option<(&'static str, bool)> = tab_path.as_ref().map(|p| {
-                            if self.cloud.cloud_file_of_path(p).is_some() {
-                                ("云端", true)
-                            } else {
-                                ("本地", false)
-                            }
+                        let tab_path = self.tabs[i].path.clone().or_else(|| {
+                            self.tabs[i]
+                                .state
+                                .as_ref()
+                                .and_then(|st| st.doc.path.clone())
                         });
+                        let source_badge: Option<(&'static str, bool)> =
+                            tab_path.as_ref().map(|p| {
+                                if self.cloud.cloud_file_of_path(p).is_some() {
+                                    ("云端", true)
+                                } else {
+                                    ("本地", false)
+                                }
+                            });
                         let base_text_x =
                             rect.left() + pad_left + icon_size + if compact { 4.0 } else { 6.0 };
                         let show_badge = source_badge.is_some() && w >= 96.0;
                         let badge_w = if show_badge { 28.0 } else { 0.0 };
                         let badge_gap = if show_badge { 5.0 } else { 0.0 };
                         if let Some((badge_label, is_cloud)) = source_badge {
-                            let color = if is_cloud { self.theme.accent } else { self.theme.dim };
+                            let color = if is_cloud {
+                                self.theme.accent
+                            } else {
+                                self.theme.dim
+                            };
                             if show_badge {
                                 let pill = egui::Rect::from_min_size(
                                     egui::pos2(base_text_x, rect.center().y - 8.0),
@@ -419,7 +426,8 @@ impl MarkdApp {
                                     color.b(),
                                     bg_alpha,
                                 );
-                                ui.painter().rect_filled(pill, egui::CornerRadius::same(4), bg);
+                                ui.painter()
+                                    .rect_filled(pill, egui::CornerRadius::same(4), bg);
                                 ui.painter().text(
                                     pill.center(),
                                     egui::Align2::CENTER_CENTER,
@@ -428,7 +436,8 @@ impl MarkdApp {
                                     color,
                                 );
                             } else {
-                                let dot = egui::pos2(icon_rect.right() - 1.5, icon_rect.bottom() - 1.5);
+                                let dot =
+                                    egui::pos2(icon_rect.right() - 1.5, icon_rect.bottom() - 1.5);
                                 ui.painter().circle_filled(dot, 3.0, color);
                             }
                         }
@@ -501,20 +510,43 @@ impl MarkdApp {
                                 clicked = true;
                             }
                             let cloud_tip = match &upload_state {
-                                Some(markd_ui_cloud::state::TabUploadState::Uploading { .. }) => "正在上传到云端…".to_string(),
-                                Some(markd_ui_cloud::state::TabUploadState::Done { .. }) => "本地与云端已对齐".to_string(),
-                                Some(markd_ui_cloud::state::TabUploadState::Failed { message, .. }) => {
+                                Some(markd_ui_cloud::state::TabUploadState::Uploading {
+                                    ..
+                                }) => "正在上传到云端…".to_string(),
+                                Some(markd_ui_cloud::state::TabUploadState::Done { .. }) => {
+                                    "本地与云端已对齐".to_string()
+                                }
+                                Some(markd_ui_cloud::state::TabUploadState::Partial {
+                                    message,
+                                    ..
+                                }) => {
+                                    format!("部分备份尚未完成：{message}")
+                                }
+                                Some(markd_ui_cloud::state::TabUploadState::Failed {
+                                    message,
+                                    ..
+                                }) => {
                                     format!("上传失败：{message}")
                                 }
                                 None => {
-                                    if self.cloud.is_official_active() && self.cloud.official.is_none() {
+                                    if let Some(notice) = self.cloud.is_read_only_notice() {
+                                        notice.to_string()
+                                    } else if self.cloud.is_official_primary()
+                                        && self.cloud.official.is_none()
+                                    {
                                         "上传到云端（需先登录 Markd 账号）".to_string()
                                     } else {
-                                        format!("上传到「{}」", self.cloud.active_name())
+                                        let pid = self.cloud.primary_id().to_string();
+                                        format!(
+                                            "上传到主云盘「{}」",
+                                            self.cloud.provider_label(&pid)
+                                        )
                                     }
                                 }
                             };
-                            let _ = cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(cloud_tip);
+                            let _ = cresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(cloud_tip);
 
                             let close_size = if compact { 14.0 } else { 16.0 };
                             let xr = egui::Rect::from_center_size(
@@ -2990,7 +3022,6 @@ fn mode_segmented(
     clicked
 }
 
-
 /// 标签页叉号左边的小云上传按钮。
 ///
 /// 状态：未上传（细线云朵，悬停变主题色）→ 上传中（主题色呼吸闪烁）→
@@ -3034,7 +3065,11 @@ fn paint_tab_cloud_button(
             color = lerp(base, accent, pulse).gamma_multiply(0.55 + 0.45 * pulse);
         }
         Some(TabUploadState::Done { at, animate, .. }) => {
-            let e = if *animate { at.elapsed().as_secs_f32() } else { 1.0 };
+            let e = if *animate {
+                at.elapsed().as_secs_f32()
+            } else {
+                1.0
+            };
             // 变绿：0.16 秒内从灰过渡到绿；对齐状态一直保持绿色，直到文档被修改。
             let g = (e / 0.16).clamp(0.0, 1.0);
             color = lerp(dim, green, g);
@@ -3047,13 +3082,28 @@ fn paint_tab_cloud_button(
                 // 绿色光环扩散：0.6 秒内半径 7→20、淡出
                 if e < 0.6 {
                     let t = e / 0.6;
-                    halo = Some((7.0 + 13.0 * t, egui::Color32::from_rgba_unmultiplied(22, 163, 74, ((1.0 - t) * 170.0) as u8)));
+                    halo = Some((
+                        7.0 + 13.0 * t,
+                        egui::Color32::from_rgba_unmultiplied(
+                            22,
+                            163,
+                            74,
+                            ((1.0 - t) * 170.0) as u8,
+                        ),
+                    ));
                 }
                 // 对勾：0.10 秒后弹出
                 check_t = ((e - 0.10) / 0.18).clamp(0.0, 1.0);
             } else {
                 check_t = 1.0;
             }
+        }
+        Some(TabUploadState::Partial { at, .. }) => {
+            // 主云盘已成功、备份未完成：琥珀色，轻微呼吸提示「部分同步中」。
+            let amber = egui::Color32::from_rgb(217, 119, 6);
+            let pulse = 0.5 + 0.5 * (now * 3.8).sin();
+            let g = (at.elapsed().as_secs_f32() / 0.25).clamp(0.0, 1.0);
+            color = lerp(dim, amber, g * (0.78 + 0.22 * pulse));
         }
         Some(TabUploadState::Failed { at, .. }) => {
             let e = at.elapsed().as_secs_f32();
@@ -3067,18 +3117,27 @@ fn paint_tab_cloud_button(
 
     let bg = rect.translate(egui::vec2(dx, 0.0));
     if hovered {
-        let hover_bg = if matches!(state, Some(TabUploadState::Done { .. })) {
-            egui::Color32::from_rgba_unmultiplied(22, 163, 74, 30)
-        } else {
-            theme.border.gamma_multiply(0.5)
+        let hover_bg = match state {
+            Some(TabUploadState::Done { .. }) => {
+                egui::Color32::from_rgba_unmultiplied(22, 163, 74, 30)
+            }
+            Some(TabUploadState::Partial { .. }) => {
+                egui::Color32::from_rgba_unmultiplied(217, 119, 6, 30)
+            }
+            _ => theme.border.gamma_multiply(0.5),
         };
-        ui.painter().rect_filled(bg, egui::CornerRadius::same(4), hover_bg);
+        ui.painter()
+            .rect_filled(bg, egui::CornerRadius::same(4), hover_bg);
     }
 
     let center = bg.center();
     let base_size = if compact { 12.5 } else { 14.0 };
     if let Some((r, c)) = halo {
-        ui.painter().circle_stroke(center, r, Stroke::new(1.6 * (1.0 - (r - 7.0) / 13.0).clamp(0.2, 1.0), c));
+        ui.painter().circle_stroke(
+            center,
+            r,
+            Stroke::new(1.6 * (1.0 - (r - 7.0) / 13.0).clamp(0.2, 1.0), c),
+        );
     }
     let size = base_size * scale;
     let icon_rect = egui::Rect::from_center_size(center, egui::vec2(size, size));

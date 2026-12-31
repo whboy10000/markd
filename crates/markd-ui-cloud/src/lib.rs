@@ -11,6 +11,6 @@ pub mod settings_panel;
 pub mod state;
 pub mod store;
 
-pub use page::{CloudPageAction, cloud_page};
+pub use page::{CloudPageAction, cloud_page, tab_upload_dialog};
 pub use settings_panel::CloudSettingsPanel;
 pub use state::{CloudUiEvent, CloudUiState, OfficialAuth};

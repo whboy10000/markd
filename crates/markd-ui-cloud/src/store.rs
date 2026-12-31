@@ -14,12 +14,22 @@ pub struct StoredProvider {
     /// 加密后的凭证（密码 / 密钥）。
     #[serde(default)]
     pub secret: String,
+    /// 是否作为备份云盘参与多服务器备份（旧版文件缺省 false，避免升级后突然向所有云盘上传）。
+    #[serde(default)]
+    pub backup: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProvidersFile {
+    /// 配置文件版本：旧文件缺省 1；多服务器备份为 2。
+    #[serde(default)]
+    pub version: u32,
+    /// 主云盘 id（空串 / `official` = 官方云盘）。
     #[serde(default)]
     pub active: String,
+    /// 官方云盘是否作为备份目标（官方云盘只支持 Markdown）。
+    #[serde(default)]
+    pub official_backup: bool,
     #[serde(default)]
     pub providers: Vec<StoredProvider>,
 }
@@ -53,11 +63,16 @@ pub fn load(paths: &CloudPaths) -> (ProvidersFile, Vec<(ProviderConfig, String)>
 }
 
 /// 写回 providers.json（secret 明文用本机密钥封装）。
-pub fn save(paths: &CloudPaths, active: &str, providers: &[(ProviderConfig, String)]) -> std::io::Result<()> {
+pub fn save(
+    paths: &CloudPaths,
+    active: &str,
+    official_backup: bool,
+    providers: &[(ProviderConfig, String, bool)],
+) -> std::io::Result<()> {
     let _ = paths.ensure();
     let key = key_for(paths);
     let mut stored = Vec::new();
-    for (cfg, secret) in providers {
+    for (cfg, secret, backup) in providers {
         let sealed = match (&key, secret.is_empty()) {
             (Some(k), false) => crypto::seal(k, secret.as_bytes()).unwrap_or_default(),
             _ => String::new(),
@@ -65,10 +80,13 @@ pub fn save(paths: &CloudPaths, active: &str, providers: &[(ProviderConfig, Stri
         stored.push(StoredProvider {
             config: cfg.clone(),
             secret: sealed,
+            backup: *backup,
         });
     }
     let file = ProvidersFile {
+        version: 2,
         active: active.to_string(),
+        official_backup,
         providers: stored,
     };
     let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
@@ -107,7 +125,14 @@ pub fn persist_device_id(paths: &CloudPaths, id: &str) {
 /// 生成一个默认用户目录名（`u_<6 位设备短码>`），只在表单里作为默认值。
 pub fn suggested_user_dir(paths: &CloudPaths) -> String {
     let d = device_id(paths);
-    let short: String = d.chars().rev().take(6).collect::<String>().chars().rev().collect();
+    let short: String = d
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
     format!("u_{short}")
 }
 

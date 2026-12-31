@@ -13,7 +13,12 @@ fn cloud_device_name() -> String {
 impl MarkdApp {
     /// 官方云盘服务地址：配置里填了用配置，否则跟当前登录账号的后端地址一致。
     fn official_base_url(&self) -> String {
-        let from_cfg = self.config.cloud_official_base_url.trim().trim_end_matches('/').to_string();
+        let from_cfg = self
+            .config
+            .cloud_official_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         if !from_cfg.is_empty() {
             return from_cfg;
         }
@@ -33,7 +38,10 @@ impl MarkdApp {
         // 把最新登录态同步给设置页的「官方云盘测试连接与同步」按钮。
         self.settings.cloud_panel.set_official_context(
             base.clone(),
-            self.account.account.as_ref().map(|a| a.tokens.access_token.clone()),
+            self.account
+                .account
+                .as_ref()
+                .map(|a| a.tokens.access_token.clone()),
             self.cloud.device_id().to_string(),
         );
         let has_account = self.account.account.is_some();
@@ -50,7 +58,7 @@ impl MarkdApp {
             self.cloud.set_official_auth(auth);
         }
         if refreshed {
-            if self.cloud.is_official_active() {
+            if self.cloud.is_official_primary() || self.cloud.is_official_active() {
                 self.cloud.clear_auth_error();
                 if self.cloud.official.is_some() {
                     // token 已轮换：重新注册后立即拉一次状态与文件列表，衔接刚才中断的操作。
@@ -60,17 +68,20 @@ impl MarkdApp {
             ctx.request_repaint();
         }
         // 1.5) 首页「云功能设置」里切换了文档云同步 / 同步间隔：写回配置并持久化
-        if let Some((enabled, auto, interval_secs)) = self.cloud.take_doc_sync_prefs() {
+        if let Some((enabled, auto, interval_secs, sync_folder)) =
+            self.cloud.take_doc_sync_prefs()
+        {
             self.config.cloud_sync_enabled = enabled;
             self.config.cloud_auto_sync = auto;
             self.config.cloud_doc_sync_interval_secs = interval_secs;
+            self.config.cloud_doc_sync_folder = sync_folder;
             self.config.save();
             ctx.request_repaint();
         }
         // 2) 首页下拉里切换了云盘
         if let Some(id) = self.cloud.take_active_pending() {
+            // 云盘页下拉只切换「查看哪个云盘」，不改变主云盘与自动同步目标。
             self.cloud.set_active(&id, &mut self.config);
-            self.config.save();
             ctx.request_repaint();
         }
         // 3) 设置页里改了「当前云盘」
@@ -87,7 +98,9 @@ impl MarkdApp {
         }
         for ev in events {
             match ev {
-                CloudUiEvent::OpenRequested { path, from_cache, .. } => {
+                CloudUiEvent::OpenRequested {
+                    path, from_cache, ..
+                } => {
                     self.open_file(path);
                     if !from_cache {
                         self.pending_notice = Some("已从云端打开（首段优先加载）".into());
@@ -96,7 +109,12 @@ impl MarkdApp {
                 CloudUiEvent::Downloaded { path, .. } => {
                     self.pending_notice = Some(format!("已下载到 {}", path.display()));
                 }
-                CloudUiEvent::Synced { uploaded, conflicts, errors, .. } => {
+                CloudUiEvent::Synced {
+                    uploaded,
+                    conflicts,
+                    errors,
+                    ..
+                } => {
                     if !conflicts.is_empty() {
                         self.pending_notice = Some(format!(
                             "云端有并发修改：已生成 {} 份冲突副本",
@@ -121,15 +139,65 @@ impl MarkdApp {
                         }
                     }
                 }
-                CloudUiEvent::DocUploaded { name, ok, message, .. } => {
+                CloudUiEvent::DocUploaded {
+                    name, ok, message, ..
+                } => {
                     if ok {
-                        self.pending_notice = Some(format!("已上传到云端：{name}"));
+                        if let Some(m) = message {
+                            self.pending_notice = Some(format!("「{name}」已上传到主云盘，{m}"));
+                        } else {
+                            self.pending_notice = Some(format!("已上传到云端：{name}"));
+                        }
                     } else {
                         self.pending_notice = Some(format!(
                             "上传到云端失败：{}",
                             message.unwrap_or_else(|| name.clone())
                         ));
                     }
+                    ctx.request_repaint();
+                }
+                CloudUiEvent::AutoSyncPartial {
+                    local_path,
+                    hash,
+                    message,
+                } => {
+                    let target = std::path::Path::new(&local_path);
+                    if let Some(i) = self.tabs.iter().position(|t| {
+                        t.kind == TabKind::Document
+                            && t.path.as_ref().is_some_and(|p| {
+                                p == target
+                                    || p.to_string_lossy() == local_path
+                                    || p.canonicalize()
+                                        .ok()
+                                        .zip(target.canonicalize().ok())
+                                        .is_some_and(|(a, b)| a == b)
+                            })
+                    }) {
+                        let uid = self.tabs[i].uid;
+                        let rev = self.tab_doc_rev(i);
+                        let dirty = self.tab_dirty(i);
+                        let content = self.tab_doc_source(i);
+                        let matched = self.cloud.mark_tab_partial_if_hash(
+                            uid,
+                            rev,
+                            content.as_bytes(),
+                            &hash,
+                            &message,
+                        );
+                        if !matched && !dirty {
+                            if let Some(path) = self.tabs[i].path.clone() {
+                                self.cloud.mark_tab_partial_if_file_hash(
+                                    uid, rev, &path, &hash, &message,
+                                );
+                            }
+                        }
+                    }
+                    self.pending_notice = Some(message);
+                    ctx.request_repaint();
+                }
+                CloudUiEvent::BackupPartial { name, message } => {
+                    self.pending_notice = Some(format!("「{name}」{message}"));
+                    ctx.request_repaint();
                 }
                 CloudUiEvent::AutoSynced { local_path, hash } => {
                     // 本地文档自动同步成功：对应标签页仍开着且内容就是刚上传的版本时，
@@ -159,16 +227,23 @@ impl MarkdApp {
                         );
                         if !matched && !dirty {
                             if let Some(path) = self.tabs[i].path.clone() {
-                                self.cloud.mark_tab_aligned_if_file_hash(
-                                    uid, rev, &path, &hash, true,
-                                );
+                                self.cloud
+                                    .mark_tab_aligned_if_file_hash(uid, rev, &path, &hash, true);
                             }
                         }
                     }
                     ctx.request_repaint();
                 }
-                CloudUiEvent::WorkspaceInit { provider_id, ok, message } => {
-                    self.settings.cloud_panel.on_workspace_init(&provider_id, ok, message.as_deref());
+                CloudUiEvent::WorkspaceInit {
+                    provider_id,
+                    ok,
+                    message,
+                } => {
+                    self.settings.cloud_panel.on_workspace_init(
+                        &provider_id,
+                        ok,
+                        message.as_deref(),
+                    );
                     ctx.request_repaint();
                 }
                 CloudUiEvent::AuthExpired { .. } => {
@@ -178,13 +253,14 @@ impl MarkdApp {
                     ctx.request_repaint();
                 }
                 CloudUiEvent::Error { op, message } => {
-                    if op != "list" && op != "init_workspace" {
+                    if op != "list" && op != "init_workspace" && op != "workspace" {
                         self.pending_notice = Some(format!("云盘：{message}"));
                     }
                 }
             }
         }
         self.cloud.prune_tab_uploads();
+        markd_ui_cloud::tab_upload_dialog(ctx, &self.theme, &mut self.icons, &mut self.cloud);
         if self.cloud.tab_upload_animating() || self.cloud.refresh_animating() {
             // 标签页云朵的呼吸 / 变绿动画、云盘刷新旋转与列表淡入需要逐帧推进
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -255,11 +331,7 @@ impl MarkdApp {
             .position(|t| t.kind == TabKind::Document && t.path.as_deref() == Some(path.as_path()))
         {
             self.upload_tab_to_cloud(i);
-        } else if self
-            .loading_doc
-            .as_ref()
-            .is_some_and(|j| j.path == path)
-        {
+        } else if self.loading_doc.as_ref().is_some_and(|j| j.path == path) {
             // 超大文档走后台加载 + 进度条：等标签页挂好后再发起上传。
             self.pending_cloud_upload_after_open = Some(path);
         }
@@ -267,13 +339,19 @@ impl MarkdApp {
 
     /// 标签页小云按钮：把当前标签页的文档上传到当前云盘。
     pub(super) fn upload_tab_to_cloud(&mut self, tab_idx: usize) {
-        let Some(tab) = self.tabs.get(tab_idx) else { return };
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
         if tab.kind != TabKind::Document {
             return;
         }
         let uid = tab.uid;
         let doc_rev = self.tab_doc_rev(tab_idx);
-        if self.cloud.is_official_active() && self.cloud.official.is_none() {
+        if let Some(notice) = self.cloud.is_read_only_notice() {
+            self.pending_notice = Some(notice.to_string());
+            return;
+        }
+        if self.cloud.is_official_primary() && self.cloud.official.is_none() {
             self.pending_notice = Some("请先登录 Markd 账号，或切换到自定义云盘后再上传".into());
             return;
         }
@@ -286,7 +364,10 @@ impl MarkdApp {
         };
         let data = self.doc.source().into_bytes();
         // 从云端打开的工作副本：记录 (provider_id, file_id)，上传时更新原文件而不是同名新建
-        let source = tab.path.as_ref().and_then(|p| self.cloud.file_id_for_path(p));
+        let source = tab
+            .path
+            .as_ref()
+            .and_then(|p| self.cloud.file_id_for_path(p));
         // 本地文档：带上本机路径，手动上传成功后回填映射，后续自动同步继续更新同一份云端文件
         let local_path = if source.is_none() {
             tab.path.as_ref().map(|p| p.to_string_lossy().to_string())

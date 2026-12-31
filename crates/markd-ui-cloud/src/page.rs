@@ -5,16 +5,18 @@
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Pos2, Rect,
-    Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Pos2, Rect, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
-use markd_core_cloud::model::{CloudFileMeta, OFFICIAL_PROVIDER_ID};
 use markd_core_cloud::WorkspaceState;
+use markd_core_cloud::model::{CloudFileMeta, OFFICIAL_PROVIDER_ID};
+use markd_core_cloud::worker::UploadConflictPolicy;
 use markd_core_theme::theme::Theme;
 use markd_ui_icons::icons::IconCache;
 
 use crate::state::{
-    CloudUiState, DeleteDialog, ExportFormat, ItemMenuState, TagDialog, TransferMode, split_name_ext,
+    CloudUiState, DeleteDialog, DragEntry, ExportFormat, ItemMenuState, TagDialog, TransferMode,
+    split_name_ext,
 };
 
 /// 页面里产生、需要主应用处理的动作。
@@ -53,7 +55,11 @@ fn pick_upload_files(state: &CloudUiState) -> Option<Vec<std::path::PathBuf>> {
 
 /// 两个颜色按比例混合（t=0 → a，t=1 → b）。
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    let f = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
@@ -116,7 +122,13 @@ fn fmt_time(ms: i64) -> String {
 }
 
 /// 单行省略文本布局（超宽以 … 结尾，不换行）。
-fn ellipsis_galley(ui: &Ui, text: &str, size: f32, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+fn ellipsis_galley(
+    ui: &Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::single_section(
         text.to_string(),
         TextFormat {
@@ -170,9 +182,18 @@ fn btn(
     let gap = if icon.is_some() { 5.0 } else { 0.0 };
     // 用占位色排版：真正颜色由后面 `painter.galley(..., fg)` 的 fallback 决定，
     // 否则写死白色会让浅色主题下次按钮（描边款）的白字融进白底看不见。
-    let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
+    let text_galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
     let w = (text_galley.size().x + pad_x * 2.0 + icon_w + gap).max(height);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(w, height),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     let hovered = enabled && resp.hovered();
     let down = enabled && resp.is_pointer_button_down_on();
 
@@ -205,18 +226,42 @@ fn btn(
             } else {
                 Color32::TRANSPARENT
             };
-            (base, Stroke::NONE, if hovered { theme.text } else { mix(theme.dim, theme.text, 0.35) })
+            (
+                base,
+                Stroke::NONE,
+                if hovered {
+                    theme.text
+                } else {
+                    mix(theme.dim, theme.text, 0.35)
+                },
+            )
         }
         BtnStyle::GhostDanger => {
-            let base = if hovered { alpha(RED, if is_dark(theme) { 40 } else { 26 }) } else { Color32::TRANSPARENT };
-            (base, Stroke::NONE, if hovered { RED } else { mix(theme.dim, theme.text, 0.35) })
+            let base = if hovered {
+                alpha(RED, if is_dark(theme) { 40 } else { 26 })
+            } else {
+                Color32::TRANSPARENT
+            };
+            (
+                base,
+                Stroke::NONE,
+                if hovered {
+                    RED
+                } else {
+                    mix(theme.dim, theme.text, 0.35)
+                },
+            )
         }
         BtnStyle::DangerSoft => {
             let base = alpha(RED, if hovered { 44 } else { 28 });
             (base, Stroke::NONE, RED)
         }
     };
-    let (fill, fg) = if enabled { (fill, fg) } else { (fill.gamma_multiply(0.6), fg.gamma_multiply(0.45)) };
+    let (fill, fg) = if enabled {
+        (fill, fg)
+    } else {
+        (fill.gamma_multiply(0.6), fg.gamma_multiply(0.45))
+    };
 
     if ui.is_rect_visible(rect) {
         let radius = CornerRadius::same(if small { 6 } else { 8 });
@@ -225,17 +270,27 @@ fn btn(
             painter.rect_filled(rect, radius, fill);
         }
         if stroke != Stroke::NONE {
-            let s = if enabled { stroke } else { Stroke::new(stroke.width, stroke.color.gamma_multiply(0.5)) };
+            let s = if enabled {
+                stroke
+            } else {
+                Stroke::new(stroke.width, stroke.color.gamma_multiply(0.5))
+            };
             painter.rect_stroke(rect, radius, s, StrokeKind::Inside);
         }
         let content_w = text_galley.size().x + icon_w + gap;
         let start_x = rect.center().x - content_w * 0.5;
         if let Some(key) = icon {
-            let icon_rect = Rect::from_center_size(pos2(start_x + icon_w * 0.5, rect.center().y), vec2(14.0, 14.0));
+            let icon_rect = Rect::from_center_size(
+                pos2(start_x + icon_w * 0.5, rect.center().y),
+                vec2(14.0, 14.0),
+            );
             icons.paint_ui(ui, icon_rect, key, 14.0, fg);
         }
         painter.galley(
-            pos2(start_x + icon_w + gap, rect.center().y - text_galley.size().y * 0.5),
+            pos2(
+                start_x + icon_w + gap,
+                rect.center().y - text_galley.size().y * 0.5,
+            ),
             text_galley,
             fg,
         );
@@ -262,7 +317,10 @@ fn paint_refresh_icon(
     let mut pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let a = start + sweep * i as f32 / steps as f32;
-        pts.push(pos2(center.x + a.cos() * radius, center.y + a.sin() * radius));
+        pts.push(pos2(
+            center.x + a.cos() * radius,
+            center.y + a.sin() * radius,
+        ));
     }
     let end = *pts.last().unwrap();
     let a = start + sweep;
@@ -291,7 +349,12 @@ fn refresh_icon_button(ui: &mut Ui, theme: &Theme, spin: Option<f32>) -> Respons
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().clone();
         painter.rect_filled(rect, CornerRadius::same(8), fill);
-        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, theme.border), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, theme.border),
+            StrokeKind::Inside,
+        );
         // ease-out cubic：点击瞬间快速转起，尾部缓停，整圈 360°。
         let rotation = spin
             .map(|p| {
@@ -318,13 +381,17 @@ fn input_field(
 ) -> Response {
     let (rect, outer) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let text_rect = if let Some(key) = leading_icon {
-        let icon_rect = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(14.0, 14.0));
+        let icon_rect =
+            Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(14.0, 14.0));
         if key == "search" {
             // 放大镜：圆 + 斜柄
             let c = pos2(icon_rect.center().x - 1.5, icon_rect.center().y - 1.5);
             let stroke = Stroke::new(1.5, theme.dim);
             ui.painter().circle_stroke(c, 5.0, stroke);
-            ui.painter().line_segment([pos2(c.x + 3.6, c.y + 3.6), pos2(c.x + 7.2, c.y + 7.2)], stroke);
+            ui.painter().line_segment(
+                [pos2(c.x + 3.6, c.y + 3.6), pos2(c.x + 7.2, c.y + 7.2)],
+                stroke,
+            );
         } else {
             icons.paint_ui(ui, icon_rect, key, 14.0, theme.dim);
         }
@@ -337,7 +404,8 @@ fn input_field(
         pos2(text_rect.right() - 10.0, text_rect.bottom() - 1.0),
     );
     // 先画底与描边，再让子 Ui 画文字（反过来的话底色会盖住输入内容）。
-    ui.painter().rect_filled(rect, CornerRadius::same(8), surface(theme));
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(8), surface(theme));
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(inner_rect)
@@ -363,8 +431,12 @@ fn input_field(
     } else {
         theme.border
     };
-    ui.painter()
-        .rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
     if outer.clicked() {
         resp.request_focus();
     }
@@ -376,9 +448,20 @@ fn crumb(ui: &mut Ui, theme: &Theme, label: &str, current: bool) -> Response {
     let font = FontId::proportional(13.5);
     let color = if current { theme.text } else { theme.accent };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 26.0), if current { Sense::hover() } else { Sense::click() });
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(galley.size().x + 16.0, 26.0),
+        if current {
+            Sense::hover()
+        } else {
+            Sense::click()
+        },
+    );
     if !current && resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }));
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(6),
+            alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }),
+        );
     }
     ui.painter().galley(
         pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
@@ -396,8 +479,10 @@ fn chevron(ui: &mut Ui, theme: &Theme) {
     let (rect, _) = ui.allocate_exact_size(vec2(14.0, 26.0), Sense::hover());
     let c = rect.center();
     let stroke = Stroke::new(1.3, theme.dim.gamma_multiply(0.8));
-    ui.painter().line_segment([pos2(c.x - 2.2, c.y - 4.2), pos2(c.x + 2.2, c.y)], stroke);
-    ui.painter().line_segment([pos2(c.x + 2.2, c.y), pos2(c.x - 2.2, c.y + 4.2)], stroke);
+    ui.painter()
+        .line_segment([pos2(c.x - 2.2, c.y - 4.2), pos2(c.x + 2.2, c.y)], stroke);
+    ui.painter()
+        .line_segment([pos2(c.x + 2.2, c.y), pos2(c.x - 2.2, c.y + 4.2)], stroke);
 }
 
 /// 圆角提示条（错误 / 警告）。
@@ -416,12 +501,19 @@ fn banner(ui: &mut Ui, theme: &Theme, color: Color32, text: &str, dismiss: Optio
                 let (dot, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.5, color);
                 ui.add_space(2.0);
-                let fg = if is_dark(theme) { mix(color, Color32::WHITE, 0.45) } else { color };
+                let fg = if is_dark(theme) {
+                    mix(color, Color32::WHITE, 0.45)
+                } else {
+                    color
+                };
                 ui.add(egui::Label::new(RichText::new(text).size(13.0).color(fg)).wrap());
                 if let Some(flag) = dismiss {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add(egui::Label::new(RichText::new("×").size(15.0).color(fg)).sense(Sense::click()))
+                            .add(
+                                egui::Label::new(RichText::new("×").size(15.0).color(fg))
+                                    .sense(Sense::click()),
+                            )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("关闭")
                             .clicked()
@@ -457,6 +549,21 @@ pub fn cloud_page(
             ui.set_width(ui.available_width());
             header_bar(ui, theme, icons, state, &mut actions);
             ui.add_space(12.0);
+
+            if state.is_read_only_view() {
+                let primary_name = state.provider_label(state.primary_id());
+                let mut msg = format!(
+                    "当前查看的是备份云盘「{}」（只读镜像，自动接收主云盘的同步）；如需新增 / 上传 / 重命名 / 删除，请先切回主云盘「{}」",
+                    state.active_name(),
+                    primary_name
+                );
+                if let Some(e) = state.backup_error(state.active_id()) {
+                    msg.push_str(&format!("。最近一次同步错误：{e}"));
+                }
+                let mut dismiss = false;
+                banner(ui, theme, Color32::from_rgb(217, 119, 6), &msg, Some(&mut dismiss));
+                ui.add_space(8.0);
+            }
 
             if let Some(err) = state.last_error.clone() {
                 let mut dismiss = false;
@@ -504,6 +611,22 @@ pub fn cloud_page(
             let ws = state.workspace.get(state.active_id()).cloned();
             let not_ready = matches!(ws, None | Some(WorkspaceState::NotInitialized))
                 || (state.is_official_active() && ws.is_none());
+            if not_ready && state.is_read_only_view() {
+                // 备份云盘由后台在主云盘首次复制时自动初始化，这里只读等待，不允许改配置。
+                hero_card(
+                    ui,
+                    theme,
+                    icons,
+                    "备份云盘正在等待镜像初始化",
+                    "不需要手动初始化：当主云盘上传 / 新增文件时，Markd 会自动在备份云盘创建用户云目录并同步数据。",
+                    |ui, theme, icons| {
+                        if btn(ui, theme, icons, Some("arch:cloud"), "刷新状态", BtnStyle::Secondary, 34.0).clicked() {
+                            state.refresh();
+                        }
+                    },
+                );
+                return;
+            }
             if not_ready && !state.is_official_active() {
                 let title = format!("「{}」还没有初始化用户云目录", state.active_name());
                 let dir_hint = cloud_dir_hint(state);
@@ -541,9 +664,23 @@ pub fn cloud_page(
                 return;
             }
 
-            path_bar(ui, theme, state);
-            ui.add_space(4.0);
-            list_area(ui, theme, icons, state);
+            state.ensure_folder_tree_loaded();
+            if ui.available_width() >= 920.0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    folder_sidebar(ui, theme, icons, state);
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        path_bar(ui, theme, state);
+                        ui.add_space(4.0);
+                        list_area(ui, theme, icons, state);
+                    });
+                });
+            } else {
+                path_bar(ui, theme, state);
+                ui.add_space(4.0);
+                list_area(ui, theme, icons, state);
+            }
         });
     cloud_dialogs(ui.ctx(), theme, icons, state);
     if state.folder_panel_open {
@@ -581,12 +718,18 @@ fn hero_card(
                 ui.set_width(card_w - 56.0);
                 ui.vertical_centered(|ui| {
                     let (chip, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
-                    ui.painter().rect_filled(chip, CornerRadius::same(14), alpha(theme.accent, if is_dark(theme) { 46 } else { 24 }));
+                    ui.painter().rect_filled(
+                        chip,
+                        CornerRadius::same(14),
+                        alpha(theme.accent, if is_dark(theme) { 46 } else { 24 }),
+                    );
                     icons.paint_ui(ui, chip.shrink(14.0), "arch:cloud", 24.0, theme.accent);
                     ui.add_space(12.0);
                     ui.label(RichText::new(title).size(18.0).strong().color(theme.text));
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(desc).size(13.0).color(theme.dim)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(desc).size(13.0).color(theme.dim)).wrap(),
+                    );
                     ui.add_space(16.0);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
@@ -612,8 +755,11 @@ fn header_bar(
         // 云盘图标徽标
         let (chip, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
         let dark = is_dark(theme);
-        ui.painter()
-            .rect_filled(chip, CornerRadius::same(10), alpha(theme.accent, if dark { 46 } else { 24 }));
+        ui.painter().rect_filled(
+            chip,
+            CornerRadius::same(10),
+            alpha(theme.accent, if dark { 46 } else { 24 }),
+        );
         icons.paint_ui(ui, chip.shrink(10.0), "arch:cloud", 20.0, theme.accent);
         ui.add_space(12.0);
 
@@ -625,38 +771,70 @@ fn header_bar(
         });
 
         let logged_out = state.is_official_active() && state.official.is_none();
+        let read_only = state.is_read_only_view();
         let ready = matches!(
             state.workspace.get(state.active_id()),
             Some(WorkspaceState::Ready(_))
         );
-        let can_operate = !logged_out && ready;
+        let can_operate = !logged_out && ready && !read_only;
+        let can_refresh = !logged_out && ready;
 
         // 三个文件操作按钮固定放在「当前云盘」与右侧「云功能设置」之间：
         // 即使尚未登录 / 云盘未就绪也照常显示，点击时提示先登录或初始化，避免按钮整排突然消失。
         ui.add_space(18.0);
         ui.spacing_mut().item_spacing.x = 6.0;
-        let not_ready_notice = if logged_out {
+        let not_ready_notice = if let Some(msg) = state.is_read_only_notice() {
+            msg
+        } else if logged_out {
             "请先登录 Markd 账号后再上传或新建"
         } else {
             "云盘尚未就绪，请先完成初始化"
         };
-        if btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 26.0).clicked() {
+        if btn(
+            ui,
+            theme,
+            icons,
+            Some("arch:upload-fill"),
+            "上传文件",
+            BtnStyle::Primary,
+            26.0,
+        )
+        .clicked()
+        {
             if !can_operate {
                 state.last_notice = Some(not_ready_notice.to_string());
             } else if let Some(files) = pick_upload_files(state) {
-                for f in files {
-                    state.upload_file(f);
-                }
+                state.begin_upload_files(files);
             }
         }
-        if btn(ui, theme, icons, Some("arch:folder-4-line"), "上传文件夹", BtnStyle::Secondary, 26.0).clicked() {
+        if btn(
+            ui,
+            theme,
+            icons,
+            Some("arch:folder-4-line"),
+            "上传文件夹",
+            BtnStyle::Secondary,
+            26.0,
+        )
+        .clicked()
+        {
             if !can_operate {
                 state.last_notice = Some(not_ready_notice.to_string());
             } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                state.upload_dir(dir);
+                state.begin_upload_dir(dir);
             }
         }
-        if btn(ui, theme, icons, Some("ui:add"), "新建文件夹", BtnStyle::Secondary, 26.0).clicked() {
+        if btn(
+            ui,
+            theme,
+            icons,
+            Some("ui:add"),
+            "新建文件夹",
+            BtnStyle::Secondary,
+            26.0,
+        )
+        .clicked()
+        {
             if !can_operate {
                 state.last_notice = Some(not_ready_notice.to_string());
             } else {
@@ -672,13 +850,34 @@ fn header_bar(
             ui.spacing_mut().item_spacing.x = 8.0;
             if can_operate {
                 let syncing = state.syncing || state.uploading > 0;
-                if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 32.0).clicked() && !syncing {
+                if btn(
+                    ui,
+                    theme,
+                    icons,
+                    None,
+                    "立即同步",
+                    BtnStyle::Secondary,
+                    32.0,
+                )
+                .clicked()
+                    && !syncing
+                {
                     state.sync_now();
                 }
                 sync_pill(ui, theme, state);
             }
             // 云功能设置（文档云同步 / 同步文件夹），任何状态下都可打开
-            if btn(ui, theme, icons, Some("arch:settings-3-line"), "云功能设置", BtnStyle::Secondary, 32.0).clicked() {
+            if btn(
+                ui,
+                theme,
+                icons,
+                Some("arch:settings-3-line"),
+                "云功能设置",
+                BtnStyle::Secondary,
+                32.0,
+            )
+            .clicked()
+            {
                 state.folder_panel_open = !state.folder_panel_open;
                 if state.folder_panel_open {
                     state.folder_refresh();
@@ -687,7 +886,7 @@ fn header_bar(
             // 「云功能设置」左侧的刷新按钮：始终显示，点击后重新拉取当前目录并播放旋转 + 列表淡入动效
             let spin = state.refresh_spin_progress();
             if refresh_icon_button(ui, theme, spin).clicked() {
-                if !can_operate {
+                if !can_refresh {
                     state.last_notice = Some(not_ready_notice.to_string());
                 } else {
                     state.last_error = None;
@@ -710,7 +909,11 @@ fn header_bar(
                     state.inline.search.clear();
                 }
                 if state.uploading > 0 {
-                    ui.label(RichText::new(format!("上传中 ×{}", state.uploading)).size(11.5).color(theme.accent));
+                    ui.label(
+                        RichText::new(format!("上传中 ×{}", state.uploading))
+                            .size(11.5)
+                            .color(theme.accent),
+                    );
                 }
             }
         });
@@ -719,17 +922,32 @@ fn header_bar(
 
 fn header_subtitle(theme: &Theme, state: &CloudUiState) -> String {
     let _ = theme;
-    if state.is_official_active() {
+    let role = if state.is_read_only_view() {
+        if state.is_backup_enabled(state.active_id()) {
+            "备份云盘 · 只读镜像 · "
+        } else {
+            "备份云盘 · 只读镜像 · "
+        }
+    } else {
+        "主云盘 · "
+    };
+    let body = if state.is_official_active() {
         match &state.quota {
             Some(q) => format!(
                 "Markd 官方云盘 · 已用 {} / {}",
                 human_size(q.bytes_used),
-                q.quota_bytes.map(human_size).unwrap_or_else(|| "不限量".to_string())
+                q.quota_bytes
+                    .map(human_size)
+                    .unwrap_or_else(|| "不限量".to_string())
             ),
             None => "Markd 官方云盘".to_string(),
         }
     } else {
-        let kind = match state.providers.iter().find(|(c, _)| c.id == state.active_id()) {
+        let kind = match state
+            .providers
+            .iter()
+            .find(|(c, _)| c.id == state.active_id())
+        {
             Some((cfg, _)) => match &cfg.kind {
                 markd_core_cloud::ProviderKind::LocalDir { .. } => "本地挂载目录",
                 markd_core_cloud::ProviderKind::WebDav { .. } => "WebDAV",
@@ -746,7 +964,8 @@ fn header_subtitle(theme: &Theme, state: &CloudUiState) -> String {
             .map(|(c, _)| c.prefix_parts())
             .unwrap_or_default();
         format!("{kind} · 云目录 {prefix}/users/{user_dir}")
-    }
+    };
+    format!("{role}{body}")
 }
 
 /// 当前云盘切换：无边框标题 + 弹层选择。
@@ -756,12 +975,19 @@ fn provider_switcher(
     state: &mut CloudUiState,
     actions: &mut Vec<CloudPageAction>,
 ) {
-    let mut options: Vec<(String, String)> = vec![(OFFICIAL_PROVIDER_ID.to_string(), "Markd 官方云盘".to_string())];
+    let mut options: Vec<(String, String)> = vec![(
+        OFFICIAL_PROVIDER_ID.to_string(),
+        "Markd 官方云盘".to_string(),
+    )];
     for (c, _) in &state.providers {
         options.push((c.id.clone(), c.name.clone()));
     }
     let cur = state.active_id().to_string();
-    let cur_name = state.active_name();
+    let cur_name = format!(
+        "{} · {}",
+        state.active_name(),
+        state.provider_role_label(state.active_id())
+    );
     ui.scope(|ui| {
         let hover_fill = alpha(theme.accent, 26);
         let v = &mut ui.style_mut().visuals.widgets;
@@ -777,12 +1003,29 @@ fn provider_switcher(
         ui.style_mut().spacing.combo_width = 180.0;
         egui::ComboBox::from_id_salt("cloud_active_provider")
             .height(28.0)
-            .selected_text(RichText::new(cur_name).size(17.0).strong().color(theme.text))
+            .selected_text(
+                RichText::new(cur_name)
+                    .size(17.0)
+                    .strong()
+                    .color(theme.text),
+            )
             .show_ui(ui, |ui| {
                 ui.set_min_width(200.0);
                 for (id, name) in &options {
                     let selected = *id == cur;
-                    let text = RichText::new(name).color(if selected { theme.accent } else { theme.text });
+                    let role = state.provider_role_label(id);
+                    let label = if role == "主" {
+                        format!("{name}（主云盘）")
+                    } else if role == "备份" {
+                        format!("{name}（备份 · 只读）")
+                    } else {
+                        format!("{name}（未启用备份）")
+                    };
+                    let text = RichText::new(label).color(if selected {
+                        theme.accent
+                    } else {
+                        theme.text
+                    });
                     if ui.selectable_label(selected, text).clicked() && !selected {
                         state.active_pending = Some(id.clone());
                     }
@@ -811,9 +1054,13 @@ fn sync_pill(ui: &mut Ui, theme: &Theme, state: &CloudUiState) {
     let galley = ui.painter().layout_no_wrap(text, font, color);
     let w = galley.size().x + 34.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(13),
+        alpha(color, if is_dark(theme) { 40 } else { 24 }),
+    );
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(13), alpha(color, if is_dark(theme) { 40 } else { 24 }));
-    ui.painter().circle_filled(pos2(rect.left() + 13.0, rect.center().y), 3.5, color);
+        .circle_filled(pos2(rect.left() + 13.0, rect.center().y), 3.5, color);
     ui.painter().galley(
         pos2(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -825,6 +1072,248 @@ fn sync_pill(ui: &mut Ui, theme: &Theme, state: &CloudUiState) {
 // ---------------------------------------------------------------------------
 // 工具栏
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 左侧目录树
+// ---------------------------------------------------------------------------
+
+/// 左侧目录栏：只列文件夹（根目录 + 全部云端目录），可展开 / 折叠、点击进入；
+/// 文件 / 文件夹行拖到某个目录节点上时移动到该目录。
+fn folder_sidebar(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
+    const SIDEBAR_W: f32 = 188.0;
+    let card_h = ui.available_height().max(220.0);
+    let folders = state.folder_choices.clone();
+    let cwd = state.cwd.clone();
+    let pointer = ui.ctx().pointer_interact_pos();
+    let released = ui.input(|i| i.pointer.any_released());
+    let dragging = state.drag_entry.clone();
+    let mut enter_target: Option<String> = None;
+    let mut toggle_target: Option<String> = None;
+    let mut drop_hovered: Option<String> = None;
+
+    egui::Frame::new()
+        .fill(surface(theme))
+        .stroke(Stroke::new(1.0, theme.border))
+        .corner_radius(12.0)
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            ui.set_width(SIDEBAR_W);
+            ui.set_min_height(card_h - 2.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let (head, _) = ui.allocate_exact_size(vec2(SIDEBAR_W, HEAD_H), Sense::hover());
+            ui.painter().text(
+                pos2(head.left() + PAD_X, head.center().y),
+                Align2::LEFT_CENTER,
+                "目录",
+                FontId::proportional(12.0),
+                theme.dim,
+            );
+            ui.painter().line_segment(
+                [
+                    pos2(head.left(), head.bottom()),
+                    pos2(head.right(), head.bottom()),
+                ],
+                Stroke::new(1.0, hairline(theme)),
+            );
+            let scroll_h = (ui.available_height() - 2.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("cloud_folder_sidebar")
+                .auto_shrink([false, false])
+                .max_height(scroll_h)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    let row_w = ui.available_width();
+                    // 根目录固定在最上方
+                    let (rrect, rresp) =
+                        ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                    let active = cwd.is_empty();
+                    let hovered = rresp.contains_pointer();
+                    let drop_hot = dragging.is_some()
+                        && pointer.is_some_and(|p| rrect.contains(p));
+                    if drop_hot {
+                        drop_hovered = Some(String::new());
+                    }
+                    let bg = if active {
+                        alpha(theme.accent, if is_dark(theme) { 44 } else { 22 })
+                    } else if hovered || drop_hot {
+                        hover_bg(theme)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter()
+                            .rect_filled(rrect.shrink2(vec2(5.0, 1.0)), CornerRadius::same(7), bg);
+                    }
+                    let icon_rect = Rect::from_min_size(
+                        pos2(rrect.left() + 12.0, rrect.center().y - 8.0),
+                        vec2(16.0, 16.0),
+                    );
+                    icons.paint_ui(
+                        ui,
+                        icon_rect,
+                        "arch:cloud",
+                        14.0,
+                        if active { theme.accent } else { theme.dim },
+                    );
+                    ui.painter().text(
+                        pos2(rrect.left() + 32.0, rrect.center().y),
+                        Align2::LEFT_CENTER,
+                        "根目录",
+                        FontId::proportional(13.0),
+                        if active { theme.accent } else { theme.text },
+                    );
+                    if rresp.clicked() {
+                        enter_target = Some(String::new());
+                    }
+
+                    if state.folder_choices_loading && folders.is_empty() {
+                        let (lr, _) =
+                            ui.allocate_exact_size(vec2(row_w, 30.0), Sense::hover());
+                        ui.painter().text(
+                            pos2(lr.left() + 16.0, lr.center().y),
+                            Align2::LEFT_CENTER,
+                            "正在读取目录…",
+                            FontId::proportional(12.0),
+                            theme.dim,
+                        );
+                    }
+
+                    for folder in &folders {
+                        let depth = folder.matches('/').count();
+                        // 任一祖先折叠则不显示
+                        let mut hidden = false;
+                        let mut prefix = String::new();
+                        for (i, seg) in folder.split('/').enumerate() {
+                            if i > 0 {
+                                prefix.push('/');
+                            }
+                            prefix.push_str(seg);
+                            if prefix != *folder && state.tree_collapsed.contains(&prefix) {
+                                hidden = true;
+                                break;
+                            }
+                        }
+                        if hidden {
+                            continue;
+                        }
+                        let has_children = folders
+                            .iter()
+                            .any(|f| f.starts_with(&format!("{folder}/")));
+                        let collapsed = state.tree_collapsed.contains(folder);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                        let active = cwd == *folder;
+                        let hovered = resp.contains_pointer();
+                        let drop_hot = dragging.is_some()
+                            && pointer.is_some_and(|p| rect.contains(p));
+                        if drop_hot {
+                            drop_hovered = Some(folder.clone());
+                        }
+                        let bg = if active {
+                            alpha(theme.accent, if is_dark(theme) { 44 } else { 22 })
+                        } else if hovered || drop_hot {
+                            hover_bg(theme)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        if bg != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(
+                                rect.shrink2(vec2(5.0, 1.0)),
+                                CornerRadius::same(7),
+                                bg,
+                            );
+                        }
+                        let indent = 12.0 + depth as f32 * 14.0;
+                        let mut arrow_clicked = false;
+                        if has_children {
+                            let ar = Rect::from_min_size(
+                                pos2(rect.left() + indent - 2.0, rect.center().y - 8.0),
+                                vec2(16.0, 16.0),
+                            );
+                            let aresp = ui.interact(
+                                ar,
+                                ui.scope_id().with(("cloud_tree_arrow", folder.as_str())),
+                                Sense::click(),
+                            );
+                            let c = ar.center();
+                            let stroke = Stroke::new(1.4, theme.dim);
+                            if collapsed {
+                                ui.painter().line_segment(
+                                    [pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 2.2, c.y)],
+                                    stroke,
+                                );
+                                ui.painter().line_segment(
+                                    [pos2(c.x + 2.2, c.y), pos2(c.x - 2.0, c.y + 4.0)],
+                                    stroke,
+                                );
+                            } else {
+                                ui.painter().line_segment(
+                                    [pos2(c.x - 4.0, c.y - 2.0), pos2(c.x, c.y + 2.2)],
+                                    stroke,
+                                );
+                                ui.painter().line_segment(
+                                    [pos2(c.x + 4.0, c.y - 2.0), pos2(c.x, c.y + 2.2)],
+                                    stroke,
+                                );
+                            }
+                            if aresp.clicked() {
+                                arrow_clicked = true;
+                            }
+                        }
+                        let icon_rect = Rect::from_min_size(
+                            pos2(rect.left() + indent + 14.0, rect.center().y - 8.0),
+                            vec2(16.0, 16.0),
+                        );
+                        icons.paint_ui(
+                            ui,
+                            icon_rect,
+                            "arch:folder-4-line",
+                            14.0,
+                            if active { theme.accent } else { theme.dim },
+                        );
+                        let name = folder.rsplit('/').next().unwrap_or(folder.as_str());
+                        ui.painter().text(
+                            pos2(rect.left() + indent + 34.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            FontId::proportional(12.5),
+                            if active { theme.accent } else { theme.text },
+                        );
+                        if arrow_clicked {
+                            toggle_target = Some(folder.clone());
+                        } else if resp.clicked() {
+                            enter_target = Some(folder.clone());
+                        }
+                    }
+                    ui.add_space(8.0);
+                });
+        });
+
+    if let Some(t) = toggle_target {
+        if !state.tree_collapsed.remove(&t) {
+            state.tree_collapsed.insert(t);
+        }
+    }
+    if let Some(t) = enter_target {
+        state.enter_dir(t);
+    }
+    if released {
+        state.drag_hover_target = None;
+        if let Some(entry) = state.drag_entry.take() {
+            if let Some(dest) = drop_hovered {
+                state.move_entry_to_folder(
+                    &entry.file_id,
+                    &entry.name,
+                    entry.is_dir,
+                    &entry.rel,
+                    &dest,
+                );
+            }
+        }
+    } else if dragging.is_some() {
+        state.drag_hover_target = drop_hovered;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 路径面包屑
@@ -931,7 +1420,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
 
             // 表头
             let (head_rect, _) = ui.allocate_exact_size(vec2(w, HEAD_H), Sense::hover());
-            let head_bg = if is_dark(theme) { theme.panel } else { theme.table_head };
+            let head_bg = if is_dark(theme) {
+                theme.panel
+            } else {
+                theme.table_head
+            };
             ui.painter().rect_filled(
                 head_rect,
                 CornerRadius {
@@ -945,13 +1438,46 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
             let hfont = FontId::proportional(12.0);
             let hy = head_rect.center().y;
             let hx = head_rect.left();
-            ui.painter().text(pos2(hx + PAD_X, hy), Align2::LEFT_CENTER, "名称", hfont.clone(), theme.dim);
-            ui.painter().text(pos2(hx + cols.size_x, hy), Align2::LEFT_CENTER, "大小", hfont.clone(), theme.dim);
-            ui.painter().text(pos2(hx + cols.time_x, hy), Align2::LEFT_CENTER, "修改时间", hfont.clone(), theme.dim);
-            ui.painter().text(pos2(hx + cols.status_x, hy), Align2::LEFT_CENTER, "状态", hfont.clone(), theme.dim);
-            ui.painter().text(pos2(hx + cols.actions_x, hy), Align2::LEFT_CENTER, "操作", hfont, theme.dim);
+            ui.painter().text(
+                pos2(hx + PAD_X, hy),
+                Align2::LEFT_CENTER,
+                "名称",
+                hfont.clone(),
+                theme.dim,
+            );
+            ui.painter().text(
+                pos2(hx + cols.size_x, hy),
+                Align2::LEFT_CENTER,
+                "大小",
+                hfont.clone(),
+                theme.dim,
+            );
+            ui.painter().text(
+                pos2(hx + cols.time_x, hy),
+                Align2::LEFT_CENTER,
+                "修改时间",
+                hfont.clone(),
+                theme.dim,
+            );
+            ui.painter().text(
+                pos2(hx + cols.status_x, hy),
+                Align2::LEFT_CENTER,
+                "状态",
+                hfont.clone(),
+                theme.dim,
+            );
+            ui.painter().text(
+                pos2(hx + cols.actions_x, hy),
+                Align2::LEFT_CENTER,
+                "操作",
+                hfont,
+                theme.dim,
+            );
             ui.painter().line_segment(
-                [pos2(hx, head_rect.bottom()), pos2(hx + w, head_rect.bottom())],
+                [
+                    pos2(hx, head_rect.bottom()),
+                    pos2(hx + w, head_rect.bottom()),
+                ],
                 Stroke::new(1.0, hairline(theme)),
             );
 
@@ -960,10 +1486,16 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
             let creating_file = state.inline.new_file.clone();
 
             // 加载中（正在新建文件夹 / 文件时保留列表区，让新建行立即可见）
-            if state.listing && state.files.is_empty() && creating.is_none() && creating_file.is_none() {
+            if state.listing
+                && state.files.is_empty()
+                && creating.is_none()
+                && creating_file.is_none()
+            {
                 let r = empty_box(ui, theme, icons, true, "", "", |_, _, _| {});
                 if r.secondary_clicked() {
-                    blank_menu_at = r.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                    blank_menu_at = r
+                        .interact_pointer_pos()
+                        .or_else(|| ui.ctx().pointer_latest_pos());
                 }
                 return;
             }
@@ -978,23 +1510,35 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
 
             if files.is_empty() && creating.is_none() && creating_file.is_none() {
                 let (title, desc) = if state.files.is_empty() {
-                    ("这个文件夹还是空的", "把本地 Markdown 上传到云盘，或点击下方按钮开始")
+                    (
+                        "这个文件夹还是空的",
+                        "把本地 Markdown 上传到云盘，或点击下方按钮开始",
+                    )
                 } else {
                     ("没有匹配的文件", "换个关键字试试，或清空搜索框查看全部")
                 };
                 let r = empty_box(ui, theme, icons, false, title, desc, |ui, theme, icons| {
                     if state.files.is_empty()
-                        && btn(ui, theme, icons, Some("arch:upload-fill"), "上传文件", BtnStyle::Primary, 32.0).clicked()
+                        && btn(
+                            ui,
+                            theme,
+                            icons,
+                            Some("arch:upload-fill"),
+                            "上传文件",
+                            BtnStyle::Primary,
+                            32.0,
+                        )
+                        .clicked()
                     {
                         if let Some(picked) = pick_upload_files(state) {
-                            for f in picked {
-                                state.upload_file(f);
-                            }
+                            state.begin_upload_files(picked);
                         }
                     }
                 });
                 if r.secondary_clicked() {
-                    blank_menu_at = r.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                    blank_menu_at = r
+                        .interact_pointer_pos()
+                        .or_else(|| ui.ctx().pointer_latest_pos());
                 }
                 return;
             }
@@ -1005,6 +1549,10 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
             let mut version_req: Option<(String, i64)> = None;
             let mut shortcut_click: Option<(String, bool, String)> = None;
             let mut shortcut_remove: Option<String> = None;
+            let mut drag_drop_folder: Option<String> = None;
+            let dragging_entry = state.drag_entry.clone();
+            let pointer_released = ui.input(|i| i.pointer.any_released());
+            let pointer_pos = ui.ctx().pointer_interact_pos();
 
             let scroll_h = (ui.available_height() - 2.0).max(120.0);
             let list_opacity = state.list_reveal_opacity();
@@ -1028,10 +1576,14 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                             .cloned()
                             .collect();
                         if !quick.is_empty() {
-                            let (bar, _) = ui.allocate_exact_size(vec2(row_w, 40.0), Sense::hover());
+                            let (bar, _) =
+                                ui.allocate_exact_size(vec2(row_w, 40.0), Sense::hover());
                             let painter = ui.painter();
                             painter.line_segment(
-                                [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
+                                [
+                                    pos2(bar.left(), bar.bottom()),
+                                    pos2(bar.right(), bar.bottom()),
+                                ],
                                 Stroke::new(1.0, hairline(theme)),
                             );
                             painter.text(
@@ -1076,7 +1628,8 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                     pos2(cr.right() - 18.0, cr.center().y - 8.0),
                                     vec2(16.0, 16.0),
                                 );
-                                let xid = egui::Id::unique(("cloud_shortcut_x", s.file_id.as_str()));
+                                let xid =
+                                    egui::Id::unique(("cloud_shortcut_x", s.file_id.as_str()));
                                 let xresp = ui.interact(xr, xid, Sense::click());
                                 let xc = if xresp.hovered() { RED } else { theme.dim };
                                 let c = xr.center();
@@ -1091,7 +1644,8 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                 if xresp.clicked() {
                                     shortcut_remove = Some(s.file_id.clone());
                                 } else if resp.clicked() {
-                                    shortcut_click = Some((s.file_id.clone(), s.is_dir, s.rel.clone()));
+                                    shortcut_click =
+                                        Some((s.file_id.clone(), s.is_dir, s.rel.clone()));
                                 }
                                 x += cw + 6.0;
                             }
@@ -1134,9 +1688,38 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     for (idx, f) in files.iter().enumerate() {
                         let is_dir = f.is_dir();
                         let (rect, row_resp) =
-                            ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click());
+                            ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click_and_drag());
+                        if row_resp.drag_started() {
+                            state.drag_entry = Some(DragEntry {
+                                file_id: f.file_id.clone(),
+                                name: f.name.clone(),
+                                is_dir,
+                                rel: state.rel_in_cwd(&f.name),
+                            });
+                        }
+                        if row_resp.dragged() {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        }
+                        let drop_hot = is_dir
+                            && dragging_entry
+                                .as_ref()
+                                .is_some_and(|d| d.file_id != f.file_id)
+                            && pointer_pos.is_some_and(|p| rect.contains(p));
+                        if drop_hot {
+                            ui.painter().rect_filled(
+                                rect.shrink2(vec2(5.0, 1.5)),
+                                CornerRadius::same(8),
+                                alpha(theme.accent, if is_dark(theme) { 60 } else { 32 }),
+                            );
+                            if pointer_released {
+                                drag_drop_folder = Some(state.rel_in_cwd(&f.name));
+                            }
+                        }
                         if row_resp.secondary_clicked() {
-                            if let Some(pos) = row_resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos()) {
+                            if let Some(pos) = row_resp
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_latest_pos())
+                            {
                                 item_menu_at = Some(ItemMenuState {
                                     file_id: f.file_id.clone(),
                                     name: f.name.clone(),
@@ -1159,7 +1742,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                         let mut row_disabled_click = false;
 
                         // 名称列
-                        let renamed = state.inline.rename.clone().filter(|(id, _)| *id == f.file_id);
+                        let renamed = state
+                            .inline
+                            .rename
+                            .clone()
+                            .filter(|(id, _)| *id == f.file_id);
                         if let Some((_, cur)) = renamed {
                             row_disabled_click = true;
                             let mut buf = cur;
@@ -1169,7 +1756,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                 pos2(rect.left() + PAD_X + edit_w, rect.center().y + 15.0),
                             );
                             // 先画底与描边，再让子 Ui 画文字
-                            ui.painter().rect_filled(box_rect, CornerRadius::same(8), surface(theme));
+                            ui.painter().rect_filled(
+                                box_rect,
+                                CornerRadius::same(8),
+                                surface(theme),
+                            );
                             let inner = box_rect.shrink2(vec2(8.0, 1.0));
                             let mut child = ui.new_child(
                                 UiBuilder::new()
@@ -1210,7 +1801,18 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                     .layout(Layout::left_to_right(Align::Center)),
                             );
                             child2.spacing_mut().item_spacing.x = 4.0;
-                            if btn(&mut child2, theme, icons, None, "保存", BtnStyle::Primary, 26.0).clicked() || enter {
+                            if btn(
+                                &mut child2,
+                                theme,
+                                icons,
+                                None,
+                                "保存",
+                                BtnStyle::Primary,
+                                26.0,
+                            )
+                            .clicked()
+                                || enter
+                            {
                                 let t = buf.trim().to_string();
                                 if !t.is_empty() && t != f.name {
                                     state.rename_entry(&f.file_id, t);
@@ -1218,7 +1820,18 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                 state.inline.rename = None;
                                 action_taken = true;
                             }
-                            if btn(&mut child2, theme, icons, None, "取消", BtnStyle::Ghost, 26.0).clicked() || esc {
+                            if btn(
+                                &mut child2,
+                                theme,
+                                icons,
+                                None,
+                                "取消",
+                                BtnStyle::Ghost,
+                                26.0,
+                            )
+                            .clicked()
+                                || esc
+                            {
                                 state.inline.rename = None;
                                 action_taken = true;
                             }
@@ -1229,7 +1842,13 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                 vec2(20.0, 20.0),
                             );
                             if is_dir {
-                                icons.paint_ui(ui, icon_rect, "arch:folder-4-line", 19.0, theme.accent);
+                                icons.paint_ui(
+                                    ui,
+                                    icon_rect,
+                                    "arch:folder-4-line",
+                                    19.0,
+                                    theme.accent,
+                                );
                             } else if f.name.to_ascii_lowercase().ends_with(".md")
                                 || f.name.to_ascii_lowercase().ends_with(".markdown")
                             {
@@ -1253,17 +1872,27 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                             };
                             let name_w = (cols.name_w - 34.0).max(60.0);
                             let name_color = if is_dir { theme.text } else { theme.text };
-                            let galley = ellipsis_galley(ui, &f.name, 14.0, name_color, name_w - 74.0);
+                            let galley =
+                                ellipsis_galley(ui, &f.name, 14.0, name_color, name_w - 74.0);
                             let name_x = rect.left() + PAD_X + 26.0;
                             ui.painter().galley(
                                 pos2(name_x, rect.center().y - galley.size().y * 0.5),
                                 galley.clone(),
                                 name_color,
                             );
-                            let tag_suffix = state.file_tags.get(&f.file_id).map(|tags| {
-                                let shown: Vec<String> = tags.iter().take(2).map(|t| format!("#{t}")).collect();
-                                if shown.is_empty() { String::new() } else { format!("  {}", shown.join(" ")) }
-                            }).unwrap_or_default();
+                            let tag_suffix = state
+                                .file_tags
+                                .get(&f.file_id)
+                                .map(|tags| {
+                                    let shown: Vec<String> =
+                                        tags.iter().take(2).map(|t| format!("#{t}")).collect();
+                                    if shown.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("  {}", shown.join(" "))
+                                    }
+                                })
+                                .unwrap_or_default();
                             if !suffix.is_empty() || !tag_suffix.is_empty() {
                                 let text = format!("{suffix}{tag_suffix}");
                                 let col = if progress.is_some() || pending {
@@ -1284,7 +1913,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                         }
 
                         // 大小
-                        let size_text = if is_dir { "—".to_string() } else { human_size(f.size) };
+                        let size_text = if is_dir {
+                            "—".to_string()
+                        } else {
+                            human_size(f.size)
+                        };
                         ui.painter().text(
                             pos2(rect.left() + cols.size_x, rect.center().y),
                             Align2::LEFT_CENTER,
@@ -1308,7 +1941,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                             } else {
                                 ("仅云端", theme.dim)
                             };
-                            let g = ui.painter().layout_no_wrap(txt.to_string(), FontId::proportional(11.5), color);
+                            let g = ui.painter().layout_no_wrap(
+                                txt.to_string(),
+                                FontId::proportional(11.5),
+                                color,
+                            );
                             let pill_w = g.size().x + 18.0;
                             let pill = Rect::from_min_size(
                                 pos2(rect.left() + cols.status_x, rect.center().y - 10.0),
@@ -1337,33 +1974,97 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                                 .layout(Layout::right_to_left(Align::Center)),
                         );
                         act_ui.spacing_mut().item_spacing.x = 2.0;
-                        let confirm = state.inline.delete_confirm.as_deref() == Some(f.file_id.as_str());
+                        let confirm =
+                            state.inline.delete_confirm.as_deref() == Some(f.file_id.as_str());
                         if confirm {
-                            if btn(&mut act_ui, theme, icons, None, "确认删除", BtnStyle::DangerSoft, 26.0).clicked() {
+                            if btn(
+                                &mut act_ui,
+                                theme,
+                                icons,
+                                None,
+                                "确认删除",
+                                BtnStyle::DangerSoft,
+                                26.0,
+                            )
+                            .clicked()
+                            {
                                 delete_id = Some(f.file_id.clone());
                                 state.inline.delete_confirm = None;
                                 action_taken = true;
                             }
-                            if btn(&mut act_ui, theme, icons, None, "取消", BtnStyle::Ghost, 26.0).clicked() {
+                            if btn(
+                                &mut act_ui,
+                                theme,
+                                icons,
+                                None,
+                                "取消",
+                                BtnStyle::Ghost,
+                                26.0,
+                            )
+                            .clicked()
+                            {
                                 state.inline.delete_confirm = None;
                                 action_taken = true;
                             }
                         } else {
-                            if btn(&mut act_ui, theme, icons, None, "删除", BtnStyle::GhostDanger, 26.0).clicked() {
+                            if btn(
+                                &mut act_ui,
+                                theme,
+                                icons,
+                                None,
+                                "删除",
+                                BtnStyle::GhostDanger,
+                                26.0,
+                            )
+                            .clicked()
+                            {
                                 state.inline.delete_confirm = Some(f.file_id.clone());
                                 action_taken = true;
                             }
-                            if btn(&mut act_ui, theme, icons, None, "重命名", BtnStyle::Ghost, 26.0).clicked() {
+                            if btn(
+                                &mut act_ui,
+                                theme,
+                                icons,
+                                None,
+                                "重命名",
+                                BtnStyle::Ghost,
+                                26.0,
+                            )
+                            .clicked()
+                            {
                                 state.inline.rename = Some((f.file_id.clone(), f.name.clone()));
                                 action_taken = true;
                             }
-                            if !is_dir && btn(&mut act_ui, theme, icons, None, "下载到…", BtnStyle::Ghost, 26.0).clicked() {
+                            if !is_dir
+                                && btn(
+                                    &mut act_ui,
+                                    theme,
+                                    icons,
+                                    None,
+                                    "下载到…",
+                                    BtnStyle::Ghost,
+                                    26.0,
+                                )
+                                .clicked()
+                            {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                     state.download_to(&f.file_id, dir);
                                 }
                                 action_taken = true;
                             }
-                            if !is_dir && f.rev > 1 && btn(&mut act_ui, theme, icons, None, "历史", BtnStyle::Ghost, 26.0).clicked() {
+                            if !is_dir
+                                && f.rev > 1
+                                && btn(
+                                    &mut act_ui,
+                                    theme,
+                                    icons,
+                                    None,
+                                    "历史",
+                                    BtnStyle::Ghost,
+                                    26.0,
+                                )
+                                .clicked()
+                            {
                                 version_req = Some((f.file_id.clone(), f.rev - 1));
                                 action_taken = true;
                             }
@@ -1394,13 +2095,29 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     let used = ui.min_rect().height();
                     let remain = (scroll_h - used).max(0.0);
                     if remain > 1.0 {
-                        let (_, blank) = ui.allocate_exact_size(vec2(row_w, remain), Sense::click());
+                        let (_, blank) =
+                            ui.allocate_exact_size(vec2(row_w, remain), Sense::click());
                         if blank.secondary_clicked() {
-                            blank_menu_at = blank.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                            blank_menu_at = blank
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_latest_pos());
                         }
                     }
                 });
 
+            if let Some(dest) = drag_drop_folder {
+                if let Some(entry) = state.drag_entry.take() {
+                    state.move_entry_to_folder(
+                        &entry.file_id,
+                        &entry.name,
+                        entry.is_dir,
+                        &entry.rel,
+                        &dest,
+                    );
+                }
+            } else if pointer_released {
+                state.drag_entry = None;
+            }
             if let Some(fid) = shortcut_remove {
                 state.remove_shortcut(&fid);
             }
@@ -1440,7 +2157,8 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
     }
     let has_clipboard = state.cloud_clipboard.is_some();
     if let Some(pos) = state.blank_menu {
-        let (action, keep_open) = blank_context_menu(ui.ctx(), theme, pos, just_opened, has_clipboard);
+        let (action, keep_open) =
+            blank_context_menu(ui.ctx(), theme, pos, just_opened, has_clipboard);
         if !keep_open {
             state.blank_menu = None;
         }
@@ -1456,14 +2174,12 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                 }
                 BlankMenuAction::UploadFile => {
                     if let Some(picked) = pick_upload_files(state) {
-                        for f in picked {
-                            state.upload_file(f);
-                        }
+                        state.begin_upload_files(picked);
                     }
                 }
                 BlankMenuAction::UploadFolder => {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        state.upload_dir(dir);
+                        state.begin_upload_dir(dir);
                     }
                 }
                 BlankMenuAction::Refresh => {
@@ -1525,15 +2241,27 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     }
                 }
                 ItemMenuAction::CopyLink => {
-                    let link = format!("markd://cloud/{}/{}", state.active_id(), encode_link_path(&menu.rel));
+                    let link = format!(
+                        "markd://cloud/{}/{}",
+                        state.active_id(),
+                        encode_link_path(&menu.rel)
+                    );
                     ui.ctx().copy_text(link.clone());
                     state.last_notice = Some(format!("已复制链接：{link}"));
                 }
                 ItemMenuAction::OtherDevice => {
-                    let link = format!("markd://cloud/{}/{}", state.active_id(), encode_link_path(&menu.rel));
+                    let link = format!(
+                        "markd://cloud/{}/{}",
+                        state.active_id(),
+                        encode_link_path(&menu.rel)
+                    );
                     state.last_notice = Some(format!(
                         "在其他设备打开 Markd 云盘，进入「{}」查看「{}」（{}）",
-                        if state.cwd.is_empty() { "根目录" } else { &state.cwd },
+                        if state.cwd.is_empty() {
+                            "根目录"
+                        } else {
+                            &state.cwd
+                        },
                         menu.name,
                         link
                     ));
@@ -1542,10 +2270,20 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     state.open_history(&menu.file_id, &menu.name);
                 }
                 ItemMenuAction::Move => {
-                    state.open_transfer_dialog(TransferMode::Move, &menu.file_id, &menu.name, menu.is_dir);
+                    state.open_transfer_dialog(
+                        TransferMode::Move,
+                        &menu.file_id,
+                        &menu.name,
+                        menu.is_dir,
+                    );
                 }
                 ItemMenuAction::CopyTo => {
-                    state.open_transfer_dialog(TransferMode::Copy, &menu.file_id, &menu.name, menu.is_dir);
+                    state.open_transfer_dialog(
+                        TransferMode::Copy,
+                        &menu.file_id,
+                        &menu.name,
+                        menu.is_dir,
+                    );
                 }
                 ItemMenuAction::AddToSync => {
                     if let Some(local) = rfd::FileDialog::new().pick_folder() {
@@ -1554,7 +2292,10 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                             menu.rel.clone()
                         } else {
                             // 文件：同步其所在目录
-                            menu.rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
+                            menu.rel
+                                .rsplit_once('/')
+                                .map(|(p, _)| p.to_string())
+                                .unwrap_or_default()
                         };
                         state.folder_add(pid, cloud_root, local.to_string_lossy().to_string());
                         state.last_notice = Some(format!("已添加到同步文件夹：{}", menu.name));
@@ -1566,7 +2307,8 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                 ItemMenuAction::ShortcutDesktop => {
                     match create_desktop_shortcut(&menu, state.active_id()) {
                         Ok(path) => {
-                            state.last_notice = Some(format!("已创建桌面快捷方式：{}", path.display()));
+                            state.last_notice =
+                                Some(format!("已创建桌面快捷方式：{}", path.display()));
                         }
                         Err(e) => {
                             state.last_error = Some(format!("创建桌面快捷方式失败：{e}"));
@@ -1574,7 +2316,11 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
                     }
                 }
                 ItemMenuAction::Tags => {
-                    let draft = state.file_tags.get(&menu.file_id).map(|t| t.join(" ")).unwrap_or_default();
+                    let draft = state
+                        .file_tags
+                        .get(&menu.file_id)
+                        .map(|t| t.join(" "))
+                        .unwrap_or_default();
                     state.tag_dialog = Some(TagDialog {
                         file_id: menu.file_id.clone(),
                         name: menu.name.clone(),
@@ -1644,8 +2390,18 @@ fn empty_box(
         return bg_resp;
     }
     let (chip, _) = child.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
-    child.painter().rect_filled(chip, CornerRadius::same(14), alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }));
-    icons.paint_ui(&mut child, chip.shrink(14.0), "arch:cloud", 24.0, theme.accent);
+    child.painter().rect_filled(
+        chip,
+        CornerRadius::same(14),
+        alpha(theme.accent, if is_dark(theme) { 40 } else { 22 }),
+    );
+    icons.paint_ui(
+        &mut child,
+        chip.shrink(14.0),
+        "arch:cloud",
+        24.0,
+        theme.accent,
+    );
     child.add_space(12.0);
     child.label(RichText::new(title).size(15.0).strong().color(theme.text));
     child.add_space(4.0);
@@ -1659,21 +2415,44 @@ fn cloud_dir_hint(state: &CloudUiState) -> String {
     if state.is_official_active() {
         format!("官方云盘 · 账号独立目录 · 设备 {}", state.device_id())
     } else {
-        match state.providers.iter().find(|(c, _)| c.id == state.active_id()) {
+        match state
+            .providers
+            .iter()
+            .find(|(c, _)| c.id == state.active_id())
+        {
             Some((cfg, _)) => {
                 let (prefix, user_dir) = cfg.prefix_parts();
                 match &cfg.kind {
                     markd_core_cloud::ProviderKind::LocalDir { root, .. } => {
-                        format!("{}/{}/users/{}/notes", root.trim_end_matches('/'), prefix, user_dir)
+                        format!(
+                            "{}/{}/users/{}/notes",
+                            root.trim_end_matches('/'),
+                            prefix,
+                            user_dir
+                        )
                     }
                     markd_core_cloud::ProviderKind::WebDav { endpoint, root, .. } => {
-                        format!("{}/{}/{}/users/{}/notes", endpoint.trim_end_matches('/'), root.trim_matches('/'), prefix, user_dir)
+                        format!(
+                            "{}/{}/{}/users/{}/notes",
+                            endpoint.trim_end_matches('/'),
+                            root.trim_matches('/'),
+                            prefix,
+                            user_dir
+                        )
                     }
-                    markd_core_cloud::ProviderKind::S3 { endpoint, bucket, .. } => {
+                    markd_core_cloud::ProviderKind::S3 {
+                        endpoint, bucket, ..
+                    } => {
                         format!("s3://{bucket}/{prefix}/users/{user_dir}/notes  ({endpoint})")
                     }
                     markd_core_cloud::ProviderKind::Sftp { endpoint, root, .. } => {
-                        format!("{}/{}/{}/users/{}/notes", endpoint, root.trim_matches('/'), prefix, user_dir)
+                        format!(
+                            "{}/{}/{}/users/{}/notes",
+                            endpoint,
+                            root.trim_matches('/'),
+                            prefix,
+                            user_dir
+                        )
                     }
                     markd_core_cloud::ProviderKind::Official { .. } => String::new(),
                 }
@@ -1682,7 +2461,6 @@ fn cloud_dir_hint(state: &CloudUiState) -> String {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // 云功能设置弹窗（文档云同步 / 同步文件夹）
@@ -1781,10 +2559,15 @@ fn settings_card(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
 
 /// 小标签胶囊（如「自动上云」）。
 fn tag_pill(ui: &mut Ui, theme: &Theme, text: &str, color: Color32) {
-    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(10.5), color);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(10.5), color);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 17.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(4), alpha(color, if is_dark(theme) { 40 } else { 24 }));
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(4),
+        alpha(color, if is_dark(theme) { 40 } else { 24 }),
+    );
     ui.painter().galley(
         pos2(rect.left() + 6.0, rect.center().y - g.size().y * 0.5),
         g,
@@ -1797,7 +2580,12 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
     settings_card(ui, theme, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
-            ui.label(RichText::new("文档云同步").size(14.0).strong().color(theme.text));
+            ui.label(
+                RichText::new("文档云同步")
+                    .size(14.0)
+                    .strong()
+                    .color(theme.text),
+            );
             tag_pill(ui, theme, "自动上云", theme.accent);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let cur = state.doc_sync_enabled;
@@ -1814,12 +2602,28 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
                     v.open.weak_bg_fill = hover_bg(theme);
                     egui::ComboBox::from_id_salt("cloud_doc_sync_switch")
                         .width(60.0)
-                        .selected_text(RichText::new(if cur { "已开启  ⌄" } else { "已关闭  ⌄" }).size(12.5).color(color))
+                        .selected_text(
+                            RichText::new(if cur {
+                                "已开启  ⌄"
+                            } else {
+                                "已关闭  ⌄"
+                            })
+                            .size(12.5)
+                            .color(color),
+                        )
                         .show_ui(ui, |ui| {
-                            if ui.selectable_label(cur, RichText::new("已开启").color(theme.text)).clicked() && !cur {
+                            if ui
+                                .selectable_label(cur, RichText::new("已开启").color(theme.text))
+                                .clicked()
+                                && !cur
+                            {
                                 state.set_doc_sync(true);
                             }
-                            if ui.selectable_label(!cur, RichText::new("已关闭").color(theme.text)).clicked() && cur {
+                            if ui
+                                .selectable_label(!cur, RichText::new("已关闭").color(theme.text))
+                                .clicked()
+                                && cur
+                            {
                                 state.set_doc_sync(false);
                             }
                         });
@@ -1859,10 +2663,26 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
                     v.open.weak_bg_fill = hover_bg(theme);
                     egui::ComboBox::from_id_salt("cloud_doc_sync_interval")
                         .width(74.0)
-                        .selected_text(RichText::new(format!("{label}  ⌄")).size(12.0).color(theme.text))
+                        .selected_text(
+                            RichText::new(format!("{label}  ⌄"))
+                                .size(12.0)
+                                .color(theme.text),
+                        )
                         .show_ui(ui, |ui| {
-                            for (secs, txt) in [(30u64, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟")] {
-                                if ui.selectable_label(cur == secs, RichText::new(txt).color(theme.text)).clicked() && cur != secs {
+                            for (secs, txt) in [
+                                (30u64, "30 秒"),
+                                (60, "1 分钟"),
+                                (300, "5 分钟"),
+                                (900, "15 分钟"),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        cur == secs,
+                                        RichText::new(txt).color(theme.text),
+                                    )
+                                    .clicked()
+                                    && cur != secs
+                                {
                                     state.set_doc_sync_interval(secs);
                                 }
                             }
@@ -1870,21 +2690,46 @@ fn doc_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut 
                 });
             });
         });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("默认同步目录").size(11.5).color(theme.dim));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut state.doc_sync_folder)
+                    .hint_text("本地文档（留空 = 根目录）")
+                    .desired_width(150.0),
+            );
+            if resp.changed() {
+                state.mark_doc_sync_folder_changed();
+            }
+            ui.label(RichText::new("新文档首次同步").size(11.0).color(theme.dim));
+        });
         ui.add_space(9.0);
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, hairline(theme)));
+        ui.painter().line_segment(
+            [line.left_center(), line.right_center()],
+            Stroke::new(1.0, hairline(theme)),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             let (r, _) = ui.allocate_exact_size(vec2(15.0, 16.0), Sense::hover());
             icons.paint_ui(ui, r.shrink(1.0), "arch:cloud", 13.0, theme.accent);
             ui.label(RichText::new("上传到").size(11.5).color(theme.dim));
-            ui.label(RichText::new(state.active_name()).size(11.5).color(theme.text));
+            ui.label(
+                RichText::new(state.active_name())
+                    .size(11.5)
+                    .color(theme.text),
+            );
             ui.label(RichText::new(" / 我的设备").size(11.5).color(theme.dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let dev = state.device_id();
                 let short: String = dev.chars().take(8).collect();
-                ui.label(RichText::new(format!("设备 {short}")).size(11.0).color(theme.dim));
+                ui.label(
+                    RichText::new(format!("设备 {short}"))
+                        .size(11.0)
+                        .color(theme.dim),
+                );
             });
         });
     });
@@ -1900,7 +2745,12 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         let header_resp = ui
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
-                ui.label(RichText::new("同步文件夹").size(14.0).strong().color(theme.text));
+                ui.label(
+                    RichText::new("同步文件夹")
+                        .size(14.0)
+                        .strong()
+                        .color(theme.text),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (status, color) = if total == 0 {
                         ("未开启".to_string(), theme.dim)
@@ -1953,16 +2803,26 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                     icons.paint_ui(ui, r.shrink(1.0), "arch:folder-4-line", 17.0, theme.accent);
                     ui.label(RichText::new("同步文件夹").size(13.0).color(theme.text));
                     ui.label(
-                        RichText::new(if total == 0 { "未开启".to_string() } else { format!("{total} 个文件夹") })
-                            .size(12.0)
-                            .color(theme.dim),
+                        RichText::new(if total == 0 {
+                            "未开启".to_string()
+                        } else {
+                            format!("{total} 个文件夹")
+                        })
+                        .size(12.0)
+                        .color(theme.dim),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (cr, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
                         let c = cr.center();
                         let stroke = Stroke::new(1.4, theme.dim);
-                        ui.painter().line_segment([pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 2.2, c.y)], stroke);
-                        ui.painter().line_segment([pos2(c.x + 2.2, c.y), pos2(c.x - 2.0, c.y + 4.0)], stroke);
+                        ui.painter().line_segment(
+                            [pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 2.2, c.y)],
+                            stroke,
+                        );
+                        ui.painter().line_segment(
+                            [pos2(c.x + 2.2, c.y), pos2(c.x - 2.0, c.y + 4.0)],
+                            stroke,
+                        );
                     });
                 })
                 .response
@@ -1981,7 +2841,11 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         // 已有链接
         if links.is_empty() {
             egui::Frame::new()
-                .fill(if is_dark(theme) { theme.panel } else { theme.table_head })
+                .fill(if is_dark(theme) {
+                    theme.panel
+                } else {
+                    theme.table_head
+                })
                 .corner_radius(8.0)
                 .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
@@ -1991,9 +2855,11 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                         let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                         icons.paint_ui(ui, r.shrink(2.0), "arch:folder-4-line", 14.0, theme.accent);
                         ui.label(
-                            RichText::new("还没有关联的文件夹，在下方选择本地文件夹和云端目录即可开启。")
-                                .size(12.0)
-                                .color(theme.dim),
+                            RichText::new(
+                                "还没有关联的文件夹，在下方选择本地文件夹和云端目录即可开启。",
+                            )
+                            .size(12.0)
+                            .color(theme.dim),
                         );
                     });
                 });
@@ -2009,19 +2875,33 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
         // 新增关联表单
         ui.add_space(10.0);
         let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().line_segment([sep.left_center(), sep.right_center()], Stroke::new(1.0, hairline(theme)));
+        ui.painter().line_segment(
+            [sep.left_center(), sep.right_center()],
+            Stroke::new(1.0, hairline(theme)),
+        );
         ui.add_space(9.0);
-        ui.label(RichText::new("新增同步文件夹").size(12.0).strong().color(theme.text));
+        ui.label(
+            RichText::new("新增同步文件夹")
+                .size(12.0)
+                .strong()
+                .color(theme.text),
+        );
         ui.add_space(6.0);
 
-        let mut options: Vec<(String, String)> = vec![(OFFICIAL_PROVIDER_ID.to_string(), "Markd 官方云盘".to_string())];
+        let mut options: Vec<(String, String)> = vec![(
+            OFFICIAL_PROVIDER_ID.to_string(),
+            "Markd 官方云盘".to_string(),
+        )];
         for (c, _) in &state.providers {
             options.push((c.id.clone(), c.name.clone()));
         }
         if state.folder_draft_provider.is_empty() {
             state.folder_draft_provider = state.active_id().to_string();
         }
-        if !options.iter().any(|(id, _)| *id == state.folder_draft_provider) {
+        if !options
+            .iter()
+            .any(|(id, _)| *id == state.folder_draft_provider)
+        {
             state.folder_draft_provider = options[0].0.clone();
         }
         let form_w = ui.available_width();
@@ -2050,7 +2930,13 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                         .show_ui(ui, |ui| {
                             for (id, name) in &options {
                                 let selected = *id == state.folder_draft_provider;
-                                if ui.selectable_label(selected, RichText::new(name).color(theme.text)).clicked() {
+                                if ui
+                                    .selectable_label(
+                                        selected,
+                                        RichText::new(name).color(theme.text),
+                                    )
+                                    .clicked()
+                                {
                                     state.folder_draft_provider = id.clone();
                                 }
                             }
@@ -2092,7 +2978,17 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                 Some("arch:hard-drive-3-line"),
                 icons,
             );
-            if btn(ui, theme, icons, Some("arch:folder-open-line"), "选择文件夹…", BtnStyle::Secondary, 30.0).clicked() {
+            if btn(
+                ui,
+                theme,
+                icons,
+                Some("arch:folder-open-line"),
+                "选择文件夹…",
+                BtnStyle::Secondary,
+                30.0,
+            )
+            .clicked()
+            {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     state.folder_draft_local = dir.to_string_lossy().to_string();
                     if state.folder_draft_cloud.trim().is_empty() {
@@ -2123,7 +3019,17 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
             ui.spacing_mut().item_spacing.x = 7.0;
             let can_add = local_ok;
             ui.add_enabled_ui(can_add, |ui| {
-                if btn(ui, theme, icons, Some("arch:cloud"), "开启同步", BtnStyle::Primary, 30.0).clicked() {
+                if btn(
+                    ui,
+                    theme,
+                    icons,
+                    Some("arch:cloud"),
+                    "开启同步",
+                    BtnStyle::Primary,
+                    30.0,
+                )
+                .clicked()
+                {
                     let provider = state.folder_draft_provider.clone();
                     let cloud = state.folder_draft_cloud.trim().to_string();
                     state.folder_add(provider, cloud, local_trim.clone());
@@ -2136,7 +3042,11 @@ fn folder_sync_card(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &m
                 state.folder_draft_local.clear();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("自动每 10 秒巡检一次，也可随时手动立即同步").size(11.0).color(theme.dim));
+                ui.label(
+                    RichText::new("自动每 10 秒巡检一次，也可随时手动立即同步")
+                        .size(11.0)
+                        .color(theme.dim),
+                );
             });
         });
     });
@@ -2165,7 +3075,11 @@ fn folder_link_row(
     let paused = !link.enabled;
 
     egui::Frame::new()
-        .fill(if is_dark(theme) { theme.panel } else { theme.table_head })
+        .fill(if is_dark(theme) {
+            theme.panel
+        } else {
+            theme.table_head
+        })
         .stroke(Stroke::new(1.0, hairline(theme)))
         .corner_radius(8.0)
         .inner_margin(Margin::symmetric(10, 9))
@@ -2175,66 +3089,122 @@ fn folder_link_row(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(r, CornerRadius::same(7), alpha(theme.accent, if is_dark(theme) { 44 } else { 24 }));
-                icons.paint_ui(ui, r.shrink(5.0), "arch:folder-4-line", 16.0, if paused { theme.dim } else { theme.accent });
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::same(7),
+                    alpha(theme.accent, if is_dark(theme) { 44 } else { 24 }),
+                );
+                icons.paint_ui(
+                    ui,
+                    r.shrink(5.0),
+                    "arch:folder-4-line",
+                    16.0,
+                    if paused { theme.dim } else { theme.accent },
+                );
                 // 左侧文字列固定宽度，给右侧操作按钮留出空间，避免长路径把按钮挤到文字上
-                let confirming_now = state.folder_confirm_remove.as_deref() == Some(link.id.as_str());
+                let confirming_now =
+                    state.folder_confirm_remove.as_deref() == Some(link.id.as_str());
                 let actions_w = if confirming_now { 136.0 } else { 190.0 };
                 let text_w = (ui.available_width() - actions_w - 4.0).max(140.0);
-                ui.allocate_ui_with_layout(vec2(text_w, 34.0), Layout::top_down(Align::LEFT), |ui| {
-                    ui.set_width(text_w);
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.add(
-                            egui::Label::new(RichText::new(ellipsis_str(&local_name, 16)).size(13.0).strong().color(theme.text))
+                ui.allocate_ui_with_layout(
+                    vec2(text_w, 34.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.set_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(ellipsis_str(&local_name, 16))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(theme.text),
+                                )
                                 .truncate(),
+                            );
+                            let (tag, color) = if paused {
+                                ("已暂停", theme.dim)
+                            } else if item.syncing {
+                                ("同步中…", theme.accent)
+                            } else if item.last_sync_ms == 0 {
+                                ("等待首次同步", theme.accent)
+                            } else if item.ok {
+                                ("已同步", GREEN)
+                            } else {
+                                ("同步异常", RED)
+                            };
+                            tag_pill(ui, theme, tag, color);
+                        });
+                        let path_line = format!(
+                            "本地 {}  ⇄  云端 {} / {}",
+                            ellipsis_str(&link.local_root, 20),
+                            provider_name,
+                            cloud_display
                         );
-                        let (tag, color) = if paused {
-                            ("已暂停", theme.dim)
-                        } else if item.syncing {
-                            ("同步中…", theme.accent)
-                        } else if item.last_sync_ms == 0 {
-                            ("等待首次同步", theme.accent)
-                        } else if item.ok {
-                            ("已同步", GREEN)
-                        } else {
-                            ("同步异常", RED)
-                        };
-                        tag_pill(ui, theme, tag, color);
-                    });
-                    let path_line = format!(
-                        "本地 {}  ⇄  云端 {} / {}",
-                        ellipsis_str(&link.local_root, 20),
-                        provider_name,
-                        cloud_display
-                    );
-                    ui.add(
-                        egui::Label::new(RichText::new(ellipsis_str(&path_line, 48)).size(11.0).color(theme.dim))
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(ellipsis_str(&path_line, 48))
+                                    .size(11.0)
+                                    .color(theme.dim),
+                            )
                             .truncate(),
-                    );
-                });
+                        );
+                    },
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
-                    let confirming = state.folder_confirm_remove.as_deref() == Some(link.id.as_str());
+                    let confirming =
+                        state.folder_confirm_remove.as_deref() == Some(link.id.as_str());
                     if confirming {
-                        if btn(ui, theme, icons, None, "确认解除", BtnStyle::DangerSoft, 24.0).clicked() {
+                        if btn(
+                            ui,
+                            theme,
+                            icons,
+                            None,
+                            "确认解除",
+                            BtnStyle::DangerSoft,
+                            24.0,
+                        )
+                        .clicked()
+                        {
                             state.folder_remove(&link.id);
                         }
                         if btn(ui, theme, icons, None, "取消", BtnStyle::Ghost, 24.0).clicked() {
                             state.folder_confirm_remove = None;
                         }
                     } else {
-                        if btn(ui, theme, icons, None, "解除关联", BtnStyle::GhostDanger, 24.0).clicked() {
+                        if btn(
+                            ui,
+                            theme,
+                            icons,
+                            None,
+                            "解除关联",
+                            BtnStyle::GhostDanger,
+                            24.0,
+                        )
+                        .clicked()
+                        {
                             state.folder_confirm_remove = Some(link.id.clone());
                         }
                         let toggle_label = if paused { "恢复" } else { "暂停" };
-                        if btn(ui, theme, icons, None, toggle_label, BtnStyle::Ghost, 24.0).clicked() {
+                        if btn(ui, theme, icons, None, toggle_label, BtnStyle::Ghost, 24.0)
+                            .clicked()
+                        {
                             state.folder_set_enabled(&link.id, paused);
                         }
                         ui.add_enabled_ui(!item.syncing, |ui| {
-                            if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 24.0).clicked() {
+                            if btn(
+                                ui,
+                                theme,
+                                icons,
+                                None,
+                                "立即同步",
+                                BtnStyle::Secondary,
+                                24.0,
+                            )
+                            .clicked()
+                            {
                                 state.folder_sync_now(&link.id);
                             }
                         });
@@ -2247,7 +3217,14 @@ fn folder_link_row(
                 let (color, text) = if paused {
                     (
                         theme.dim,
-                        format!("已暂停自动同步 · 最近一次：{}", if item.summary.is_empty() { "尚未同步".into() } else { item.summary.clone() }),
+                        format!(
+                            "已暂停自动同步 · 最近一次：{}",
+                            if item.summary.is_empty() {
+                                "尚未同步".into()
+                            } else {
+                                item.summary.clone()
+                            }
+                        ),
                     )
                 } else if item.syncing {
                     (theme.accent, "正在对齐本地与云端…".to_string())
@@ -2280,7 +3257,6 @@ fn ellipsis_str(s: &str, max_chars: usize) -> String {
     out
 }
 
-
 #[derive(Clone, Copy)]
 enum BlankMenuAction {
     Paste,
@@ -2303,7 +3279,10 @@ fn export_cloud_file(menu: &ItemMenuState, format: ExportFormat, state: &mut Clo
         .save_file();
     let Some(mut dst) = picked else { return };
     if dst.extension().is_none() {
-        let mut name = dst.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+        let mut name = dst
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_default();
         name.push(".");
         name.push(format.ext());
         dst.set_file_name(name);
@@ -2327,7 +3306,10 @@ fn encode_link_path(rel: &str) -> String {
 }
 
 /// 在桌面创建一个 Markdown 快捷方式（指向云盘逻辑路径），重名自动加序号。
-fn create_desktop_shortcut(menu: &ItemMenuState, provider_id: &str) -> std::io::Result<std::path::PathBuf> {
+fn create_desktop_shortcut(
+    menu: &ItemMenuState,
+    provider_id: &str,
+) -> std::io::Result<std::path::PathBuf> {
     let desktop = std::env::var_os("HOME")
         .map(|h| std::path::PathBuf::from(h).join("Desktop"))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "未找到桌面目录"))?;
@@ -2340,7 +3322,11 @@ fn create_desktop_shortcut(menu: &ItemMenuState, provider_id: &str) -> std::io::
         path = desktop.join(format!("{base} {n}.md"));
         n += 1;
     }
-    let link = format!("markd://cloud/{}/{}", provider_id, encode_link_path(&menu.rel));
+    let link = format!(
+        "markd://cloud/{}/{}",
+        provider_id,
+        encode_link_path(&menu.rel)
+    );
     let body = format!(
         "# {} 的云盘快捷方式\n\n[在 Markd 云盘中打开]({})\n\n- 云盘位置：`{}`\n- 类型：{}\n",
         menu.name,
@@ -2366,12 +3352,26 @@ fn blank_context_menu(
     let est_h: f32 = PAD * 2.0 + ITEM_H * item_count + 11.0;
     let screen = ctx.viewport_rect();
     let pos = pos2(
-        click_pos.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0)),
-        click_pos.y.clamp(screen.top() + 8.0, (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0)),
+        click_pos.x.clamp(
+            screen.left() + 8.0,
+            (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0),
+        ),
+        click_pos.y.clamp(
+            screen.top() + 8.0,
+            (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0),
+        ),
     );
     let dark = is_dark(theme);
-    let fill = if dark { Color32::from_rgb(30, 32, 37) } else { Color32::WHITE };
-    let border = if dark { Color32::from_rgb(58, 63, 76) } else { Color32::from_rgb(224, 228, 236) };
+    let fill = if dark {
+        Color32::from_rgb(30, 32, 37)
+    } else {
+        Color32::WHITE
+    };
+    let border = if dark {
+        Color32::from_rgb(58, 63, 76)
+    } else {
+        Color32::from_rgb(224, 228, 236)
+    };
     let mut action: Option<BlankMenuAction> = None;
     let area = egui::Area::new(egui::Id::unique("cloud_blank_context_menu"))
         .order(egui::Order::Foreground)
@@ -2429,9 +3429,13 @@ fn blank_context_menu(
                         action = Some(BlankMenuAction::UploadFolder);
                     }
                     // 分隔线
-                    let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
+                    let (sep, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
                     ui.painter().line_segment(
-                        [pos2(sep.left() + 2.0, sep.center().y), pos2(sep.right() - 2.0, sep.center().y)],
+                        [
+                            pos2(sep.left() + 2.0, sep.center().y),
+                            pos2(sep.right() - 2.0, sep.center().y),
+                        ],
                         Stroke::new(1.0, hairline(theme)),
                     );
                     if item(ui, "刷新") {
@@ -2521,72 +3525,169 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
     let st = Stroke::new(1.4, color);
     match kind {
         CtxIcon::Copy | CtxIcon::CopyTo => {
-            let back = Rect::from_center_size(c + vec2(-s * 0.22, -s * 0.22), vec2(s * 1.25, s * 1.25));
-            let front = Rect::from_center_size(c + vec2(s * 0.22, s * 0.22), vec2(s * 1.25, s * 1.25));
+            let back =
+                Rect::from_center_size(c + vec2(-s * 0.22, -s * 0.22), vec2(s * 1.25, s * 1.25));
+            let front =
+                Rect::from_center_size(c + vec2(s * 0.22, s * 0.22), vec2(s * 1.25, s * 1.25));
             p.rect_stroke(back, CornerRadius::same(2), st, StrokeKind::Middle);
             p.rect_stroke(front, CornerRadius::same(2), st, StrokeKind::Middle);
         }
         CtxIcon::Rename => {
-            p.line_segment([c + vec2(-s * 0.62, s * 0.62), c + vec2(s * 0.55, -s * 0.55)], st);
-            p.line_segment([c + vec2(s * 0.25, -s * 0.62), c + vec2(s * 0.62, -s * 0.25)], st);
-            p.line_segment([c + vec2(-s * 0.62, s * 0.62), c + vec2(-s * 0.28, s * 0.52)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.62, s * 0.62), c + vec2(s * 0.55, -s * 0.55)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.25, -s * 0.62), c + vec2(s * 0.62, -s * 0.25)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.62, s * 0.62), c + vec2(-s * 0.28, s * 0.52)],
+                st,
+            );
         }
         CtxIcon::Share | CtxIcon::Shortcut => {
             // 方框 + 右上箭头
-            p.line_segment([c + vec2(-s * 0.55, -s * 0.15), c + vec2(-s * 0.55, s * 0.55)], st);
-            p.line_segment([c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)], st);
-            p.line_segment([c + vec2(s * 0.15, s * 0.55), c + vec2(s * 0.15, s * 0.1)], st);
-            p.line_segment([c + vec2(-s * 0.1, -s * 0.55), c + vec2(s * 0.55, -s * 0.55)], st);
-            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)], st);
-            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)], st);
+            p.line_segment(
+                [
+                    c + vec2(-s * 0.55, -s * 0.15),
+                    c + vec2(-s * 0.55, s * 0.55),
+                ],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.15, s * 0.55), c + vec2(s * 0.15, s * 0.1)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.1, -s * 0.55), c + vec2(s * 0.55, -s * 0.55)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)],
+                st,
+            );
         }
         CtxIcon::Open => {
             // 方框 + 斜箭头（打开）
-            p.line_segment([c + vec2(-s * 0.55, -s * 0.15), c + vec2(-s * 0.55, s * 0.55)], st);
-            p.line_segment([c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)], st);
-            p.line_segment([c + vec2(s * 0.15, s * 0.55), c + vec2(s * 0.15, s * 0.1)], st);
-            p.line_segment([c + vec2(-s * 0.1, -s * 0.55), c + vec2(s * 0.55, -s * 0.55)], st);
-            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)], st);
-            p.line_segment([c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)], st);
+            p.line_segment(
+                [
+                    c + vec2(-s * 0.55, -s * 0.15),
+                    c + vec2(-s * 0.55, s * 0.55),
+                ],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.55, s * 0.55), c + vec2(s * 0.15, s * 0.55)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.15, s * 0.55), c + vec2(s * 0.15, s * 0.1)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.1, -s * 0.55), c + vec2(s * 0.55, -s * 0.55)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.55, -s * 0.55), c + vec2(s * 0.55, s * 0.1)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.55, -s * 0.55), c + vec2(-s * 0.05, s * 0.05)],
+                st,
+            );
         }
         CtxIcon::Preview => {
             // 文档 + 放大镜
             let doc = Rect::from_center_size(c + vec2(-s * 0.12, 0.0), vec2(s * 1.15, s * 1.35));
             p.rect_stroke(doc, CornerRadius::same(2), st, StrokeKind::Middle);
-            p.line_segment([c + vec2(-s * 0.25, -s * 0.25), c + vec2(s * 0.1, -s * 0.25)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.25, -s * 0.25), c + vec2(s * 0.1, -s * 0.25)],
+                st,
+            );
             p.line_segment([c + vec2(-s * 0.25, 0.0), c + vec2(s * 0.05, 0.0)], st);
             p.circle_stroke(c + vec2(s * 0.35, s * 0.35), s * 0.32, st);
-            p.line_segment([c + vec2(s * 0.55, s * 0.55), c + vec2(s * 0.78, s * 0.78)], st);
+            p.line_segment(
+                [c + vec2(s * 0.55, s * 0.55), c + vec2(s * 0.78, s * 0.78)],
+                st,
+            );
         }
         CtxIcon::Convert => {
             // 双向箭头（转换）
-            p.line_segment([c + vec2(-s * 0.62, -s * 0.28), c + vec2(s * 0.62, -s * 0.28)], st);
-            p.line_segment([c + vec2(s * 0.32, -s * 0.55), c + vec2(s * 0.62, -s * 0.28)], st);
+            p.line_segment(
+                [
+                    c + vec2(-s * 0.62, -s * 0.28),
+                    c + vec2(s * 0.62, -s * 0.28),
+                ],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.32, -s * 0.55), c + vec2(s * 0.62, -s * 0.28)],
+                st,
+            );
             p.line_segment([c + vec2(s * 0.32, 0.0), c + vec2(s * 0.62, -s * 0.28)], st);
-            p.line_segment([c + vec2(-s * 0.62, s * 0.28), c + vec2(s * 0.62, s * 0.28)], st);
-            p.line_segment([c + vec2(-s * 0.32, 0.0), c + vec2(-s * 0.62, s * 0.28)], st);
-            p.line_segment([c + vec2(-s * 0.32, s * 0.55), c + vec2(-s * 0.62, s * 0.28)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.62, s * 0.28), c + vec2(s * 0.62, s * 0.28)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.32, 0.0), c + vec2(-s * 0.62, s * 0.28)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.32, s * 0.55), c + vec2(-s * 0.62, s * 0.28)],
+                st,
+            );
         }
         CtxIcon::Download => {
             p.line_segment([c + vec2(0.0, -s * 0.62), c + vec2(0.0, s * 0.22)], st);
-            p.line_segment([c + vec2(-s * 0.36, -s * 0.14), c + vec2(0.0, s * 0.22)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.36, -s * 0.14), c + vec2(0.0, s * 0.22)],
+                st,
+            );
             p.line_segment([c + vec2(s * 0.36, -s * 0.14), c + vec2(0.0, s * 0.22)], st);
-            p.line_segment([c + vec2(-s * 0.55, s * 0.36), c + vec2(-s * 0.55, s * 0.6)], st);
-            p.line_segment([c + vec2(-s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.6)], st);
-            p.line_segment([c + vec2(s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.36)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.55, s * 0.36), c + vec2(-s * 0.55, s * 0.6)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.6)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.55, s * 0.6), c + vec2(s * 0.55, s * 0.36)],
+                st,
+            );
         }
         CtxIcon::Link => {
             // 两节相扣的链环
             p.circle_stroke(c + vec2(-s * 0.28, s * 0.28), s * 0.35, st);
             p.circle_stroke(c + vec2(s * 0.28, -s * 0.28), s * 0.35, st);
-            p.line_segment([c + vec2(-s * 0.1, s * 0.1), c + vec2(s * 0.1, -s * 0.1)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.1, s * 0.1), c + vec2(s * 0.1, -s * 0.1)],
+                st,
+            );
         }
         CtxIcon::Devices => {
             // 显示器 + 手机
-            let mon = Rect::from_center_size(c + vec2(-s * 0.16, -s * 0.1), vec2(s * 1.15, s * 0.85));
+            let mon =
+                Rect::from_center_size(c + vec2(-s * 0.16, -s * 0.1), vec2(s * 1.15, s * 0.85));
             p.rect_stroke(mon, CornerRadius::same(1), st, StrokeKind::Middle);
-            p.line_segment([c + vec2(-s * 0.16, s * 0.32), c + vec2(-s * 0.16, s * 0.62)], st);
-            let phone = Rect::from_center_size(c + vec2(s * 0.62, s * 0.38), vec2(s * 0.42, s * 0.72));
+            p.line_segment(
+                [c + vec2(-s * 0.16, s * 0.32), c + vec2(-s * 0.16, s * 0.62)],
+                st,
+            );
+            let phone =
+                Rect::from_center_size(c + vec2(s * 0.62, s * 0.38), vec2(s * 0.42, s * 0.72));
             p.rect_stroke(phone, CornerRadius::same(1), st, StrokeKind::Middle);
         }
         CtxIcon::History => {
@@ -2599,7 +3700,13 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
             p.line_segment([c + vec2(-s * 0.6, 0.0), c + vec2(s * 0.45, 0.0)], st);
             p.line_segment([c + vec2(s * 0.15, -s * 0.32), c + vec2(s * 0.48, 0.0)], st);
             p.line_segment([c + vec2(s * 0.15, s * 0.32), c + vec2(s * 0.48, 0.0)], st);
-            p.line_segment([c + vec2(-s * 0.55, -s * 0.55), c + vec2(-s * 0.55, s * 0.55)], st);
+            p.line_segment(
+                [
+                    c + vec2(-s * 0.55, -s * 0.55),
+                    c + vec2(-s * 0.55, s * 0.55),
+                ],
+                st,
+            );
         }
         CtxIcon::Add => {
             p.line_segment([c + vec2(-s * 0.55, 0.0), c + vec2(s * 0.55, 0.0)], st);
@@ -2620,11 +3727,32 @@ fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32) {
             p.circle_filled(c + vec2(s * 0.28, -s * 0.28), 1.5, color);
         }
         CtxIcon::Delete => {
-            p.line_segment([c + vec2(-s * 0.55, -s * 0.42), c + vec2(s * 0.55, -s * 0.42)], st);
-            p.line_segment([c + vec2(-s * 0.2, -s * 0.55), c + vec2(s * 0.2, -s * 0.55)], st);
-            p.line_segment([c + vec2(-s * 0.42, -s * 0.42), c + vec2(-s * 0.34, s * 0.58)], st);
-            p.line_segment([c + vec2(s * 0.42, -s * 0.42), c + vec2(s * 0.34, s * 0.58)], st);
-            p.line_segment([c + vec2(-s * 0.34, s * 0.58), c + vec2(s * 0.34, s * 0.58)], st);
+            p.line_segment(
+                [
+                    c + vec2(-s * 0.55, -s * 0.42),
+                    c + vec2(s * 0.55, -s * 0.42),
+                ],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.2, -s * 0.55), c + vec2(s * 0.2, -s * 0.55)],
+                st,
+            );
+            p.line_segment(
+                [
+                    c + vec2(-s * 0.42, -s * 0.42),
+                    c + vec2(-s * 0.34, s * 0.58),
+                ],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.42, -s * 0.42), c + vec2(s * 0.34, s * 0.58)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(-s * 0.34, s * 0.58), c + vec2(s * 0.34, s * 0.58)],
+                st,
+            );
         }
     }
 }
@@ -2644,12 +3772,26 @@ fn item_context_menu(
     let est_h = PAD * 2.0 + 54.0 + seps * SEP_H + rows * ITEM_H;
     let screen = ctx.viewport_rect();
     let pos = pos2(
-        menu.pos.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0)),
-        menu.pos.y.clamp(screen.top() + 8.0, (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0)),
+        menu.pos.x.clamp(
+            screen.left() + 8.0,
+            (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0),
+        ),
+        menu.pos.y.clamp(
+            screen.top() + 8.0,
+            (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0),
+        ),
     );
     let dark = is_dark(theme);
-    let fill = if dark { Color32::from_rgb(30, 32, 37) } else { Color32::WHITE };
-    let border = if dark { Color32::from_rgb(58, 63, 76) } else { Color32::from_rgb(224, 228, 236) };
+    let fill = if dark {
+        Color32::from_rgb(30, 32, 37)
+    } else {
+        Color32::WHITE
+    };
+    let border = if dark {
+        Color32::from_rgb(58, 63, 76)
+    } else {
+        Color32::from_rgb(224, 228, 236)
+    };
     let hover_fill = if dark {
         Color32::from_rgba_unmultiplied(255, 255, 255, 16)
     } else {
@@ -2684,42 +3826,68 @@ fn item_context_menu(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let bw = (inner_w - 8.0) / 3.0;
-                        let mut quick = |ui: &mut Ui, kind: CtxIcon, label: &str, act: ItemMenuAction| {
-                            let (r, resp) = ui.allocate_exact_size(vec2(bw, 54.0), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, CornerRadius::same(7), hover_fill);
-                            }
-                            let ir = Rect::from_center_size(pos2(r.center().x, r.top() + 19.0), vec2(20.0, 20.0));
-                            paint_ctx_icon(ui, ir, kind, theme.text);
-                            ui.painter().text(
-                                pos2(r.center().x, r.top() + 40.0),
-                                Align2::CENTER_CENTER,
-                                label,
-                                FontId::proportional(11.5),
-                                theme.text,
-                            );
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                action = Some(act);
-                            }
-                        };
+                        let mut quick =
+                            |ui: &mut Ui, kind: CtxIcon, label: &str, act: ItemMenuAction| {
+                                let (r, resp) =
+                                    ui.allocate_exact_size(vec2(bw, 54.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.painter()
+                                        .rect_filled(r, CornerRadius::same(7), hover_fill);
+                                }
+                                let ir = Rect::from_center_size(
+                                    pos2(r.center().x, r.top() + 19.0),
+                                    vec2(20.0, 20.0),
+                                );
+                                paint_ctx_icon(ui, ir, kind, theme.text);
+                                ui.painter().text(
+                                    pos2(r.center().x, r.top() + 40.0),
+                                    Align2::CENTER_CENTER,
+                                    label,
+                                    FontId::proportional(11.5),
+                                    theme.text,
+                                );
+                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    action = Some(act);
+                                }
+                            };
                         quick(ui, CtxIcon::Copy, "复制", ItemMenuAction::Copy);
                         quick(ui, CtxIcon::Rename, "重命名", ItemMenuAction::Rename);
                         quick(ui, CtxIcon::Share, "分享", ItemMenuAction::Share);
                     });
                     let sep = |ui: &mut Ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), SEP_H), Sense::hover());
+                        let (r, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), SEP_H), Sense::hover());
                         ui.painter().line_segment(
-                            [pos2(r.left() + 2.0, r.center().y), pos2(r.right() - 2.0, r.center().y)],
+                            [
+                                pos2(r.left() + 2.0, r.center().y),
+                                pos2(r.right() - 2.0, r.center().y),
+                            ],
                             Stroke::new(1.0, hairline(theme)),
                         );
                     };
-                    let draw_row = |ui: &mut Ui, icon: CtxIcon, label: &str, arrow: bool, danger: bool| -> Response {
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ITEM_H), Sense::click());
+                    let draw_row = |ui: &mut Ui,
+                                    icon: CtxIcon,
+                                    label: &str,
+                                    arrow: bool,
+                                    danger: bool|
+                     -> Response {
+                        let (r, resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), ITEM_H),
+                            Sense::click(),
+                        );
                         if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(6), hover_fill);
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(6), hover_fill);
                         }
-                        let ir = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(17.0, 17.0));
-                        let col = if danger && resp.hovered() { RED } else { theme.text };
+                        let ir = Rect::from_center_size(
+                            pos2(r.left() + 16.0, r.center().y),
+                            vec2(17.0, 17.0),
+                        );
+                        let col = if danger && resp.hovered() {
+                            RED
+                        } else {
+                            theme.text
+                        };
                         paint_ctx_icon(ui, ir, icon, col);
                         ui.painter().text(
                             pos2(r.left() + 32.0, r.center().y),
@@ -2731,8 +3899,10 @@ fn item_context_menu(
                         if arrow {
                             let c = pos2(r.right() - 13.0, r.center().y);
                             let st = Stroke::new(1.3, theme.dim);
-                            ui.painter().line_segment([c + vec2(-2.5, -4.0), c + vec2(1.5, 0.0)], st);
-                            ui.painter().line_segment([c + vec2(1.5, 0.0), c + vec2(-2.5, 4.0)], st);
+                            ui.painter()
+                                .line_segment([c + vec2(-2.5, -4.0), c + vec2(1.5, 0.0)], st);
+                            ui.painter()
+                                .line_segment([c + vec2(1.5, 0.0), c + vec2(-2.5, 4.0)], st);
                         }
                         resp.on_hover_cursor(CursorIcon::PointingHand)
                     };
@@ -2759,7 +3929,10 @@ fn item_context_menu(
                         }
                         let r = draw_row(ui, CtxIcon::Add, "添加到", true, false);
                         if r.hovered() || r.clicked() {
-                            hover_sub = Some(SubState { kind: SubKind::AddTo, anchor_top: r.rect.top() });
+                            hover_sub = Some(SubState {
+                                kind: SubKind::AddTo,
+                                anchor_top: r.rect.top(),
+                            });
                         }
                         let r = draw_row(ui, CtxIcon::Tag, "标签", false, false);
                         if r.clicked() {
@@ -2782,7 +3955,10 @@ fn item_context_menu(
                         sep(ui);
                         let r = draw_row(ui, CtxIcon::Convert, "导出转换", true, false);
                         if r.hovered() || r.clicked() {
-                            hover_sub = Some(SubState { kind: SubKind::Export, anchor_top: r.rect.top() });
+                            hover_sub = Some(SubState {
+                                kind: SubKind::Export,
+                                anchor_top: r.rect.top(),
+                            });
                         }
                         sep(ui);
                         let r = draw_row(ui, CtxIcon::Download, "下载", false, false);
@@ -2813,7 +3989,10 @@ fn item_context_menu(
                         }
                         let r = draw_row(ui, CtxIcon::Add, "添加到", true, false);
                         if r.hovered() || r.clicked() {
-                            hover_sub = Some(SubState { kind: SubKind::AddTo, anchor_top: r.rect.top() });
+                            hover_sub = Some(SubState {
+                                kind: SubKind::AddTo,
+                                anchor_top: r.rect.top(),
+                            });
                         }
                         let r = draw_row(ui, CtxIcon::Tag, "标签", false, false);
                         if r.clicked() {
@@ -2821,7 +4000,10 @@ fn item_context_menu(
                         }
                         let r = draw_row(ui, CtxIcon::Shortcut, "添加快捷方式到", true, false);
                         if r.hovered() || r.clicked() {
-                            hover_sub = Some(SubState { kind: SubKind::Shortcut, anchor_top: r.rect.top() });
+                            hover_sub = Some(SubState {
+                                kind: SubKind::Shortcut,
+                                anchor_top: r.rect.top(),
+                            });
                         }
                         sep(ui);
                         let r = draw_row(ui, CtxIcon::Delete, "删除文件", false, true);
@@ -2847,10 +4029,12 @@ fn item_context_menu(
             SubKind::AddTo => SUB_PAD * 2.0 + SUB_ITEM_H,
             SubKind::Shortcut => SUB_PAD * 2.0 + SUB_ITEM_H * 2.0,
         };
-        let sx = (main_rect.right() - 3.0).min((screen.right() - SUB_W - 8.0).max(screen.left() + 8.0));
-        let sy = st
-            .anchor_top
-            .clamp(screen.top() + 8.0, (screen.bottom() - sub_h - 8.0).max(screen.top() + 8.0));
+        let sx =
+            (main_rect.right() - 3.0).min((screen.right() - SUB_W - 8.0).max(screen.left() + 8.0));
+        let sy = st.anchor_top.clamp(
+            screen.top() + 8.0,
+            (screen.bottom() - sub_h - 8.0).max(screen.top() + 8.0),
+        );
         let sub_area = egui::Area::new(egui::Id::unique("cloud_item_submenu_area"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(sx, sy))
@@ -2864,7 +4048,12 @@ fn item_context_menu(
                         offset: [0, 5],
                         blur: 16,
                         spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 40 }),
+                        color: Color32::from_rgba_unmultiplied(
+                            0,
+                            0,
+                            0,
+                            if dark { 110 } else { 40 },
+                        ),
                     })
                     .show(ui, |ui| {
                         ui.set_width(SUB_W - SUB_PAD * 2.0);
@@ -2875,7 +4064,8 @@ fn item_context_menu(
                                 Sense::click(),
                             );
                             if resp.hovered() {
-                                ui.painter().rect_filled(r, CornerRadius::same(6), hover_fill);
+                                ui.painter()
+                                    .rect_filled(r, CornerRadius::same(6), hover_fill);
                             }
                             ui.painter().text(
                                 pos2(r.left() + 14.0, r.center().y),
@@ -2935,7 +4125,382 @@ fn item_context_menu(
 }
 
 /// 云盘页弹窗：移动到 / 复制到 目标选择、删除确认、标签编辑。
-fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, state: &mut CloudUiState) {
+/// 编辑器标签页首次手动上传本地文档时，全应用范围显示的「上传到」确认面板。
+/// 默认填充设置里的默认同步目录，用户可改到任意云盘文件夹或现场新建。
+pub fn tab_upload_dialog(
+    ctx: &egui::Context,
+    theme: &Theme,
+    icons: &mut IconCache,
+    state: &mut CloudUiState,
+) {
+    let Some(dlg) = state.tab_upload_dialog.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut cancel = false;
+    let mut confirm = false;
+    let mut target = dlg.target_parent.clone();
+    let mut new_folder = dlg.new_folder.clone();
+    let mut new_fresh = dlg.new_folder_fresh;
+    let mut create_folder: Option<String> = None;
+    let choices = state.folder_choices.clone();
+    let loading = state.folder_choices_loading;
+    egui::Window::new("上传到云盘")
+        .id(egui::Id::unique("cloud_tab_upload_dialog"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(440.0)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(
+                RichText::new(format!("要上传：「{}」", dlg.name))
+                    .size(13.0)
+                    .color(theme.text),
+            );
+            ui.add_space(4.0);
+            let target_label = if target.is_empty() {
+                "根目录".to_string()
+            } else {
+                format!("根目录 / {}", target.replace('/', " / "))
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("目标位置：").size(12.0).color(theme.dim));
+                ui.label(
+                    RichText::new(target_label)
+                        .size(12.0)
+                        .strong()
+                        .color(theme.accent),
+                );
+            });
+            ui.add_space(8.0);
+            if loading {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme.accent));
+                    ui.label(
+                        RichText::new("正在读取云盘目录…")
+                            .size(12.0)
+                            .color(theme.dim),
+                    );
+                });
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("cloud_tab_upload_folders")
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    if ui.selectable_label(target.is_empty(), "根目录").clicked() {
+                        target.clear();
+                    }
+                    for f in &choices {
+                        let depth = f.matches('/').count();
+                        let name = f.rsplit('/').next().unwrap_or(f.as_str());
+                        let pad = "    ".repeat(depth);
+                        let label = format!("{pad}{name}");
+                        if ui.selectable_label(target == *f, label).clicked() {
+                            target = f.clone();
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+            if btn(
+                ui,
+                theme,
+                icons,
+                Some("ui:add"),
+                "在此新建文件夹",
+                BtnStyle::Secondary,
+                26.0,
+            )
+            .clicked()
+            {
+                new_folder = Some(String::new());
+                new_fresh = true;
+            }
+            if let Some(mut nf) = new_folder.clone() {
+                let mut cancel_nf = false;
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut nf)
+                            .hint_text("新文件夹名称")
+                            .desired_width(220.0),
+                    );
+                    if new_fresh {
+                        resp.request_focus();
+                        new_fresh = false;
+                    }
+                    let submitted =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (btn(ui, theme, icons, None, "创建", BtnStyle::Primary, 26.0).clicked()
+                        || submitted)
+                        && !nf.trim().is_empty()
+                    {
+                        create_folder = Some(nf.trim().to_string());
+                    }
+                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 26.0).clicked() {
+                        cancel_nf = true;
+                    }
+                });
+                if cancel_nf {
+                    new_folder = None;
+                    new_fresh = false;
+                } else if create_folder.is_none() {
+                    new_folder = Some(nf);
+                }
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("上传后，这篇文档之后的自动同步会继续更新这里选中的云端文件。")
+                    .size(11.5)
+                    .color(theme.dim),
+            );
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn(ui, theme, icons, None, "上传到此处", BtnStyle::Primary, 30.0).clicked() {
+                    confirm = true;
+                }
+                if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if !open || cancel {
+        state.tab_upload_dialog = None;
+    } else if let Some(d) = state.tab_upload_dialog.as_mut() {
+        d.target_parent = target.clone();
+        d.new_folder = new_folder.clone();
+        d.new_folder_fresh = new_fresh;
+        if let Some(name) = create_folder {
+            let _ = state.create_folder_in_tab_upload_dialog(&name);
+        } else if confirm {
+            state.confirm_tab_upload_dialog();
+        }
+    }
+}
+
+fn cloud_dialogs(
+    ctx: &egui::Context,
+    theme: &Theme,
+    icons: &mut IconCache,
+    state: &mut CloudUiState,
+) {
+    // 上传到文件夹（手动上传确认）
+    if let Some(dlg) = state.upload_dialog.clone() {
+        let mut open = true;
+        let mut cancel = false;
+        let mut confirm = false;
+        let mut target = dlg.target_parent.clone();
+        let mut keep_root = dlg.keep_root_folder;
+        let mut conflict = dlg.conflict;
+        let mut new_folder = dlg.new_folder.clone();
+        let mut new_fresh = dlg.new_folder_fresh;
+        let mut create_folder: Option<String> = None;
+        let choices = state.folder_choices.clone();
+        let loading = state.folder_choices_loading;
+        let has_dir = dlg.sources.iter().any(|p| p.is_dir());
+        let file_count = dlg
+            .sources
+            .iter()
+            .filter(|p| p.is_file())
+            .count();
+        let dir_count = dlg.sources.iter().filter(|p| p.is_dir()).count();
+        let summary = if has_dir {
+            if dir_count == 1 && file_count == 0 {
+                let name = dlg
+                    .sources
+                    .first()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "文件夹".into());
+                format!("文件夹「{name}」")
+            } else {
+                format!("{file_count} 个文件、{dir_count} 个文件夹")
+            }
+        } else {
+            format!("{file_count} 个文件")
+        };
+        egui::Window::new("上传到文件夹")
+            .id(egui::Id::unique("cloud_upload_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(460.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    RichText::new(format!("要上传：{summary}"))
+                        .size(13.0)
+                        .color(theme.text),
+                );
+                ui.add_space(4.0);
+                let target_label = if target.is_empty() {
+                    "根目录".to_string()
+                } else {
+                    format!("根目录 / {}", target.replace('/', " / "))
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("目标位置：").size(12.0).color(theme.dim));
+                    ui.label(
+                        RichText::new(target_label)
+                            .size(12.0)
+                            .strong()
+                            .color(theme.accent),
+                    );
+                });
+                ui.add_space(8.0);
+                if loading {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(theme.accent));
+                        ui.label(
+                            RichText::new("正在读取云盘目录…")
+                                .size(12.0)
+                                .color(theme.dim),
+                        );
+                    });
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("cloud_upload_folders")
+                    .max_height(210.0)
+                    .show(ui, |ui| {
+                        if ui.selectable_label(target.is_empty(), "根目录").clicked() {
+                            target.clear();
+                        }
+                        for f in &choices {
+                            let depth = f.matches('/').count();
+                            let name = f.rsplit('/').next().unwrap_or(f.as_str());
+                            let pad = "    ".repeat(depth);
+                            let label = format!("{pad}{name}");
+                            if ui.selectable_label(target == *f, label).clicked() {
+                                target = f.clone();
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if btn(
+                        ui,
+                        theme,
+                        icons,
+                        Some("ui:add"),
+                        "在此新建文件夹",
+                        BtnStyle::Secondary,
+                        26.0,
+                    )
+                    .clicked()
+                    {
+                        new_folder = Some(String::new());
+                        new_fresh = true;
+                    }
+                });
+                if let Some(mut nf) = new_folder.clone() {
+                    let mut cancel_nf = false;
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut nf)
+                                .hint_text("新文件夹名称")
+                                .desired_width(220.0),
+                        );
+                        if new_fresh {
+                            resp.request_focus();
+                            new_fresh = false;
+                        }
+                        let submitted =
+                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (btn(ui, theme, icons, None, "创建", BtnStyle::Primary, 26.0).clicked()
+                            || submitted)
+                            && !nf.trim().is_empty()
+                        {
+                            create_folder = Some(nf.trim().to_string());
+                        }
+                        if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 26.0)
+                            .clicked()
+                        {
+                            cancel_nf = true;
+                        }
+                    });
+                    if cancel_nf {
+                        new_folder = None;
+                        new_fresh = false;
+                    } else if create_folder.is_none() {
+                        new_folder = Some(nf);
+                    }
+                }
+                ui.add_space(8.0);
+                if has_dir {
+                    ui.checkbox(
+                        &mut keep_root,
+                        "保留本地文件夹名称（例如上传「项目A」会放到 目标/项目A/…）",
+                    );
+                    ui.add_space(4.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("同名文件：").size(12.0).color(theme.dim));
+                    egui::ComboBox::from_id_salt("cloud_upload_conflict")
+                        .width(150.0)
+                        .selected_text(match conflict {
+                            UploadConflictPolicy::KeepBoth => "保留两者（自动编号）",
+                            UploadConflictPolicy::Overwrite => "覆盖已有文件",
+                            UploadConflictPolicy::Skip => "跳过这些文件",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (p, label) in [
+                                (UploadConflictPolicy::KeepBoth, "保留两者（自动编号）"),
+                                (UploadConflictPolicy::Overwrite, "覆盖已有文件"),
+                                (UploadConflictPolicy::Skip, "跳过这些文件"),
+                            ] {
+                                if ui.selectable_label(conflict == p, label).clicked() {
+                                    conflict = p;
+                                }
+                            }
+                        });
+                });
+                if state.is_official_active() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("官方云盘仅支持 Markdown 文件，其他格式会自动跳过。")
+                            .size(11.5)
+                            .color(theme.dim),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, theme, icons, None, "上传到此处", BtnStyle::Primary, 30.0)
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open || cancel {
+            state.upload_dialog = None;
+        } else {
+            // 先写回本帧在弹窗里的修改，再执行创建文件夹 / 确认上传等动作。
+            if let Some(d) = state.upload_dialog.as_mut() {
+                d.target_parent = target.clone();
+                d.keep_root_folder = keep_root;
+                d.conflict = conflict;
+                d.new_folder = new_folder.clone();
+                d.new_folder_fresh = new_fresh;
+            }
+            if let Some(name) = create_folder {
+                let _ = state.create_folder_in_upload_dialog(&name);
+            } else if confirm {
+                state.confirm_upload_dialog();
+            }
+        }
+    }
+
     // 移动到 / 复制到
     if let Some(dlg) = state.transfer_dialog.clone() {
         let mut open = true;
@@ -2958,12 +4523,20 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(RichText::new(format!("选择「{}」的目标文件夹", dlg.name)).size(13.0).color(theme.text));
+                ui.label(
+                    RichText::new(format!("选择「{}」的目标文件夹", dlg.name))
+                        .size(13.0)
+                        .color(theme.text),
+                );
                 ui.add_space(8.0);
                 if loading {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(16.0).color(theme.accent));
-                        ui.label(RichText::new("正在读取云盘目录…").size(12.0).color(theme.dim));
+                        ui.label(
+                            RichText::new("正在读取云盘目录…")
+                                .size(12.0)
+                                .color(theme.dim),
+                        );
                     });
                 } else {
                     egui::ScrollArea::vertical()
@@ -2971,11 +4544,16 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
                         .max_height(220.0)
                         .show(ui, |ui| {
                             let root_selected = target.is_empty();
-                            if ui.selectable_label(root_selected, "根目录（云盘根）").clicked() {
+                            if ui
+                                .selectable_label(root_selected, "根目录（云盘根）")
+                                .clicked()
+                            {
                                 target.clear();
                             }
                             for f in &choices {
-                                if dlg.is_dir && (*f == dlg.source_rel || f.starts_with(&src_prefix)) {
+                                if dlg.is_dir
+                                    && (*f == dlg.source_rel || f.starts_with(&src_prefix))
+                                {
                                     continue;
                                 }
                                 let selected = target == *f;
@@ -2989,7 +4567,11 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
                 ui.separator();
                 ui.add_space(4.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ok_label = if dlg.mode == TransferMode::Move { "移动到这里" } else { "复制到这里" };
+                    let ok_label = if dlg.mode == TransferMode::Move {
+                        "移动到这里"
+                    } else {
+                        "复制到这里"
+                    };
                     if btn(ui, theme, icons, None, ok_label, BtnStyle::Primary, 30.0).clicked() {
                         confirm = true;
                     }
@@ -3012,33 +4594,52 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
-        egui::Window::new(if dlg.is_dir { "删除文件夹" } else { "删除文件" })
-            .id(egui::Id::unique("cloud_delete_dialog"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(360.0)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(RichText::new(format!("确定删除「{}」吗？", dlg.name)).size(13.0).strong().color(theme.text));
-                ui.add_space(4.0);
-                let desc = if dlg.is_dir {
-                    "文件夹及其中所有内容都会从云端删除（历史版本仍保留）。"
-                } else {
-                    "文件会从云端删除，历史版本仍保留。"
-                };
-                ui.label(RichText::new(desc).size(12.0).color(theme.dim));
-                ui.add_space(12.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn(ui, theme, icons, None, "确认删除", BtnStyle::DangerSoft, 30.0).clicked() {
-                        confirm = true;
-                    }
-                    if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
-                        cancel = true;
-                    }
-                });
+        egui::Window::new(if dlg.is_dir {
+            "删除文件夹"
+        } else {
+            "删除文件"
+        })
+        .id(egui::Id::unique("cloud_delete_dialog"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(360.0)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new(format!("确定删除「{}」吗？", dlg.name))
+                    .size(13.0)
+                    .strong()
+                    .color(theme.text),
+            );
+            ui.add_space(4.0);
+            let desc = if dlg.is_dir {
+                "文件夹及其中所有内容都会从云端删除（历史版本仍保留）。"
+            } else {
+                "文件会从云端删除，历史版本仍保留。"
+            };
+            ui.label(RichText::new(desc).size(12.0).color(theme.dim));
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn(
+                    ui,
+                    theme,
+                    icons,
+                    None,
+                    "确认删除",
+                    BtnStyle::DangerSoft,
+                    30.0,
+                )
+                .clicked()
+                {
+                    confirm = true;
+                }
+                if btn(ui, theme, icons, None, "取消", BtnStyle::Secondary, 30.0).clicked() {
+                    cancel = true;
+                }
             });
+        });
         if !open || cancel {
             state.delete_dialog = None;
         } else if confirm {
@@ -3062,7 +4663,11 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new(format!("为「{}」设置标签", dlg.name)).size(13.0).color(theme.text));
+                ui.label(
+                    RichText::new(format!("为「{}」设置标签", dlg.name))
+                        .size(13.0)
+                        .color(theme.text),
+                );
                 ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut draft)
@@ -3070,7 +4675,11 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
-                ui.label(RichText::new("标签仅保存在本机（~/.markd/cloud/tags.json），不会写入云端。").size(11.0).color(theme.dim));
+                ui.label(
+                    RichText::new("标签仅保存在本机（~/.markd/cloud/tags.json），不会写入云端。")
+                        .size(11.0)
+                        .color(theme.dim),
+                );
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if btn(ui, theme, icons, None, "保存", BtnStyle::Primary, 30.0).clicked() {
@@ -3178,9 +4787,7 @@ fn cloud_dialogs(ctx: &egui::Context, theme: &Theme, icons: &mut IconCache, stat
             state.history_dialog = None;
         }
     }
-
 }
-
 
 // ---------------------------------------------------------------------------
 // 列表内「新建文件夹」行
@@ -3225,7 +4832,8 @@ fn new_entry_inline_row(
         pos2(box_l, rect.center().y - 14.0),
         pos2(box_r, rect.center().y + 14.0),
     );
-    ui.painter().rect_filled(box_rect, CornerRadius::same(7), surface(theme));
+    ui.painter()
+        .rect_filled(box_rect, CornerRadius::same(7), surface(theme));
     let inner = box_rect.shrink2(vec2(8.0, 1.0));
 
     let mut buf = name;
@@ -3248,10 +4856,22 @@ fn new_entry_inline_row(
                 .min_size(vec2(inner.width(), inner.height()))
                 .align(Align2::LEFT_CENTER)
                 .desired_width(f32::INFINITY)
-                .hint_text(RichText::new(if is_dir { "新建文件夹" } else { "新建文件.md" }).size(13.5).color(theme.dim)),
+                .hint_text(
+                    RichText::new(if is_dir {
+                        "新建文件夹"
+                    } else {
+                        "新建文件.md"
+                    })
+                    .size(13.5)
+                    .color(theme.dim),
+                ),
         );
         let mut has_focus = resp.has_focus();
-        let fresh = if is_dir { state.inline.new_folder_fresh } else { state.inline.new_file_fresh };
+        let fresh = if is_dir {
+            state.inline.new_folder_fresh
+        } else {
+            state.inline.new_file_fresh
+        };
         if fresh {
             // 打开首帧：聚焦并把默认名称整体选中，直接打字即可替换
             resp.request_focus();
@@ -3304,7 +4924,11 @@ fn new_entry_inline_row(
     );
     // 状态列：「新建」小胶囊
     {
-        let g = ui.painter().layout_no_wrap("新建".to_string(), FontId::proportional(11.5), theme.accent);
+        let g = ui.painter().layout_no_wrap(
+            "新建".to_string(),
+            FontId::proportional(11.5),
+            theme.accent,
+        );
         let pill = Rect::from_min_size(
             pos2(rect.left() + cols.status_x, rect.center().y - 10.0),
             vec2(g.size().x + 18.0, 20.0),
@@ -3333,10 +4957,30 @@ fn new_entry_inline_row(
                 .layout(Layout::right_to_left(Align::Center)),
         );
         act_ui.spacing_mut().item_spacing.x = 4.0;
-        if btn(&mut act_ui, theme, icons, None, "创建", BtnStyle::Primary, 26.0).clicked() {
+        if btn(
+            &mut act_ui,
+            theme,
+            icons,
+            None,
+            "创建",
+            BtnStyle::Primary,
+            26.0,
+        )
+        .clicked()
+        {
             submit = true;
         }
-        if btn(&mut act_ui, theme, icons, None, "取消", BtnStyle::Ghost, 26.0).clicked() {
+        if btn(
+            &mut act_ui,
+            theme,
+            icons,
+            None,
+            "取消",
+            BtnStyle::Ghost,
+            26.0,
+        )
+        .clicked()
+        {
             cancel = true;
         }
     }
@@ -3360,8 +5004,11 @@ fn new_entry_inline_row(
                 trimmed.push_str(".md");
             }
         }
-        let invalid = trimmed.is_empty() || trimmed.eq_ignore_ascii_case(".md")
-            || trimmed.chars().count() > 120 || trimmed.contains('/') || trimmed.contains('\\');
+        let invalid = trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case(".md")
+            || trimmed.chars().count() > 120
+            || trimmed.contains('/')
+            || trimmed.contains('\\');
         if invalid {
             // 名称不合法：留在原地让用户修改（与云端校验口径一致）
             if is_dir {
@@ -3382,7 +5029,6 @@ fn new_entry_inline_row(
         state.inline.new_file = Some(buf);
     }
 }
-
 
 #[cfg(test)]
 mod link_encode_tests {

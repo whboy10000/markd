@@ -3,16 +3,18 @@
 //! 与 egui 弱耦合：只依赖 `egui::Context::request_repaint`；所有网络/磁盘操作都在
 //! `markd-core-cloud` 的后台线程里执行，这里负责发请求、消化事件。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use markd_core_cloud::model::{
-    is_markdown_name, CloudFileMeta, ProviderConfig, Quota, VersionEntry, WorkspaceState,
-    MARKDOWN_ONLY_OPEN_NOTICE, OFFICIAL_MARKDOWN_UPLOAD_NOTICE, OFFICIAL_PROVIDER_ID,
+    CloudFileMeta, MARKDOWN_ONLY_OPEN_NOTICE, OFFICIAL_MARKDOWN_UPLOAD_NOTICE,
+    OFFICIAL_PROVIDER_ID, ProviderConfig, Quota, VersionEntry, WorkspaceState, is_markdown_name,
 };
 use markd_core_cloud::paths::CloudPaths;
-use markd_core_cloud::worker::{CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus};
+use markd_core_cloud::worker::{
+    CloudEvent, CloudHandle, CloudRequest, FolderLinkStatus, UploadConflictPolicy,
+};
 use markd_core_cloud::{ConflictCopy, ConflictPolicy, SyncState};
 use markd_core_media::workspace::{Config, clamp_cloud_doc_sync_interval_secs};
 
@@ -42,15 +44,28 @@ pub enum TabUploadState {
         rev: u64,
         animate: bool,
     },
+    /// 主云盘已成功，但至少一个备份云盘失败（后台会继续重试）；云朵显示琥珀色。
+    Partial {
+        at: std::time::Instant,
+        rev: u64,
+        message: String,
+    },
     /// 上传失败：保留错误信息供悬停查看。
-    Failed { at: std::time::Instant, message: String },
+    Failed {
+        at: std::time::Instant,
+        message: String,
+    },
 }
 
 /// 主应用需要响应的事件（`poll` 的返回值）。
 #[derive(Clone, Debug)]
 pub enum CloudUiEvent {
     /// 秒开完成：把该本地工作副本路径交给主应用打开成标签页。
-    OpenRequested { path: PathBuf, file_id: String, from_cache: bool },
+    OpenRequested {
+        path: PathBuf,
+        file_id: String,
+        from_cache: bool,
+    },
     /// 同步完成（用于 toast / 状态栏刷新）。
     Synced {
         provider_id: String,
@@ -66,11 +81,28 @@ pub enum CloudUiEvent {
     /// 某个下载任务完成（「下载到…」复制到了目标路径）。
     Downloaded { file_id: String, path: PathBuf },
     /// 标签页小云上传完成（主应用据此弹提示）。
-    DocUploaded { tab_uid: u64, name: String, ok: bool, message: Option<String> },
+    DocUploaded {
+        tab_uid: u64,
+        name: String,
+        ok: bool,
+        message: Option<String>,
+    },
     /// 本地文档的静默自动同步完成（主应用据此把对应标签页云朵标为已对齐）。
     AutoSynced { local_path: String, hash: String },
+    /// 本地文档主云盘已同步但备份云盘失败（主应用把对应标签页云朵标为琥珀色并提示）。
+    AutoSyncPartial {
+        local_path: String,
+        hash: String,
+        message: String,
+    },
+    /// 手动上传主云盘成功但部分备份失败/正在重试（主应用 toast 提示）。
+    BackupPartial { name: String, message: String },
     /// 设置页「初始化用户目录」完成（成功 / 失败，主应用转交给设置面板弹轻弹窗）。
-    WorkspaceInit { provider_id: String, ok: bool, message: Option<String> },
+    WorkspaceInit {
+        provider_id: String,
+        ok: bool,
+        message: Option<String>,
+    },
 }
 
 /// 云盘内部剪贴板：右键「复制」后暂存，空白处右键「粘贴」复制到当前目录。
@@ -100,6 +132,46 @@ pub struct TransferDialog {
     pub source_rel: String,
     /// 当前选中的目标目录（"" 表示根目录）。
     pub target: String,
+}
+
+/// 手动上传前选择目标文件夹的确认面板状态。
+#[derive(Clone, Debug)]
+pub struct UploadDialog {
+    /// 本机选中的文件或文件夹路径。
+    pub sources: Vec<PathBuf>,
+    /// 目标云端目录（"" 表示根目录）。
+    pub target_parent: String,
+    /// 上传文件夹时是否保留本地顶层文件夹名称。
+    pub keep_root_folder: bool,
+    /// 同名文件处理策略。
+    pub conflict: UploadConflictPolicy,
+    /// 确认面板里正在输入的新文件夹名称。
+    pub new_folder: Option<String>,
+    /// 新建文件夹输入行刚打开时自动聚焦。
+    pub new_folder_fresh: bool,
+}
+
+/// 编辑器标签页首次手动上传本地文档时的「上传到」确认面板。
+#[derive(Clone)]
+pub struct TabUploadDialog {
+    pub tab_uid: u64,
+    pub name: String,
+    pub data: Vec<u8>,
+    pub local_path: String,
+    pub doc_rev: u64,
+    /// 目标云端目录（"" 表示根目录），默认带出 `cloud_doc_sync_folder`。
+    pub target_parent: String,
+    pub new_folder: Option<String>,
+    pub new_folder_fresh: bool,
+}
+
+/// 文件 / 文件夹拖拽到目录树时暂存的信息。
+#[derive(Clone, Debug)]
+pub struct DragEntry {
+    pub file_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub rel: String,
 }
 
 /// 删除确认对话框。
@@ -209,8 +281,26 @@ pub struct CloudUiState {
     registered: Vec<String>,
     /// 自定义云盘配置与明文凭证（从 providers.json 加载）。
     pub providers: Vec<(ProviderConfig, String)>,
-    /// 当前激活的云盘 id（空串等价于 official）。
+    /// 当前查看的云盘 id（空串等价于 official）；切换它不会改变主云盘和自动同步目标。
     pub active: String,
+    /// 主云盘 id（空串等价于 official）；云盘页写操作与多服务器备份的来源。
+    pub primary: String,
+    /// 官方云盘是否作为备份目标（只支持 Markdown）。
+    pub official_backup: bool,
+    /// 各自定义云盘是否启用「参与多服务器备份」。
+    provider_backups: HashMap<String, bool>,
+    /// 已发给后台线程的复制目标配置：(主云盘, 备份列表)。
+    replication_sent: Option<(String, Vec<String>)>,
+    /// 各备份云盘最近一次复制失败的错误（成功后清除）。
+    pub backup_errors: HashMap<String, String>,
+    /// (主云盘 file_id, 目标云盘) → 最近一次复制是否成功（含 skipped）。
+    replication_status: HashMap<(String, String), bool>,
+    /// 标签页 uid → 上传成功后的主云盘 file_id（用于关联后台复制结果）。
+    tab_primary_file: HashMap<u64, String>,
+    /// 标签页 uid → 尚未完成备份的目标云盘集合。
+    tab_backup_pending: HashMap<u64, HashSet<String>>,
+    /// 标签页 uid → 备份失败摘要（重试成功后清除）。
+    tab_backup_errors: HashMap<u64, String>,
     /// 官方云盘登录态；`None` 表示未登录（官方云盘不可用，自定义云盘不受影响）。
     pub official: Option<OfficialAuth>,
     official_registered: Option<String>,
@@ -228,6 +318,20 @@ pub struct CloudUiState {
     pub folder_choices_loading: bool,
     /// 移动到 / 复制到 对话框。
     pub transfer_dialog: Option<TransferDialog>,
+    /// 手动上传「上传到文件夹」确认面板。
+    pub upload_dialog: Option<UploadDialog>,
+    /// 标签页首次手动上传本地文档时的目标文件夹确认面板。
+    pub tab_upload_dialog: Option<TabUploadDialog>,
+    /// 目录树已按哪个云盘加载过（用于按需触发 ListFolders）。
+    pub folder_tree_loaded_for: Option<String>,
+    /// 目录树中已折叠的目录路径。
+    pub tree_collapsed: HashSet<String>,
+    /// 每个云盘上一次手动上传选择的目标目录（本机 UI 记忆）。
+    pub last_upload_dirs: HashMap<String, String>,
+    /// 正在拖拽的文件 / 文件夹（拖到目录树节点或文件夹行上移动）。
+    pub drag_entry: Option<DragEntry>,
+    /// 当前指针悬停的目录树目标（"" 表示根目录；None 表示未悬停）。
+    pub drag_hover_target: Option<String>,
     /// 删除确认对话框。
     pub delete_dialog: Option<DeleteDialog>,
     /// 标签编辑对话框与本地标签存储（file_id → 标签）。
@@ -304,10 +408,12 @@ pub struct CloudUiState {
     pub doc_auto_sync: bool,
     /// 本地文档自动云同步间隔（秒）。
     pub doc_sync_interval_secs: u64,
+    /// 新本地文档首次自动同步进入的云端默认目录（空串 = 根目录）。
+    pub doc_sync_folder: String,
     /// 冲突策略字符串（"copy" / "cloud" / "local"）。
     pub conflict_policy: String,
-    /// 文档云同步开关 / 间隔待主应用写回配置：(enabled, auto_sync, interval_secs)。
-    prefs_pending: Option<(bool, bool, u64)>,
+    /// 文档云同步开关 / 间隔 / 默认同步目录待主应用写回配置。
+    prefs_pending: Option<(bool, bool, u64, String)>,
     /// 已发给后台线程的同步偏好。
     prefs_sent: Option<(bool, bool, ConflictPolicy)>,
     /// 本地文档自动云同步登记表（`~/.markd/cloud/local_docs.json`）。
@@ -348,20 +454,31 @@ impl CloudUiState {
     fn new_with_paths(cfg: &Config, paths: CloudPaths) -> Self {
         let device_id = store::device_id(&paths);
         let (pf, providers) = store::load(&paths);
-        let active = if !cfg.cloud_active_provider.is_empty() {
+        let primary = if !cfg.cloud_active_provider.is_empty() {
             cfg.cloud_active_provider.clone()
         } else {
             pf.active.clone()
         };
-        let store_stamp = std::fs::metadata(paths.providers_file()).and_then(|m| m.modified()).ok();
-        let file_tags: HashMap<String, Vec<String>> = std::fs::read_to_string(paths.root().join("tags.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let shortcuts: Vec<ShortcutEntry> = std::fs::read_to_string(paths.root().join("shortcuts.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let active = primary.clone();
+        let official_backup = pf.official_backup;
+        let provider_backups: HashMap<String, bool> = pf
+            .providers
+            .iter()
+            .map(|sp| (sp.config.id.clone(), sp.backup))
+            .collect();
+        let store_stamp = std::fs::metadata(paths.providers_file())
+            .and_then(|m| m.modified())
+            .ok();
+        let file_tags: HashMap<String, Vec<String>> =
+            std::fs::read_to_string(paths.root().join("tags.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        let shortcuts: Vec<ShortcutEntry> =
+            std::fs::read_to_string(paths.root().join("shortcuts.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
         let local_docs = LocalDocRegistry::load(paths.root().join("local_docs.json"));
         let mut me = Self {
             paths,
@@ -370,6 +487,15 @@ impl CloudUiState {
             registered: Vec::new(),
             providers,
             active,
+            primary,
+            official_backup,
+            provider_backups,
+            replication_sent: None,
+            backup_errors: HashMap::new(),
+            replication_status: HashMap::new(),
+            tab_primary_file: HashMap::new(),
+            tab_backup_pending: HashMap::new(),
+            tab_backup_errors: HashMap::new(),
             official: None,
             official_registered: None,
             cwd: String::new(),
@@ -379,6 +505,13 @@ impl CloudUiState {
             folder_choices: Vec::new(),
             folder_choices_loading: false,
             transfer_dialog: None,
+            upload_dialog: None,
+            tab_upload_dialog: None,
+            folder_tree_loaded_for: None,
+            tree_collapsed: HashSet::new(),
+            last_upload_dirs: HashMap::new(),
+            drag_entry: None,
+            drag_hover_target: None,
             delete_dialog: None,
             tag_dialog: None,
             file_tags,
@@ -417,7 +550,10 @@ impl CloudUiState {
             folder_confirm_remove: None,
             doc_sync_enabled: cfg.cloud_sync_enabled,
             doc_auto_sync: cfg.cloud_auto_sync,
-            doc_sync_interval_secs: clamp_cloud_doc_sync_interval_secs(cfg.cloud_doc_sync_interval_secs),
+            doc_sync_interval_secs: clamp_cloud_doc_sync_interval_secs(
+                cfg.cloud_doc_sync_interval_secs,
+            ),
+            doc_sync_folder: cfg.cloud_doc_sync_folder.trim().to_string(),
             conflict_policy: cfg.cloud_conflict_policy.clone(),
             prefs_pending: None,
             prefs_sent: None,
@@ -458,6 +594,104 @@ impl CloudUiState {
         self.active_id() == markd_core_cloud::model::OFFICIAL_PROVIDER_ID
     }
 
+    /// 主云盘 id（空串归一为 official）。
+    pub fn primary_id(&self) -> &str {
+        if self.primary.is_empty() {
+            markd_core_cloud::model::OFFICIAL_PROVIDER_ID
+        } else {
+            &self.primary
+        }
+    }
+
+    pub fn is_official_primary(&self) -> bool {
+        self.primary_id() == markd_core_cloud::model::OFFICIAL_PROVIDER_ID
+    }
+
+    /// 当前正在查看的是否不是主云盘（备份云盘只读查看，写操作会被拒绝）。
+    pub fn is_read_only_view(&self) -> bool {
+        self.active_id() != self.primary_id()
+    }
+
+    pub fn is_read_only_notice(&self) -> Option<&'static str> {
+        if self.is_read_only_view() {
+            Some("当前查看的是备份云盘（只读镜像），请先切回主云盘再操作")
+        } else {
+            None
+        }
+    }
+
+    pub fn is_backup_enabled(&self, provider_id: &str) -> bool {
+        if provider_id == self.primary_id() {
+            return false;
+        }
+        if provider_id == markd_core_cloud::model::OFFICIAL_PROVIDER_ID {
+            self.official_backup
+        } else {
+            self.provider_backups
+                .get(provider_id)
+                .copied()
+                .unwrap_or(false)
+        }
+    }
+
+    /// 启用的备份云盘 id 列表（按提供方列表顺序；不含主云盘）。
+    pub fn backup_targets(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.official_backup && !self.is_official_primary() {
+            out.push(markd_core_cloud::model::OFFICIAL_PROVIDER_ID.to_string());
+        }
+        for (c, _) in &self.providers {
+            if c.id != self.primary_id()
+                && self.provider_backups.get(&c.id).copied().unwrap_or(false)
+            {
+                out.push(c.id.clone());
+            }
+        }
+        out
+    }
+
+    /// 主云盘 + 全部启用的备份云盘。
+    pub fn all_sync_targets(&self) -> Vec<String> {
+        let mut out = vec![self.primary_id().to_string()];
+        out.extend(self.backup_targets());
+        out
+    }
+
+    /// 当前查看云盘的角色标签：主 / 备份 / 未启用。
+    pub fn provider_role_label(&self, provider_id: &str) -> &'static str {
+        if provider_id == self.primary_id() {
+            "主"
+        } else if self.is_backup_enabled(provider_id) {
+            "备份"
+        } else {
+            "未启用"
+        }
+    }
+
+    /// 备份云盘最近一次错误（如果有）。
+    pub fn backup_error(&self, provider_id: &str) -> Option<&str> {
+        self.backup_errors.get(provider_id).map(|s| s.as_str())
+    }
+
+    /// 云功能设置 / 设置页展示用的多服务器备份摘要。
+    pub fn backup_summary(&self) -> String {
+        let backups = self.backup_targets();
+        if backups.is_empty() {
+            format!(
+                "主云盘「{}」· 未启用备份服务器",
+                self.provider_label(self.primary_id())
+            )
+        } else {
+            let names: Vec<String> = backups.iter().map(|id| self.provider_label(id)).collect();
+            format!(
+                "主云盘「{}」→ 备份 {} 台（{}）",
+                self.provider_label(self.primary_id()),
+                names.len(),
+                names.join("、")
+            )
+        }
+    }
+
     /// 当前云盘的显示名。
     pub fn active_name(&self) -> String {
         if self.is_official_active() {
@@ -480,6 +714,7 @@ impl CloudUiState {
             Ok(h) => {
                 self.handle = Some(h);
                 self.push_prefs_to_worker();
+                self.push_replication_targets();
                 self.send(CloudRequest::FolderList);
             }
             Err(e) => self.last_error = Some(format!("启动云盘后台线程失败：{e}")),
@@ -506,6 +741,23 @@ impl CloudUiState {
         {
             self.prefs_sent = Some(want);
         }
+        self.push_replication_targets();
+    }
+
+    /// 把主云盘 / 启用的备份云盘列表发给后台复制调度器（未变化不重发）。
+    fn push_replication_targets(&mut self) {
+        let Some(h) = &self.handle else { return };
+        let primary = self.primary_id().to_string();
+        let backups = self.backup_targets();
+        let want = (primary.clone(), backups.clone());
+        if self.replication_sent.as_ref() == Some(&want) {
+            return;
+        }
+        if h.send(CloudRequest::SetReplicationTargets { primary, backups })
+            .is_ok()
+        {
+            self.replication_sent = Some(want);
+        }
     }
 
     /// 「文档云同步」开关（界面切换后调用）。
@@ -518,7 +770,12 @@ impl CloudUiState {
         if enabled {
             self.local_sync_last_scan_ms = 0;
         }
-        self.prefs_pending = Some((enabled, self.doc_auto_sync, self.doc_sync_interval_secs));
+        self.prefs_pending = Some((
+            enabled,
+            self.doc_auto_sync,
+            self.doc_sync_interval_secs,
+            self.doc_sync_folder.clone(),
+        ));
         self.push_prefs_to_worker();
     }
 
@@ -530,12 +787,34 @@ impl CloudUiState {
         }
         self.doc_sync_interval_secs = secs;
         self.local_sync_last_scan_ms = 0;
-        self.prefs_pending = Some((self.doc_sync_enabled, self.doc_auto_sync, secs));
+        self.prefs_pending = Some((
+            self.doc_sync_enabled,
+            self.doc_auto_sync,
+            secs,
+            self.doc_sync_folder.clone(),
+        ));
         self.push_prefs_to_worker();
     }
 
-    /// 主应用取走待写回配置的文档同步设置：(sync_enabled, auto_sync, interval_secs)。
-    pub fn take_doc_sync_prefs(&mut self) -> Option<(bool, bool, u64)> {
+    /// 默认自动同步目录被编辑（输入框内容已写进 `doc_sync_folder` 后调用）。
+    pub fn mark_doc_sync_folder_changed(&mut self) {
+        let normalized = markd_core_cloud::model::normalize_rel(&self.doc_sync_folder)
+            .unwrap_or_else(|_| self.doc_sync_folder.trim().trim_matches('/').to_string());
+        if normalized != self.doc_sync_folder {
+            self.doc_sync_folder = normalized;
+        }
+        self.local_sync_last_scan_ms = 0;
+        self.prefs_pending = Some((
+            self.doc_sync_enabled,
+            self.doc_auto_sync,
+            self.doc_sync_interval_secs,
+            self.doc_sync_folder.clone(),
+        ));
+    }
+
+    /// 主应用取走待写回配置的文档同步设置：
+    /// `(sync_enabled, auto_sync, interval_secs, default_sync_folder)`。
+    pub fn take_doc_sync_prefs(&mut self) -> Option<(bool, bool, u64, String)> {
         self.prefs_pending.take()
     }
 
@@ -550,10 +829,14 @@ impl CloudUiState {
             return;
         }
         let in_link = |link: &markd_core_cloud::folder_sync::FolderLink| {
-            link.enabled && !link.local_root.is_empty() && path.starts_with(Path::new(&link.local_root))
+            link.enabled
+                && !link.local_root.is_empty()
+                && path.starts_with(Path::new(&link.local_root))
         };
         if self.folder_links.iter().any(|l| in_link(&l.link))
-            || markd_core_cloud::folder_sync::load_links(&self.paths).iter().any(in_link)
+            || markd_core_cloud::folder_sync::load_links(&self.paths)
+                .iter()
+                .any(in_link)
         {
             return;
         }
@@ -566,11 +849,14 @@ impl CloudUiState {
 
     /// 手动上传前检查当前云盘是否就绪；返回可展示给用户的阻止原因。
     pub fn upload_block_reason(&self) -> Option<&'static str> {
-        if self.is_official_active() && self.official.is_none() {
+        if self.is_read_only_view() {
+            return Some("当前查看的是备份云盘（只读镜像），请先切回主云盘再操作");
+        }
+        if self.is_official_primary() && self.official.is_none() {
             return Some("请先登录 Markd 账号后再上传");
         }
         if !matches!(
-            self.workspace.get(self.active_id()),
+            self.workspace.get(self.primary_id()),
             Some(WorkspaceState::Ready(_))
         ) {
             return Some("云盘尚未就绪，请先完成初始化");
@@ -578,12 +864,25 @@ impl CloudUiState {
         None
     }
 
-    /// 当前云盘是否已经可以上传本地文档（官方云盘需要已注入登录态；自定义云盘需要已注册）。
+    /// 备份云盘只读：写操作前检查，命中时给出提示并返回 true（调用方直接 return）。
+    fn reject_if_read_only(&mut self) -> bool {
+        if let Some(msg) = self.is_read_only_notice() {
+            self.last_error = None;
+            self.last_notice = Some(msg.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 主云盘是否已经可以上传本地文档（官方云盘需要已注入登录态；自定义云盘需要已注册）。
     fn local_upload_provider_ready(&self) -> bool {
-        if self.is_official_active() {
+        if self.is_official_primary() {
             self.official.is_some()
         } else {
-            self.providers.iter().any(|(c, _)| c.id == self.active_id())
+            self.providers
+                .iter()
+                .any(|(c, _)| c.id == self.primary_id())
         }
     }
 
@@ -602,11 +901,15 @@ impl CloudUiState {
         if self.local_docs.has_entries() && !self.local_upload_provider_ready() {
             return Some(std::time::Duration::from_secs(15));
         }
-        let due = self.local_sync_last_scan_ms <= 0 || now_ms.saturating_sub(self.local_sync_last_scan_ms) >= interval_ms;
+        let due = self.local_sync_last_scan_ms <= 0
+            || now_ms.saturating_sub(self.local_sync_last_scan_ms) >= interval_ms;
         if due {
             self.local_sync_last_scan_ms = now_ms;
-            let jobs: Vec<AutoUploadJob> =
-                self.local_docs.collect_due(self.active_id(), &self.pending_local_uploads);
+            let jobs: Vec<AutoUploadJob> = self.local_docs.collect_due_with_default(
+                self.primary_id(),
+                &self.pending_local_uploads,
+                &self.doc_sync_folder,
+            );
             for job in jobs {
                 self.pending_local_uploads.insert(
                     (job.local_path.clone(), AUTO_UPLOAD_TAG),
@@ -689,34 +992,88 @@ impl CloudUiState {
         doc_rev: u64,
     ) {
         self.ensure_handle();
-        self.tab_upload.insert(tab_uid, TabUploadState::Uploading { rev: doc_rev });
-        let provider_id = self.active_id().to_string();
-        let mut parent = self.cwd.clone();
+        let provider_id = self.primary_id().to_string();
+        // 从备份云盘打开的文档是只读副本，不能把修改写回去。
+        if let Some((pid, _)) = source.as_ref() {
+            if pid != &provider_id {
+                self.last_notice = Some("备份云盘为只读镜像，不能把修改上传到备份云盘".into());
+                self.tab_upload.insert(
+                    tab_uid,
+                    TabUploadState::Failed {
+                        at: std::time::Instant::now(),
+                        message: "备份云盘为只读镜像".into(),
+                    },
+                );
+                return;
+            }
+        }
+        // 本地文档尚无主云盘映射：先弹「上传到」确认面板让用户选目标文件夹。
+        if source.is_none() {
+            if let Some(lp) = local_path.as_deref() {
+                if self.local_docs.target(Path::new(lp), &provider_id).is_none() {
+                    let default_parent = self.doc_sync_folder.trim().trim_matches('/').to_string();
+                    self.tab_upload_dialog = Some(TabUploadDialog {
+                        tab_uid,
+                        name,
+                        data,
+                        local_path: lp.to_string(),
+                        doc_rev,
+                        target_parent: default_parent,
+                        new_folder: None,
+                        new_folder_fresh: false,
+                    });
+                    self.request_primary_folders();
+                    return;
+                }
+            }
+        }
+        self.commit_document_upload(tab_uid, name, data, source, local_path, doc_rev, None);
+    }
+
+    /// 真正发出标签页文档上传请求；`explicit_parent` 为用户在首次上传面板里选中的目录。
+    fn commit_document_upload(
+        &mut self,
+        tab_uid: u64,
+        name: String,
+        data: Vec<u8>,
+        source: Option<(String, String)>,
+        local_path: Option<String>,
+        doc_rev: u64,
+        explicit_parent: Option<String>,
+    ) {
+        self.ensure_handle();
+        let provider_id = self.primary_id().to_string();
+        self.tab_backup_pending.remove(&tab_uid);
+        self.tab_backup_errors.remove(&tab_uid);
+        self.tab_primary_file.remove(&tab_uid);
+        self.tab_upload
+            .insert(tab_uid, TabUploadState::Uploading { rev: doc_rev });
+        let mut parent = if self.active_id() == provider_id {
+            self.cwd.clone()
+        } else {
+            self.doc_sync_folder.trim().to_string()
+        };
         let mut file_id = None;
-        let mut target_provider = provider_id.clone();
         let local_target = local_path.is_some() && source.is_none();
         match source {
-            Some((pid, fid)) => {
-                target_provider = pid.clone();
-                parent = if pid == self.active_id() { self.cwd.clone() } else { String::new() };
+            Some((_pid, fid)) => {
                 file_id = Some(fid);
             }
             None => {
                 if let Some(lp) = local_path.as_deref() {
-                    if let Some(entry) = self.local_docs.mapping(Path::new(lp)) {
-                        if entry.provider_id.is_empty() {
-                            // 尚未上云：沿用旧行为，上传到当前云盘目录
-                        } else if entry.provider_id == provider_id {
-                            // 沿用上次成功上传的云端目录 / file_id（可能是手动上传时选的子目录）
-                            parent = entry.cloud_parent.clone();
-                            file_id = entry.file_id.clone();
-                        } else {
-                            // 当前云盘已切换：旧云盘的 file_id 不能复用，上传到新云盘根目录
-                            parent = String::new();
-                        }
+                    if let Some(t) = self.local_docs.target(Path::new(lp), &provider_id) {
+                        // 沿用上次成功上传到主云盘的云端目录 / file_id
+                        parent = t.cloud_parent.clone();
+                        file_id = t.file_id.clone();
+                    } else {
+                        // 首次上传本地文档：进入默认自动同步目录（可留空表示根目录）
+                        parent = self.doc_sync_folder.trim().to_string();
                     }
                 }
             }
+        }
+        if let Some(p) = explicit_parent {
+            parent = p;
         }
         if let (Some(lp), true) = (local_path.as_deref(), local_target) {
             let uploaded_hash = markd_core_cloud::paths::sha256_hex(&data);
@@ -736,7 +1093,7 @@ impl CloudUiState {
             );
         }
         self.send(CloudRequest::UploadDoc {
-            provider_id: target_provider,
+            provider_id,
             parent,
             name,
             data,
@@ -746,11 +1103,69 @@ impl CloudUiState {
         });
     }
 
+    /// 仅为主云盘拉取目录列表（标签页首次上传面板用，与当前正在浏览哪个云盘无关）。
+    fn request_primary_folders(&mut self) {
+        self.folder_choices_loading = true;
+        self.folder_choices.clear();
+        let pid = self.primary_id().to_string();
+        self.send(CloudRequest::ListFolders { provider_id: pid });
+    }
+
+    /// 标签页首次上传面板：在主云盘目标目录下现场新建文件夹并切过去。
+    pub fn create_folder_in_tab_upload_dialog(&mut self, name: &str) -> bool {
+        if self.reject_if_read_only() {
+            return false;
+        }
+        let name = name.trim().to_string();
+        if let Err(e) = markd_core_cloud::model::validate_name(&name) {
+            self.last_error = Some(e.to_string());
+            return false;
+        }
+        let Some(d) = self.tab_upload_dialog.as_mut() else {
+            return false;
+        };
+        let parent = d.target_parent.clone();
+        d.target_parent = join_rel(&parent, &name);
+        d.new_folder = None;
+        d.new_folder_fresh = false;
+        self.last_error = None;
+        let pid = self.primary_id().to_string();
+        self.send(CloudRequest::Mkdir {
+            provider_id: pid,
+            parent,
+            name,
+        });
+        self.request_primary_folders();
+        true
+    }
+
+    /// 确认标签页首次上传面板：上传到用户选中的云端文件夹并记录映射。
+    pub fn confirm_tab_upload_dialog(&mut self) {
+        if self.reject_if_read_only() {
+            return;
+        }
+        let Some(dlg) = self.tab_upload_dialog.take() else {
+            return;
+        };
+        let target = markd_core_cloud::model::normalize_rel(&dlg.target_parent)
+            .unwrap_or_else(|_| dlg.target_parent.trim().to_string());
+        self.commit_document_upload(
+            dlg.tab_uid,
+            dlg.name,
+            dlg.data,
+            None,
+            Some(dlg.local_path),
+            dlg.doc_rev,
+            Some(target),
+        );
+    }
+
     /// 某个标签页小云按钮的当前状态（结合当前文档修订号）：上传成功后文档被编辑过，
     /// 本地内容已经和云端不一致，不再返回对齐状态，云朵恢复默认色。
     pub fn tab_upload_state_for(&self, tab_uid: u64, doc_rev: u64) -> Option<TabUploadState> {
         match self.tab_upload.get(&tab_uid) {
             Some(TabUploadState::Done { rev, .. }) if *rev != doc_rev => None,
+            Some(TabUploadState::Partial { rev, .. }) if *rev != doc_rev => None,
             Some(st) => Some(st.clone()),
             None => None,
         }
@@ -758,7 +1173,8 @@ impl CloudUiState {
 
     /// 把标签页标记为「本地与云端已对齐」（手动上传 / 自动同步 / 保存后同步成功时调用）。
     pub fn mark_tab_aligned(&mut self, tab_uid: u64, doc_rev: u64, animate: bool) {
-        if matches!(self.tab_upload.get(&tab_uid), Some(TabUploadState::Done { rev, .. }) if *rev == doc_rev) {
+        if matches!(self.tab_upload.get(&tab_uid), Some(TabUploadState::Done { rev, .. }) if *rev == doc_rev)
+        {
             return;
         }
         self.tab_upload.insert(
@@ -769,6 +1185,8 @@ impl CloudUiState {
                 animate,
             },
         );
+        self.tab_backup_pending.remove(&tab_uid);
+        self.tab_backup_errors.remove(&tab_uid);
     }
 
     /// 内容哈希与刚完成的自动上传一致时，把标签页标为已对齐（开启细微变绿动效）。
@@ -803,6 +1221,43 @@ impl CloudUiState {
         self.mark_tab_aligned_if_hash(tab_uid, doc_rev, &data, expected_hash, animate)
     }
 
+    /// 自动同步到主云盘成功、但至少一个备份目标失败 / 尚未完成时，把标签页标成琥珀色 Partial。
+    pub fn mark_tab_partial_if_hash(
+        &mut self,
+        tab_uid: u64,
+        doc_rev: u64,
+        content: &[u8],
+        expected_hash: &str,
+        message: &str,
+    ) -> bool {
+        if markd_core_cloud::paths::sha256_hex(content) != expected_hash {
+            return false;
+        }
+        self.tab_upload.insert(
+            tab_uid,
+            TabUploadState::Partial {
+                at: std::time::Instant::now(),
+                rev: doc_rev,
+                message: message.to_string(),
+            },
+        );
+        true
+    }
+
+    pub fn mark_tab_partial_if_file_hash(
+        &mut self,
+        tab_uid: u64,
+        doc_rev: u64,
+        local_path: &Path,
+        expected_hash: &str,
+        message: &str,
+    ) -> bool {
+        let Ok(data) = std::fs::read(local_path) else {
+            return false;
+        };
+        self.mark_tab_partial_if_hash(tab_uid, doc_rev, &data, expected_hash, message)
+    }
+
     /// 打开本地文档时，如果磁盘内容正好等于上次成功上传到当前云盘的内容，直接恢复绿色对齐态。
     pub fn align_tab_with_saved_local_doc(
         &mut self,
@@ -811,21 +1266,41 @@ impl CloudUiState {
         doc_rev: u64,
         content: &[u8],
     ) -> bool {
-        let Some(entry) = self.local_docs.mapping(local_path) else {
+        let primary = self.primary_id().to_string();
+        let Some(t) = self.local_docs.target(local_path, &primary) else {
             return false;
         };
-        if entry.provider_id != self.active_id() || entry.last_hash.is_empty() {
+        if t.last_hash.is_empty() {
             return false;
         }
-        let content_matches = markd_core_cloud::paths::sha256_hex(content) == entry.last_hash;
+        let content_matches = markd_core_cloud::paths::sha256_hex(content) == t.last_hash;
         let disk_matches = !content_matches
             && std::fs::read(local_path)
-                .map(|d| markd_core_cloud::paths::sha256_hex(&d) == entry.last_hash)
+                .map(|d| markd_core_cloud::paths::sha256_hex(&d) == t.last_hash)
                 .unwrap_or(false);
         if !content_matches && !disk_matches {
             return false;
         }
-        self.mark_tab_aligned(tab_uid, doc_rev, false);
+        let targets = self.all_sync_targets();
+        if self
+            .local_docs
+            .all_targets_aligned(local_path, &targets, &t.last_hash)
+        {
+            self.mark_tab_aligned(tab_uid, doc_rev, false);
+        } else {
+            let pending = self
+                .local_docs
+                .pending_target_names(local_path, &targets, &t.last_hash);
+            let names: Vec<String> = pending.iter().map(|id| self.provider_label(id)).collect();
+            self.tab_upload.insert(
+                tab_uid,
+                TabUploadState::Partial {
+                    at: std::time::Instant::now(),
+                    rev: doc_rev,
+                    message: format!("主云盘已对齐；备份尚未完成：{}", names.join("、")),
+                },
+            );
+        }
         true
     }
 
@@ -835,6 +1310,7 @@ impl CloudUiState {
         self.tab_upload.retain(|_, st| match st {
             TabUploadState::Uploading { .. } => true,
             TabUploadState::Done { .. } => true,
+            TabUploadState::Partial { .. } => true,
             TabUploadState::Failed { at, .. } => now.duration_since(*at).as_secs_f32() < 5.0,
         });
     }
@@ -847,6 +1323,7 @@ impl CloudUiState {
             TabUploadState::Done { at, animate, .. } => {
                 *animate && now.duration_since(*at).as_secs_f32() < 0.65
             }
+            TabUploadState::Partial { at, .. } => now.duration_since(*at).as_secs_f32() < 1.2,
             TabUploadState::Failed { at, .. } => now.duration_since(*at).as_secs_f32() < 5.0,
         })
     }
@@ -876,7 +1353,9 @@ impl CloudUiState {
         if self.prefs_pending.is_none() {
             self.doc_sync_enabled = cfg.cloud_sync_enabled;
             self.doc_auto_sync = cfg.cloud_auto_sync;
-            self.doc_sync_interval_secs = clamp_cloud_doc_sync_interval_secs(cfg.cloud_doc_sync_interval_secs);
+            self.doc_sync_interval_secs =
+                clamp_cloud_doc_sync_interval_secs(cfg.cloud_doc_sync_interval_secs);
+            self.doc_sync_folder = cfg.cloud_doc_sync_folder.trim().to_string();
             self.conflict_policy = cfg.cloud_conflict_policy.clone();
             self.push_prefs_to_worker();
         }
@@ -885,11 +1364,24 @@ impl CloudUiState {
         } else {
             cfg.cloud_active_provider.clone()
         };
-        if want != self.active_id() {
-            self.active = if want == "official" { String::new() } else { want };
-            self.cwd.clear();
-            self.files.clear();
-            self.refresh();
+        if want != self.primary_id() {
+            let old_primary = self.primary_id().to_string();
+            let norm = if want == "official" {
+                String::new()
+            } else {
+                want
+            };
+            self.primary = norm.clone();
+            // 用户原来正看着旧主云盘时，跟随切到新主云盘；如果正查看某台备份则保持当前查看。
+            if self.active_id() == old_primary {
+                self.active = norm;
+                self.cwd.clear();
+                self.files.clear();
+                self.inline = InlineEdit::default();
+                self.refresh();
+            }
+            self.local_sync_last_scan_ms = 0;
+            self.push_replication_targets();
         }
     }
 
@@ -919,8 +1411,11 @@ impl CloudUiState {
                         device_name: a.device_name.clone(),
                     });
                     self.official_registered = Some(key);
-                    // 注册后立刻探测一次（未初始化则页面给出「初始化」引导）
+                    // 注册后立刻探测一次：已初始化则恢复就绪状态，未初始化才显示「初始化」引导
                     self.workspace.remove("official");
+                    self.send(CloudRequest::InspectWorkspace {
+                        provider_id: "official".into(),
+                    });
                 }
                 self.official = Some(a);
             }
@@ -929,13 +1424,22 @@ impl CloudUiState {
 
     /// 重新加载 providers.json 并把新出现的自定义云盘注册进后台线程。
     pub fn sync_providers_from_store(&mut self) {
-        let stamp = std::fs::metadata(self.paths.providers_file()).and_then(|m| m.modified()).ok();
+        let stamp = std::fs::metadata(self.paths.providers_file())
+            .and_then(|m| m.modified())
+            .ok();
         if stamp == self.store_stamp && !self.providers.is_empty() {
             // 仍然确保每个提供方都注册过
         } else {
-            let (_pf, list) = store::load(&self.paths);
+            let (pf, list) = store::load(&self.paths);
             self.providers = list;
+            self.official_backup = pf.official_backup;
+            self.provider_backups = pf
+                .providers
+                .iter()
+                .map(|sp| (sp.config.id.clone(), sp.backup))
+                .collect();
             self.store_stamp = stamp;
+            self.push_replication_targets();
         }
         let providers = self.providers.clone();
         for (cfg, secret) in providers {
@@ -947,21 +1451,31 @@ impl CloudUiState {
                 secret: secret.clone(),
             });
             self.registered.push(cfg.id.clone());
+            // 注册后探测云端已有用户云目录，避免重启后已初始化的云盘被误判为未初始化
+            self.send(CloudRequest::InspectWorkspace {
+                provider_id: cfg.id.clone(),
+            });
         }
     }
 
     /// 保存提供方列表到 providers.json（并让后台线程注册）。
     pub fn save_providers(&mut self) {
-        let list: Vec<(ProviderConfig, String)> = self
+        let list: Vec<(ProviderConfig, String, bool)> = self
             .providers
             .iter()
             .filter(|(c, _)| !c.is_official())
-            .cloned()
+            .map(|(c, s)| {
+                let backup = self.provider_backups.get(&c.id).copied().unwrap_or(false);
+                (c.clone(), s.clone(), backup)
+            })
             .collect();
-        if let Err(e) = store::save(&self.paths, &self.active, &list) {
+        let official_backup = !self.primary.is_empty() && self.official_backup;
+        if let Err(e) = store::save(&self.paths, self.primary_id(), official_backup, &list) {
             self.last_error = Some(format!("保存云盘配置失败：{e}"));
         }
-        self.store_stamp = std::fs::metadata(self.paths.providers_file()).and_then(|m| m.modified()).ok();
+        self.store_stamp = std::fs::metadata(self.paths.providers_file())
+            .and_then(|m| m.modified())
+            .ok();
         let providers = self.providers.clone();
         for (cfg, secret) in providers {
             if self.registered.iter().any(|id| id == &cfg.id) {
@@ -973,6 +1487,7 @@ impl CloudUiState {
             });
             self.registered.push(cfg.id.clone());
         }
+        self.push_replication_targets();
     }
 
     /// 添加/更新一个自定义云盘；`secret` 为密码/密钥明文。
@@ -984,6 +1499,7 @@ impl CloudUiState {
             self.registered.retain(|x| x != &id);
         } else {
             self.providers.push((config, secret));
+            self.provider_backups.entry(id.clone()).or_insert(false);
         }
         self.save_providers();
     }
@@ -992,15 +1508,32 @@ impl CloudUiState {
     pub fn remove_provider(&mut self, id: &str) {
         self.providers.retain(|(c, _)| c.id != id);
         self.registered.retain(|x| x != id);
-        if self.active == id {
-            self.active.clear();
+        self.provider_backups.remove(id);
+        self.backup_errors.remove(id);
+        if self.primary == id {
+            self.primary.clear();
         }
+        if self.active == id {
+            self.active = self.primary.clone();
+            self.cwd.clear();
+            self.files.clear();
+            self.refresh();
+        }
+        let _ = self.index_rep_remove_target(id);
         self.save_providers();
     }
 
-    /// 切换当前云盘。
-    pub fn set_active(&mut self, id: &str, cfg: &mut Config) {
-        let norm = if id == markd_core_cloud::model::OFFICIAL_PROVIDER_ID {
+    fn index_rep_remove_target(&mut self, _id: &str) {
+        // 复制任务清理由后台 SetReplicationTargets 自动完成（目标不在 backups 列表里会丢弃任务）。
+    }
+
+    /// 切换当前查看的云盘（只影响云盘页浏览，不改变主云盘与自动同步目标）。
+    pub fn set_active(&mut self, id: &str, _cfg: &mut Config) {
+        self.set_view(id);
+    }
+
+    pub fn set_view(&mut self, id: &str) {
+        let norm = if id == markd_core_cloud::model::OFFICIAL_PROVIDER_ID || id.is_empty() {
             String::new()
         } else {
             id.to_string()
@@ -1008,8 +1541,7 @@ impl CloudUiState {
         if self.active == norm {
             return;
         }
-        self.active = norm.clone();
-        cfg.cloud_active_provider = norm;
+        self.active = norm;
         self.cwd.clear();
         self.files.clear();
         self.inline = InlineEdit::default();
@@ -1019,16 +1551,91 @@ impl CloudUiState {
         self.delete_dialog = None;
         self.tag_dialog = None;
         self.history_dialog = None;
-        self.workspace.clear();
         self.sync_state = SyncState::default();
-        let list: Vec<(ProviderConfig, String)> = self
-            .providers
-            .iter()
-            .filter(|(c, _)| !c.is_official())
-            .cloned()
-            .collect();
-        let _ = store::save(&self.paths, &self.active, &list);
         self.refresh();
+    }
+
+    /// 在设置页把某个云盘设为主云盘：更新配置、停用其备份身份并通知后台复制目标。
+    pub fn set_primary(&mut self, id: &str, cfg: &mut Config) {
+        let norm = if id == markd_core_cloud::model::OFFICIAL_PROVIDER_ID || id.is_empty() {
+            String::new()
+        } else {
+            id.to_string()
+        };
+        let old_primary = self.primary.clone();
+        if norm == old_primary {
+            return;
+        }
+        self.primary = norm.clone();
+        cfg.cloud_active_provider = norm.clone();
+        self.provider_backups.insert(norm.clone(), false);
+        // 原主云盘若仍在本机配置里，自动转为备份目标（用户可随后在设置页关闭）。
+        let old_primary_norm = if old_primary.is_empty() {
+            "official".to_string()
+        } else {
+            old_primary.clone()
+        };
+        if old_primary_norm == "official" {
+            if norm != "official" {
+                self.official_backup = true;
+            }
+        } else if old_primary_norm != norm
+            && self.providers.iter().any(|(c, _)| c.id == old_primary_norm)
+        {
+            self.provider_backups.insert(old_primary_norm.clone(), true);
+        }
+        if self.active == old_primary || self.active.is_empty() {
+            self.active = norm;
+            self.cwd.clear();
+            self.files.clear();
+            self.inline = InlineEdit::default();
+            self.refresh();
+        }
+        self.local_sync_last_scan_ms = 0;
+        self.save_providers();
+        for target in self.backup_targets() {
+            self.send(CloudRequest::BackfillReplication { target });
+        }
+    }
+
+    /// 设置官方云盘是否作为备份目标。
+    pub fn set_official_backup(&mut self, enabled: bool) {
+        if self.is_official_primary() || self.official_backup == enabled {
+            return;
+        }
+        self.official_backup = enabled;
+        self.save_providers();
+        if enabled {
+            self.send(CloudRequest::BackfillReplication {
+                target: markd_core_cloud::model::OFFICIAL_PROVIDER_ID.to_string(),
+            });
+        }
+    }
+
+    /// 设置某个自定义云盘是否参与多服务器备份。
+    pub fn set_provider_backup(&mut self, id: &str, enabled: bool) {
+        if id == self.primary_id() {
+            return;
+        }
+        let prev = self.provider_backups.get(id).copied().unwrap_or(false);
+        if prev == enabled {
+            return;
+        }
+        self.provider_backups.insert(id.to_string(), enabled);
+        if enabled {
+            self.backup_errors.remove(id);
+        }
+        self.save_providers();
+        if enabled {
+            self.send(CloudRequest::BackfillReplication {
+                target: id.to_string(),
+            });
+        }
+    }
+
+    /// 立即重试全部失败的复制任务。
+    pub fn retry_replication(&mut self) {
+        self.send(CloudRequest::RetryReplication);
     }
 
     // ── 请求 ──────────────────────────────────────────────────────────
@@ -1045,6 +1652,17 @@ impl CloudUiState {
         if pid.is_empty() {
             return;
         }
+        self.refresh_listing();
+        // 每次刷新同时探测云目录状态：云端已经初始化过时恢复「就绪」，不再误报未初始化。
+        self.send(CloudRequest::InspectWorkspace { provider_id: pid });
+    }
+
+    /// 只重新拉取当前目录列表与同步状态（不触发云目录状态探测，供探测回调内部使用）。
+    fn refresh_listing(&mut self) {
+        let pid = self.active_id().to_string();
+        if pid.is_empty() {
+            return;
+        }
         self.listing = true;
         let prefix = self.cwd.clone();
         self.send(CloudRequest::ListRemote {
@@ -1052,7 +1670,9 @@ impl CloudUiState {
             prefix,
             recursive: false,
         });
-        self.send(CloudRequest::ListLocal { provider_id: pid.clone() });
+        self.send(CloudRequest::ListLocal {
+            provider_id: pid.clone(),
+        });
         self.send(CloudRequest::Status { provider_id: pid });
     }
 
@@ -1121,6 +1741,9 @@ impl CloudUiState {
     }
 
     pub fn init_workspace(&mut self) {
+        if self.reject_if_read_only() {
+            return;
+        }
         let pid = self.active_id().to_string();
         let account = if pid == "official" {
             self.official
@@ -1184,110 +1807,137 @@ impl CloudUiState {
         }
     }
 
-    /// 把本机文件上传到当前目录（后台读文件，避免卡 UI）。
-    pub fn upload_file(&mut self, path: PathBuf) {
-        let pid = self.active_id().to_string();
-        let parent = self.cwd.clone();
-        let Some(name) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
-            return;
-        };
-        // 官方云盘只接收 Markdown 文件；自定义云盘允许上传任意格式（含数据备份文件）。
-        if pid == OFFICIAL_PROVIDER_ID && !is_markdown_name(&name) {
-            self.last_error = None;
-            self.last_notice = Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE.to_string());
+    /// 打开「上传到文件夹」确认面板：选择一个或多个本机文件。
+    pub fn begin_upload_files(&mut self, sources: Vec<PathBuf>) {
+        if self.reject_if_read_only() || sources.is_empty() {
             return;
         }
-        let display = path.display().to_string();
-        let Some(h) = self.handle.as_ref() else {
-            self.last_error = Some("云盘后台线程不可用".into());
-            return;
-        };
-        // 后台读取 + 发送请求
-        let tx = h.sender();
-        self.uploading += 1;
-        std::thread::spawn(move || {
-            match std::fs::read(&path) {
-                Ok(data) => {
-                    let _ = tx.send(CloudRequest::SaveNew {
-                        provider_id: pid,
-                        parent,
-                        name,
-                        data,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(CloudRequest::Status {
-                        provider_id: String::new(),
-                    });
-                    eprintln!("[cloud] 读取待上传文件失败 {display}: {e}");
-                }
+        let pid = self.active_id().to_string();
+        if pid == OFFICIAL_PROVIDER_ID {
+            let md: Vec<&PathBuf> = sources
+                .iter()
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| is_markdown_name(&n.to_string_lossy()))
+                })
+                .collect();
+            if md.is_empty() {
+                self.last_error = None;
+                self.last_notice = Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE.to_string());
+                return;
             }
-        });
+        }
+        self.open_upload_dialog(sources, false);
     }
 
-    /// 批量上传：目录递归（保留相对目录结构，逐级建目录再上传文件）。
-    pub fn upload_dir(&mut self, dir: PathBuf) {
-        let pid = self.active_id().to_string();
-        let base = self.cwd.clone();
-        let markdown_only = pid == OFFICIAL_PROVIDER_ID;
-        if markdown_only {
-            self.last_error = None;
-            self.last_notice = Some("官方云盘仅支持上传 Markdown 文件，文件夹中的其他格式会自动跳过".into());
+    /// 兼容入口：单个本机文件也走「上传到文件夹」确认，不直接上传。
+    pub fn upload_file(&mut self, path: PathBuf) {
+        self.begin_upload_files(vec![path]);
+    }
+
+    /// 打开「上传到文件夹」确认面板：选择一个本机文件夹（递归保留结构）。
+    pub fn begin_upload_dir(&mut self, dir: PathBuf) {
+        if self.reject_if_read_only() {
+            return;
         }
-        let Some(h) = self.handle.as_ref() else {
+        if self.active_id() == OFFICIAL_PROVIDER_ID {
+            self.last_error = None;
+            self.last_notice =
+                Some("官方云盘仅支持上传 Markdown 文件，文件夹中的其他格式会自动跳过".into());
+        }
+        self.open_upload_dialog(vec![dir], true);
+    }
+
+    /// 兼容入口：上传文件夹同样先进入确认面板。
+    pub fn upload_dir(&mut self, dir: PathBuf) {
+        self.begin_upload_dir(dir);
+    }
+
+    fn open_upload_dialog(&mut self, sources: Vec<PathBuf>, from_folder: bool) {
+        let pid = self.active_id().to_string();
+        let target = self
+            .last_upload_dirs
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| self.cwd.clone());
+        self.upload_dialog = Some(UploadDialog {
+            sources,
+            target_parent: target,
+            keep_root_folder: from_folder,
+            conflict: UploadConflictPolicy::KeepBoth,
+            new_folder: None,
+            new_folder_fresh: false,
+        });
+        self.inline.new_folder = None;
+        self.inline.new_file = None;
+        self.request_folders();
+    }
+
+    /// 在「上传到文件夹」面板里：于当前选中的目标目录下现场新建文件夹并切过去。
+    pub fn create_folder_in_upload_dialog(&mut self, name: &str) -> bool {
+        if self.reject_if_read_only() {
+            return false;
+        }
+        let name = name.trim().to_string();
+        if let Err(e) = markd_core_cloud::model::validate_name(&name) {
+            self.last_error = Some(e.to_string());
+            return false;
+        }
+        let pid = self.active_id().to_string();
+        let Some(d) = self.upload_dialog.as_mut() else {
+            return false;
+        };
+        let parent = d.target_parent.clone();
+        d.target_parent = join_rel(&parent, &name);
+        d.new_folder = None;
+        d.new_folder_fresh = false;
+        self.last_error = None;
+        self.send(CloudRequest::Mkdir {
+            provider_id: pid,
+            parent,
+            name,
+        });
+        self.request_folders();
+        true
+    }
+
+    /// 确认「上传到文件夹」面板：后台读取本机内容并上传到选定目录。
+    pub fn confirm_upload_dialog(&mut self) {
+        if self.reject_if_read_only() {
+            return;
+        }
+        let Some(dlg) = self.upload_dialog.take() else {
             return;
         };
-        let tx = h.sender();
+        if dlg.sources.is_empty() {
+            return;
+        }
+        let pid = self.active_id().to_string();
+        let target = markd_core_cloud::model::normalize_rel(&dlg.target_parent)
+            .unwrap_or_else(|_| dlg.target_parent.trim().to_string());
+        self.last_upload_dirs.insert(pid.clone(), target.clone());
+        self.last_error = None;
+        self.last_notice = Some(if target.is_empty() {
+            format!("正在上传到「{}」根目录…", self.provider_label(&pid))
+        } else {
+            format!("正在上传到「{target}」…")
+        });
+        self.ensure_handle();
         self.uploading += 1;
-        std::thread::spawn(move || {
-            fn walk(
-                tx: &std::sync::mpsc::Sender<CloudRequest>,
-                pid: &str,
-                base: &str,
-                dir: &Path,
-                rel_dir: &str,
-                markdown_only: bool,
-            ) {
-                let Ok(rd) = std::fs::read_dir(dir) else { return };
-                let mut entries: Vec<_> = rd.flatten().collect();
-                entries.sort_by_key(|e| e.file_name());
-                for e in entries {
-                    let p = e.path();
-                    let name = e.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') {
-                        continue;
-                    }
-                    let rel = if rel_dir.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{rel_dir}/{name}")
-                    };
-                    if p.is_dir() {
-                        let _ = tx.send(CloudRequest::Mkdir {
-                            provider_id: pid.to_string(),
-                            parent: join_rel(base, rel_dir),
-                            name: name.clone(),
-                        });
-                        walk(tx, pid, base, &p, &rel, markdown_only);
-                    } else if markdown_only && !is_markdown_name(&name) {
-                        continue;
-                    } else if let Ok(data) = std::fs::read(&p) {
-                        let _ = tx.send(CloudRequest::SaveNew {
-                            provider_id: pid.to_string(),
-                            parent: join_rel(base, rel_dir),
-                            name,
-                            data,
-                        });
-                    }
-                }
-            }
-            walk(&tx, &pid, &base, &dir, "", markdown_only);
-            let _ = tx.send(CloudRequest::Status { provider_id: pid });
+        self.send(CloudRequest::UploadLocal {
+            provider_id: pid,
+            sources: dlg.sources,
+            target_parent: target,
+            keep_root_folder: dlg.keep_root_folder,
+            conflict: dlg.conflict,
         });
     }
 
     /// 在当前目录新建一个空的 Markdown 文件；成功后自动打开成编辑器标签页。
     pub fn create_file(&mut self, name: String) {
+        if self.reject_if_read_only() {
+            return;
+        }
         let pid = self.active_id().to_string();
         let parent = self.cwd.clone();
         self.inline.new_file = None;
@@ -1318,12 +1968,19 @@ impl CloudUiState {
             name: name.to_string(),
             is_dir,
         });
-        self.last_notice = Some(format!("已复制「{name}」，到目标文件夹空白处右键选择「粘贴」"));
+        self.last_notice = Some(format!(
+            "已复制「{name}」，到目标文件夹空白处右键选择「粘贴」"
+        ));
     }
 
     /// 空白处右键「粘贴」：把剪贴板里的条目复制到当前目录。
     pub fn paste_clipboard(&mut self) {
-        let Some(c) = self.cloud_clipboard.clone() else { return };
+        if self.reject_if_read_only() {
+            return;
+        }
+        let Some(c) = self.cloud_clipboard.clone() else {
+            return;
+        };
         if c.provider_id != self.active_id() {
             self.last_error = Some("暂不支持跨云盘粘贴".into());
             return;
@@ -1345,8 +2002,32 @@ impl CloudUiState {
         self.send(CloudRequest::ListFolders { provider_id: pid });
     }
 
+    /// 左侧目录树按需加载：同一个云盘只加载一次，变更后再失效重拉。
+    pub fn ensure_folder_tree_loaded(&mut self) {
+        let pid = self.active_id().to_string();
+        if self.folder_choices_loading
+            || self.folder_tree_loaded_for.as_deref() == Some(pid.as_str())
+        {
+            return;
+        }
+        self.folder_choices_loading = true;
+        self.folder_tree_loaded_for = Some(pid.clone());
+        self.send(CloudRequest::ListFolders { provider_id: pid });
+    }
+
+    /// 目录发生增删改后让目录树下次进入页面时重新拉取。
+    pub fn invalidate_folder_tree(&mut self) {
+        self.folder_tree_loaded_for = None;
+    }
+
     /// 打开「移动到 / 复制到」对话框并开始加载目录列表。
-    pub fn open_transfer_dialog(&mut self, mode: TransferMode, file_id: &str, name: &str, is_dir: bool) {
+    pub fn open_transfer_dialog(
+        &mut self,
+        mode: TransferMode,
+        file_id: &str,
+        name: &str,
+        is_dir: bool,
+    ) {
         let source_rel = self.rel_in_cwd(name);
         self.transfer_dialog = Some(TransferDialog {
             mode,
@@ -1361,7 +2042,12 @@ impl CloudUiState {
 
     /// 确认移动 / 复制到选定目录。
     pub fn confirm_transfer(&mut self, dest_parent: String) {
-        let Some(d) = self.transfer_dialog.take() else { return };
+        if self.reject_if_read_only() {
+            return;
+        }
+        let Some(d) = self.transfer_dialog.take() else {
+            return;
+        };
         let pid = self.active_id().to_string();
         match d.mode {
             TransferMode::Move => {
@@ -1426,11 +2112,20 @@ impl CloudUiState {
         self.last_notice = Some(if tags.is_empty() {
             "已清除标签".to_string()
         } else {
-            format!("已保存标签：{}", tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "))
+            format!(
+                "已保存标签：{}",
+                tags.iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
         });
     }
 
     pub fn create_folder(&mut self, name: String) {
+        if self.reject_if_read_only() {
+            return;
+        }
         let pid = self.active_id().to_string();
         let parent = self.cwd.clone();
         self.inline.new_folder = None;
@@ -1442,7 +2137,48 @@ impl CloudUiState {
         });
     }
 
+    /// 把条目移动到指定云端目录（拖到目录树节点 / 文件夹行）。
+    pub fn move_entry_to_folder(
+        &mut self,
+        file_id: &str,
+        name: &str,
+        is_dir: bool,
+        source_rel: &str,
+        dest_parent: &str,
+    ) {
+        if self.reject_if_read_only() {
+            return;
+        }
+        let dest = dest_parent.trim().trim_matches('/').to_string();
+        let current_parent = markd_core_cloud::model::parent_rel(source_rel);
+        if dest == current_parent {
+            return;
+        }
+        if is_dir {
+            let prefix = format!("{source_rel}/");
+            if dest == source_rel || dest.starts_with(&prefix) {
+                self.last_notice = Some("不能把文件夹移动到它自己或子文件夹里".into());
+                return;
+            }
+        }
+        let pid = self.active_id().to_string();
+        self.last_notice = Some(if dest.is_empty() {
+            format!("正在移动「{name}」到根目录…")
+        } else {
+            format!("正在移动「{name}」到「{dest}」…")
+        });
+        self.send(CloudRequest::Rename {
+            provider_id: pid,
+            file_id: file_id.to_string(),
+            parent: dest,
+            name: name.to_string(),
+        });
+    }
+
     pub fn rename_entry(&mut self, file_id: &str, new_name: String) {
+        if self.reject_if_read_only() {
+            return;
+        }
         let pid = self.active_id().to_string();
         let parent = self.cwd.clone();
         self.inline.rename = None;
@@ -1455,6 +2191,9 @@ impl CloudUiState {
     }
 
     pub fn delete_entry(&mut self, file_id: &str) {
+        if self.reject_if_read_only() {
+            return;
+        }
         let pid = self.active_id().to_string();
         self.inline.delete_confirm = None;
         self.send(CloudRequest::Delete {
@@ -1479,7 +2218,14 @@ impl CloudUiState {
     }
 
     /// 右键「输出转换」：读取当前版本内容后按格式写出到 `dst`。
-    pub fn export_file(&mut self, file_id: &str, rev: i64, name: &str, format: ExportFormat, dst: PathBuf) {
+    pub fn export_file(
+        &mut self,
+        file_id: &str,
+        rev: i64,
+        name: &str,
+        format: ExportFormat,
+        dst: PathBuf,
+    ) {
         self.pending_export = Some(PendingExport {
             file_id: file_id.to_string(),
             rev,
@@ -1514,7 +2260,11 @@ impl CloudUiState {
     /// 添加云盘首页快捷访问（同一云盘内同名 file_id 去重）。
     pub fn add_shortcut(&mut self, file_id: &str, name: &str, is_dir: bool, rel: &str) {
         let pid = self.active_id().to_string();
-        if self.shortcuts.iter().any(|s| s.provider_id == pid && s.file_id == file_id) {
+        if self
+            .shortcuts
+            .iter()
+            .any(|s| s.provider_id == pid && s.file_id == file_id)
+        {
             self.last_notice = Some(format!("「{name}」已在云盘快捷访问中"));
             return;
         }
@@ -1531,7 +2281,8 @@ impl CloudUiState {
 
     pub fn remove_shortcut(&mut self, file_id: &str) {
         let pid = self.active_id().to_string();
-        self.shortcuts.retain(|s| !(s.provider_id == pid && s.file_id == file_id));
+        self.shortcuts
+            .retain(|s| !(s.provider_id == pid && s.file_id == file_id));
         self.persist_shortcuts();
     }
 
@@ -1556,7 +2307,14 @@ impl CloudUiState {
         let Some((pid, file_id)) = self.file_id_for_path(path) else {
             return;
         };
-        self.send(CloudRequest::NotifySaved { provider_id: pid, file_id });
+        // 备份云盘是只读镜像：从备份云盘打开的只读副本不向上推送修改。
+        if pid != self.primary_id() {
+            return;
+        }
+        self.send(CloudRequest::NotifySaved {
+            provider_id: pid,
+            file_id,
+        });
     }
 
     /// 从本地工作副本路径反查 (provider_id, file_id)：
@@ -1622,12 +2380,20 @@ impl CloudUiState {
                     }
                 }
             }
-            CloudEvent::LocalListed { provider_id, entries } => {
+            CloudEvent::LocalListed {
+                provider_id,
+                entries,
+            } => {
                 if provider_id == self.active_id() {
                     self.cached_ids = entries.into_iter().map(|e| e.0).collect();
                 }
             }
-            CloudEvent::Opened { provider_id, file_id, path, from_cache } => {
+            CloudEvent::Opened {
+                provider_id,
+                file_id,
+                path,
+                from_cache,
+            } => {
                 self.progress.remove(&file_id);
                 self.pending_open.remove(&file_id);
                 if provider_id == self.active_id() {
@@ -1641,7 +2407,10 @@ impl CloudUiState {
                     match std::fs::copy(&path, &target) {
                         Ok(_) => {
                             self.last_notice = Some(format!("已下载到：{}", target.display()));
-                            out.push(CloudUiEvent::Downloaded { file_id, path: target });
+                            out.push(CloudUiEvent::Downloaded {
+                                file_id,
+                                path: target,
+                            });
                         }
                         Err(e) => {
                             self.last_error = Some(format!("保存到目标目录失败：{e}"));
@@ -1650,23 +2419,45 @@ impl CloudUiState {
                     return;
                 }
                 if provider_id == self.active_id() {
-                    out.push(CloudUiEvent::OpenRequested { path, file_id, from_cache });
+                    out.push(CloudUiEvent::OpenRequested {
+                        path,
+                        file_id,
+                        from_cache,
+                    });
                 }
             }
-            CloudEvent::Placeholder { provider_id, file_id, meta } => {
+            CloudEvent::Placeholder {
+                provider_id,
+                file_id,
+                meta,
+            } => {
                 if provider_id == self.active_id() {
                     self.pending_open.insert(file_id, meta);
                 }
             }
-            CloudEvent::Progress { provider_id, file_id, downloaded, total } => {
+            CloudEvent::Progress {
+                provider_id,
+                file_id,
+                downloaded,
+                total,
+            } => {
                 if provider_id == self.active_id() {
                     self.progress.insert(file_id, (downloaded, total));
                 }
             }
-            CloudEvent::Synced { provider_id, uploaded, applied, conflicts, errors } => {
+            CloudEvent::Synced {
+                provider_id,
+                uploaded,
+                applied,
+                conflicts,
+                errors,
+            } => {
                 if provider_id == self.active_id() {
                     self.syncing = false;
                     self.uploading = self.uploading.saturating_sub(1);
+                    if uploaded > 0 || applied > 0 || !conflicts.is_empty() {
+                        self.invalidate_folder_tree();
+                    }
                 }
                 if !errors.is_empty() {
                     self.last_error = Some(format!("同步出错：{}", errors.join("；")));
@@ -1676,10 +2467,15 @@ impl CloudUiState {
                     });
                 }
                 if !conflicts.is_empty() {
-                    let names: Vec<String> = conflicts.iter().map(|c| c.copy_name.clone()).collect();
-                    self.last_notice = Some(format!("检测到云端并发修改，已保存冲突副本：{}", names.join("、")));
+                    let names: Vec<String> =
+                        conflicts.iter().map(|c| c.copy_name.clone()).collect();
+                    self.last_notice = Some(format!(
+                        "检测到云端并发修改，已保存冲突副本：{}",
+                        names.join("、")
+                    ));
                 } else if uploaded > 0 || applied > 0 {
-                    self.last_notice = Some(format!("已同步：上传 {uploaded} 个，应用 {applied} 条变更"));
+                    self.last_notice =
+                        Some(format!("已同步：上传 {uploaded} 个，应用 {applied} 条变更"));
                 }
                 if uploaded > 0 || applied > 0 || !conflicts.is_empty() {
                     out.push(CloudUiEvent::Synced {
@@ -1708,14 +2504,81 @@ impl CloudUiState {
                 if provider_id == self.active_id() {
                     self.workspace.insert(provider_id.clone(), state);
                     self.refresh();
-                    self.send(CloudRequest::SyncNow { provider_id: provider_id.clone() });
+                    self.send(CloudRequest::SyncNow {
+                        provider_id: provider_id.clone(),
+                    });
                 } else {
                     self.workspace.insert(provider_id.clone(), state);
                 }
-                out.push(CloudUiEvent::WorkspaceInit { provider_id, ok: true, message: None });
+                out.push(CloudUiEvent::WorkspaceInit {
+                    provider_id,
+                    ok: true,
+                    message: None,
+                });
+            }
+            CloudEvent::WorkspaceChecked { provider_id, state } => {
+                let was_ready = matches!(
+                    self.workspace.get(&provider_id),
+                    Some(WorkspaceState::Ready(_))
+                );
+                let now_ready = matches!(state, WorkspaceState::Ready(_));
+                self.workspace.insert(provider_id.clone(), state);
+                if provider_id == self.active_id() && now_ready && !was_ready {
+                    self.refresh_listing();
+                }
+            }
+            CloudEvent::UploadBatchDone {
+                provider_id,
+                uploaded,
+                skipped,
+                failed,
+            } => {
+                if provider_id == self.active_id() {
+                    self.uploading = self.uploading.saturating_sub(1);
+                    self.invalidate_folder_tree();
+                    self.refresh();
+                    let target = self
+                        .last_upload_dirs
+                        .get(&provider_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let place = if target.is_empty() {
+                        "根目录".to_string()
+                    } else {
+                        format!("「{target}」")
+                    };
+                    if !failed.is_empty() {
+                        self.last_error =
+                            Some(format!("部分文件上传失败：{}", failed.join("；")));
+                    }
+                    if uploaded > 0 || skipped > 0 {
+                        let mut msg = format!("已上传 {uploaded} 个文件到{place}");
+                        if skipped > 0 {
+                            msg.push_str(&format!("，跳过 {skipped} 个"));
+                        }
+                        if !failed.is_empty() {
+                            msg.push_str(&format!("，失败 {} 个", failed.len()));
+                        }
+                        self.last_notice = Some(msg);
+                    } else if failed.is_empty() {
+                        self.last_notice = Some(format!("没有可上传的文件（跳过 {skipped} 个）"));
+                    }
+                }
             }
             CloudEvent::Meta { provider_id, meta } => {
+                // 云端移动 / 重命名文件后同步更新本地文档映射，后续自动同步跟随到新位置。
+                if !meta.is_dir()
+                    && self.local_docs.update_cloud_location(
+                        &provider_id,
+                        &meta.file_id,
+                        &meta.parent,
+                        &meta.name,
+                    )
+                {
+                    self.local_docs.save();
+                }
                 if provider_id == self.active_id() {
+                    self.invalidate_folder_tree();
                     if meta.is_dir() {
                         // 新建目录后直接刷新列表
                         self.refresh();
@@ -1736,7 +2599,9 @@ impl CloudUiState {
                     }
                 }
             }
-            CloudEvent::Version { file_id, rev, data, .. } => {
+            CloudEvent::Version {
+                file_id, rev, data, ..
+            } => {
                 let text = String::from_utf8_lossy(&data).to_string();
                 if let Some(job) = self.pending_export.clone() {
                     if job.file_id == file_id && job.rev == rev {
@@ -1769,7 +2634,11 @@ impl CloudUiState {
                 }
                 self.version_preview = Some((file_id, rev, text));
             }
-            CloudEvent::Versions { provider_id, file_id, versions } => {
+            CloudEvent::Versions {
+                provider_id,
+                file_id,
+                versions,
+            } => {
                 if provider_id == self.active_id() {
                     if let Some(d) = self.history_dialog.as_mut() {
                         if d.file_id == file_id {
@@ -1792,6 +2661,7 @@ impl CloudUiState {
                 let pending_local = local_path
                     .as_ref()
                     .and_then(|p| self.pending_local_uploads.remove(&(p.clone(), tag)));
+                let backups = self.backup_targets();
                 match error {
                     None => {
                         if let (Some(lp), Some(p)) = (local_path.as_ref(), pending_local.as_ref()) {
@@ -1807,17 +2677,25 @@ impl CloudUiState {
                             // 手动上传的未保存内容刚上云：标记旧磁盘哈希为忽略，避免自动同步回滚云端。
                             if tag != AUTO_UPLOAD_TAG {
                                 if let Some(stale) = p.stale_disk_hash.as_deref() {
-                                    self.local_docs.ignore_disk_hash(Path::new(lp), stale);
+                                    self.local_docs.ignore_disk_hash(
+                                        Path::new(lp),
+                                        &provider_id,
+                                        stale,
+                                    );
                                 }
                             }
                             self.local_docs.save();
                         }
                         if tag == AUTO_UPLOAD_TAG {
-                            // 静默自动上传：不弹提示；若对应标签页还开着且内容一致，
-                            // 由主应用据此把云朵标成绿色对齐态。
+                            // 静默自动上传：主云盘成功后若没有启用的备份目标，直接通知主应用标绿；
+                            // 有备份时等后台复制任务逐个回传，全部成功后再发 AutoSynced，失败发 Partial。
                             if provider_id == self.active_id() {
                                 self.refresh();
-                                if let (Some(lp), Some(p)) = (local_path.as_ref(), pending_local.as_ref()) {
+                            }
+                            if backups.is_empty() {
+                                if let (Some(lp), Some(p)) =
+                                    (local_path.as_ref(), pending_local.as_ref())
+                                {
                                     out.push(CloudUiEvent::AutoSynced {
                                         local_path: lp.clone(),
                                         hash: p.hash.clone(),
@@ -1829,29 +2707,56 @@ impl CloudUiState {
                                 Some(TabUploadState::Uploading { rev }) => *rev,
                                 _ => 0,
                             };
-                            self.tab_upload.insert(
-                                tag,
-                                TabUploadState::Done {
-                                    at: std::time::Instant::now(),
-                                    rev: doc_rev,
-                                    animate: true,
-                                },
-                            );
-                            self.last_notice = Some(format!("已上传到云端：{name}"));
                             if provider_id == self.active_id() {
                                 self.refresh();
                             }
-                            out.push(CloudUiEvent::DocUploaded {
-                                tab_uid: tag,
-                                name,
-                                ok: true,
-                                message: None,
-                            });
+                            if backups.is_empty() {
+                                self.tab_upload.insert(
+                                    tag,
+                                    TabUploadState::Done {
+                                        at: std::time::Instant::now(),
+                                        rev: doc_rev,
+                                        animate: true,
+                                    },
+                                );
+                                self.last_notice = Some(format!("已上传到云端：{name}"));
+                                out.push(CloudUiEvent::DocUploaded {
+                                    tab_uid: tag,
+                                    name,
+                                    ok: true,
+                                    message: None,
+                                });
+                            } else {
+                                // 主云盘已成功：保持「上传中」直到所有备份目标回传结果。
+                                if let Some(fid) = file_id.clone() {
+                                    self.tab_primary_file.insert(tag, fid);
+                                }
+                                self.tab_backup_pending
+                                    .insert(tag, backups.iter().cloned().collect::<HashSet<_>>());
+                                self.last_notice = Some(format!(
+                                    "已上传到主云盘，正在备份到 {} 台服务器…",
+                                    backups.len()
+                                ));
+                                out.push(CloudUiEvent::DocUploaded {
+                                    tab_uid: tag,
+                                    name,
+                                    ok: true,
+                                    message: Some(format!(
+                                        "正在备份到 {} 台服务器…",
+                                        backups.len()
+                                    )),
+                                });
+                            }
                         }
                     }
                     Some(message) => {
                         if let Some(lp) = local_path.as_ref() {
-                            self.local_docs.record_failure(Path::new(lp), &message, now);
+                            self.local_docs.record_failure(
+                                Path::new(lp),
+                                &provider_id,
+                                &message,
+                                now,
+                            );
                             self.local_docs.save();
                         }
                         if tag == AUTO_UPLOAD_TAG {
@@ -1877,12 +2782,16 @@ impl CloudUiState {
             CloudEvent::FolderStatus { links } => {
                 let mut finished = false;
                 for l in &links {
-                    let prev = self.folder_seen_sync.insert(l.link.id.clone(), l.last_sync_ms).unwrap_or(0);
+                    let prev = self
+                        .folder_seen_sync
+                        .insert(l.link.id.clone(), l.last_sync_ms)
+                        .unwrap_or(0);
                     if l.last_sync_ms > 0 && l.last_sync_ms != prev {
                         finished = true;
                     }
                 }
-                let ids: std::collections::HashSet<String> = links.iter().map(|l| l.link.id.clone()).collect();
+                let ids: std::collections::HashSet<String> =
+                    links.iter().map(|l| l.link.id.clone()).collect();
                 self.folder_seen_sync.retain(|k, _| ids.contains(k));
                 let active = self.active_id().to_string();
                 let touched_active = links.iter().any(|l| l.link.provider_id == active);
@@ -1892,13 +2801,23 @@ impl CloudUiState {
                     self.refresh();
                 }
             }
-            CloudEvent::Folders { provider_id, folders } => {
+            CloudEvent::Folders {
+                provider_id,
+                folders,
+            } => {
                 if provider_id == self.active_id() {
                     self.folder_choices = folders;
                     self.folder_choices_loading = false;
+                    self.folder_tree_loaded_for = Some(provider_id);
                 }
             }
-            CloudEvent::BatchDownloaded { provider_id, name, dst, files, error } => {
+            CloudEvent::BatchDownloaded {
+                provider_id,
+                name,
+                dst,
+                files,
+                error,
+            } => {
                 if provider_id == self.active_id() {
                     if let Some(e) = error {
                         self.last_error = Some(format!("下载失败：{e}"));
@@ -1910,7 +2829,182 @@ impl CloudUiState {
                     }
                 }
             }
-            CloudEvent::Error { provider_id, op, message } => {
+            CloudEvent::Replication {
+                primary_provider,
+                primary_file_id,
+                target_provider,
+                target_file_id,
+                op,
+                rel_path,
+                hash,
+                ok,
+                skipped,
+                error,
+            } => {
+                let success = ok || skipped;
+                let err_text = error.clone().unwrap_or_else(|| "备份失败".to_string());
+                if success {
+                    self.backup_errors.remove(&target_provider);
+                } else {
+                    self.backup_errors
+                        .insert(target_provider.clone(), err_text.clone());
+                }
+                self.replication_status
+                    .insert((primary_file_id.clone(), target_provider.clone()), success);
+                let now = now_millis();
+
+                // 1) 更新本地文档在各备份目标上的独立映射与对齐状态。
+                let affected = if success {
+                    self.local_docs.record_replica_success(
+                        &primary_provider,
+                        &primary_file_id,
+                        &target_provider,
+                        &rel_path,
+                        target_file_id.clone(),
+                        &hash,
+                        now,
+                    )
+                } else {
+                    self.local_docs.record_replica_failure(
+                        &primary_provider,
+                        &primary_file_id,
+                        &target_provider,
+                        &err_text,
+                        now,
+                    )
+                };
+                if !affected.is_empty() {
+                    self.local_docs.save();
+                    let targets = self.all_sync_targets();
+                    for lp in affected {
+                        let Some(primary_hash) = self
+                            .local_docs
+                            .target(Path::new(&lp), &primary_provider)
+                            .map(|t| t.last_hash.clone())
+                        else {
+                            continue;
+                        };
+                        if self.local_docs.all_targets_aligned(
+                            Path::new(&lp),
+                            &targets,
+                            &primary_hash,
+                        ) {
+                            out.push(CloudUiEvent::AutoSynced {
+                                local_path: lp,
+                                hash: primary_hash,
+                            });
+                        } else if !success {
+                            let msg = format!(
+                                "主云盘已同步；备份「{}」失败：{}，将自动重试",
+                                self.provider_label(&target_provider),
+                                err_text
+                            );
+                            out.push(CloudUiEvent::AutoSyncPartial {
+                                local_path: lp,
+                                hash: primary_hash,
+                                message: msg,
+                            });
+                        }
+                    }
+                }
+
+                // 2) 更新标签页小云：全部备份完成后才转绿 / 灰变琥珀。
+                let tab_uids: Vec<u64> = self
+                    .tab_primary_file
+                    .iter()
+                    .filter(|(_, fid)| *fid == &primary_file_id)
+                    .map(|(u, _)| *u)
+                    .collect();
+                for uid in tab_uids {
+                    if let Some(set) = self.tab_backup_pending.get_mut(&uid) {
+                        set.remove(&target_provider);
+                    }
+                    if !success && !skipped {
+                        self.tab_backup_errors.insert(
+                            uid,
+                            format!(
+                                "备份「{}」失败：{}，将自动重试",
+                                self.provider_label(&target_provider),
+                                err_text
+                            ),
+                        );
+                    }
+                    let pending_empty = self
+                        .tab_backup_pending
+                        .get(&uid)
+                        .map(|s| s.is_empty())
+                        .unwrap_or(true);
+                    if !pending_empty {
+                        continue;
+                    }
+                    let backups = self.backup_targets();
+                    let any_fail = backups.iter().any(|t| {
+                        self.replication_status
+                            .get(&(primary_file_id.clone(), t.clone()))
+                            .copied()
+                            == Some(false)
+                    });
+                    let rev = match self.tab_upload.get(&uid) {
+                        Some(TabUploadState::Uploading { rev })
+                        | Some(TabUploadState::Done { rev, .. })
+                        | Some(TabUploadState::Partial { rev, .. }) => *rev,
+                        _ => 0,
+                    };
+                    if any_fail {
+                        let msg = self
+                            .tab_backup_errors
+                            .get(&uid)
+                            .cloned()
+                            .unwrap_or_else(|| "部分备份失败，将自动重试".into());
+                        let was_partial = matches!(
+                            self.tab_upload.get(&uid),
+                            Some(TabUploadState::Partial { .. })
+                        );
+                        self.tab_upload.insert(
+                            uid,
+                            TabUploadState::Partial {
+                                at: std::time::Instant::now(),
+                                rev,
+                                message: msg.clone(),
+                            },
+                        );
+                        if !was_partial {
+                            let name = rel_path
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(rel_path.as_str())
+                                .to_string();
+                            out.push(CloudUiEvent::BackupPartial { name, message: msg });
+                        }
+                    } else if matches!(
+                        self.tab_upload.get(&uid),
+                        Some(TabUploadState::Uploading { .. })
+                            | Some(TabUploadState::Partial { .. })
+                    ) {
+                        self.tab_backup_errors.remove(&uid);
+                        self.tab_upload.insert(
+                            uid,
+                            TabUploadState::Done {
+                                at: std::time::Instant::now(),
+                                rev,
+                                animate: true,
+                            },
+                        );
+                    }
+                }
+                if success
+                    && op != "delete"
+                    && primary_provider == self.active_id()
+                    && primary_provider == self.primary_id()
+                {
+                    self.refresh();
+                }
+            }
+            CloudEvent::Error {
+                provider_id,
+                op,
+                message,
+            } => {
                 self.initializing = false;
                 // 官方云盘的鉴权失败交给账号中心静默续期，不留在页面上当红色报错；
                 // 自定义云盘（WebDAV/SFTP 等）的凭证错误仍按普通错误展示。
@@ -1969,7 +3063,8 @@ impl CloudUiState {
                 }
                 if op == "register" || op == "init_workspace" {
                     if provider_id == "official" {
-                        self.workspace.insert(provider_id.clone(), WorkspaceState::NotInitialized);
+                        self.workspace
+                            .insert(provider_id.clone(), WorkspaceState::NotInitialized);
                     }
                 }
                 if !official_auth && (provider_id == self.active_id() || provider_id.is_empty()) {
@@ -2003,6 +3098,8 @@ impl CloudUiState {
             || !self.pending_open.is_empty()
             || self.uploading > 0
             || !self.pending_local_uploads.is_empty()
+            || !self.tab_backup_pending.is_empty()
+            || !self.backup_errors.is_empty()
             || self.folder_links.iter().any(|l| l.syncing)
             || self.refresh_animating()
     }
@@ -2039,8 +3136,12 @@ fn hostname() -> String {
 }
 
 /// 供外部构造 provider 引擎（设置页的「测试连接」用同一套 `build_provider + run_probe`）。
-pub fn probe_provider(config: ProviderConfig, secret: String) -> Result<markd_core_cloud::ProbeReport, String> {
-    let provider = markd_core_cloud::provider::build_provider(&config, &secret).map_err(|e| e.to_string())?;
+pub fn probe_provider(
+    config: ProviderConfig,
+    secret: String,
+) -> Result<markd_core_cloud::ProbeReport, String> {
+    let provider =
+        markd_core_cloud::provider::build_provider(&config, &secret).map_err(|e| e.to_string())?;
     let report = markd_core_cloud::provider::run_probe(&*provider);
     if report.steps.is_empty() {
         return Err("探针没有返回任何步骤".into());
@@ -2082,13 +3183,16 @@ mod local_sync_state_tests {
         cfg.cloud_sync_enabled = true;
         cfg.cloud_auto_sync = true;
         cfg.cloud_doc_sync_interval_secs = 60;
-        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
         state.providers.push(test_provider());
 
         state.observe_local_doc(&local);
         let key = local.to_string_lossy().to_string();
         // 新登记文档：首次 tick 立刻排队上传
-        let wait = state.tick_local_doc_auto_sync(1_000_000).expect("开启时应返回下次检查时间");
+        let wait = state
+            .tick_local_doc_auto_sync(1_000_000)
+            .expect("开启时应返回下次检查时间");
         assert!(wait <= std::time::Duration::from_secs(60));
         let pending = state
             .pending_local_uploads
@@ -2096,7 +3200,7 @@ mod local_sync_state_tests {
             .cloned()
             .expect("应排队自动上传");
         assert_eq!(pending.name, "云同步笔记.md");
-        assert_eq!(pending.parent, "");
+        assert_eq!(pending.parent, "本地文档");
         assert!(pending.stale_disk_hash.is_none());
 
         // 后台成功回包：静默更新映射，并发 AutoSynced 让主应用把标签页云朵标绿
@@ -2119,10 +3223,12 @@ mod local_sync_state_tests {
             }
             other => panic!("自动上传成功应发一条 AutoSynced 事件，实际：{other:?}"),
         }
-        assert!(state.tab_upload.is_empty(), "自动上传由主应用匹配标签后再写云朵状态");
-        let entry = state.local_docs.mapping(&local).unwrap();
+        assert!(
+            state.tab_upload.is_empty(),
+            "自动上传由主应用匹配标签后再写云朵状态"
+        );
+        let entry = state.local_docs.target(&local, "p-test").unwrap();
         assert_eq!(entry.file_id.as_deref(), Some("fid-1"));
-        assert_eq!(entry.provider_id, "p-test");
         assert_eq!(entry.last_hash, pending.hash);
 
         // 周期内 / 下个周期内容未变：不重复排队
@@ -2134,19 +3240,235 @@ mod local_sync_state_tests {
         // 内容变化后下个周期再排队，并带上原 file_id 更新同一份云端文件
         std::fs::write(&local, b"v2-edited").unwrap();
         state.tick_local_doc_auto_sync(1_120_002);
-        assert!(state.pending_local_uploads.contains_key(&(key.clone(), AUTO_UPLOAD_TAG)));
+        assert!(
+            state
+                .pending_local_uploads
+                .contains_key(&(key.clone(), AUTO_UPLOAD_TAG))
+        );
+    }
+
+    fn provider_named(id: &str, name: &str) -> (ProviderConfig, String) {
+        (
+            ProviderConfig {
+                id: id.into(),
+                name: name.into(),
+                kind: ProviderKind::LocalDir {
+                    root: format!("/tmp/markd-multi-{id}"),
+                    root_prefix: "Markd".into(),
+                    user_dir: format!("u-{id}"),
+                },
+                lan_endpoint: None,
+            },
+            String::new(),
+        )
+    }
+
+    #[test]
+    fn backup_view_is_read_only_and_switching_view_keeps_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = "p-main".into();
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.providers.push(provider_named("p-main", "主云盘"));
+        state.providers.push(provider_named("p-bak", "备份盘"));
+        state.primary = "p-main".into();
+        state.active = "p-main".into();
+        state.provider_backups.insert("p-bak".into(), true);
+
+        // 下拉切到备份云盘：只改查看目标，不改主云盘
+        state.set_view("p-bak");
+        assert_eq!(state.active_id(), "p-bak");
+        assert_eq!(state.primary_id(), "p-main");
+        assert!(state.is_read_only_view());
+        assert!(state.is_backup_enabled("p-bak"));
+
+        // 备份视图写操作被拒绝并给出提示
+        state.create_folder("不允许".into());
+        assert!(state.last_notice.as_deref().unwrap_or("").contains("只读"));
+        assert!(state.pending_local_uploads.is_empty());
+
+        // 切回主云盘后恢复可写
+        state.set_view("p-main");
+        assert!(!state.is_read_only_view());
+        assert_eq!(state.primary_id(), "p-main");
+    }
+
+    #[test]
+    fn tab_upload_waits_for_all_replicas_then_green_or_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = "p-main".into();
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.providers.push(provider_named("p-main", "主云盘"));
+        state.providers.push(provider_named("p-bak", "备份盘"));
+        state.primary = "p-main".into();
+        state.active = "p-main".into();
+        state.provider_backups.insert("p-bak".into(), true);
+
+        // 有备份目标时：主云盘上传成功后标签页保持 Uploading，等待备份回传
+        state
+            .tab_upload
+            .insert(77, TabUploadState::Uploading { rev: 3 });
+        let mut out = Vec::new();
+        state.apply_event(
+            CloudEvent::DocUploaded {
+                provider_id: "p-main".into(),
+                tag: 77,
+                name: "a.md".into(),
+                error: None,
+                file_id: Some("f1".into()),
+                local_path: None,
+            },
+            &mut out,
+        );
+        assert!(matches!(
+            state.tab_upload.get(&77),
+            Some(TabUploadState::Uploading { .. })
+        ));
+        assert!(
+            state
+                .tab_backup_pending
+                .get(&77)
+                .is_some_and(|s| s.contains("p-bak"))
+        );
+        assert!(out.iter().any(|e| matches!(
+            e,
+            CloudUiEvent::DocUploaded {
+                ok: true,
+                message: Some(_),
+                ..
+            }
+        )));
+
+        out.clear();
+        state.apply_event(
+            CloudEvent::Replication {
+                primary_provider: "p-main".into(),
+                primary_file_id: "f1".into(),
+                target_provider: "p-bak".into(),
+                target_file_id: Some("b1".into()),
+                op: "upsert".into(),
+                rel_path: "a.md".into(),
+                hash: "h".into(),
+                ok: true,
+                skipped: false,
+                error: None,
+            },
+            &mut out,
+        );
+        assert!(matches!(
+            state.tab_upload.get(&77),
+            Some(TabUploadState::Done { rev: 3, .. })
+        ));
+        assert!(
+            state
+                .tab_backup_pending
+                .get(&77)
+                .is_none_or(|s| s.is_empty())
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, CloudUiEvent::BackupPartial { .. }))
+        );
+
+        // 备份失败：标签页转 Partial（琥珀色）并提示，主云盘结果不受影响
+        state
+            .tab_upload
+            .insert(78, TabUploadState::Uploading { rev: 1 });
+        out.clear();
+        state.apply_event(
+            CloudEvent::DocUploaded {
+                provider_id: "p-main".into(),
+                tag: 78,
+                name: "b.md".into(),
+                error: None,
+                file_id: Some("f2".into()),
+                local_path: None,
+            },
+            &mut out,
+        );
+        out.clear();
+        state.apply_event(
+            CloudEvent::Replication {
+                primary_provider: "p-main".into(),
+                primary_file_id: "f2".into(),
+                target_provider: "p-bak".into(),
+                target_file_id: None,
+                op: "upsert".into(),
+                rel_path: "b.md".into(),
+                hash: "h2".into(),
+                ok: false,
+                skipped: false,
+                error: Some("连接超时".into()),
+            },
+            &mut out,
+        );
+        match state.tab_upload.get(&78) {
+            Some(TabUploadState::Partial { message, .. }) => assert!(message.contains("连接超时")),
+            other => panic!("备份失败后应为 Partial，实际 {other:?}"),
+        }
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, CloudUiEvent::BackupPartial { .. }))
+        );
+        assert_eq!(state.backup_error("p-bak"), Some("连接超时"));
+
+        // 重试成功：同一主云盘 file_id 的标签页从 Partial 恢复 Done
+        state.backup_errors.remove("p-bak");
+        state
+            .replication_status
+            .insert(("f2".into(), "p-bak".into()), true);
+        state.tab_upload.insert(
+            78,
+            TabUploadState::Partial {
+                at: std::time::Instant::now(),
+                rev: 1,
+                message: "x".into(),
+            },
+        );
+        state.tab_primary_file.insert(78, "f2".into());
+        state.tab_backup_pending.insert(78, HashSet::new());
+        out.clear();
+        // 直接模拟一次成功事件（同一 file_id 的后续写入同样会触发恢复）
+        state.apply_event(
+            CloudEvent::Replication {
+                primary_provider: "p-main".into(),
+                primary_file_id: "f2".into(),
+                target_provider: "p-bak".into(),
+                target_file_id: Some("b2".into()),
+                op: "upsert".into(),
+                rel_path: "b.md".into(),
+                hash: "h3".into(),
+                ok: true,
+                skipped: false,
+                error: None,
+            },
+            &mut out,
+        );
+        assert!(matches!(
+            state.tab_upload.get(&78),
+            Some(TabUploadState::Done { .. })
+        ));
     }
 
     #[test]
     fn refresh_animation_spins_and_reveals_list() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::default();
-        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
         state.listing = true;
         state.refresh_spin_start = Some(std::time::Instant::now());
         state.refresh_reveal_pending = true;
-        let spin = state.refresh_spin_progress().expect("点击后应处于旋转动画中");
-        assert!((0.0..0.2).contains(&spin), "刚点击时旋转进度应接近 0：{spin}");
+        let spin = state
+            .refresh_spin_progress()
+            .expect("点击后应处于旋转动画中");
+        assert!(
+            (0.0..0.2).contains(&spin),
+            "刚点击时旋转进度应接近 0：{spin}"
+        );
         assert!(state.refresh_animating());
 
         let mut out = Vec::new();
@@ -2159,7 +3481,10 @@ mod local_sync_state_tests {
         );
         assert!(!state.listing);
         let opacity = state.list_reveal_opacity();
-        assert!((0.35..1.0).contains(&opacity), "新列表应处于淡入中：{opacity}");
+        assert!(
+            (0.35..1.0).contains(&opacity),
+            "新列表应处于淡入中：{opacity}"
+        );
         assert!(state.refresh_animating());
     }
 
@@ -2167,7 +3492,8 @@ mod local_sync_state_tests {
     fn open_non_markdown_prompts_and_does_not_request_download() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::default();
-        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
         state.files.push(CloudFileMeta {
             file_id: "f-bin".into(),
             parent: String::new(),
@@ -2180,7 +3506,10 @@ mod local_sync_state_tests {
             kind: markd_core_cloud::model::FileKind::File,
         });
         state.open_file("f-bin");
-        assert_eq!(state.last_notice.as_deref(), Some(MARKDOWN_ONLY_OPEN_NOTICE));
+        assert_eq!(
+            state.last_notice.as_deref(),
+            Some(MARKDOWN_ONLY_OPEN_NOTICE)
+        );
         assert!(state.pending_open.is_empty());
         assert!(state.handle.is_none(), "应在前台直接拦截，不启动后台打开");
     }
@@ -2192,10 +3521,14 @@ mod local_sync_state_tests {
         std::fs::write(&local, b"PK").unwrap();
         let mut cfg = Config::default();
         cfg.cloud_active_provider = OFFICIAL_PROVIDER_ID.into();
-        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
         assert!(state.is_official_active());
         state.upload_file(local);
-        assert_eq!(state.last_notice.as_deref(), Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE));
+        assert_eq!(
+            state.last_notice.as_deref(),
+            Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE)
+        );
         assert_eq!(state.uploading, 0, "被拦截的上传不应占用上传计数");
     }
 
@@ -2205,9 +3538,16 @@ mod local_sync_state_tests {
         let cfg = Config::default();
         let paths = CloudPaths::new(dir.path().join("cloud"));
         let mut state = CloudUiState::new_with_paths(&cfg, paths.clone());
-        let work_copy = paths.files_dir().join("official").join("fid-x").join("note.md");
+        let work_copy = paths
+            .files_dir()
+            .join("official")
+            .join("fid-x")
+            .join("note.md");
         state.observe_local_doc(&work_copy);
-        assert!(!state.local_docs.has_entries(), "云盘工作副本不应纳入本地文档周期同步");
+        assert!(
+            !state.local_docs.has_entries(),
+            "云盘工作副本不应纳入本地文档周期同步"
+        );
 
         let folder = dir.path().join("folder-sync");
         let inside = folder.join("sub").join("a.md");
@@ -2223,7 +3563,10 @@ mod local_sync_state_tests {
         )
         .unwrap();
         state.observe_local_doc(&inside);
-        assert!(!state.local_docs.has_entries(), "同步文件夹内的文件由文件夹同步负责，不重复登记");
+        assert!(
+            !state.local_docs.has_entries(),
+            "同步文件夹内的文件由文件夹同步负责，不重复登记"
+        );
     }
 
     #[test]
@@ -2231,7 +3574,8 @@ mod local_sync_state_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config::default();
         cfg.cloud_active_provider = OFFICIAL_PROVIDER_ID.into();
-        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
         let uid = 7;
 
         // 上传成功：记录修订号并可长期保持对齐状态
@@ -2285,5 +3629,185 @@ mod local_sync_state_tests {
         assert!(state.tab_upload_state_for(uid, 7).is_some());
         assert!(!state.mark_tab_aligned_if_hash(uid, 8, b"edited meanwhile", &hash, true));
         assert!(state.tab_upload_state_for(uid, 8).is_none());
+    }    #[test]
+    fn upload_dialog_defaults_to_current_folder_and_validates_official_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("方案.md");
+        let txt = dir.path().join("数据.txt");
+        std::fs::write(&md, "# 方案").unwrap();
+        std::fs::write(&txt, b"data").unwrap();
+        let cfg = Config::default();
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.cwd = "工作".into();
+
+        // 官方云盘：纯非 Markdown 文件直接提示，不打开确认面板
+        state.upload_file(txt.clone());
+        assert!(state.upload_dialog.is_none());
+        assert_eq!(
+            state.last_notice.as_deref(),
+            Some(OFFICIAL_MARKDOWN_UPLOAD_NOTICE)
+        );
+
+        // Markdown 文件进入确认面板，默认目标是当前目录，并默认保留两者
+        state.upload_file(md.clone());
+        let dlg = state.upload_dialog.clone().expect("应打开上传确认面板");
+        assert_eq!(dlg.target_parent, "工作");
+        assert_eq!(dlg.conflict, UploadConflictPolicy::KeepBoth);
+        assert_eq!(dlg.sources, vec![md]);
+
+        // 面板里现场新建文件夹：目标切到新目录，后续记住该云盘上次上传位置
+        assert!(state.create_folder_in_upload_dialog("项目A"));
+        let dlg = state.upload_dialog.clone().unwrap();
+        assert_eq!(dlg.target_parent, "工作/项目A");
+        state.confirm_upload_dialog();
+        assert!(state.upload_dialog.is_none());
+        assert_eq!(
+            state.last_upload_dirs.get("official").map(String::as_str),
+            Some("工作/项目A")
+        );
     }
+
+    #[test]
+    fn upload_batch_done_reports_uploaded_and_skipped_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.uploading = 1;
+        state.last_upload_dirs.insert("official".into(), "资料".into());
+        let mut out = Vec::new();
+        state.apply_event(
+            CloudEvent::UploadBatchDone {
+                provider_id: "official".into(),
+                uploaded: 3,
+                skipped: 2,
+                failed: Vec::new(),
+            },
+            &mut out,
+        );
+        assert_eq!(state.uploading, 0);
+        let notice = state.last_notice.clone().unwrap_or_default();
+        assert!(notice.contains("已上传 3 个文件"), "{notice}");
+        assert!(notice.contains("资料"), "{notice}");
+        assert!(notice.contains("跳过 2 个"), "{notice}");
+        assert!(state.last_error.is_none());
+    }
+    #[test]
+    fn first_manual_tab_upload_asks_for_target_folder_once_then_reuses_mapping() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("本地笔记.md");
+        std::fs::write(&local, b"hello").unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_doc_sync_folder = "本地文档".into();
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.cwd = "当前目录".into();
+
+        // 首次手动上传：不直接发上传，先打开目标文件夹确认面板，默认带出默认同步目录
+        state.upload_document(
+            9,
+            "本地笔记.md".into(),
+            b"hello".to_vec(),
+            None,
+            Some(local.to_string_lossy().to_string()),
+            3,
+        );
+        let dlg = state.tab_upload_dialog.clone().expect("应弹出上传到面板");
+        assert_eq!(dlg.tab_uid, 9);
+        assert_eq!(dlg.target_parent, "本地文档");
+        assert!(!state.tab_upload.contains_key(&9), "确认前不应进入上传中");
+
+        // 面板内新建文件夹后目标切到新目录，确认后关闭面板并进入上传中
+        assert!(state.create_folder_in_tab_upload_dialog("项目A"));
+        let dlg = state.tab_upload_dialog.clone().unwrap();
+        assert_eq!(dlg.target_parent, "本地文档/项目A");
+        state.confirm_tab_upload_dialog();
+        assert!(state.tab_upload_dialog.is_none());
+        assert!(matches!(
+            state.tab_upload.get(&9),
+            Some(TabUploadState::Uploading { rev: 3 })
+        ));
+
+        // 已有映射后再点上传：不再弹面板
+        state.tab_upload.clear();
+        state.local_docs.record_success(
+            &local,
+            &state.primary_id().to_string(),
+            "本地文档/项目A",
+            "本地笔记.md",
+            Some("fid-1".into()),
+            &markd_core_cloud::paths::sha256_hex(b"hello"),
+            1_000,
+        );
+        state.upload_document(
+            9,
+            "本地笔记.md".into(),
+            b"hello".to_vec(),
+            None,
+            Some(local.to_string_lossy().to_string()),
+            4,
+        );
+        assert!(state.tab_upload_dialog.is_none());
+        assert!(matches!(
+            state.tab_upload.get(&9),
+            Some(TabUploadState::Uploading { rev: 4 })
+        ));
+    }
+    #[test]
+    fn workspace_checked_ready_clears_stale_uninitialized_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = "official".into();
+        let mut state =
+            CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.set_official_auth(Some(OfficialAuth {
+            base_url: "http://127.0.0.1".into(),
+            token: "t".into(),
+            account_id: "user:1".into(),
+            device_name: "Mac".into(),
+        }));
+        state
+            .workspace
+            .insert("official".into(), WorkspaceState::NotInitialized);
+        assert_eq!(
+            state.upload_block_reason(),
+            Some("云盘尚未就绪，请先完成初始化")
+        );
+
+        let info = markd_core_cloud::WorkspaceInfo {
+            workspace_id: "ws-1".into(),
+            account_id: "acct".into(),
+            device_name: "Mac".into(),
+            created_at_ms: 1,
+            layout: 1,
+        };
+        let mut out = Vec::new();
+        state.apply_event(
+            CloudEvent::WorkspaceChecked {
+                provider_id: "official".into(),
+                state: WorkspaceState::Ready(info),
+            },
+            &mut out,
+        );
+        assert!(matches!(
+            state.workspace.get("official"),
+            Some(WorkspaceState::Ready(info)) if info.workspace_id == "ws-1"
+        ));
+        assert!(state.upload_block_reason().is_none(), "探测为已就绪后不应再阻止上传");
+
+        // 探测到确实未初始化时仍保持提示
+        state.apply_event(
+            CloudEvent::WorkspaceChecked {
+                provider_id: "official".into(),
+                state: WorkspaceState::NotInitialized,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            state.upload_block_reason(),
+            Some("云盘尚未就绪，请先完成初始化")
+        );
+    }
+
 }

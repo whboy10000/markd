@@ -608,6 +608,10 @@ pub struct Config {
     /// 每隔该时间检查一次，有改动就静默上传到当前云盘。默认 60 秒，范围 15–3600。
     #[serde(default = "default_cloud_doc_sync_interval_secs")]
     pub cloud_doc_sync_interval_secs: u64,
+    /// 本地文档自动同步的默认云端文件夹（相对主云盘根目录；空串表示根目录）。
+    /// 只影响首次同步的新文档；已经同步过的文档保留各自 `cloud_parent`。
+    #[serde(default = "default_cloud_doc_sync_folder")]
+    pub cloud_doc_sync_folder: String,
     /// 工作副本缓存上限（MB）。
     #[serde(default = "default_cloud_cache_limit_mb")]
     pub cloud_cache_limit_mb: u64,
@@ -718,6 +722,9 @@ fn default_cloud_cache_limit_mb() -> u64 {
 }
 pub fn default_cloud_doc_sync_interval_secs() -> u64 {
     60
+}
+fn default_cloud_doc_sync_folder() -> String {
+    "本地文档".to_string()
 }
 /// 把用户配置 / 界面输入的自动同步间隔规整到可用范围（0 回落默认 60 秒）。
 pub fn clamp_cloud_doc_sync_interval_secs(secs: u64) -> u64 {
@@ -938,6 +945,7 @@ impl Default for Config {
             cloud_sync_enabled: true,
             cloud_auto_sync: true,
             cloud_doc_sync_interval_secs: default_cloud_doc_sync_interval_secs(),
+            cloud_doc_sync_folder: default_cloud_doc_sync_folder(),
             cloud_cache_limit_mb: default_cloud_cache_limit_mb(),
             cloud_prefetch: true,
             cloud_traffic_policy: default_cloud_traffic_policy(),

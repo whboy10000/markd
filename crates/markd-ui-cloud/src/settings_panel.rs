@@ -11,7 +11,7 @@ use markd_core_cloud::{CacheStats, ProbeReport};
 use markd_core_media::workspace::Config;
 use markd_core_theme::theme::Theme;
 
-use crate::state::{probe_provider, SharedHandle};
+use crate::state::{SharedHandle, probe_provider};
 use crate::store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,13 +84,23 @@ impl AddForm {
             ..Default::default()
         };
         match &cfg.kind {
-            ProviderKind::LocalDir { root, root_prefix, user_dir } => {
+            ProviderKind::LocalDir {
+                root,
+                root_prefix,
+                user_dir,
+            } => {
                 f.kind = FormKind::LocalDir;
                 f.root = root.clone();
                 f.root_prefix = root_prefix.clone();
                 f.user_dir = user_dir.clone();
             }
-            ProviderKind::WebDav { endpoint, root, root_prefix, user_dir, username } => {
+            ProviderKind::WebDav {
+                endpoint,
+                root,
+                root_prefix,
+                user_dir,
+                username,
+            } => {
                 f.kind = FormKind::WebDav;
                 f.endpoint = endpoint.clone();
                 f.root = root.clone();
@@ -98,7 +108,15 @@ impl AddForm {
                 f.user_dir = user_dir.clone();
                 f.username = username.clone();
             }
-            ProviderKind::S3 { endpoint, bucket, region, path_style, access_key_id, root_prefix, user_dir } => {
+            ProviderKind::S3 {
+                endpoint,
+                bucket,
+                region,
+                path_style,
+                access_key_id,
+                root_prefix,
+                user_dir,
+            } => {
                 f.kind = FormKind::S3;
                 f.endpoint = endpoint.clone();
                 f.bucket = bucket.clone();
@@ -108,7 +126,15 @@ impl AddForm {
                 f.root_prefix = root_prefix.clone();
                 f.user_dir = user_dir.clone();
             }
-            ProviderKind::Sftp { endpoint, port, root, root_prefix, user_dir, username, private_key_path } => {
+            ProviderKind::Sftp {
+                endpoint,
+                port,
+                root,
+                root_prefix,
+                user_dir,
+                username,
+                private_key_path,
+            } => {
                 f.kind = FormKind::Sftp;
                 f.endpoint = endpoint.clone();
                 f.port = port.to_string();
@@ -149,7 +175,11 @@ impl AddForm {
                 if self.root.trim().is_empty() {
                     return Err("请填写本地目录路径".into());
                 }
-                ProviderKind::LocalDir { root: self.root.trim().to_string(), root_prefix: prefix, user_dir }
+                ProviderKind::LocalDir {
+                    root: self.root.trim().to_string(),
+                    root_prefix: prefix,
+                    user_dir,
+                }
             }
             FormKind::WebDav => {
                 if self.endpoint.trim().is_empty() {
@@ -181,7 +211,11 @@ impl AddForm {
                 if self.endpoint.trim().is_empty() {
                     return Err("请填写 SFTP 主机地址".into());
                 }
-                let port: u16 = self.port.trim().parse().map_err(|_| "端口必须是数字（默认 22）".to_string())?;
+                let port: u16 = self
+                    .port
+                    .trim()
+                    .parse()
+                    .map_err(|_| "端口必须是数字（默认 22）".to_string())?;
                 let pk = self.private_key_path.trim();
                 ProviderKind::Sftp {
                     endpoint: self.endpoint.trim().to_string(),
@@ -190,7 +224,11 @@ impl AddForm {
                     root_prefix: prefix,
                     user_dir,
                     username: self.username.trim().to_string(),
-                    private_key_path: if pk.is_empty() { None } else { Some(pk.to_string()) },
+                    private_key_path: if pk.is_empty() {
+                        None
+                    } else {
+                        Some(pk.to_string())
+                    },
                 }
             }
         };
@@ -207,7 +245,12 @@ pub struct CloudSettingsPanel {
     paths: CloudPaths,
     loaded: bool,
     providers: Vec<(ProviderConfig, String)>,
-    active: String,
+    /// 主云盘 id（空串 = Markd 官方云盘）。
+    primary: String,
+    /// 官方云盘是否作为备份目标（主云盘为官方时恒为 false）。
+    official_backup: bool,
+    /// 每个自定义云盘是否作为备份目标。
+    provider_backups: std::collections::HashMap<String, bool>,
     pub form: AddForm,
     probe_rx: Option<Receiver<Result<ProbeReport, String>>>,
     probe_for: Option<String>,
@@ -251,13 +294,34 @@ struct ActionPopup {
 
 impl ActionPopup {
     fn loading(title: impl Into<String>, subtitle: impl Into<String>) -> Self {
-        Self { kind: PopupKind::Loading, title: title.into(), subtitle: subtitle.into(), details: Vec::new(), born: None, hold: f32::INFINITY }
+        Self {
+            kind: PopupKind::Loading,
+            title: title.into(),
+            subtitle: subtitle.into(),
+            details: Vec::new(),
+            born: None,
+            hold: f32::INFINITY,
+        }
     }
     fn success(title: impl Into<String>, subtitle: impl Into<String>) -> Self {
-        Self { kind: PopupKind::Success, title: title.into(), subtitle: subtitle.into(), details: Vec::new(), born: None, hold: 3.6 }
+        Self {
+            kind: PopupKind::Success,
+            title: title.into(),
+            subtitle: subtitle.into(),
+            details: Vec::new(),
+            born: None,
+            hold: 3.6,
+        }
     }
     fn error(title: impl Into<String>, subtitle: impl Into<String>, details: Vec<String>) -> Self {
-        Self { kind: PopupKind::Error, title: title.into(), subtitle: subtitle.into(), details, born: None, hold: 8.0 }
+        Self {
+            kind: PopupKind::Error,
+            title: title.into(),
+            subtitle: subtitle.into(),
+            details,
+            born: None,
+            hold: 8.0,
+        }
     }
 }
 
@@ -267,7 +331,9 @@ impl Default for CloudSettingsPanel {
             paths: CloudPaths::default_paths(),
             loaded: false,
             providers: Vec::new(),
-            active: String::new(),
+            primary: String::new(),
+            official_backup: false,
+            provider_backups: std::collections::HashMap::new(),
             form: AddForm::default(),
             probe_rx: None,
             probe_for: None,
@@ -295,11 +361,20 @@ impl CloudSettingsPanel {
         self.loaded = true;
         let (pf, list) = store::load(&self.paths);
         self.providers = list;
-        self.active = if !cfg.cloud_active_provider.is_empty() {
-            cfg.cloud_active_provider.clone()
-        } else {
-            pf.active
-        };
+        // 主云盘以配置 `cloud_active_provider` 为准（空串 / official 都归一为官方云盘）。
+        self.primary =
+            if cfg.cloud_active_provider.is_empty() || cfg.cloud_active_provider == "official" {
+                String::new()
+            } else {
+                cfg.cloud_active_provider.clone()
+            };
+        let _ = pf.active;
+        self.official_backup = pf.official_backup && !self.primary.is_empty();
+        self.provider_backups = pf
+            .providers
+            .iter()
+            .map(|sp| (sp.config.id.clone(), sp.backup))
+            .collect();
         self.form.user_dir = store::suggested_user_dir(&self.paths);
     }
 
@@ -309,7 +384,12 @@ impl CloudSettingsPanel {
     }
 
     /// 主应用每帧同步官方云盘登录态，供「测试连接与同步」按钮发起探测。
-    pub fn set_official_context(&mut self, base_url: String, token: Option<String>, device_id: String) {
+    pub fn set_official_context(
+        &mut self,
+        base_url: String,
+        token: Option<String>,
+        device_id: String,
+    ) {
         self.official_base_url = base_url;
         self.official_token = token;
         self.official_device_id = device_id;
@@ -331,21 +411,34 @@ impl CloudSettingsPanel {
                                 .map(|st| format!("{}：{}", st.name, st.detail))
                                 .collect();
                             if report.all_ok() {
-                                let rtt = report.rtt_ms.map(|ms| format!(" · 往返约 {ms} ms")).unwrap_or_default();
+                                let rtt = report
+                                    .rtt_ms
+                                    .map(|ms| format!(" · 往返约 {ms} ms"))
+                                    .unwrap_or_default();
                                 self.popup = Some(if official {
                                     ActionPopup::success(
                                         "官方云盘测试通过",
-                                        format!("{name} · 连通与数据同步 {} 项检测全部通过{rtt}", report.steps.len()),
+                                        format!(
+                                            "{name} · 连通与数据同步 {} 项检测全部通过{rtt}",
+                                            report.steps.len()
+                                        ),
                                     )
                                 } else {
                                     ActionPopup::success(
                                         "连接测试通过",
-                                        format!("{name} · {} 项检测全部通过{rtt}", report.steps.len()),
+                                        format!(
+                                            "{name} · {} 项检测全部通过{rtt}",
+                                            report.steps.len()
+                                        ),
                                     )
                                 });
                             } else {
                                 self.popup = Some(ActionPopup::error(
-                                    if official { "官方云盘测试存在失败项" } else { "连接测试存在失败项" },
+                                    if official {
+                                        "官方云盘测试存在失败项"
+                                    } else {
+                                        "连接测试存在失败项"
+                                    },
                                     name,
                                     failed,
                                 ));
@@ -353,7 +446,11 @@ impl CloudSettingsPanel {
                         }
                         Err(e) => {
                             self.popup = Some(ActionPopup::error(
-                                if official { "官方云盘测试失败" } else { "连接测试失败" },
+                                if official {
+                                    "官方云盘测试失败"
+                                } else {
+                                    "连接测试失败"
+                                },
                                 name,
                                 vec![e],
                             ));
@@ -368,7 +465,11 @@ impl CloudSettingsPanel {
                     let name = self.probe_for.clone().unwrap_or_default();
                     let official = self.probe_kind == ProbeKind::Official;
                     self.popup = Some(ActionPopup::error(
-                        if official { "官方云盘测试失败" } else { "连接测试失败" },
+                        if official {
+                            "官方云盘测试失败"
+                        } else {
+                            "连接测试失败"
+                        },
                         name,
                         vec!["连接测试线程异常退出".into()],
                     ));
@@ -378,16 +479,25 @@ impl CloudSettingsPanel {
     }
 
     fn save_list(&mut self) -> bool {
-        let list: Vec<(ProviderConfig, String)> = self
+        let list: Vec<(ProviderConfig, String, bool)> = self
             .providers
             .iter()
             .filter(|(c, _)| !c.is_official())
-            .cloned()
+            .map(|(c, sec)| {
+                let backup = c.id != self.primary
+                    && self.provider_backups.get(&c.id).copied().unwrap_or(false);
+                (c.clone(), sec.clone(), backup)
+            })
             .collect();
-        match store::save(&self.paths, &self.active, &list) {
+        let official_backup = !self.primary.is_empty() && self.official_backup;
+        match store::save(&self.paths, &self.primary, official_backup, &list) {
             Ok(()) => true,
             Err(e) => {
-                self.popup = Some(ActionPopup::error("保存云盘配置失败", "", vec![e.to_string()]));
+                self.popup = Some(ActionPopup::error(
+                    "保存云盘配置失败",
+                    "",
+                    vec![e.to_string()],
+                ));
                 false
             }
         }
@@ -395,7 +505,9 @@ impl CloudSettingsPanel {
 
     /// 后台线程完成（或失败）「初始化用户目录」后由主应用回调：等着的弹窗换成结果弹窗。
     pub fn on_workspace_init(&mut self, provider_id: &str, ok: bool, message: Option<&str>) {
-        let Some((_, name)) = self.init_pending.clone() else { return };
+        let Some((_, name)) = self.init_pending.clone() else {
+            return;
+        };
         match self.init_pending.as_ref() {
             Some((id, _)) if id == provider_id => {}
             _ => return,
@@ -430,12 +542,21 @@ impl CloudSettingsPanel {
         self.probe_rx = Some(rx);
     }
 
-    fn start_official_probe(&mut self, base_url: String, token: String, device_id: String, ctx: &egui::Context) {
+    fn start_official_probe(
+        &mut self,
+        base_url: String,
+        token: String,
+        device_id: String,
+        ctx: &egui::Context,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let name = "Markd 官方云盘".to_string();
         self.probe_for = Some(name.clone());
         self.probe_kind = ProbeKind::Official;
-        self.popup = Some(ActionPopup::loading("正在测试官方云盘", format!("{name} · 验证连通性与数据同步")));
+        self.popup = Some(ActionPopup::loading(
+            "正在测试官方云盘",
+            format!("{name} · 验证连通性与数据同步"),
+        ));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let client = markd_core_cloud::CloudClient::new(
@@ -473,28 +594,48 @@ impl CloudSettingsPanel {
         let mut official_test_clicked = false;
         egui::Frame::new().fill(card).corner_radius(8.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("当前云盘").strong().color(theme.text));
+            ui.label(RichText::new("主云盘").strong().color(theme.text));
             ui.add_space(4.0);
             let mut options: Vec<(String, String)> = vec![(OFFICIAL_PROVIDER_ID.to_string(), "Markd 官方云盘".to_string())];
             for (c, _) in &self.providers {
                 options.push((c.id.clone(), c.name.clone()));
             }
-            let cur = if cfg.cloud_active_provider.is_empty() {
+            let cur = if self.primary.is_empty() {
                 OFFICIAL_PROVIDER_ID.to_string()
             } else {
-                cfg.cloud_active_provider.clone()
+                self.primary.clone()
             };
-            let cur_name = options.iter().find(|(id, _)| *id == cur).map(|(_, n)| n.clone()).unwrap_or_else(|| cur.clone());
+            let cur_name = options
+                .iter()
+                .find(|(id, _)| *id == cur)
+                .map(|(_, n)| format!("{n} · 主云盘"))
+                .unwrap_or_else(|| cur.clone());
             ui.horizontal_wrapped(|ui| {
-                ui.label("激活：");
+                ui.label("主云盘：");
                 egui::ComboBox::from_id_salt("cloud_settings_active_provider")
                     .selected_text(cur_name)
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         for (id, name) in &options {
                             if ui.selectable_label(*id == cur, name).clicked() && *id != cur {
-                                cfg.cloud_active_provider = if id == OFFICIAL_PROVIDER_ID { String::new() } else { id.clone() };
-                                self.active = cfg.cloud_active_provider.clone();
+                                let norm = if id == OFFICIAL_PROVIDER_ID { String::new() } else { id.clone() };
+                                let old_primary = self.primary.clone();
+                                cfg.cloud_active_provider = norm.clone();
+                                self.primary = norm.clone();
+                                if old_primary.is_empty() && !norm.is_empty() {
+                                    // 原主云盘是官方云盘：改为备份目标（仅同步 Markdown，可随时关闭）。
+                                    self.official_backup = true;
+                                } else if !old_primary.is_empty()
+                                    && old_primary != norm
+                                    && self.providers.iter().any(|(c, _)| c.id == old_primary)
+                                {
+                                    self.provider_backups.insert(old_primary, true);
+                                }
+                                if !norm.is_empty() {
+                                    self.provider_backups.insert(norm.clone(), false);
+                                } else {
+                                    self.official_backup = false;
+                                }
                                 self.save_list();
                                 changed = true;
                             }
@@ -512,16 +653,33 @@ impl CloudSettingsPanel {
                 }
                 ui.label(RichText::new("自定义云盘不占 Markd 配额，只受你自己存储的容量限制").small().color(theme.dim));
             });
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("主云盘负责写入与自动同步；启用的备份云盘在云盘页只读，主云盘的新增 / 修改 / 重命名 / 删除会自动单向镜像到各备份目标。")
+                    .small()
+                    .color(theme.dim),
+            );
         });
         if official_test_clicked {
             let base = if cfg.cloud_official_base_url.trim().is_empty() {
-                self.official_base_url.trim().trim_end_matches('/').to_string()
+                self.official_base_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
             } else {
-                cfg.cloud_official_base_url.trim().trim_end_matches('/').to_string()
+                cfg.cloud_official_base_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
             };
             match self.official_token.clone() {
                 Some(token) if !token.is_empty() && !base.is_empty() => {
-                    self.start_official_probe(base, token, self.official_device_id.clone(), ui.ctx());
+                    self.start_official_probe(
+                        base,
+                        token,
+                        self.official_device_id.clone(),
+                        ui.ctx(),
+                    );
                 }
                 Some(_) if base.is_empty() => {
                     self.popup = Some(ActionPopup::error(
@@ -542,139 +700,195 @@ impl CloudSettingsPanel {
         ui.add_space(10.0);
 
         // ── 同步选项 ──
-        egui::Frame::new().fill(card).corner_radius(8.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("同步").strong().color(theme.text));
-            ui.add_space(4.0);
-            let mut c = cfg.cloud_sync_enabled;
-            if ui.checkbox(&mut c, "云盘同步总开关（关闭时不做自动上传 / 拉取，仍可手动下载）").changed() {
-                cfg.cloud_sync_enabled = c;
-                changed = true;
-            }
-            let mut a = cfg.cloud_auto_sync;
-            if ui.checkbox(&mut a, "自动同步（云端保存即传，本地文档按间隔自动上云）").changed() {
-                cfg.cloud_auto_sync = a;
-                changed = true;
-            }
-            ui.horizontal(|ui| {
-                ui.label("本地文档自动同步间隔：");
-                let cur = markd_core_media::workspace::clamp_cloud_doc_sync_interval_secs(
-                    cfg.cloud_doc_sync_interval_secs,
-                );
-                let label = match cur {
-                    0..=45 => "30 秒",
-                    46..=90 => "1 分钟",
-                    91..=450 => "5 分钟",
-                    _ => "15 分钟",
-                };
-                egui::ComboBox::from_id_salt("cloud_doc_sync_interval")
-                    .selected_text(label)
-                    .width(92.0)
-                    .show_ui(ui, |ui| {
-                        for (secs, txt) in [(30u64, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟")] {
-                            if ui.selectable_label(cur == secs, txt).clicked() && cur != secs {
-                                cfg.cloud_doc_sync_interval_secs = secs;
-                                changed = true;
-                            }
-                        }
-                    });
-            });
-            let mut p = cfg.cloud_prefetch;
-            if ui.checkbox(&mut p, "空闲时预取最近文件到本地缓存（≤ 2 MB）").changed() {
-                cfg.cloud_prefetch = p;
-                changed = true;
-            }
-            ui.horizontal(|ui| {
-                ui.label("缓存上限：");
-                let cur = cfg.cloud_cache_limit_mb;
-                let label = match cur {
-                    0..=100 => "100 MB",
-                    101..=500 => "500 MB",
-                    501..=2048 => "2 GB",
-                    _ => "5 GB",
-                };
-                egui::ComboBox::from_id_salt("cloud_cache_limit")
-                    .selected_text(label)
-                    .width(110.0)
-                    .show_ui(ui, |ui| {
-                        for (mb, txt) in [(100u64, "100 MB"), (500, "500 MB"), (2048, "2 GB"), (5120, "5 GB")] {
-                            if ui.selectable_label(cur == mb, txt).clicked() && cur != mb {
-                                cfg.cloud_cache_limit_mb = mb;
-                                changed = true;
-                            }
-                        }
-                    });
-                ui.add_space(14.0);
-                ui.label("流量策略：");
-                egui::ComboBox::from_id_salt("cloud_traffic_policy")
-                    .selected_text(match cfg.cloud_traffic_policy.as_str() {
-                        "wifi" => "仅 Wi-Fi",
-                        "never" => "从不",
-                        _ => "始终",
-                    })
-                    .width(100.0)
-                    .show_ui(ui, |ui| {
-                        for (k, txt) in [("always", "始终"), ("wifi", "仅 Wi-Fi"), ("never", "从不")] {
-                            if ui.selectable_label(cfg.cloud_traffic_policy == k, txt).clicked() && cfg.cloud_traffic_policy != k {
-                                cfg.cloud_traffic_policy = k.to_string();
-                                changed = true;
-                            }
-                        }
-                    });
-                ui.add_space(14.0);
-                ui.label("冲突处理：");
-                egui::ComboBox::from_id_salt("cloud_conflict_policy")
-                    .selected_text(match cfg.cloud_conflict_policy.as_str() {
-                        "cloud" => "云端优先",
-                        "local" => "本地优先",
-                        _ => "保留冲突副本（推荐）",
-                    })
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        for (k, txt) in [("copy", "保留冲突副本（推荐）"), ("cloud", "云端优先"), ("local", "本地优先")] {
-                            if ui.selectable_label(cfg.cloud_conflict_policy == k, txt).clicked() && cfg.cloud_conflict_policy != k {
-                                cfg.cloud_conflict_policy = k.to_string();
-                                changed = true;
-                            }
-                        }
-                    });
-            });
-            ui.horizontal(|ui| {
-                if ui.button("清空缓存").clicked() {
-                    // 清空所有提供方的工作副本（保留索引与 providers.json）
-                    let mut freed = (0u64, 0u64);
-                    match markd_core_cloud::index::Index::open(&self.paths.index_db()) {
-                        Ok(index) => {
-                            let mut pids: Vec<String> = vec!["official".to_string()];
-                            for (c, _) in &self.providers {
-                                pids.push(c.id.clone());
-                            }
-                            for pid in pids {
-                                if let Ok((files, bytes)) =
-                                    markd_core_cloud::cache::clear(&self.paths, &index, &pid, true)
-                                {
-                                    freed.0 += files;
-                                    freed.1 += bytes;
+        egui::Frame::new()
+            .fill(card)
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("同步").strong().color(theme.text));
+                ui.add_space(4.0);
+                let mut c = cfg.cloud_sync_enabled;
+                if ui
+                    .checkbox(
+                        &mut c,
+                        "云盘同步总开关（关闭时不做自动上传 / 拉取，仍可手动下载）",
+                    )
+                    .changed()
+                {
+                    cfg.cloud_sync_enabled = c;
+                    changed = true;
+                }
+                let mut a = cfg.cloud_auto_sync;
+                if ui
+                    .checkbox(&mut a, "自动同步（云端保存即传，本地文档按间隔自动上云）")
+                    .changed()
+                {
+                    cfg.cloud_auto_sync = a;
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("本地文档自动同步间隔：");
+                    let cur = markd_core_media::workspace::clamp_cloud_doc_sync_interval_secs(
+                        cfg.cloud_doc_sync_interval_secs,
+                    );
+                    let label = match cur {
+                        0..=45 => "30 秒",
+                        46..=90 => "1 分钟",
+                        91..=450 => "5 分钟",
+                        _ => "15 分钟",
+                    };
+                    egui::ComboBox::from_id_salt("cloud_doc_sync_interval")
+                        .selected_text(label)
+                        .width(92.0)
+                        .show_ui(ui, |ui| {
+                            for (secs, txt) in [
+                                (30u64, "30 秒"),
+                                (60, "1 分钟"),
+                                (300, "5 分钟"),
+                                (900, "15 分钟"),
+                            ] {
+                                if ui.selectable_label(cur == secs, txt).clicked() && cur != secs {
+                                    cfg.cloud_doc_sync_interval_secs = secs;
+                                    changed = true;
                                 }
                             }
-                            let stats: CacheStats = markd_core_cloud::cache::stats(&self.paths);
-                            if let Ok(js) = serde_json::to_string(&stats) {
-                                let _ = index.meta_set("cache_stats", &js);
-                            }
-                            self.cache_msg = Some(format!(
-                                "已清空缓存：删除 {} 个工作副本，释放 {}",
-                                freed.0,
-                                human_bytes(freed.1)
-                            ));
-                        }
-                        Err(e) => self.cache_msg = Some(format!("清空缓存失败：{e}")),
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("本地文档默认同步目录：");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut cfg.cloud_doc_sync_folder)
+                            .hint_text("本地文档（留空 = 根目录）")
+                            .desired_width(180.0),
+                    );
+                    if resp.changed() {
+                        cfg.cloud_doc_sync_folder =
+                            cfg.cloud_doc_sync_folder.trim().trim_matches('/').to_string();
+                        changed = true;
                     }
+                });
+                let mut p = cfg.cloud_prefetch;
+                if ui
+                    .checkbox(&mut p, "空闲时预取最近文件到本地缓存（≤ 2 MB）")
+                    .changed()
+                {
+                    cfg.cloud_prefetch = p;
+                    changed = true;
                 }
-                if let Some(m) = &self.cache_msg {
-                    ui.label(RichText::new(m).small().color(theme.dim));
-                }
+                ui.horizontal(|ui| {
+                    ui.label("缓存上限：");
+                    let cur = cfg.cloud_cache_limit_mb;
+                    let label = match cur {
+                        0..=100 => "100 MB",
+                        101..=500 => "500 MB",
+                        501..=2048 => "2 GB",
+                        _ => "5 GB",
+                    };
+                    egui::ComboBox::from_id_salt("cloud_cache_limit")
+                        .selected_text(label)
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for (mb, txt) in [
+                                (100u64, "100 MB"),
+                                (500, "500 MB"),
+                                (2048, "2 GB"),
+                                (5120, "5 GB"),
+                            ] {
+                                if ui.selectable_label(cur == mb, txt).clicked() && cur != mb {
+                                    cfg.cloud_cache_limit_mb = mb;
+                                    changed = true;
+                                }
+                            }
+                        });
+                    ui.add_space(14.0);
+                    ui.label("流量策略：");
+                    egui::ComboBox::from_id_salt("cloud_traffic_policy")
+                        .selected_text(match cfg.cloud_traffic_policy.as_str() {
+                            "wifi" => "仅 Wi-Fi",
+                            "never" => "从不",
+                            _ => "始终",
+                        })
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            for (k, txt) in
+                                [("always", "始终"), ("wifi", "仅 Wi-Fi"), ("never", "从不")]
+                            {
+                                if ui
+                                    .selectable_label(cfg.cloud_traffic_policy == k, txt)
+                                    .clicked()
+                                    && cfg.cloud_traffic_policy != k
+                                {
+                                    cfg.cloud_traffic_policy = k.to_string();
+                                    changed = true;
+                                }
+                            }
+                        });
+                    ui.add_space(14.0);
+                    ui.label("冲突处理：");
+                    egui::ComboBox::from_id_salt("cloud_conflict_policy")
+                        .selected_text(match cfg.cloud_conflict_policy.as_str() {
+                            "cloud" => "云端优先",
+                            "local" => "本地优先",
+                            _ => "保留冲突副本（推荐）",
+                        })
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for (k, txt) in [
+                                ("copy", "保留冲突副本（推荐）"),
+                                ("cloud", "云端优先"),
+                                ("local", "本地优先"),
+                            ] {
+                                if ui
+                                    .selectable_label(cfg.cloud_conflict_policy == k, txt)
+                                    .clicked()
+                                    && cfg.cloud_conflict_policy != k
+                                {
+                                    cfg.cloud_conflict_policy = k.to_string();
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("清空缓存").clicked() {
+                        // 清空所有提供方的工作副本（保留索引与 providers.json）
+                        let mut freed = (0u64, 0u64);
+                        match markd_core_cloud::index::Index::open(&self.paths.index_db()) {
+                            Ok(index) => {
+                                let mut pids: Vec<String> = vec!["official".to_string()];
+                                for (c, _) in &self.providers {
+                                    pids.push(c.id.clone());
+                                }
+                                for pid in pids {
+                                    if let Ok((files, bytes)) = markd_core_cloud::cache::clear(
+                                        &self.paths,
+                                        &index,
+                                        &pid,
+                                        true,
+                                    ) {
+                                        freed.0 += files;
+                                        freed.1 += bytes;
+                                    }
+                                }
+                                let stats: CacheStats = markd_core_cloud::cache::stats(&self.paths);
+                                if let Ok(js) = serde_json::to_string(&stats) {
+                                    let _ = index.meta_set("cache_stats", &js);
+                                }
+                                self.cache_msg = Some(format!(
+                                    "已清空缓存：删除 {} 个工作副本，释放 {}",
+                                    freed.0,
+                                    human_bytes(freed.1)
+                                ));
+                            }
+                            Err(e) => self.cache_msg = Some(format!("清空缓存失败：{e}")),
+                        }
+                    }
+                    if let Some(m) = &self.cache_msg {
+                        ui.label(RichText::new(m).small().color(theme.dim));
+                    }
+                });
             });
-        });
         ui.add_space(10.0);
 
         // ── 官方云盘 ──
@@ -693,6 +907,24 @@ impl CloudSettingsPanel {
                     changed = true;
                 }
             });
+            ui.add_space(4.0);
+            let off_is_primary = self.primary.is_empty();
+            let mut ob = self.official_backup && !off_is_primary;
+            let resp = ui.add_enabled(
+                !off_is_primary,
+                egui::Checkbox::new(&mut ob, "作为备份目标（仅同步 Markdown 文件）"),
+            );
+            if resp
+                .on_hover_text("官方云盘仅保存 .md / .markdown；非 Markdown 文件不会备份到官方云盘。主云盘为官方云盘时不可同时作为备份。")
+                .changed()
+            {
+                self.official_backup = ob;
+                self.save_list();
+                changed = true;
+            }
+            if off_is_primary {
+                ui.label(RichText::new("当前主云盘就是官方云盘，无需再作为备份目标。").small().color(theme.dim));
+            }
             ui.label(RichText::new("官方云盘需要登录 Markd 账号；登录后在首页「云文件 → Markd 云盘」使用。").small().color(theme.dim));
         });
         ui.add_space(10.0);
@@ -715,9 +947,18 @@ impl CloudSettingsPanel {
             let mut init_id: Option<(String, String)> = None;
             let mut probe_target: Option<(ProviderConfig, String)> = None;
             let mut set_active: Option<String> = None;
+            let mut backup_toggle: Option<(String, bool)> = None;
             for (cfg_item, secret) in &self.providers {
+                let is_primary = cfg_item.id == self.primary;
+                let backup_on = !is_primary
+                    && self.provider_backups.get(&cfg_item.id).copied().unwrap_or(false);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&cfg_item.name).strong().color(theme.text));
+                    if is_primary {
+                        ui.label(RichText::new("主云盘").small().strong().color(theme.accent));
+                    } else if backup_on {
+                        ui.label(RichText::new("备份").small().strong().color(theme.accent));
+                    }
                     ui.label(RichText::new(format!("· {}", cfg_item.kind_tag())).small().color(theme.dim));
                     let (prefix, user_dir) = cfg_item.prefix_parts();
                     ui.label(RichText::new(format!("· 云目录 {prefix}/users/{user_dir}")).small().color(theme.dim));
@@ -730,8 +971,18 @@ impl CloudSettingsPanel {
                         let (_p, user_dir) = cfg_item.prefix_parts();
                         init_id = Some((cfg_item.id.clone(), user_dir));
                     }
-                    if ui.small_button("设为当前").clicked() {
+                    if is_primary {
+                        ui.label(RichText::new("当前主云盘").small().color(theme.dim));
+                    } else if ui.small_button("设为主云盘").clicked() {
                         set_active = Some(cfg_item.id.clone());
+                    }
+                    let mut b = backup_on;
+                    if ui
+                        .add_enabled(!is_primary, egui::Checkbox::new(&mut b, "参与多服务器备份"))
+                        .on_hover_text("开启后，主云盘的新增 / 修改 / 重命名 / 删除会自动镜像到这台云盘；备份云盘在云盘页只读")
+                        .changed()
+                    {
+                        backup_toggle = Some((cfg_item.id.clone(), b));
                     }
                     if ui.small_button("编辑").clicked() {
                         edit_target = Some((cfg_item.clone(), secret.clone()));
@@ -743,9 +994,24 @@ impl CloudSettingsPanel {
                 ui.add_space(4.0);
                 ui.separator();
             }
+            if let Some((id, on)) = backup_toggle {
+                self.provider_backups.insert(id, on);
+                if self.save_list() {
+                    self.popup = Some(ActionPopup::success(
+                        if on { "已开启多服务器备份" } else { "已关闭多服务器备份" },
+                        if on { "后续主云盘写入会自动镜像到这台云盘" } else { "这台云盘不再接收自动镜像" },
+                    ));
+                }
+                changed = true;
+            }
             if let Some(id) = remove_id {
                 let removed_name = self.providers.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.name.clone()).unwrap_or_default();
                 self.providers.retain(|(c, _)| c.id != id);
+                self.provider_backups.remove(&id);
+                if self.primary == id {
+                    self.primary.clear();
+                    cfg.cloud_active_provider.clear();
+                }
                 if self.save_list() {
                     self.popup = Some(ActionPopup::success(
                         "已删除本机云盘配置",
@@ -756,10 +1022,19 @@ impl CloudSettingsPanel {
             }
             if let Some(id) = set_active {
                 let name = self.providers.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.name.clone()).unwrap_or_default();
+                let old_primary = self.primary.clone();
                 cfg.cloud_active_provider = id.clone();
-                self.active = id;
+                self.primary = id.clone();
+                if old_primary.is_empty() {
+                    self.official_backup = true;
+                } else if old_primary != id
+                    && self.providers.iter().any(|(c, _)| c.id == old_primary)
+                {
+                    self.provider_backups.insert(old_primary, true);
+                }
+                self.provider_backups.insert(id.clone(), false);
                 if self.save_list() {
-                    self.popup = Some(ActionPopup::success("已设为当前云盘", name));
+                    self.popup = Some(ActionPopup::success("已设为主云盘", name));
                 }
                 changed = true;
             }
@@ -949,7 +1224,9 @@ impl CloudSettingsPanel {
     /// 轻弹窗绘制：视口顶部居中的卡片，绿勾 / 红色叉 / 加载圈，停留数秒后淡出，
     /// 也可点右上角 × 立即关闭。
     fn popup_ui(&mut self, ctx: &egui::Context, theme: &Theme) {
-        let Some(mut p) = self.popup.clone() else { return };
+        let Some(mut p) = self.popup.clone() else {
+            return;
+        };
         let now = ctx.input(|i| i.time);
         let born = *p.born.get_or_insert(now);
         let elapsed = (now - born).max(0.0) as f32;
@@ -961,13 +1238,35 @@ impl CloudSettingsPanel {
         }
         // 加载圈与淡出动画都需要逐帧推进
         ctx.request_repaint_after(Duration::from_millis(16));
-        let alpha = if loaded { ((p.hold + FADE - elapsed) / FADE).clamp(0.0, 1.0) } else { 1.0 };
-        let fade = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * alpha) as u8);
+        let alpha = if loaded {
+            ((p.hold + FADE - elapsed) / FADE).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let fade = |c: Color32| {
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * alpha) as u8)
+        };
         let dark = theme.kind.is_dark();
-        let card_bg = if dark { Color32::from_rgb(32, 36, 46) } else { Color32::WHITE };
-        let border = if dark { Color32::from_rgb(62, 68, 84) } else { Color32::from_rgb(226, 230, 238) };
-        let title_col = if dark { Color32::from_rgb(236, 239, 246) } else { Color32::from_rgb(28, 32, 42) };
-        let sub_col = if dark { Color32::from_rgb(160, 168, 186) } else { Color32::from_rgb(110, 118, 134) };
+        let card_bg = if dark {
+            Color32::from_rgb(32, 36, 46)
+        } else {
+            Color32::WHITE
+        };
+        let border = if dark {
+            Color32::from_rgb(62, 68, 84)
+        } else {
+            Color32::from_rgb(226, 230, 238)
+        };
+        let title_col = if dark {
+            Color32::from_rgb(236, 239, 246)
+        } else {
+            Color32::from_rgb(28, 32, 42)
+        };
+        let sub_col = if dark {
+            Color32::from_rgb(160, 168, 186)
+        } else {
+            Color32::from_rgb(110, 118, 134)
+        };
         let (icon_bg, icon_fg, icon) = match p.kind {
             PopupKind::Success => (Color32::from_rgb(0x52, 0xC4, 0x1A), Color32::WHITE, "✓"),
             PopupKind::Error => (Color32::from_rgb(0xE0, 0x4B, 0x4B), Color32::WHITE, "!"),
@@ -991,14 +1290,20 @@ impl CloudSettingsPanel {
                         offset: [0, 4],
                         blur: 16,
                         spread: 0,
-                        color: fade(Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 46 })),
+                        color: fade(Color32::from_rgba_unmultiplied(
+                            0,
+                            0,
+                            0,
+                            if dark { 110 } else { 46 },
+                        )),
                     })
                     .show(ui, |ui| {
                         ui.set_min_width(280.0);
                         ui.set_max_width(430.0);
                         let row = ui.horizontal(|ui| {
                             // 左侧状态图标：成功绿底白勾 / 失败红底白叹号 / 加载态转圈
-                            let (ir, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                            let (ir, _) = ui
+                                .allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
                             let center = ir.center();
                             match p.kind {
                                 PopupKind::Loading => {
@@ -1006,11 +1311,18 @@ impl CloudSettingsPanel {
                                     let t = (now as f32 * 4.0) % std::f32::consts::TAU;
                                     let pts: Vec<egui::Pos2> = (0..24)
                                         .map(|i| {
-                                            let a = t + i as f32 / 24.0 * std::f32::consts::TAU * 0.78;
-                                            egui::pos2(center.x + a.cos() * r, center.y + a.sin() * r)
+                                            let a =
+                                                t + i as f32 / 24.0 * std::f32::consts::TAU * 0.78;
+                                            egui::pos2(
+                                                center.x + a.cos() * r,
+                                                center.y + a.sin() * r,
+                                            )
                                         })
                                         .collect();
-                                    ui.painter().add(egui::Shape::line(pts, Stroke::new(2.2, fade(theme.accent))));
+                                    ui.painter().add(egui::Shape::line(
+                                        pts,
+                                        Stroke::new(2.2, fade(theme.accent)),
+                                    ));
                                 }
                                 _ => {
                                     ui.painter().circle_filled(center, 10.0, fade(icon_bg));
@@ -1027,9 +1339,16 @@ impl CloudSettingsPanel {
                             ui.vertical(|ui| {
                                 // 右侧留出关闭按钮的宽度，避免长文案顶到 ×
                                 ui.set_max_width((ui.available_width() - 22.0).max(120.0));
-                                ui.label(RichText::new(&p.title).size(14.0).strong().color(fade(title_col)));
+                                ui.label(
+                                    RichText::new(&p.title)
+                                        .size(14.0)
+                                        .strong()
+                                        .color(fade(title_col)),
+                                );
                                 if !p.subtitle.is_empty() {
-                                    ui.label(RichText::new(&p.subtitle).size(12.0).color(fade(sub_col)));
+                                    ui.label(
+                                        RichText::new(&p.subtitle).size(12.0).color(fade(sub_col)),
+                                    );
                                 }
                                 for d in &p.details {
                                     ui.label(
@@ -1047,8 +1366,16 @@ impl CloudSettingsPanel {
                                 egui::pos2(row.right() - 20.0, row.top()),
                                 egui::vec2(20.0, 20.0),
                             );
-                            let resp = ui.interact(hit, egui::Id::new("cloud_settings_popup_close"), egui::Sense::click());
-                            let col = if resp.hovered() { fade(title_col) } else { fade(sub_col) };
+                            let resp = ui.interact(
+                                hit,
+                                egui::Id::new("cloud_settings_popup_close"),
+                                egui::Sense::click(),
+                            );
+                            let col = if resp.hovered() {
+                                fade(title_col)
+                            } else {
+                                fade(sub_col)
+                            };
                             ui.painter().text(
                                 hit.center(),
                                 Align2::CENTER_CENTER,

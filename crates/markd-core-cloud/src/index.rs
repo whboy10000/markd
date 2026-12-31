@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Result;
 use crate::model::{CloudFileMeta, FileKind};
@@ -72,9 +72,48 @@ impl IndexEntry {
             rev: self.rev,
             updated_at_ms: self.updated_at_ms,
             deleted: self.deleted,
-            kind: if self.is_dir { FileKind::Dir } else { FileKind::File },
+            kind: if self.is_dir {
+                FileKind::Dir
+            } else {
+                FileKind::File
+            },
         }
     }
+}
+
+/// 主云盘文件与某个备份云盘文件之间的镜像映射。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MirrorEntry {
+    pub primary_provider: String,
+    pub primary_file_id: String,
+    pub target_provider: String,
+    /// 备份云盘自己的 `file_id`（不同服务器命名空间独立）。
+    pub target_file_id: Option<String>,
+    pub rel_path: String,
+    pub hash: String,
+    pub rev: i64,
+    pub updated_at_ms: i64,
+}
+
+/// 多服务器备份的复制任务（outbox）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplicationJob {
+    pub job_id: String,
+    pub primary_provider: String,
+    pub primary_file_id: String,
+    pub target_provider: String,
+    /// upsert / mkdir / rename / delete
+    pub op: String,
+    pub rel_path: String,
+    pub prev_rel_path: String,
+    pub name: String,
+    pub payload_hash: String,
+    pub state: String,
+    pub attempts: i64,
+    pub next_retry_ms: i64,
+    pub last_error: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 pub struct Index {
@@ -137,6 +176,35 @@ impl Index {
                 PRIMARY KEY (provider_id, file_id)
             );
             CREATE INDEX IF NOT EXISTS idx_files_rel ON files(provider_id, parent, name);
+            CREATE TABLE IF NOT EXISTS mirror_map (
+                primary_provider TEXT NOT NULL,
+                primary_file_id TEXT NOT NULL,
+                target_provider TEXT NOT NULL,
+                target_file_id TEXT,
+                rel_path TEXT NOT NULL DEFAULT '',
+                hash TEXT NOT NULL DEFAULT '',
+                rev INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (primary_provider, primary_file_id, target_provider)
+            );
+            CREATE TABLE IF NOT EXISTS replication_jobs (
+                job_id TEXT PRIMARY KEY,
+                primary_provider TEXT NOT NULL,
+                primary_file_id TEXT NOT NULL,
+                target_provider TEXT NOT NULL,
+                op TEXT NOT NULL,
+                rel_path TEXT NOT NULL DEFAULT '',
+                prev_rel_path TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                payload_hash TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_retry_ms INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_rep_jobs_due ON replication_jobs(state, next_retry_ms);
             "#,
         )?;
         Ok(())
@@ -147,7 +215,9 @@ impl Index {
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         let c = self.lock()?;
         let v: Option<String> = c
-            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
             .optional()?;
         Ok(v)
     }
@@ -207,7 +277,10 @@ impl Index {
         let c = self.lock()?;
         let e = c
             .query_row(
-                &format!("SELECT {} FROM files WHERE provider_id = ?1 AND file_id = ?2", Self::COLS),
+                &format!(
+                    "SELECT {} FROM files WHERE provider_id = ?1 AND file_id = ?2",
+                    Self::COLS
+                ),
                 params![provider_id, file_id],
                 Self::row_to_entry,
             )
@@ -309,6 +382,275 @@ impl Index {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    // ── 多服务器备份：镜像映射（mirror_map） ─────────────────────────────
+
+    pub fn mirror_get(
+        &self,
+        primary_provider: &str,
+        primary_file_id: &str,
+        target_provider: &str,
+    ) -> Result<Option<MirrorEntry>> {
+        let c = self.lock()?;
+        Ok(c.query_row(
+            "SELECT primary_provider, primary_file_id, target_provider, target_file_id, rel_path, hash, rev, updated_at_ms
+             FROM mirror_map WHERE primary_provider = ?1 AND primary_file_id = ?2 AND target_provider = ?3",
+            params![primary_provider, primary_file_id, target_provider],
+            |r| {
+                Ok(MirrorEntry {
+                    primary_provider: r.get(0)?,
+                    primary_file_id: r.get(1)?,
+                    target_provider: r.get(2)?,
+                    target_file_id: r.get(3)?,
+                    rel_path: r.get(4)?,
+                    hash: r.get(5)?,
+                    rev: r.get(6)?,
+                    updated_at_ms: r.get(7)?,
+                })
+            },
+        )
+        .optional()?)
+    }
+
+    pub fn mirror_put(&self, m: &MirrorEntry) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "INSERT INTO mirror_map (primary_provider, primary_file_id, target_provider, target_file_id, rel_path, hash, rev, updated_at_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(primary_provider, primary_file_id, target_provider) DO UPDATE SET
+               target_file_id = excluded.target_file_id, rel_path = excluded.rel_path,
+               hash = excluded.hash, rev = excluded.rev, updated_at_ms = excluded.updated_at_ms",
+            params![
+                m.primary_provider,
+                m.primary_file_id,
+                m.target_provider,
+                m.target_file_id,
+                m.rel_path,
+                m.hash,
+                m.rev,
+                m.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mirror_remove(
+        &self,
+        primary_provider: &str,
+        primary_file_id: &str,
+        target_provider: &str,
+    ) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "DELETE FROM mirror_map WHERE primary_provider = ?1 AND primary_file_id = ?2 AND target_provider = ?3",
+            params![primary_provider, primary_file_id, target_provider],
+        )?;
+        Ok(())
+    }
+
+    /// 删除某个主云盘文件/目录在备份端对应的所有映射（目录会连带子孙）。
+    pub fn mirror_remove_tree(
+        &self,
+        primary_provider: &str,
+        primary_file_id: &str,
+        rel_path: &str,
+        target_provider: &str,
+    ) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "DELETE FROM mirror_map WHERE primary_provider = ?1 AND target_provider = ?2 AND (primary_file_id = ?3 OR rel_path LIKE ?4)",
+            params![primary_provider, target_provider, primary_file_id, format!("{rel_path}/%")],
+        )?;
+        Ok(())
+    }
+
+    /// 主云盘目录重命名/移动后，把备份映射中的相对路径前缀一起改掉。
+    pub fn mirror_rename_prefix(
+        &self,
+        primary_provider: &str,
+        target_provider: &str,
+        old_prefix: &str,
+        new_prefix: &str,
+    ) -> Result<()> {
+        let c = self.lock()?;
+        let old_prefix = old_prefix.trim_matches('/');
+        let new_prefix = new_prefix.trim_matches('/');
+        if old_prefix.is_empty() || old_prefix == new_prefix {
+            return Ok(());
+        }
+        c.execute(
+            "UPDATE mirror_map SET rel_path = ?4 || substr(rel_path, ?5) WHERE primary_provider = ?1 AND target_provider = ?2 AND rel_path LIKE ?3",
+            params![primary_provider, target_provider, format!("{old_prefix}/%"), new_prefix, old_prefix.len() as i64 + 1],
+        )?;
+        Ok(())
+    }
+
+    // ── 多服务器备份：复制任务 outbox（replication_jobs） ───────────────
+
+    /// 入队一条复制任务；同一主文件 × 同一目标已有待执行/失败任务时用最新任务替换，避免积压。
+    #[allow(clippy::too_many_arguments)]
+    pub fn rep_enqueue(
+        &self,
+        primary_provider: &str,
+        primary_file_id: &str,
+        target_provider: &str,
+        op: &str,
+        rel_path: &str,
+        prev_rel_path: &str,
+        name: &str,
+        payload_hash: &str,
+        now_ms: i64,
+    ) -> Result<String> {
+        let c = self.lock()?;
+        c.execute(
+            "DELETE FROM replication_jobs WHERE primary_provider = ?1 AND primary_file_id = ?2 AND target_provider = ?3 AND state IN ('pending','failed')",
+            params![primary_provider, primary_file_id, target_provider],
+        )?;
+        let id = uuid::Uuid::new_v4().to_string();
+        c.execute(
+            "INSERT INTO replication_jobs (job_id, primary_provider, primary_file_id, target_provider, op, rel_path, prev_rel_path, name, payload_hash, state, attempts, next_retry_ms, last_error, created_at_ms, updated_at_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending',0,0,'',?10,?10)",
+            params![
+                id,
+                primary_provider,
+                primary_file_id,
+                target_provider,
+                op,
+                rel_path,
+                prev_rel_path,
+                name,
+                payload_hash,
+                now_ms,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    fn row_to_rep_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReplicationJob> {
+        Ok(ReplicationJob {
+            job_id: r.get(0)?,
+            primary_provider: r.get(1)?,
+            primary_file_id: r.get(2)?,
+            target_provider: r.get(3)?,
+            op: r.get(4)?,
+            rel_path: r.get(5)?,
+            prev_rel_path: r.get(6)?,
+            name: r.get(7)?,
+            payload_hash: r.get(8)?,
+            state: r.get(9)?,
+            attempts: r.get(10)?,
+            next_retry_ms: r.get(11)?,
+            last_error: r.get(12)?,
+            created_at_ms: r.get(13)?,
+            updated_at_ms: r.get(14)?,
+        })
+    }
+
+    const REP_COLS: &'static str = "job_id, primary_provider, primary_file_id, target_provider, op, rel_path, prev_rel_path, name, payload_hash, state, attempts, next_retry_ms, last_error, created_at_ms, updated_at_ms";
+
+    pub fn rep_jobs_due(&self, now_ms: i64, limit: usize) -> Result<Vec<ReplicationJob>> {
+        let c = self.lock()?;
+        let mut stmt = c.prepare(&format!(
+            "SELECT {} FROM replication_jobs WHERE state IN ('pending','failed') AND next_retry_ms <= ?1 ORDER BY created_at_ms, job_id LIMIT ?2",
+            Self::REP_COLS
+        ))?;
+        let rows = stmt.query_map(params![now_ms, limit as i64], Self::row_to_rep_job)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn rep_all_pending(&self, limit: usize) -> Result<Vec<ReplicationJob>> {
+        let c = self.lock()?;
+        let mut stmt = c.prepare(&format!(
+            "SELECT {} FROM replication_jobs WHERE state IN ('pending','failed') ORDER BY created_at_ms, job_id LIMIT ?1",
+            Self::REP_COLS
+        ))?;
+        let rows = stmt.query_map(params![limit as i64], Self::row_to_rep_job)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn rep_mark_running(&self, job_id: &str, now_ms: i64) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "UPDATE replication_jobs SET state = 'running', updated_at_ms = ?2 WHERE job_id = ?1",
+            params![job_id, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn rep_mark_failed(
+        &self,
+        job_id: &str,
+        error: &str,
+        attempts: i64,
+        next_retry_ms: i64,
+        now_ms: i64,
+    ) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "UPDATE replication_jobs SET state = 'failed', attempts = ?2, last_error = ?3, next_retry_ms = ?4, updated_at_ms = ?5 WHERE job_id = ?1",
+            params![job_id, attempts, error, next_retry_ms, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn rep_remove(&self, job_id: &str) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "DELETE FROM replication_jobs WHERE job_id = ?1",
+            params![job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn rep_remove_for_target(&self, target_provider: &str) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "DELETE FROM replication_jobs WHERE target_provider = ?1",
+            params![target_provider],
+        )?;
+        Ok(())
+    }
+
+    pub fn rep_reset_running(&self) -> Result<()> {
+        let c = self.lock()?;
+        c.execute(
+            "UPDATE replication_jobs SET state = 'pending' WHERE state = 'running'",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn rep_retry_all_failed(&self, now_ms: i64) -> Result<usize> {
+        let c = self.lock()?;
+        let n = c.execute(
+            "UPDATE replication_jobs SET state = 'pending', next_retry_ms = 0, updated_at_ms = ?1 WHERE state = 'failed'",
+            params![now_ms],
+        )?;
+        Ok(n)
+    }
+
+    pub fn rep_counts(&self) -> Result<(usize, usize)> {
+        let c = self.lock()?;
+        let pending: i64 = c.query_row(
+            "SELECT COUNT(*) FROM replication_jobs WHERE state IN ('pending','running')",
+            [],
+            |r| r.get(0),
+        )?;
+        let failed: i64 = c.query_row(
+            "SELECT COUNT(*) FROM replication_jobs WHERE state = 'failed'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((pending.max(0) as usize, failed.max(0) as usize))
     }
 }
 
