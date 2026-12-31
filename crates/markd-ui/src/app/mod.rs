@@ -1219,6 +1219,8 @@ pub struct MarkdApp {
     home_guangyapan: home_guangyapan::GuangyaUiState,
     /// Markd 云盘（同步 / 秒开 / 自定义云盘）界面状态。
     cloud: markd_ui_cloud::CloudUiState,
+    /// 云盘页面拖入 Markdown 文件后待选择处理方式的文件列表。
+    cloud_drop_choice: Option<dialogs::cloud_drop_choice::CloudDropDialog>,
     /// 首页工作空间列表右键菜单：(目标路径, 弹出位置)。
     workspace_ctx_menu: Option<(PathBuf, egui::Pos2)>,
     /// 工作空间「上传到云服务器」弹窗状态。
@@ -1257,6 +1259,8 @@ pub struct MarkdApp {
     ai_focus: bool,
     /// 超大文档的后台加载任务（进度条浮层的数据源）；None 表示空闲。
     loading_doc: Option<document_loading::DocumentLoading>,
+    /// 大文档异步加载完成后需要自动上传到云盘的文件路径（来自「上传并打开」选择）。
+    pending_cloud_upload_after_open: Option<PathBuf>,
     /// 所有打开的标签页；为空时只显示首页。
     tabs: Vec<Tab>,
     /// 活动标签下标（tabs 非空时有效）。

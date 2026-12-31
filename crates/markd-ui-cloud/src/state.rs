@@ -33,10 +33,15 @@ pub struct OfficialAuth {
 /// 标签页小云按钮的上传状态（驱动云朵变绿动画与提示）。
 #[derive(Clone, Debug)]
 pub enum TabUploadState {
-    /// 上传中（云朵呼吸闪烁）。
-    Uploading,
-    /// 上传成功：`at` 为成功时刻，用于播放变绿动画与停留展示。
-    Done { at: std::time::Instant },
+    /// 上传中（云朵呼吸闪烁）；记录发起上传时文档的修订号。
+    Uploading { rev: u64 },
+    /// 上传成功且本地与云端对齐：`rev` 为上传时的文档修订号，编辑后修订号变化即不再对齐；
+    /// `animate` 区分刚上传成功的动效与打开时恢复的静态绿色状态。
+    Done {
+        at: std::time::Instant,
+        rev: u64,
+        animate: bool,
+    },
     /// 上传失败：保留错误信息供悬停查看。
     Failed { at: std::time::Instant, message: String },
 }
@@ -52,6 +57,7 @@ pub enum CloudUiEvent {
         uploaded: usize,
         applied: usize,
         conflicts: Vec<ConflictCopy>,
+        errors: Vec<String>,
     },
     /// 后台出错（页面顶部红条 + toast）。
     Error { op: String, message: String },
@@ -61,6 +67,8 @@ pub enum CloudUiEvent {
     Downloaded { file_id: String, path: PathBuf },
     /// 标签页小云上传完成（主应用据此弹提示）。
     DocUploaded { tab_uid: u64, name: String, ok: bool, message: Option<String> },
+    /// 本地文档的静默自动同步完成（主应用据此把对应标签页云朵标为已对齐）。
+    AutoSynced { local_path: String, hash: String },
     /// 设置页「初始化用户目录」完成（成功 / 失败，主应用转交给设置面板弹轻弹窗）。
     WorkspaceInit { provider_id: String, ok: bool, message: Option<String> },
 }
@@ -235,6 +243,12 @@ pub struct CloudUiState {
     pub initializing: bool,
     /// 列表刷新中。
     pub listing: bool,
+    /// 顶部刷新按钮的旋转动画起始时刻（点击刷新时写入，约 0.8s 播完）。
+    refresh_spin_start: Option<std::time::Instant>,
+    /// 点击刷新后等待新列表返回；`Listed` 到达时开始列表淡入。
+    refresh_reveal_pending: bool,
+    /// 刷新完成后的列表淡入起始时刻（只对刷新按钮触发的那次刷新播放）。
+    list_reveal_start: Option<std::time::Instant>,
     /// 同步中（已发 SyncNow 尚未收到 Synced）。
     pub syncing: bool,
     /// 同步状态（待上传/待下载）。
@@ -373,6 +387,9 @@ impl CloudUiState {
             workspace: HashMap::new(),
             initializing: false,
             listing: false,
+            refresh_spin_start: None,
+            refresh_reveal_pending: false,
+            list_reveal_start: None,
             syncing: false,
             sync_state: SyncState::default(),
             quota: None,
@@ -547,6 +564,20 @@ impl CloudUiState {
         }
     }
 
+    /// 手动上传前检查当前云盘是否就绪；返回可展示给用户的阻止原因。
+    pub fn upload_block_reason(&self) -> Option<&'static str> {
+        if self.is_official_active() && self.official.is_none() {
+            return Some("请先登录 Markd 账号后再上传");
+        }
+        if !matches!(
+            self.workspace.get(self.active_id()),
+            Some(WorkspaceState::Ready(_))
+        ) {
+            return Some("云盘尚未就绪，请先完成初始化");
+        }
+        None
+    }
+
     /// 当前云盘是否已经可以上传本地文档（官方云盘需要已注入登录态；自定义云盘需要已注册）。
     fn local_upload_provider_ready(&self) -> bool {
         if self.is_official_active() {
@@ -655,9 +686,10 @@ impl CloudUiState {
         data: Vec<u8>,
         source: Option<(String, String)>,
         local_path: Option<String>,
+        doc_rev: u64,
     ) {
         self.ensure_handle();
-        self.tab_upload.insert(tab_uid, TabUploadState::Uploading);
+        self.tab_upload.insert(tab_uid, TabUploadState::Uploading { rev: doc_rev });
         let provider_id = self.active_id().to_string();
         let mut parent = self.cwd.clone();
         let mut file_id = None;
@@ -714,17 +746,95 @@ impl CloudUiState {
         });
     }
 
-    /// 某个标签页小云按钮的当前状态。
-    pub fn tab_upload_state(&self, tab_uid: u64) -> Option<TabUploadState> {
-        self.tab_upload.get(&tab_uid).cloned()
+    /// 某个标签页小云按钮的当前状态（结合当前文档修订号）：上传成功后文档被编辑过，
+    /// 本地内容已经和云端不一致，不再返回对齐状态，云朵恢复默认色。
+    pub fn tab_upload_state_for(&self, tab_uid: u64, doc_rev: u64) -> Option<TabUploadState> {
+        match self.tab_upload.get(&tab_uid) {
+            Some(TabUploadState::Done { rev, .. }) if *rev != doc_rev => None,
+            Some(st) => Some(st.clone()),
+            None => None,
+        }
     }
 
-    /// 清理已过期的成功 / 失败状态（成功停留约 3 秒，失败约 5 秒）。
+    /// 把标签页标记为「本地与云端已对齐」（手动上传 / 自动同步 / 保存后同步成功时调用）。
+    pub fn mark_tab_aligned(&mut self, tab_uid: u64, doc_rev: u64, animate: bool) {
+        if matches!(self.tab_upload.get(&tab_uid), Some(TabUploadState::Done { rev, .. }) if *rev == doc_rev) {
+            return;
+        }
+        self.tab_upload.insert(
+            tab_uid,
+            TabUploadState::Done {
+                at: std::time::Instant::now(),
+                rev: doc_rev,
+                animate,
+            },
+        );
+    }
+
+    /// 内容哈希与刚完成的自动上传一致时，把标签页标为已对齐（开启细微变绿动效）。
+    pub fn mark_tab_aligned_if_hash(
+        &mut self,
+        tab_uid: u64,
+        doc_rev: u64,
+        content: &[u8],
+        expected_hash: &str,
+        animate: bool,
+    ) -> bool {
+        if markd_core_cloud::paths::sha256_hex(content) != expected_hash {
+            return false;
+        }
+        self.mark_tab_aligned(tab_uid, doc_rev, animate);
+        true
+    }
+
+    /// 按磁盘文件内容判断对齐：标签页未修改时，磁盘内容就是本地文件版本，
+    /// 可兼容解析器对换行符等做的归一化差异。
+    pub fn mark_tab_aligned_if_file_hash(
+        &mut self,
+        tab_uid: u64,
+        doc_rev: u64,
+        local_path: &Path,
+        expected_hash: &str,
+        animate: bool,
+    ) -> bool {
+        let Ok(data) = std::fs::read(local_path) else {
+            return false;
+        };
+        self.mark_tab_aligned_if_hash(tab_uid, doc_rev, &data, expected_hash, animate)
+    }
+
+    /// 打开本地文档时，如果磁盘内容正好等于上次成功上传到当前云盘的内容，直接恢复绿色对齐态。
+    pub fn align_tab_with_saved_local_doc(
+        &mut self,
+        tab_uid: u64,
+        local_path: &Path,
+        doc_rev: u64,
+        content: &[u8],
+    ) -> bool {
+        let Some(entry) = self.local_docs.mapping(local_path) else {
+            return false;
+        };
+        if entry.provider_id != self.active_id() || entry.last_hash.is_empty() {
+            return false;
+        }
+        let content_matches = markd_core_cloud::paths::sha256_hex(content) == entry.last_hash;
+        let disk_matches = !content_matches
+            && std::fs::read(local_path)
+                .map(|d| markd_core_cloud::paths::sha256_hex(&d) == entry.last_hash)
+                .unwrap_or(false);
+        if !content_matches && !disk_matches {
+            return false;
+        }
+        self.mark_tab_aligned(tab_uid, doc_rev, false);
+        true
+    }
+
+    /// 清理失败状态（约 5 秒）；成功对齐状态一直保留，直到文档修订号变化或重新上传覆盖。
     pub fn prune_tab_uploads(&mut self) {
         let now = std::time::Instant::now();
         self.tab_upload.retain(|_, st| match st {
-            TabUploadState::Uploading => true,
-            TabUploadState::Done { at } => now.duration_since(*at).as_secs_f32() < 3.2,
+            TabUploadState::Uploading { .. } => true,
+            TabUploadState::Done { .. } => true,
             TabUploadState::Failed { at, .. } => now.duration_since(*at).as_secs_f32() < 5.0,
         });
     }
@@ -733,8 +843,10 @@ impl CloudUiState {
     pub fn tab_upload_animating(&self) -> bool {
         let now = std::time::Instant::now();
         self.tab_upload.values().any(|st| match st {
-            TabUploadState::Uploading => true,
-            TabUploadState::Done { at } => now.duration_since(*at).as_secs_f32() < 3.2,
+            TabUploadState::Uploading { .. } => true,
+            TabUploadState::Done { at, animate, .. } => {
+                *animate && now.duration_since(*at).as_secs_f32() < 0.65
+            }
             TabUploadState::Failed { at, .. } => now.duration_since(*at).as_secs_f32() < 5.0,
         })
     }
@@ -942,6 +1054,47 @@ impl CloudUiState {
         });
         self.send(CloudRequest::ListLocal { provider_id: pid.clone() });
         self.send(CloudRequest::Status { provider_id: pid });
+    }
+
+    /// 顶部刷新按钮：重新拉取当前目录并播放刷新动效（旋转图标 + 列表淡入）。
+    pub fn refresh_with_animation(&mut self) {
+        if self.active_id().is_empty() {
+            return;
+        }
+        self.refresh_spin_start = Some(std::time::Instant::now());
+        self.refresh_reveal_pending = true;
+        self.list_reveal_start = None;
+        self.refresh();
+    }
+
+    /// 刷新图标当前旋转进度（0..1，线性时间）；不在动画期返回 `None`。
+    pub fn refresh_spin_progress(&self) -> Option<f32> {
+        const SPIN_SECS: f32 = 0.8;
+        let elapsed = self.refresh_spin_start?.elapsed().as_secs_f32();
+        if elapsed >= SPIN_SECS {
+            return None;
+        }
+        Some((elapsed / SPIN_SECS).clamp(0.0, 1.0))
+    }
+
+    /// 刷新完成后列表的淡入透明度（0.35 → 1）；不在淡入期返回 1。
+    pub fn list_reveal_opacity(&self) -> f32 {
+        const REVEAL_SECS: f32 = 0.34;
+        let Some(start) = self.list_reveal_start else {
+            return 1.0;
+        };
+        let t = (start.elapsed().as_secs_f32() / REVEAL_SECS).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return 1.0;
+        }
+        // ease-out cubic：快速显出、尾部收缓，避免生硬闪烁。
+        let e = 1.0 - (1.0 - t).powi(3);
+        0.35 + 0.65 * e
+    }
+
+    /// 刷新图标旋转 / 列表淡入是否仍在播放（需要逐帧重绘）。
+    pub fn refresh_animating(&self) -> bool {
+        self.refresh_spin_progress().is_some() || self.list_reveal_opacity() < 1.0
     }
 
     pub fn enter_dir(&mut self, rel: String) {
@@ -1463,6 +1616,10 @@ impl CloudUiState {
                             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                     });
                     self.listing = false;
+                    if self.refresh_reveal_pending {
+                        self.refresh_reveal_pending = false;
+                        self.list_reveal_start = Some(std::time::Instant::now());
+                    }
                 }
             }
             CloudEvent::LocalListed { provider_id, entries } => {
@@ -1530,6 +1687,7 @@ impl CloudUiState {
                         uploaded,
                         applied,
                         conflicts,
+                        errors,
                     });
                     if provider_id == self.active_id() {
                         self.refresh();
@@ -1655,12 +1813,30 @@ impl CloudUiState {
                             self.local_docs.save();
                         }
                         if tag == AUTO_UPLOAD_TAG {
-                            // 静默自动上传：只刷新当前云盘列表，不弹提示、不播放标签页动画。
+                            // 静默自动上传：不弹提示；若对应标签页还开着且内容一致，
+                            // 由主应用据此把云朵标成绿色对齐态。
                             if provider_id == self.active_id() {
                                 self.refresh();
+                                if let (Some(lp), Some(p)) = (local_path.as_ref(), pending_local.as_ref()) {
+                                    out.push(CloudUiEvent::AutoSynced {
+                                        local_path: lp.clone(),
+                                        hash: p.hash.clone(),
+                                    });
+                                }
                             }
                         } else {
-                            self.tab_upload.insert(tag, TabUploadState::Done { at: std::time::Instant::now() });
+                            let doc_rev = match self.tab_upload.get(&tag) {
+                                Some(TabUploadState::Uploading { rev }) => *rev,
+                                _ => 0,
+                            };
+                            self.tab_upload.insert(
+                                tag,
+                                TabUploadState::Done {
+                                    at: std::time::Instant::now(),
+                                    rev: doc_rev,
+                                    animate: true,
+                                },
+                            );
                             self.last_notice = Some(format!("已上传到云端：{name}"));
                             if provider_id == self.active_id() {
                                 self.refresh();
@@ -1750,6 +1926,7 @@ impl CloudUiState {
                 }
                 if op == "list" {
                     self.listing = false;
+                    self.refresh_reveal_pending = false;
                 }
                 if op == "list_folders" {
                     self.folder_choices_loading = false;
@@ -1827,6 +2004,7 @@ impl CloudUiState {
             || self.uploading > 0
             || !self.pending_local_uploads.is_empty()
             || self.folder_links.iter().any(|l| l.syncing)
+            || self.refresh_animating()
     }
 }
 
@@ -1921,7 +2099,7 @@ mod local_sync_state_tests {
         assert_eq!(pending.parent, "");
         assert!(pending.stale_disk_hash.is_none());
 
-        // 后台成功回包：静默更新映射，不产生标签页动画 / 提示事件
+        // 后台成功回包：静默更新映射，并发 AutoSynced 让主应用把标签页云朵标绿
         let mut out = Vec::new();
         state.apply_event(
             CloudEvent::DocUploaded {
@@ -1934,8 +2112,14 @@ mod local_sync_state_tests {
             },
             &mut out,
         );
-        assert!(out.is_empty(), "自动上传不应弹出提示事件");
-        assert!(state.tab_upload.is_empty(), "自动上传不应触发标签页云朵动画");
+        match out.as_slice() {
+            [CloudUiEvent::AutoSynced { local_path, hash }] => {
+                assert_eq!(local_path, &key);
+                assert_eq!(hash, &pending.hash);
+            }
+            other => panic!("自动上传成功应发一条 AutoSynced 事件，实际：{other:?}"),
+        }
+        assert!(state.tab_upload.is_empty(), "自动上传由主应用匹配标签后再写云朵状态");
         let entry = state.local_docs.mapping(&local).unwrap();
         assert_eq!(entry.file_id.as_deref(), Some("fid-1"));
         assert_eq!(entry.provider_id, "p-test");
@@ -1951,6 +2135,32 @@ mod local_sync_state_tests {
         std::fs::write(&local, b"v2-edited").unwrap();
         state.tick_local_doc_auto_sync(1_120_002);
         assert!(state.pending_local_uploads.contains_key(&(key.clone(), AUTO_UPLOAD_TAG)));
+    }
+
+    #[test]
+    fn refresh_animation_spins_and_reveals_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        state.listing = true;
+        state.refresh_spin_start = Some(std::time::Instant::now());
+        state.refresh_reveal_pending = true;
+        let spin = state.refresh_spin_progress().expect("点击后应处于旋转动画中");
+        assert!((0.0..0.2).contains(&spin), "刚点击时旋转进度应接近 0：{spin}");
+        assert!(state.refresh_animating());
+
+        let mut out = Vec::new();
+        state.apply_event(
+            CloudEvent::Listed {
+                provider_id: state.active_id().to_string(),
+                files: Vec::new(),
+            },
+            &mut out,
+        );
+        assert!(!state.listing);
+        let opacity = state.list_reveal_opacity();
+        assert!((0.35..1.0).contains(&opacity), "新列表应处于淡入中：{opacity}");
+        assert!(state.refresh_animating());
     }
 
     #[test]
@@ -2014,5 +2224,66 @@ mod local_sync_state_tests {
         .unwrap();
         state.observe_local_doc(&inside);
         assert!(!state.local_docs.has_entries(), "同步文件夹内的文件由文件夹同步负责，不重复登记");
+    }
+
+    #[test]
+    fn cloud_alignment_state_persists_until_document_rev_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = OFFICIAL_PROVIDER_ID.into();
+        let mut state = CloudUiState::new_with_paths(&cfg, CloudPaths::new(dir.path().join("cloud")));
+        let uid = 7;
+
+        // 上传成功：记录修订号并可长期保持对齐状态
+        state.mark_tab_aligned(uid, 5, true);
+        assert!(matches!(
+            state.tab_upload_state_for(uid, 5),
+            Some(TabUploadState::Done { .. })
+        ));
+        // 文档被编辑（rev 变化）：立即不再对齐，回到默认云朵
+        assert!(state.tab_upload_state_for(uid, 6).is_none());
+        // 成功态不会被 prune 清掉（区别于旧的 3 秒淡出）
+        state.prune_tab_uploads();
+        assert!(matches!(
+            state.tab_upload.get(&uid),
+            Some(TabUploadState::Done { rev: 5, .. })
+        ));
+        assert!(matches!(
+            state.tab_upload_state_for(uid, 5),
+            Some(TabUploadState::Done { .. })
+        ));
+        // 动效结束后不再持续请求逐帧重绘
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(!state.tab_upload_animating());
+
+        // 打开本地文件时按上次成功上传哈希恢复静态绿色
+        let local = dir.path().join("对齐笔记.md");
+        std::fs::write(&local, b"aligned").unwrap();
+        state.observe_local_doc(&local);
+        let hash = markd_core_cloud::paths::sha256_hex(b"aligned");
+        state.local_docs.record_success(
+            &local,
+            OFFICIAL_PROVIDER_ID,
+            "",
+            "对齐笔记.md",
+            Some("fid-1".into()),
+            &hash,
+            1_000,
+        );
+        assert!(state.align_tab_with_saved_local_doc(uid, &local, 6, b"aligned"));
+        assert!(matches!(
+            state.tab_upload_state_for(uid, 6),
+            Some(TabUploadState::Done { animate: false, .. })
+        ));
+        assert!(state.tab_upload_state_for(uid, 7).is_none());
+        // 磁盘内容不同（本地改过未上传）不能恢复绿色
+        std::fs::write(&local, b"local edited").unwrap();
+        assert!(!state.align_tab_with_saved_local_doc(uid, &local, 7, b"local edited"));
+
+        // 自动同步回包哈希匹配当前内容才标绿，不匹配则不误标
+        assert!(state.mark_tab_aligned_if_hash(uid, 7, b"aligned", &hash, false));
+        assert!(state.tab_upload_state_for(uid, 7).is_some());
+        assert!(!state.mark_tab_aligned_if_hash(uid, 8, b"edited meanwhile", &hash, true));
+        assert!(state.tab_upload_state_for(uid, 8).is_none());
     }
 }

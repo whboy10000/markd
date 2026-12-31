@@ -1261,31 +1261,53 @@ impl MarkdApp {
         if self.formula_ocr.is_open() {
             return;
         }
+        let cloud_page_active = self.home
+            && self.home_nav == super::home::HOME_NAV_CLOUD
+            && self.home_cloud_sub == super::home::HOME_CLOUD_SUB_MARKD;
         let drops: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
+        let mut markdown_paths = Vec::new();
         let mut unsupported = false;
         for d in drops {
             let path = d.path().to_path_buf();
             if super::util::is_markdown_path(&path) {
-                // 拖进来的文档一律用即时渲染（Hybrid View）展示：源码模式是
-                // 全局持久配置，若用户正开着它，新拖入的文件会继承源码视图，
-                // 看起来像"拖进来只看到原始 Markdown"。这里先关掉它并保存，
-                // 下次启动也不会莫名回到源码模式。源码/专注/打字机互斥，
-                // 源码开着时后两者本就为 false，无需一起处理。
-                if self.config.source_mode {
-                    self.config.source_mode = false;
-                    self.config.save();
-                }
-                // 拖入文档时会按导航窗格三态落位（默认/关闭收起，打开则显示大纲），
-                // 不会把上次会话残留的文件目录树带出来。
-                self.open_file(path);
+                markdown_paths.push(path);
             } else {
                 // 只支持 .md / .markdown：图片、PDF、Office 文档等其他格式统一拒绝。
                 unsupported = true;
             }
         }
+        if cloud_page_active && !markdown_paths.is_empty() {
+            // 云盘页面内拖入 Markdown：先让用户选择打开 / 仅上传 / 上传并打开。
+            self.cloud_drop_choice = Some(
+                super::dialogs::cloud_drop_choice::CloudDropDialog {
+                    paths: markdown_paths,
+                },
+            );
+            ctx.request_repaint();
+        } else {
+            for path in markdown_paths {
+                self.open_dropped_markdown(path);
+            }
+        }
         if unsupported {
             self.notify(ctx, super::util::UNSUPPORTED_FILE_TIP.to_string());
         }
+    }
+
+    /// 按原有拖入体验打开 Markdown 文件（本地标签页，不进云盘上传流程）。
+    pub(super) fn open_dropped_markdown(&mut self, path: PathBuf) {
+        // 拖进来的文档一律用即时渲染（Hybrid View）展示：源码模式是
+        // 全局持久配置，若用户正开着它，新拖入的文件会继承源码视图，
+        // 看起来像"拖进来只看到原始 Markdown"。这里先关掉它并保存，
+        // 下次启动也不会莫名回到源码模式。源码/专注/打字机互斥，
+        // 源码开着时后两者本就为 false，无需一起处理。
+        if self.config.source_mode {
+            self.config.source_mode = false;
+            self.config.save();
+        }
+        // 拖入文档时会按导航窗格三态落位（默认/关闭收起，打开则显示大纲），
+        // 不会把上次会话残留的文件目录树带出来。
+        self.open_file(path);
     }
 }
 

@@ -247,6 +247,64 @@ fn btn(
     }
 }
 
+/// 自绘刷新图标：一段约 280° 的圆弧 + 顺时针箭头，`rotation` 控制旋转角度。
+fn paint_refresh_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    rotation: f32,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.6, color);
+    let start = -std::f32::consts::FRAC_PI_2 + rotation;
+    let sweep = std::f32::consts::TAU * 0.78;
+    let steps = 30usize;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start + sweep * i as f32 / steps as f32;
+        pts.push(pos2(center.x + a.cos() * radius, center.y + a.sin() * radius));
+    }
+    let end = *pts.last().unwrap();
+    let a = start + sweep;
+    let tangent = vec2(-a.sin(), a.cos());
+    let normal = vec2(-tangent.y, tangent.x);
+    let tip = end + tangent * 1.0;
+    let base = end - tangent * 3.4;
+    painter.line_segment([tip, base + normal * 3.1], stroke);
+    painter.line_segment([tip, base - normal * 3.1], stroke);
+    painter.add(egui::Shape::line(pts, stroke));
+}
+
+/// 顶部「云功能设置」左侧的紧凑刷新按钮：点击触发刷新并旋转图标。
+fn refresh_icon_button(ui: &mut Ui, theme: &Theme, spin: Option<f32>) -> Response {
+    let size = 32.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let hovered = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    let fill = if down {
+        mix(surface(theme), theme.text, 0.14)
+    } else if hovered {
+        mix(surface(theme), theme.text, 0.07)
+    } else {
+        surface(theme)
+    };
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, CornerRadius::same(8), fill);
+        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, theme.border), StrokeKind::Inside);
+        // ease-out cubic：点击瞬间快速转起，尾部缓停，整圈 360°。
+        let rotation = spin
+            .map(|p| {
+                let e = 1.0 - (1.0 - p).powi(3);
+                e * std::f32::consts::TAU
+            })
+            .unwrap_or(0.0);
+        paint_refresh_icon(&painter, rect.center(), 6.6, rotation, theme.text);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("刷新当前目录文件")
+}
+
 /// 带圆角边框的单行输入框（文字垂直居中）。
 fn input_field(
     ui: &mut Ui,
@@ -617,9 +675,6 @@ fn header_bar(
                 if btn(ui, theme, icons, None, "立即同步", BtnStyle::Secondary, 32.0).clicked() && !syncing {
                     state.sync_now();
                 }
-                if btn(ui, theme, icons, None, "刷新", BtnStyle::Secondary, 32.0).clicked() {
-                    state.refresh();
-                }
                 sync_pill(ui, theme, state);
             }
             // 云功能设置（文档云同步 / 同步文件夹），任何状态下都可打开
@@ -627,6 +682,16 @@ fn header_bar(
                 state.folder_panel_open = !state.folder_panel_open;
                 if state.folder_panel_open {
                     state.folder_refresh();
+                }
+            }
+            // 「云功能设置」左侧的刷新按钮：始终显示，点击后重新拉取当前目录并播放旋转 + 列表淡入动效
+            let spin = state.refresh_spin_progress();
+            if refresh_icon_button(ui, theme, spin).clicked() {
+                if !can_operate {
+                    state.last_notice = Some(not_ready_notice.to_string());
+                } else {
+                    state.last_error = None;
+                    state.refresh_with_animation();
                 }
             }
             if can_operate {
@@ -942,12 +1007,16 @@ fn list_area(ui: &mut Ui, theme: &Theme, icons: &mut IconCache, state: &mut Clou
             let mut shortcut_remove: Option<String> = None;
 
             let scroll_h = (ui.available_height() - 2.0).max(120.0);
+            let list_opacity = state.list_reveal_opacity();
             egui::ScrollArea::vertical()
                 .id_salt("cloud_page_list")
                 .auto_shrink([false, false])
                 .max_height(scroll_h)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    if list_opacity < 0.999 {
+                        ui.set_opacity(list_opacity);
+                    }
                     let row_w = ui.available_width();
                     let cols = columns(row_w);
                     // 根目录顶部：「快捷访问」条（右键「添加快捷方式到 → 云盘快捷访问」添加）

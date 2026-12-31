@@ -96,12 +96,29 @@ impl MarkdApp {
                 CloudUiEvent::Downloaded { path, .. } => {
                     self.pending_notice = Some(format!("已下载到 {}", path.display()));
                 }
-                CloudUiEvent::Synced { conflicts, .. } => {
+                CloudUiEvent::Synced { uploaded, conflicts, errors, .. } => {
                     if !conflicts.is_empty() {
                         self.pending_notice = Some(format!(
                             "云端有并发修改：已生成 {} 份冲突副本",
                             conflicts.len()
                         ));
+                    } else if uploaded > 0 && errors.is_empty() {
+                        // 云盘工作副本保存后自动推送成功：同步更新对应标签页的绿色对齐态。
+                        let aligned: Vec<(u64, u64)> = (0..self.tabs.len())
+                            .filter(|&i| {
+                                if self.tabs[i].kind != TabKind::Document || self.tab_dirty(i) {
+                                    return false;
+                                }
+                                self.tabs[i]
+                                    .path
+                                    .as_ref()
+                                    .is_some_and(|p| self.cloud.cloud_file_of_path(p).is_some())
+                            })
+                            .map(|i| (self.tabs[i].uid, self.tab_doc_rev(i)))
+                            .collect();
+                        for (uid, rev) in aligned {
+                            self.cloud.mark_tab_aligned(uid, rev, true);
+                        }
                     }
                 }
                 CloudUiEvent::DocUploaded { name, ok, message, .. } => {
@@ -113,6 +130,42 @@ impl MarkdApp {
                             message.unwrap_or_else(|| name.clone())
                         ));
                     }
+                }
+                CloudUiEvent::AutoSynced { local_path, hash } => {
+                    // 本地文档自动同步成功：对应标签页仍开着且内容就是刚上传的版本时，
+                    // 云朵转为持续绿色；若期间又改过（哈希不一致），保持默认色。
+                    let target = std::path::Path::new(&local_path);
+                    if let Some(i) = self.tabs.iter().position(|t| {
+                        t.kind == TabKind::Document
+                            && t.path.as_ref().is_some_and(|p| {
+                                p == target
+                                    || p.to_string_lossy() == local_path
+                                    || p.canonicalize()
+                                        .ok()
+                                        .zip(target.canonicalize().ok())
+                                        .is_some_and(|(a, b)| a == b)
+                            })
+                    }) {
+                        let uid = self.tabs[i].uid;
+                        let rev = self.tab_doc_rev(i);
+                        let dirty = self.tab_dirty(i);
+                        let content = self.tab_doc_source(i);
+                        let matched = self.cloud.mark_tab_aligned_if_hash(
+                            uid,
+                            rev,
+                            content.as_bytes(),
+                            &hash,
+                            true,
+                        );
+                        if !matched && !dirty {
+                            if let Some(path) = self.tabs[i].path.clone() {
+                                self.cloud.mark_tab_aligned_if_file_hash(
+                                    uid, rev, &path, &hash, true,
+                                );
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
                 }
                 CloudUiEvent::WorkspaceInit { provider_id, ok, message } => {
                     self.settings.cloud_panel.on_workspace_init(&provider_id, ok, message.as_deref());
@@ -132,11 +185,83 @@ impl MarkdApp {
             }
         }
         self.cloud.prune_tab_uploads();
-        if self.cloud.tab_upload_animating() {
-            // 标签页云朵的呼吸 / 变绿动画需要逐帧推进
+        if self.cloud.tab_upload_animating() || self.cloud.refresh_animating() {
+            // 标签页云朵的呼吸 / 变绿动画、云盘刷新旋转与列表淡入需要逐帧推进
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         } else if self.cloud.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// 云盘页面拖入 Markdown 文件后的三选一弹窗，并按用户选择执行。
+    pub(super) fn show_cloud_drop_choice(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.cloud_drop_choice.take() else {
+            return;
+        };
+        let choice = super::dialogs::cloud_drop_choice::show_cloud_drop_choice(
+            ctx,
+            &self.theme,
+            &mut self.icons,
+            &dialog,
+        );
+        use super::dialogs::cloud_drop_choice::CloudDropChoice;
+        match choice {
+            CloudDropChoice::None => {
+                self.cloud_drop_choice = Some(dialog);
+            }
+            CloudDropChoice::Cancel => {}
+            CloudDropChoice::Open => {
+                for path in dialog.paths {
+                    self.open_dropped_markdown(path);
+                }
+            }
+            CloudDropChoice::UploadOnly => {
+                if let Some(reason) = self.cloud.upload_block_reason() {
+                    self.notify(ctx, reason.to_string());
+                } else {
+                    let count = dialog.paths.len();
+                    for path in dialog.paths {
+                        self.cloud.upload_file(path);
+                    }
+                    self.status = if count > 1 {
+                        format!("正在上传 {count} 个文件到云盘…")
+                    } else {
+                        "正在上传到云盘…".to_string()
+                    };
+                }
+            }
+            CloudDropChoice::UploadAndOpen => {
+                for path in dialog.paths {
+                    self.upload_and_open_dropped(path);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// 上传并打开：打开本地文档后立即用标签页的上传通道传到当前云盘，
+    /// 这样能回填本地文档映射、成功后云朵直接显示绿色对齐状态。
+    pub(super) fn upload_and_open_dropped(&mut self, path: PathBuf) {
+        let block_reason = self.cloud.upload_block_reason();
+        self.open_dropped_markdown(path.clone());
+        if let Some(reason) = block_reason {
+            // 文件照常打开，但云盘未就绪：明确提示为什么没有上传。
+            self.pending_notice = Some(reason.to_string());
+            return;
+        }
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.kind == TabKind::Document && t.path.as_deref() == Some(path.as_path()))
+        {
+            self.upload_tab_to_cloud(i);
+        } else if self
+            .loading_doc
+            .as_ref()
+            .is_some_and(|j| j.path == path)
+        {
+            // 超大文档走后台加载 + 进度条：等标签页挂好后再发起上传。
+            self.pending_cloud_upload_after_open = Some(path);
         }
     }
 
@@ -147,6 +272,7 @@ impl MarkdApp {
             return;
         }
         let uid = tab.uid;
+        let doc_rev = self.tab_doc_rev(tab_idx);
         if self.cloud.is_official_active() && self.cloud.official.is_none() {
             self.pending_notice = Some("请先登录 Markd 账号，或切换到自定义云盘后再上传".into());
             return;
@@ -167,7 +293,8 @@ impl MarkdApp {
         } else {
             None
         };
-        self.cloud.upload_document(uid, name, data, source, local_path);
+        self.cloud
+            .upload_document(uid, name, data, source, local_path, doc_rev);
     }
 
     /// 打开首页「云文件 → Markd 云盘」。

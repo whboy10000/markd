@@ -434,7 +434,8 @@ impl MarkdApp {
                             );
                             let cid = ui.scope_id().with(("tab_cloud_upload", cloud_uid));
                             let cresp = ui.interact(cloud_rect, cid, egui::Sense::click());
-                            let upload_state = self.cloud.tab_upload_state(cloud_uid);
+                            let tab_rev = self.tab_doc_rev(i);
+                            let upload_state = self.cloud.tab_upload_state_for(cloud_uid, tab_rev);
                             if paint_tab_cloud_button(
                                 ui,
                                 &self.theme,
@@ -449,8 +450,8 @@ impl MarkdApp {
                                 clicked = true;
                             }
                             let cloud_tip = match &upload_state {
-                                Some(markd_ui_cloud::state::TabUploadState::Uploading) => "正在上传到云端…".to_string(),
-                                Some(markd_ui_cloud::state::TabUploadState::Done { .. }) => "已上传到云端".to_string(),
+                                Some(markd_ui_cloud::state::TabUploadState::Uploading { .. }) => "正在上传到云端…".to_string(),
+                                Some(markd_ui_cloud::state::TabUploadState::Done { .. }) => "本地与云端已对齐".to_string(),
                                 Some(markd_ui_cloud::state::TabUploadState::Failed { message, .. }) => {
                                     format!("上传失败：{message}")
                                 }
@@ -2971,34 +2972,33 @@ fn paint_tab_cloud_button(
 
     match state {
         None => {}
-        Some(TabUploadState::Uploading) => {
+        Some(TabUploadState::Uploading { .. }) => {
             // 主题色呼吸：0.45 ~ 1.0 之间波动
             let pulse = 0.5 + 0.5 * (now * 5.2).sin();
             let base = lerp(dim, accent, 0.75);
             color = lerp(base, accent, pulse).gamma_multiply(0.55 + 0.45 * pulse);
         }
-        Some(TabUploadState::Done { at }) => {
-            let e = at.elapsed().as_secs_f32();
-            // 变绿：0.16 秒内从灰过渡到绿
+        Some(TabUploadState::Done { at, animate, .. }) => {
+            let e = if *animate { at.elapsed().as_secs_f32() } else { 1.0 };
+            // 变绿：0.16 秒内从灰过渡到绿；对齐状态一直保持绿色，直到文档被修改。
             let g = (e / 0.16).clamp(0.0, 1.0);
-            let mut c = lerp(dim, green, g);
-            // 停留 2.5 秒后在 0.6 秒内淡回常态
-            if e > 2.5 {
-                c = lerp(green, if hovered { theme.text } else { dim }, (e - 2.5) / 0.6);
+            color = lerp(dim, green, g);
+            if *animate {
+                // 弹性放大：0.45 秒内 1.0 → 1.32 → 1.0
+                if e < 0.45 {
+                    let t = e / 0.45;
+                    scale = 1.0 + 0.32 * (std::f32::consts::PI * t).sin() * (1.0 - t * 0.6);
+                }
+                // 绿色光环扩散：0.6 秒内半径 7→20、淡出
+                if e < 0.6 {
+                    let t = e / 0.6;
+                    halo = Some((7.0 + 13.0 * t, egui::Color32::from_rgba_unmultiplied(22, 163, 74, ((1.0 - t) * 170.0) as u8)));
+                }
+                // 对勾：0.10 秒后弹出
+                check_t = ((e - 0.10) / 0.18).clamp(0.0, 1.0);
+            } else {
+                check_t = 1.0;
             }
-            color = c;
-            // 弹性放大：0.45 秒内 1.0 → 1.32 → 1.0
-            if e < 0.45 {
-                let t = e / 0.45;
-                scale = 1.0 + 0.32 * (std::f32::consts::PI * t).sin() * (1.0 - t * 0.6);
-            }
-            // 绿色光环扩散：0.6 秒内半径 7→20、淡出
-            if e < 0.6 {
-                let t = e / 0.6;
-                halo = Some((7.0 + 13.0 * t, egui::Color32::from_rgba_unmultiplied(22, 163, 74, ((1.0 - t) * 170.0) as u8)));
-            }
-            // 对勾：0.10 秒后弹出
-            check_t = ((e - 0.10) / 0.18).clamp(0.0, 1.0);
         }
         Some(TabUploadState::Failed { at, .. }) => {
             let e = at.elapsed().as_secs_f32();
@@ -3011,16 +3011,13 @@ fn paint_tab_cloud_button(
     }
 
     let bg = rect.translate(egui::vec2(dx, 0.0));
-    if hovered || check_t > 0.0 && state.is_some_and(|s| matches!(s, TabUploadState::Done { at } if at.elapsed().as_secs_f32() < 2.5)) {
-        let hover_bg = if matches!(state, Some(TabUploadState::Done { at }) if at.elapsed().as_secs_f32() < 2.5) {
+    if hovered {
+        let hover_bg = if matches!(state, Some(TabUploadState::Done { .. })) {
             egui::Color32::from_rgba_unmultiplied(22, 163, 74, 30)
         } else {
             theme.border.gamma_multiply(0.5)
         };
         ui.painter().rect_filled(bg, egui::CornerRadius::same(4), hover_bg);
-    }
-    if hovered && state.is_none() {
-        ui.painter().rect_filled(bg, egui::CornerRadius::same(4), theme.border.gamma_multiply(0.5));
     }
 
     let center = bg.center();

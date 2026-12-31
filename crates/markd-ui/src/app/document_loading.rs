@@ -189,7 +189,12 @@ impl MarkdApp {
         let job = self.loading_doc.take().expect("已确认存在加载任务");
         match job.ready.expect("已确认后台结果就绪") {
             Ok(loaded) => self.install_loaded_document(job.path, loaded),
-            Err(e) => self.status = e,
+            Err(e) => {
+                if self.pending_cloud_upload_after_open.as_deref() == Some(job.path.as_path()) {
+                    self.pending_cloud_upload_after_open = None;
+                }
+                self.status = e;
+            }
         }
         ctx.request_repaint();
     }
@@ -207,6 +212,8 @@ impl MarkdApp {
             ..Default::default()
         };
         let uid = self.next_tab_uid();
+        let doc_rev = loaded.doc.rev;
+        let doc_source = loaded.doc.source();
         self.tabs.push(Tab {
             uid,
             kind: TabKind::Document,
@@ -229,6 +236,17 @@ impl MarkdApp {
         self.config.last_file = Some(path.to_string_lossy().to_string());
         // 本地 Markdown 文档纳入周期云同步（云盘工作副本 / 同步文件夹内的路径会被状态层跳过）。
         self.cloud.observe_local_doc(&path);
+        // 打开本地文件时若内容等于上次成功上传的版本，云朵直接恢复绿色对齐态。
+        self.cloud
+            .align_tab_with_saved_local_doc(uid, &path, doc_rev, doc_source.as_bytes());
+        // 「上传并打开」遇到超大文档：标签页挂好后再发起上传。
+        if self.pending_cloud_upload_after_open.as_deref() == Some(path.as_path()) {
+            self.pending_cloud_upload_after_open = None;
+            let idx = self.tabs.len().saturating_sub(1);
+            if idx == self.active {
+                self.upload_tab_to_cloud(idx);
+            }
+        }
         self.apply_outline_mode(super::lifecycle::OutlineScene::OpenDocument);
         self.config.save();
     }

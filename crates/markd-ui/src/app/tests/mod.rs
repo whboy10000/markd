@@ -16,6 +16,7 @@ mod block_plus;
 mod blocks;
 mod bookmark;
 mod chrome;
+mod cloud_drop;
 mod code_group;
 mod code_workbench;
 mod code_wrap;

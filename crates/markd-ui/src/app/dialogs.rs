@@ -10,6 +10,7 @@ pub(crate) mod architecture;
 pub(crate) mod backup;
 pub(crate) mod backup_center;
 pub(crate) mod callout_picker;
+pub(crate) mod cloud_drop_choice;
 pub(crate) mod comment;
 pub(crate) mod delete_confirm;
 pub(crate) mod editor_overlays;
@@ -62,5 +63,7 @@ impl MarkdApp {
         self.bookmark_dialog_window(ctx);
         // 7. 账号中心：账号菜单 + 登录 / 注册弹窗（模态，盖在最上层）。
         self.account_windows(ctx);
+        // 8. 云盘页面拖入 Markdown 文件的三选一弹窗（模态，盖在最上层）。
+        self.show_cloud_drop_choice(ctx);
     }
 }

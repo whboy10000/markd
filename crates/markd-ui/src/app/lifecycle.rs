@@ -378,6 +378,7 @@ impl MarkdApp {
             home: start_home || deferred_initial.is_some(),
             home_ftp: home_ftp::FtpUiState::default(),
             home_guangyapan: home_guangyapan::GuangyaUiState::default(),
+            cloud_drop_choice: None,
             workspace_ctx_menu: None,
             workspace_upload_dialog: home_upload::WorkspaceUploadDialog::default(),
             toolbar_tab: ToolbarTab::Start,
@@ -402,6 +403,7 @@ impl MarkdApp {
             ai_last_sent: String::new(),
             ai_focus: false,
             loading_doc: None,
+            pending_cloud_upload_after_open: None,
             // 启动时带了文件就把该文件做成第一个标签，否则只显示首页、没有标签。
             tabs: start_file
                 .map(|p| Tab {

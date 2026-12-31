@@ -220,6 +220,30 @@ impl MarkdApp {
         }
     }
 
+    /// 标签页当前文档的内容修订号（活动标签的状态在 self.doc 里，其余在 TabState 里）。
+    pub(super) fn tab_doc_rev(&self, i: usize) -> u64 {
+        if i == self.active && i < self.tabs.len() {
+            return self.doc.rev;
+        }
+        self.tabs
+            .get(i)
+            .and_then(|t| t.state.as_ref())
+            .map(|s| s.doc.rev)
+            .unwrap_or(0)
+    }
+
+    /// 标签页当前文档的 Markdown 源码（用于和刚上传的哈希比对是否对齐）。
+    pub(super) fn tab_doc_source(&self, i: usize) -> String {
+        if i == self.active && i < self.tabs.len() {
+            return self.doc.source();
+        }
+        self.tabs
+            .get(i)
+            .and_then(|t| t.state.as_ref())
+            .map(|s| s.doc.source())
+            .unwrap_or_default()
+    }
+
     /// 标签是否有未保存的修改（活动标签的状态在 self.doc 里）。
     pub(super) fn tab_dirty(&self, i: usize) -> bool {
         if self
