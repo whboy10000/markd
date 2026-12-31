@@ -154,7 +154,9 @@ fn btn(
     let pad_x = if small { 8.0 } else { 14.0 };
     let icon_w = if icon.is_some() { 14.0 } else { 0.0 };
     let gap = if icon.is_some() { 5.0 } else { 0.0 };
-    let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    // 用占位色排版：真正颜色由后面 `painter.galley(..., fg)` 的 fallback 决定，
+    // 否则写死白色会让浅色主题下次按钮（描边款）的白字融进白底看不见。
+    let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
     let w = (text_galley.size().x + pad_x * 2.0 + icon_w + gap).max(height);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, height), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && resp.hovered();
