@@ -1,0 +1,58 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-memory"
+version = "2026.12.31"
+edition.workspace = true
+
+[features]
+# Exposes `#[cfg(test)]`-only helpers (`MemoryStorage::with_paths`,
+# `MockEmbeddingProvider`) to downstream crates' test targets.
+test-support = []
+
+[dependencies]
+anyhow = { workspace = true }
+arc-swap = { workspace = true }
+async-trait = { workspace = true }
+blake3 = { workspace = true }
+chrono = { workspace = true }
+dunce = { workspace = true }
+flate2 = { workspace = true }
+git2 = { version = "0.20", default-features = false, features = [
+    "vendored-libgit2",
+] }
+libc = { workspace = true }
+notify = { workspace = true }
+parking_lot = { workspace = true }
+reqwest = { workspace = true }
+regex = { workspace = true }
+reqwest-middleware = { workspace = true }
+# rusqlite 0.37 + bundled = self-contained SQLite (>= 3.50.2) with FTS5.
+rusqlite = { workspace = true, features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# sqlite-vec: vec0 virtual table for KNN vector search.
+sqlite-vec = "=0.1.7-alpha.2"
+tar = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+tracing = { workspace = true }
+markd-ai-auth = { workspace = true }
+markd-ai-config-types = { workspace = true }
+markd-ai-http = { workspace = true }
+markd-ai-tools = { workspace = true }
+markd-ai-version = { workspace = true }
+markd-ai-sqlite-journal = { workspace = true }
+markd-ai-token-estimation = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[dev-dependencies]
+filetime = { workspace = true }
+
+[lints]
+workspace = true

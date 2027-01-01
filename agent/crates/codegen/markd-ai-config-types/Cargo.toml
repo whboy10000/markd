@@ -1,0 +1,21 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-config-types"
+version = "2026.12.31"
+edition.workspace = true
+description = "Leaf configuration value types for the grok CLI, extracted from markd-ai-shell for dependency inversion."
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+strum = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+markd-ai-config = { workspace = true }
+markd-ai-sandbox = { path = "../markd-ai-sandbox", default-features = false }
+
+[features]
+default-bazel = []
+
+[lints]
+workspace = true

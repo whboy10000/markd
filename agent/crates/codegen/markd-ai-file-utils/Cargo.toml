@@ -1,0 +1,64 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-file-utils"
+version = "2026.12.31"
+edition.workspace = true
+description = "Local data collection: upload queueing and blob storage"
+authors = ["xAI"]
+
+[dependencies]
+anyhow = { workspace = true }
+base64.workspace = true
+dunce = { workspace = true }
+markd-ai-circuit-breaker = { workspace = true }
+markd-ai-version = { workspace = true }
+aws-sdk-s3 = { version = "1", default-features = false, features = [
+    "rt-tokio",
+] }
+aws-config = { version = "1", default-features = false, features = [
+    "rt-tokio",
+    "sso",
+    "credentials-process",
+] }
+aws-smithy-http-client = { version = "1", features = ["rustls-ring"] }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+indexmap = { workspace = true }
+markd-ai-dirs = { workspace = true }
+reqwest = { workspace = true }
+markd-ai-extra-ca = { workspace = true }
+reqwest-middleware = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "io-util", "fs"] }
+sha2 = { workspace = true, features = ["force-soft"] }
+markd-ai-auth = { path = "../markd-ai-auth", features = ["middleware"] }
+markd-ai-chat-proxy-types = { path = "../../../prod/mc/markd-ai-chat-proxy-types" }
+async-compression = { workspace = true, features = ["tokio"] }
+gcloud-storage = { workspace = true }
+reflink-copy = { workspace = true }
+markd-ai-otel = { workspace = true }
+url = { workspace = true }
+tokio-stream = { workspace = true }
+tokio-util = { workspace = true, features = ["io"] }
+zstd.workspace = true
+
+
+[features]
+default-bazel = []
+
+
+[dev-dependencies]
+tempfile = { workspace = true }
+axum = { workspace = true, features = ["multipart"] }
+axum-server = { workspace = true, features = ["tls-rustls"] }
+rcgen = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "net", "time"] }
+markd-ai-test-utils = { workspace = true }
+filetime = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

@@ -33,6 +33,11 @@ UninstallIcon "..\\..\\assets\\app-icon\\icon.ico"
 Section "Install"
   SetOutPath "$INSTDIR"
   File "${SRCDIR}\markd.exe"
+  ; 内置 MarkdAI 智能体：<exe_dir>\agent\markd-agent.exe（见 resolve_agent_command）。
+  CreateDirectory "$INSTDIR\agent"
+  SetOutPath "$INSTDIR\agent"
+  File "${SRCDIR}\markd-agent.exe"
+  SetOutPath "$INSTDIR"
   ; 随包分发 Pandoc：exe 同目录的 vendor\pandoc.exe 会被程序自动找到。
   CreateDirectory "$INSTDIR\vendor\licenses"
   SetOutPath "$INSTDIR\vendor"
@@ -67,6 +72,8 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\markd.exe"
+  Delete "$INSTDIR\agent\markd-agent.exe"
+  RMDir "$INSTDIR\agent"
   Delete "$INSTDIR\vendor\pandoc.exe"
   Delete "$INSTDIR\vendor\licenses\PANDOC-LICENSE.md"
   RMDir "$INSTDIR\vendor\licenses"

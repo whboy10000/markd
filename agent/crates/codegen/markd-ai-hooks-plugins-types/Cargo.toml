@@ -1,0 +1,15 @@
+[package]
+license = "Apache-2.0"
+edition.workspace = true
+name = "markd-ai-hooks-plugins-types"
+version = "2026.12.31"
+description = "Shared DTO types for hooks/plugins ACP extensions (wire format only)"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

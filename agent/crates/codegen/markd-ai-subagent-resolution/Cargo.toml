@@ -1,0 +1,28 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-subagent-resolution"
+version = "2026.12.31"
+edition.workspace = true
+description = "Shared subagent definition, runtime, prompt, and resume resolution"
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+markd-ai-agent = { path = "../markd-ai-agent" }
+markd-ai-sampling-types = { path = "../markd-ai-sampling-types" }
+markd-ai-tools = { path = "../markd-ai-tools" }
+markd-ai-tool-types.workspace = true
+
+[features]
+default = []
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+toml = { workspace = true }
+
+[lints]
+workspace = true

@@ -19,9 +19,19 @@ VERSION="${MARKD_VERSION:-$(awk -F'\"' '/^version/{print $2; exit}' Cargo.toml)}
 # 编译用的是同一套工具链。
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# 智能体编译需要 protoc（markd-ai-tools-api 的 proto 构建脚本）。
+if [[ -z "${PROTOC:-}" && -x "$HOME/.markd-tools/protoc-29.3/bin/protoc" ]]; then
+  export PROTOC="$HOME/.markd-tools/protoc-29.3/bin/protoc"
+fi
+
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cargo build --release -p markd --target aarch64-apple-darwin
 cargo build --release -p markd --target x86_64-apple-darwin
+if [[ "${MARKD_SKIP_AGENT:-0}" != "1" ]]; then
+  # 同仓内置智能体：直接从当前 workspace 构建，不再需要外部 grok-build-main。
+  cargo build --release -p markd-ai-agent-bin --bin markd-agent --target aarch64-apple-darwin
+  cargo build --release -p markd-ai-agent-bin --bin markd-agent --target x86_64-apple-darwin
+fi
 
 # 随包分发 Pandoc：用户下载后直接能用全部导出格式，无需自己安装。
 # 两个架构各取一份；universal 版在下面用 lipo 合成，跟主程序一致。
@@ -65,6 +75,16 @@ resolve_agent() {
   local var="MARKD_AGENT_BIN_${upper}"
   local candidate="${!var:-}"
   if [[ -z "$candidate" ]]; then candidate="${MARKD_AGENT_BIN:-}"; fi
+  if [[ -z "$candidate" ]]; then
+    local triple=""
+    case "$arch" in
+      intel) triple="x86_64-apple-darwin" ;;
+      arm64) triple="aarch64-apple-darwin" ;;
+    esac
+    if [[ -n "$triple" && -f "target/$triple/release/markd-agent" ]]; then
+      candidate="target/$triple/release/markd-agent"
+    fi
+  fi
   if [[ -z "$candidate" && -f "vendor/agent/$arch/markd-agent" ]]; then
     candidate="vendor/agent/$arch/markd-agent"
   fi
@@ -76,7 +96,7 @@ resolve_agent() {
       echo ""
       return 0
     fi
-    echo "缺少 markd-agent（$arch）。请先构建智能体并放到 vendor/agent/$arch/markd-agent，或设置 MARKD_AGENT_BIN_${upper} / MARKD_AGENT_BIN；本地调试可设 MARKD_SKIP_AGENT=1。" >&2
+    echo "缺少 markd-agent（$arch）。请先 cargo build --release -p markd-ai-agent-bin --target <triple>，或设置 MARKD_AGENT_BIN_${upper} / MARKD_AGENT_BIN；本地调试可设 MARKD_SKIP_AGENT=1。" >&2
     exit 1
   fi
   echo "$candidate"

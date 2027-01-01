@@ -1,0 +1,49 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-shell-terminal"
+version = "2026.12.31"
+edition.workspace = true
+description = "Local, ACP, and PTY terminal runners extracted from markd-ai-shell so they compile in parallel."
+
+[dependencies]
+agent-client-protocol = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+portable-pty = "0.9"
+process-wrap = { version = "9.0.0", features = ["tokio1", "job-object", "creation-flags"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shlex = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+    "fs",
+    "io-util",
+    "macros",
+    "process",
+    "sync",
+    "time",
+] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
+markd-ai-acp-lib = { workspace = true }
+markd-ai-config = { workspace = true }
+markd-ai-paths = { path = "../markd-ai-paths" }
+markd-ai-sandbox = { path = "../markd-ai-sandbox", default-features = false }
+markd-ai-tools = { workspace = true }
+markd-ai-workspace = { workspace = true }
+markd-ai-tty-utils = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -34,6 +34,10 @@ jobs:
             libwayland-dev libgtk-3-dev \
             fonts-noto-cjk fonts-jetbrains-mono
       - uses: dtolnay/rust-toolchain@stable
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
       # 字体选择、测试 trace 等全局共享状态会让并行测试互相干扰（偶发布局/断言失败），
       # 串行执行换取确定性；耗时仅增加约一分钟。
@@ -83,6 +87,10 @@ jobs:
             libxcb-keysyms1-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev \
             libwayland-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
       # Pandoc 官方包单个 26~42 MB，缓存下载结果省去每次构建的重复流量。
       - uses: actions/cache@v6
@@ -91,7 +99,7 @@ jobs:
           key: pandoc-${{ runner.os }}-3.14
       - name: Build release binary
         if: runner.os != 'macOS'
-        run: cargo build --release -p markd
+        run: cargo build --release -p markd -p markd-ai-agent-bin
 
       # 校验 Windows 产物：GUI 子系统（无黑控制台窗）+ 图标已嵌入 EXE 资源段
       - name: Verify Windows EXE (GUI subsystem + embedded icon)
@@ -118,6 +126,7 @@ jobs:
             $i = $icoS.IndexOf($sig, $i + 1)
           }
           if ($found -eq 0) { throw "no icon PNG resource found in markd.exe" }
+          if (!(Test-Path "target\release\markd-agent.exe")) { throw "markd-agent.exe was not built" }
           Write-Host "OK: GUI subsystem, $found icon image(s) embedded"
 
       # macOS 用打包脚本一次产出三种 DMG（intel / apple-silicon / universal），
@@ -156,8 +165,9 @@ jobs:
           PKG="dist/deb/markd_${VERSION}_amd64"
           ./scripts/fetch-pandoc.sh linux
           rm -rf dist
-          mkdir -p "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/DEBIAN"
+          mkdir -p "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/DEBIAN" "$PKG/usr/lib/markd/agent"
           install -Dm755 target/release/markd "$PKG/usr/bin/markd"
+          install -Dm755 target/release/markd-agent "$PKG/usr/lib/markd/agent/markd-agent"
           # 运行时从 /usr/share/markd/vendor/pandoc 找内置副本。
           install -Dm755 vendor/linux/pandoc "$PKG/usr/share/markd/vendor/pandoc"
           install -Dm644 packaging/third-party/PANDOC-LICENSE.md \
@@ -175,8 +185,9 @@ jobs:
           EOF
           dpkg-deb --build --root-owner-group "$PKG" "Markd-${VERSION}-linux-amd64.deb"
           # tar.gz 自带 vendor 目录，解压即用。
-          mkdir -p dist/tarball/vendor/licenses
+          mkdir -p dist/tarball/vendor/licenses dist/tarball/agent
           cp target/release/markd dist/tarball/markd
+          cp target/release/markd-agent dist/tarball/agent/markd-agent
           cp vendor/linux/pandoc dist/tarball/vendor/pandoc
           cp packaging/third-party/PANDOC-LICENSE.md dist/tarball/vendor/licenses/PANDOC-LICENSE.md
           tar -czf "Markd-${VERSION}-linux-amd64.tar.gz" -C dist/tarball .
@@ -186,8 +197,10 @@ jobs:
           RPMROOT="$PWD/dist/rpmroot"
           mkdir -p "$RPMROOT/usr/bin" \
             "$RPMROOT/usr/share/applications" \
-            "$RPMROOT/usr/share/icons/hicolor/256x256/apps"
+            "$RPMROOT/usr/share/icons/hicolor/256x256/apps" \
+            "$RPMROOT/usr/lib/markd/agent"
           install -Dm755 target/release/markd "$RPMROOT/usr/bin/markd"
+          install -Dm755 target/release/markd-agent "$RPMROOT/usr/lib/markd/agent/markd-agent"
           install -Dm755 vendor/linux/pandoc "$RPMROOT/usr/share/markd/vendor/pandoc"
           install -Dm644 packaging/third-party/PANDOC-LICENSE.md \
             "$RPMROOT/usr/share/markd/vendor/licenses/PANDOC-LICENSE.md"
@@ -209,11 +222,12 @@ jobs:
           Markdown editor built with Rust + egui (self-contained binary).
 
           %install
-          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/256x256/apps
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/256x256/apps %{buildroot}/usr/lib/markd/agent
           cp -r "$RPMROOT"/usr/* %{buildroot}/usr/
 
           %files
           /usr/bin/markd
+          /usr/lib/markd/agent/markd-agent
           /usr/share/markd/vendor/pandoc
           /usr/share/markd/vendor/licenses/PANDOC-LICENSE.md
           /usr/share/applications/markd.desktop

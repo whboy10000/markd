@@ -1,0 +1,22 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-external-agent-migration"
+version = "2026.12.31"
+edition.workspace = true
+description = "Import Claude settings into Grok config: permissions, hooks, MCP servers, environment variables, skill directories, and rule directories"
+
+[dependencies]
+dunce = { workspace = true }
+git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+markd-ai-dirs = { workspace = true }
+markd-ai-config = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

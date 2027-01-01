@@ -289,6 +289,8 @@ pub fn resolve_agent_command() -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(exe_name));
+            // Windows 安装包 / Linux tar.gz：<exe_dir>/agent/markd-agent
+            candidates.push(dir.join("agent").join(exe_name));
             // macOS .app/Contents/MacOS/markd → .app/Contents/Resources/agent/markd-agent
             if let Some(contents) = dir.parent() {
                 candidates.push(contents.join("Resources").join("agent").join(exe_name));
@@ -298,6 +300,9 @@ pub fn resolve_agent_command() -> String {
             }
         }
     }
+    // Linux 系统包：/usr/lib/markd/agent/markd-agent、/usr/local/lib/markd/agent/markd-agent
+    candidates.push(PathBuf::from("/usr/lib/markd/agent").join(exe_name));
+    candidates.push(PathBuf::from("/usr/local/lib/markd/agent").join(exe_name));
     candidates.push(home_dir().join("bin").join(exe_name));
     for c in candidates {
         if c.is_file() {

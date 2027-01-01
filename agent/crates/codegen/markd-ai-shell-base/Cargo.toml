@@ -1,0 +1,52 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-shell-base"
+version = "2026.12.31"
+edition.workspace = true
+description = "Foundation modules for the grok shell crate family: environment presets, CPU profiling, and process/filesystem utilities."
+
+[features]
+# Forwarded from shell; empty here (no local-ws code in this crate).
+local-workspace = []
+# Exposes `#[cfg(test)]`-only helpers (`env::EnvVarGuard`,
+# `cpu_profile` test seams) to downstream crates' test targets. Enabled by
+test-support = ["markd-ai-env/test-support"]
+default-bazel = ["test-support"]
+
+[dependencies]
+anyhow = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true, features = ["blocking"] }
+markd-ai-extra-ca = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+url = { workspace = true }
+markd-ai-dirs = { workspace = true }
+markd-ai-config = { workspace = true }
+markd-ai-env = { workspace = true }
+markd-ai-shared = { workspace = true }
+markd-ai-version = { workspace = true }
+markd-ai-tty-utils = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+nix = { workspace = true }
+# No `flamegraph` feature: that pulls in inferno (CDDL-1.0), which we keep out
+# of shipped binaries. stop() emits folded stacks via pprof's public Report
+# API instead; render externally with speedscope or inferno-flamegraph.
+pprof = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# `cfg(test)` in this crate does not enable features on dependencies, so the
+# tests' `EnvVarGuard` re-export needs the feature turned on explicitly.
+markd-ai-env = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

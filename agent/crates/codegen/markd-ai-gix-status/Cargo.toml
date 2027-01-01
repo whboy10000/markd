@@ -1,0 +1,19 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-gix-status"
+version = "2026.12.31"
+edition.workspace = true
+description = "Shared gix status helpers: thread budget under RLIMIT_NPROC so produce-worker spawn cannot abort under panic=abort"
+
+[dependencies]
+gix = { workspace = true, features = ["status", "parallel"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+markd-ai-test-utils = { workspace = true }
+
+[lints]
+workspace = true

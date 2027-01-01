@@ -1,0 +1,24 @@
+[package]
+name = "markd-ai-agent-bin"
+version = "2026.12.31"
+edition.workspace = true
+license = "Apache-2.0"
+description = "Markd 自有智能体（ACP stdio 服务端）入口二进制，基于 grok-build 裁剪改造"
+
+[[bin]]
+name = "markd-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+markd-ai-shell = { path = "../markd-ai-shell" }
+markd-ai-version = { workspace = true }
+markd-ai-workspace = { workspace = true, features = ["sandbox-enforce"] }
+markd-ai-telemetry = { workspace = true }
+
+[lints]
+workspace = true

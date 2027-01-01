@@ -1,0 +1,30 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-computer-hub-mcp-adapter"
+version = "2026.12.31"
+edition.workspace = true
+description = "Bridge between MCP servers and the xAI Computer Hub, registering MCP-discovered tools as native hub tools."
+
+[features]
+metrics = ["dep:prometheus"]
+
+[dependencies]
+async-trait = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+prometheus = { workspace = true, optional = true }
+
+markd-ai-tool-protocol = { workspace = true }
+markd-ai-tool-runtime = { workspace = true }
+markd-ai-tool-types = { workspace = true }
+markd-ai-computer-hub-sdk = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full", "test-util"] }
+futures = { workspace = true }
+
+[lints]
+workspace = true

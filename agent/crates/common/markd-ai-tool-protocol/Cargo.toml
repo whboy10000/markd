@@ -1,0 +1,17 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-tool-protocol"
+version = "2026.12.31"
+edition.workspace = true
+description = "Wire-protocol types for the xAI Computer Hub"
+
+[dependencies]
+markd-ai-tool-types = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+typeshare = "1"
+uuid = { workspace = true, features = ["v7"] }
+
+[lints]
+workspace = true

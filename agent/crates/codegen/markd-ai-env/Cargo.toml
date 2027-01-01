@@ -1,0 +1,19 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-env"
+version = "2026.12.31"
+edition.workspace = true
+description = "Backend environment for the Grok CLI crate family: endpoint URL presets, shared GROK_*/XAI_* readers, the credentials-path resolver, and the first-party credential list."
+
+[features]
+# Exposes `EnvVarGuard` (and its process-wide env lock) to downstream
+# crates' test targets.
+test-support = []
+default-bazel = ["test-support"]
+
+[dependencies]
+tracing = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

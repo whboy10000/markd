@@ -1,0 +1,27 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-shell-session-support"
+version = "2026.12.31"
+edition.workspace = true
+description = "Session-support modules for the grok shell crate family: managed MCP gateway catalog/call caching and file-access tracking."
+
+[dependencies]
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+tracing = { workspace = true }
+markd-ai-file-utils = { path = "../markd-ai-file-utils", optional = true }
+markd-ai-http = { workspace = true }
+markd-ai-version = { workspace = true }
+
+[features]
+default-bazel = []
+
+[dev-dependencies]
+axum = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+
+[lints]
+workspace = true

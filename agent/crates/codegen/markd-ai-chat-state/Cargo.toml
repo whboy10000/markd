@@ -1,0 +1,29 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-chat-state"
+version = "2026.12.31"
+edition.workspace = true
+description = "Actor-based chat state management for xAI agents"
+
+[features]
+default-bazel = []
+
+[dependencies]
+indexmap = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+strum = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+# `CompactionDetail`, embedded in `CompactionMode::Segments`.
+markd-ai-compaction-transcript = { workspace = true }
+markd-ai-compaction = { path = "../../common/markd-ai-compaction" }
+markd-ai-sampling-types = { path = "../markd-ai-sampling-types" }
+markd-ai-token-estimation = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }
+
+[lints]
+workspace = true

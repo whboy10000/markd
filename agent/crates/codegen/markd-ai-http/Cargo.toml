@@ -1,0 +1,27 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-http"
+version = "2026.12.31"
+edition.workspace = true
+description = "Shared reqwest HTTP clients and User-Agent construction for the grok CLI."
+
+[dependencies]
+reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
+reqwest-middleware = { workspace = true }
+# Same 0.23 as reqwest's rustls, so the certificate classifier's downcast resolves.
+rustls = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+markd-ai-auth = { workspace = true, features = ["middleware"] }
+markd-ai-extra-ca = { workspace = true }
+markd-ai-sampler = { path = "../markd-ai-sampler" }
+markd-ai-telemetry = { workspace = true }
+markd-ai-version = { workspace = true }
+markd-ai-workspace = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

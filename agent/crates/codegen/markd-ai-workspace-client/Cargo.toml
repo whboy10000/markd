@@ -1,0 +1,29 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-workspace-client"
+version = "2026.12.31"
+edition.workspace = true
+description = "Lightweight typed client for hub-proxied workspace.* RPCs (shared by markd-ai-shell proxy mode and other consumers)"
+
+[dependencies]
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+markd-ai-computer-hub-sdk = { workspace = true }
+markd-ai-workspace-types = { workspace = true }
+markd-ai-tool-protocol = { workspace = true }
+markd-ai-tool-runtime = { workspace = true }
+
+[features]
+default = []
+default-bazel = []
+[dev-dependencies]
+schemars = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+markd-ai-tool-types = { workspace = true }
+
+[lints]
+workspace = true

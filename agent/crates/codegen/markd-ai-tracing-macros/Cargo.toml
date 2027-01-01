@@ -1,0 +1,11 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-tracing-macros"
+version = "2026.12.31"
+edition.workspace = true
+description = "Tracing-based utility macros for timestamped logging and timing"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+[package]
+license = "Apache-2.0"
+name = "markd-ai-version"
+version = "2026.12.31"
+edition.workspace = true
+description = "Lockstepped grok CLI version."
+
+[dependencies]
+semver = { workspace = true }
+
+[lints]
+workspace = true
