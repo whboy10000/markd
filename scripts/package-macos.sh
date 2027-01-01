@@ -1,8 +1,9 @@
 #!/bin/bash
 # 一条命令产出带图标的 macOS 应用与三种 DMG：./scripts/package-macos.sh
-# - Markd-<version>-macos-intel.dmg          x86_64
-# - Markd-<version>-macos-apple-silicon.dmg  aarch64
-# - Markd-<version>-macos-universal.dmg      lipo 合成，两种芯片都能跑
+# 每个 DMG 都同时包含对应架构的 Markd 与内置 markd-agent：
+# - Markd-<version>-macos-intel.dmg          英特尔（x86_64）版本
+# - Markd-<version>-macos-apple-silicon.dmg  M 芯片（arm64）版本
+# - Markd-<version>-macos-universal.dmg      通用版本（x86_64 + arm64，lipo 合成）
 # macOS 的 Dock 图标只能来自 .app 包（Info.plist + Resources/AppIcon.icns），
 # 直接运行 target/release/markd 是裸可执行文件，系统只会给通用图标。
 # dist/Markd.app 保留的是通用二进制版本，本机 open 直接可用。
@@ -102,17 +103,34 @@ resolve_agent() {
   echo "$candidate"
 }
 
+# 校验 Mach-O 是否包含指定架构，保证三种安装包各自是对应架构。
+require_arch() {
+  local file="$1" arch="$2"
+  if ! lipo -archs "$file" 2>/dev/null | tr ' ' '\n' | grep -qx "$arch"; then
+    echo "[error] $file 不包含架构 $arch（实际：$(lipo -archs "$file" 2>/dev/null || echo 无法读取)）" >&2
+    exit 1
+  fi
+}
+
 # 把单个架构的二进制打包成 .app + DMG。
 pack() {
   local bin="$1" name="$2" pandoc="$3" agent="$4"
   local APP="dist/Markd-$name.app"
+  local req_archs=()
+  case "$name" in
+    intel) req_archs=(x86_64) ;;
+    apple-silicon) req_archs=(arm64) ;;
+    universal) req_archs=(x86_64 arm64) ;;
+  esac
   rm -rf "$APP" dist/dmg
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/vendor" "$APP/Contents/Resources/vendor/licenses" "$APP/Contents/Resources/agent"
   cp "$bin" "$APP/Contents/MacOS/markd"
+  for arch in "${req_archs[@]}"; do require_arch "$APP/Contents/MacOS/markd" "$arch"; done
   # MarkdAI 内置智能体：运行时从 Contents/Resources/agent/markd-agent 解析（见 resolve_agent_command）。
   if [[ -n "$agent" ]]; then
     cp "$agent" "$APP/Contents/Resources/agent/markd-agent"
     chmod +x "$APP/Contents/Resources/agent/markd-agent"
+    for arch in "${req_archs[@]}"; do require_arch "$APP/Contents/Resources/agent/markd-agent" "$arch"; done
   fi
   # 运行时从 Contents/MacOS/markd 找 ../Resources/vendor/pandoc（见 bundled_executable）。
   cp "$pandoc" "$APP/Contents/Resources/vendor/pandoc"
@@ -135,15 +153,19 @@ pack() {
 
 AGENT_INTEL="$(resolve_agent intel)"
 AGENT_ARM64="$(resolve_agent arm64)"
-AGENT_UNIVERSAL="$AGENT_ARM64"
+AGENT_UNIVERSAL=""
 if [[ -n "$AGENT_INTEL" && -n "$AGENT_ARM64" ]]; then
-  mkdir -p vendor/agent/universal
-  if lipo -create "$AGENT_INTEL" "$AGENT_ARM64" -output vendor/agent/universal/markd-agent 2>/dev/null; then
-    AGENT_UNIVERSAL="vendor/agent/universal/markd-agent"
-  else
-    echo "[warn] markd-agent 无法 lipo 合并，universal 包将使用 arm64 版本" >&2
+  if [[ "$AGENT_INTEL" == "$AGENT_ARM64" ]]; then
+    # 调用方通过 MARKD_AGENT_BIN 提供了同一份通用二进制。
     AGENT_UNIVERSAL="$AGENT_ARM64"
+  else
+    # 通用包必须真正同时包含 x86_64 与 arm64 的 markd-agent，不允许回退到单架构。
+    mkdir -p vendor/agent/universal
+    rm -f vendor/agent/universal/markd-agent
+    lipo -create "$AGENT_INTEL" "$AGENT_ARM64" -output vendor/agent/universal/markd-agent
+    AGENT_UNIVERSAL="vendor/agent/universal/markd-agent"
   fi
+  lipo -info "$AGENT_UNIVERSAL"
 fi
 pack target/x86_64-apple-darwin/release/markd intel vendor/macos-x86_64/pandoc "$AGENT_INTEL"
 pack target/aarch64-apple-darwin/release/markd apple-silicon vendor/macos-aarch64/pandoc "$AGENT_ARM64"

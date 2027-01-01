@@ -39,7 +39,7 @@
 
 - `markd-acp/src/markd_ai.rs::resolve_agent_command()` 查找顺序：`MARKD_AGENT_BIN` → 可执行文件同目录 `markd-agent(.exe)` → `<exe_dir>/agent/markd-agent(.exe)` → macOS `Contents/Resources/agent/markd-agent` → Linux `/usr/lib/markd/agent/markd-agent`、`/usr/local/lib/markd/agent/markd-agent` → `~/.markd/agent/bin/markd-agent` → PATH。
 - 开发模式：`cargo build -p markd` / `cargo build -p markd-ai-agent-bin --bin markd-agent` 都输出到同一 `target/debug/`，`markd` 启动 MarkdAI 标签页时自动拉起同目录 `markd-agent`。构建智能体需要 `PROTOC`（脚本默认 `$HOME/.markd-tools/protoc-29.3/bin/protoc`）；CI 通过 `arduino/setup-protoc@v3`（29.3）安装。
-- macOS `scripts/package-macos.sh`：自动为 `aarch64-apple-darwin` 与 `x86_64-apple-darwin` 构建 `markd-agent`，分别放进各 `.app/Contents/Resources/agent/`，再用 `lipo` 生成通用版；`MARKD_SKIP_AGENT=1` 仅本地调试用。
+- macOS `scripts/package-macos.sh`：一次产出三个 DMG——英特尔（`intel`，x86_64）、M 芯片（`apple-silicon`，arm64）、通用（`universal`，x86_64 + arm64）。脚本为两种架构分别构建 `markd` 与 `markd-agent`，打包时用 `lipo -archs` 校验每个 `.app` 内的 `markd` 与 `Contents/Resources/agent/markd-agent` 架构匹配，并用 `lipo -create` 合成通用版（`markd-agent` 合并失败直接中止，不回退单架构）；`MARKD_SKIP_AGENT=1` 仅本地调试用。
 - Windows `packaging/windows/installer.nsi`：安装 `markd-agent.exe` 到 `<安装目录>\agent\` 并随卸载清理；CI `cargo build --release -p markd -p markd-ai-agent-bin`。
 - Linux CI 打包：`.deb` / `.rpm` 安装到 `/usr/lib/markd/agent/markd-agent`，`.tar.gz` 带 `agent/markd-agent`。
 - 用户数据目录不变：配置、会话、API Key 仍在 `~/.markd/agent/`（智能体子进程通过 `GROK_HOME` / `MARKD_AI_HOME` 指向该目录）。
