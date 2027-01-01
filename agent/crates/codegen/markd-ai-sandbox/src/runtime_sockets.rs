@@ -97,10 +97,18 @@ fn runtime_socket_deny_paths_for_context_with_policy(
     }
 }
 
-/// Missing candidates are skipped; every other resolution failure is returned.
+/// Missing or unreadable candidates are skipped; every other resolution failure is returned.
+/// Inaccessible parents (e.g. root-only `/run/podman`) are skipped like missing ones: the
+/// sandboxed process cannot traverse them either, and profile resolution must not fail for them.
 pub(crate) fn materialize_runtime_socket_deny_paths_from(
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> io::Result<Vec<PathBuf>> {
+    fn is_absent(kind: io::ErrorKind) -> bool {
+        matches!(
+            kind,
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+        )
+    }
     let mut paths = Vec::new();
     for candidate in candidates {
         let with_context = |error: io::Error| {
@@ -126,9 +134,9 @@ pub(crate) fn materialize_runtime_socket_deny_paths_from(
         })?;
         let canonical_parent = match dunce::canonicalize(parent) {
             Ok(parent) => parent,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if is_absent(error.kind()) => {
                 match std::fs::symlink_metadata(&candidate) {
-                    Err(metadata_error) if metadata_error.kind() == io::ErrorKind::NotFound => {
+                    Err(metadata_error) if is_absent(metadata_error.kind()) => {
                         continue;
                     }
                     Ok(_) => return Err(with_context(error)),
@@ -140,7 +148,7 @@ pub(crate) fn materialize_runtime_socket_deny_paths_from(
         let path = canonical_parent.join(file_name);
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if is_absent(error.kind()) => continue,
             Err(error) => return Err(with_context(error)),
         };
         if metadata.file_type().is_symlink() {
