@@ -1,0 +1,18 @@
+name: CI
+
+# PR 只跑测试，不编译三平台也不打安装包；构建与发布见 release.yml。
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test.yml

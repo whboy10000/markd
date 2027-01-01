@@ -1,0 +1,91 @@
+name: Release · Linux
+
+# amd64 / arm64 各自在对应架构的 Ubuntu runner 上原生构建并打包，
+# 产出 .deb / .rpm / .tar.gz / Arch .pkg.tar.zst，由 release.yml 调用。
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 产物版本号（已由 release.yml 校验过）
+        required: true
+        type: string
+      build_id:
+        description: 写入 MARKD_BUILD_ID 的构建标识（version+sha）
+        required: true
+        type: string
+      arch:
+        description: amd64 或 arm64
+        required: true
+        type: string
+    secrets:
+      MARKD_RELEASE_SIGNING_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Linux (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 120
+    env:
+      MARKD_VERSION: ${{ inputs.version }}
+      MARKD_BUILD_ID: ${{ inputs.build_id }}
+      MARKD_ARCH: ${{ inputs.arch }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxinerama-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev \
+            libxcb-keysyms1-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libwayland-dev libgtk-3-dev \
+            rpm libarchive-tools zstd
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked -p markd -p markd-ai-agent-bin
+      - name: Package Linux (.deb + .rpm + .tar.gz + Arch)
+        run: ./scripts/package-linux.sh
+
+      # 发布包签名（可选）：仅在这一步注入签名私钥，其余 step 与第三方 action 拿不到 secret。
+      - name: Detect release signing key
+        id: signing
+        shell: bash
+        env:
+          MARKD_RELEASE_SIGNING_KEY: ${{ secrets.MARKD_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -n "${MARKD_RELEASE_SIGNING_KEY}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Sign release artifacts
+        shell: bash
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          MARKD_RELEASE_SIGNING_KEY: ${{ secrets.MARKD_RELEASE_SIGNING_KEY }}
+        run: bash ./scripts/sign-release.sh Markd-*
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: markd-linux-${{ inputs.arch }}
+          path: |
+            Markd-*.deb
+            Markd-*.rpm
+            Markd-*.tar.gz
+            Markd-*.pkg.tar.zst
+            Markd-*.sig
+            SHA256SUMS.txt
+          if-no-files-found: error

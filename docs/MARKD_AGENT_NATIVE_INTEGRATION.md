@@ -335,9 +335,9 @@ exclude = ["agent", "xtask"]
 | --- | --- | --- |
 | macOS | `Markd.app/Contents/Resources/agent/markd-agent` | `scripts/package-macos.sh`：构建/接收 x86_64 与 aarch64 两份 agent（或由 `MARKD_AGENT_BIN_*` 提供），用 `lipo` 生成 universal agent；无可用 agent 时默认报错（本地调试可用 `MARKD_SKIP_AGENT=1` 跳过） |
 | Windows | `<安装目录>\agent\markd-agent.exe` | `packaging/windows/installer.nsi` 增加 File 指令与卸载清理；CI 先 `cargo xtask build-agent --release`（target x86_64-pc-windows-msvc），将 `target/release/markd-agent.exe` 打入安装包；`resolve_agent_command` 增加 `<exe_dir>\agent\markd-agent.exe` 候选 |
-| Linux | `.deb`/`.rpm`：`/usr/lib/markd/agent/markd-agent`；`.tar.gz`：`agent/markd-agent` | `.github/workflows/build.yml` 的 Linux 打包段同时构建 release agent 并安装到上述路径；运行时在 `/usr/bin/markd` 场景查找 `/usr/lib/markd/agent/markd-agent`，tar 包解压场景查找可执行文件同目录 `agent/markd-agent` |
+| Linux | `.deb`/`.rpm`：`/usr/lib/markd/agent/markd-agent`；`.tar.gz`：`agent/markd-agent` | `.github/workflows/release-linux.yml` 的打包段同时构建 release agent 并安装到上述路径；运行时在 `/usr/bin/markd` 场景查找 `/usr/lib/markd/agent/markd-agent`，tar 包解压场景查找可执行文件同目录 `agent/markd-agent` |
 
-CI（`.github/workflows/build.yml`）改造要点：
+CI（`.github/workflows/release*.yml`）改造要点：
 
 1. 三个平台打包前都需要构建 `markd-agent`，并为其准备 protoc（用 `ensure-protoc` 脚本或 Linux `apt-get install -y protobuf-compiler` + 固定版本校验）；
 2. 智能体 build 可单独拆 job 或与 Markd build 在同 job 串行，先缓存 `target/agent`；注意 `cargo build --manifest-path agent/Cargo.toml` 与 Markd 构建使用不同 target 目录，缓存 key 分开；
@@ -405,7 +405,7 @@ CI（`.github/workflows/build.yml`）改造要点：
 1. 修改 `resolve_agent_command()`：补 Windows `agent/` 子目录与 Linux `/usr/lib/markd/agent`、tar 包 `agent/` 候选；保留现有回退顺序；
 2. 新增 `xtask`（`build-agent` / `run` / `agent-smoke`）和 `scripts/ensure-protoc.sh`；
 3. 更新 `scripts/package-macos.sh` 从仓库内 `agent/` 构建或使用 `target/agent/release/markd-agent` 并放入 `.app/Contents/Resources/agent/`；
-4. 更新 `packaging/windows/installer.nsi` 和 `.github/workflows/build.yml` 的 Windows/Linux 打包流程，打包时构建并内置 agent；
+4. 更新 `packaging/windows/installer.nsi` 和 `.github/workflows/release-windows.yml` / `release-linux.yml` 的打包流程，打包时构建并内置 agent；
 5. 本地验证：删除/改名 `~/.markd/agent/bin/markd-agent` 后，用 `cargo xtask run` 和本地打包 App 各启动一次，确认 MarkdAI 能连上智能体并完成一次对话与联网搜索。
 
 ### Phase 3：测试与文档

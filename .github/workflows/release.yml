@@ -1,0 +1,268 @@
+name: Release
+
+# 发布编排：确定版本 → 并行测试 / 三平台打包 → 汇总产物并发布。
+# 具体执行拆分在：
+#   test.yml            Ubuntu 测试（PR 与发布共用）
+#   release-macos.yml   macOS 三合一 DMG
+#   release-linux.yml   Linux amd64 / arm64（deb / rpm / tar.gz / Arch）
+#   release-windows.yml Windows amd64 / arm64（NSIS / MSI）
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*", "20*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支上的旧运行自动取消；tag 发布不取消，避免历史版本产物被中断。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_id: ${{ steps.version.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VERSION=$(awk -F'"' '/^version/{print $2; exit}' Cargo.toml)
+          # tag 构建直接用 tag 名当版本号，与产物文件名保持一致；
+          # master 滚动构建仍读 Cargo.toml。
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/}"
+            VERSION="${VERSION#v}"
+            # tag 允许是「Cargo.toml 三段版本」或在其后追加构建序号（如 2026.12.31.2）。
+            if [[ "$VERSION" != "$CARGO_VERSION" && "$VERSION" != "$CARGO_VERSION".* ]]; then
+              echo "::error::tag 版本 $VERSION 与 Cargo.toml 版本 $CARGO_VERSION 不一致" >&2
+              exit 1
+            fi
+          else
+            VERSION="$CARGO_VERSION"
+          fi
+          BUILD_ID="${VERSION}+${GITHUB_SHA:0:12}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_id=$BUILD_ID" >> "$GITHUB_OUTPUT"
+          echo "版本 $VERSION（构建标识 $BUILD_ID）"
+
+  test:
+    name: Test
+    uses: ./.github/workflows/test.yml
+
+  macos:
+    name: macOS
+    needs: prepare
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      build_id: ${{ needs.prepare.outputs.build_id }}
+    secrets: inherit
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      build_id: ${{ needs.prepare.outputs.build_id }}
+      arch: ${{ matrix.arch }}
+    secrets: inherit
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      build_id: ${{ needs.prepare.outputs.build_id }}
+      arch: ${{ matrix.arch }}
+    secrets: inherit
+
+  release:
+    name: Publish release
+    # 测试与三平台打包全部通过后才允许发布，避免测试失败时仍更新 Release。
+    needs: [test, macos, linux, windows]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/master' ||
+       github.ref == 'refs/heads/main' ||
+       startsWith(github.ref, 'refs/tags/v') ||
+       startsWith(github.ref, 'refs/tags/20'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # 需要完整 git 历史与所有 tag，才能算出「这一版相对上一版改了什么」
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+      - name: Collect
+        run: |
+          rm -rf out && mkdir -p out
+          # 各平台签名步骤可能产出同名 SHA256SUMS.txt，这里跳过，统一在下面生成全局校验和。
+          find dist -type f | while read -r f; do
+            base="$(basename "$f")"
+            [ "$base" = "SHA256SUMS.txt" ] && continue
+            cp "$f" "out/$base"
+          done
+          ls -lh out
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd out
+          : > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | LC_ALL=C sort | while IFS= read -r f; do
+            sha256sum "$f" >> SHA256SUMS.txt
+          done
+          cat SHA256SUMS.txt
+      - name: Resolve version
+        id: ver
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            echo "rolling=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+            echo "rolling=true" >> "$GITHUB_OUTPUT"
+          fi
+      # 标签版与滚动 latest 都按「新功能 / Bug 修复 / 其他改进」分类生成发布说明：
+      # 标签版对比上一版本标签；滚动版对比「上一个版本标签 → 当前 master」，
+      # 让 latest 页也能一眼看到最近更新了什么，而不是只有安装包说明。
+      - name: Generate release notes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          ROLLING: ${{ steps.tag.outputs.rolling }}
+        run: |
+          set -euo pipefail
+          # 取全量 tag 才能和上一版做对比
+          git fetch --tags --force --quiet
+          # 只认版本号形式的标签（2026.11.17.1）；CI 还会创建滚动标签
+          # latest，它会被 v:refname 排到最前，误当成"上一版"导致对比区间为空。
+          if [ "$ROLLING" = "true" ]; then
+            # 滚动 latest：上一版本标签 → 当前 master，带完整 Compare 链接。
+            PREV=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+' | head -n 1 || true)
+            if [ -n "$PREV" ]; then
+              RANGE="${PREV}..HEAD"
+              COMPARE="**完整变更**：[${PREV}...${GITHUB_SHA:0:7}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA})"
+            else
+              RANGE=""
+              COMPARE=""
+            fi
+          else
+            PREV=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+' | grep -vxF "$TAG" | head -n 1 || true)
+            if [ -n "$PREV" ]; then
+              RANGE="${PREV}..${TAG}"
+              COMPARE="**完整变更**：[${PREV}...${TAG}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG})"
+            else
+              RANGE="$TAG"
+              COMPARE=""
+            fi
+          fi
+
+          FEAT=$(mktemp); FIX=$(mktemp); OTHER=$(mktemp)
+          log_subjects() {
+            if [ -n "$RANGE" ]; then
+              git log "$RANGE" --pretty=format:'%s%n' --no-merges
+            else
+              # 仓库还没有任何版本标签时，滚动版至少展示最近 20 条提交。
+              git log -n 20 HEAD --pretty=format:'%s%n' --no-merges
+            fi
+          }
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            case "$line" in
+              *新增*|*添加*|*支持*|*加入*|*实现*|*增强*|*工具条*|*工具栏*|*菜单*|*feat*|*feature*) echo "- $line" >> "$FEAT" ;;
+              *修复*|*修正*|*解决*|*fix*|*bug*) echo "- $line" >> "$FIX" ;;
+              *) echo "- $line" >> "$OTHER" ;;
+            esac
+          # 结尾补 %n：git log --pretty=format 不带末尾换行，while read 会漏掉
+          # 最后一条提交（通常是区间里最早的那条）。
+          done < <(log_subjects)
+
+          {
+            echo "## 本次更新"
+            echo
+            if [ -s "$FEAT" ]; then
+              echo "### ✨ 新功能"
+              cat "$FEAT"
+              echo
+            fi
+            if [ -s "$FIX" ]; then
+              echo "### 🐛 Bug 修复"
+              cat "$FIX"
+              echo
+            fi
+            if [ -s "$OTHER" ]; then
+              echo "### 🔧 其他改进"
+              cat "$OTHER"
+              echo
+            fi
+            [ -n "$COMPARE" ] && echo "$COMPARE"
+          } > notes.md
+          cat notes.md
+
+      - name: Publish rolling latest release
+        if: steps.tag.outputs.rolling == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag || true
+          # 合并：顶部自动构建信息 + 刚才生成的本次更新分类说明 + 安装包说明。
+          {
+            echo "自动构建 ${GITHUB_SHA:0:7}（${GITHUB_REF_NAME}）"
+            echo
+            cat notes.md
+            echo
+            echo "---"
+            echo
+            echo "### 📦 安装包说明"
+            echo
+            echo "- macOS（三种 DMG）：Markd-*-macos-intel.dmg（Intel 芯片）/ Markd-*-macos-apple-silicon.dmg（M 系列芯片）/ Markd-*-macos-universal.dmg（通用，两者都能跑）。打开后把 Markd 拖到 Applications"
+            echo "- Windows（amd64 / arm64）：Markd-*-windows-<arch>-setup.exe（NSIS 安装向导）与 Markd-*-windows-<arch>.msi（MSI 安装包）"
+            echo "- Linux（amd64 / arm64）：Markd-*-linux-<arch>.deb / .rpm / .tar.gz / .pkg.tar.zst（Arch）"
+            echo
+            echo "macOS 首次运行若提示「无法验证开发者」，执行： xattr -d com.apple.quarantine /Applications/Markd.app"
+          } > latest_notes.md
+          gh release create latest out/* --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "${{ steps.ver.outputs.version }}" \
+            --notes-file latest_notes.md \
+            --latest
+      - name: Publish tagged release
+        if: steps.tag.outputs.rolling == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.tag.outputs.tag }}" out/* --repo "${GITHUB_REPOSITORY}" \
+            --title "${{ steps.tag.outputs.tag }}" \
+            --notes-file notes.md \
+            --verify-tag

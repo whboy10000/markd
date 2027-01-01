@@ -1,0 +1,81 @@
+name: Release · macOS
+
+# 编译 + 打包 + 签名 + 上传产物，由 release.yml 调用。
+# package-macos.sh 在 Intel runner 上交叉编译 x86_64 + aarch64 并 lipo 成通用二进制，
+# 一次产出 Intel / Apple Silicon / Universal 三种 DMG。
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 产物版本号（已由 release.yml 校验过）
+        required: true
+        type: string
+      build_id:
+        description: 写入 MARKD_BUILD_ID 的构建标识（version+sha）
+        required: true
+        type: string
+    secrets:
+      MARKD_RELEASE_SIGNING_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: macOS (Intel + Apple Silicon + Universal)
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      MARKD_VERSION: ${{ inputs.version }}
+      MARKD_BUILD_ID: ${{ inputs.build_id }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+
+      # macOS 用打包脚本一次产出三种 DMG（intel / apple-silicon / universal），
+      # 与本地打包完全同一份逻辑，避免 CI 与本地分叉。
+      - name: Package macOS (.app + three .dmg)
+        run: |
+          set -e
+          ./scripts/package-macos.sh
+          # 通用 .app 另存一份 zip（快速试用，不经过 DMG 挂载）
+          ditto -c -k --keepParent "dist/Markd.app" "Markd-${MARKD_VERSION}-macos.zip"
+
+      # 发布包签名（可选）：仅在这一步注入签名私钥，其余 step 与第三方 action 拿不到 secret。
+      - name: Detect release signing key
+        id: signing
+        shell: bash
+        env:
+          MARKD_RELEASE_SIGNING_KEY: ${{ secrets.MARKD_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -n "${MARKD_RELEASE_SIGNING_KEY}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Sign release artifacts
+        shell: bash
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          MARKD_RELEASE_SIGNING_KEY: ${{ secrets.MARKD_RELEASE_SIGNING_KEY }}
+        run: bash ./scripts/sign-release.sh Markd-*
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: markd-macos
+          path: |
+            Markd-*.dmg
+            Markd-*.zip
+            Markd-*.sig
+            SHA256SUMS.txt
+          if-no-files-found: error

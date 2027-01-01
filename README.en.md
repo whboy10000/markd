@@ -1,7 +1,7 @@
 # Markd
 
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue)](./LICENSE)
-[![Build](https://github.com/whboy10000/markd/actions/workflows/build.yml/badge.svg)](https://github.com/whboy10000/markd/actions/workflows/build.yml)
+[![CI](https://github.com/whboy10000/markd/actions/workflows/ci.yml/badge.svg)](https://github.com/whboy10000/markd/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/whboy10000/markd?display_name=tag&sort=date)](https://github.com/whboy10000/markd/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#quick-start)
 
@@ -320,7 +320,7 @@ A version is recorded after every successful manual save, Save As, auto-save or 
 
 ## Build & release
 
-GitHub Actions builds on macOS / Windows / Linux automatically (`.github/workflows/build.yml`): every push to `main` / `master` and every PR runs compile & tests with artifacts uploaded as Actions Artifacts; pushing a `v*` / `20*` tag creates a Release automatically — macOS produces Intel / Apple Silicon / universal DMGs (`scripts/package-macos.sh`, same logic locally and in CI), Linux produces `.deb` / `.rpm` / `.tar.gz`, and Windows produces an NSIS installer. All three platforms bundle Pandoc 3.14 via `scripts/fetch-pandoc.sh`. CI runners are pinned (`ubuntu-26.04` / `macos-15-intel` / `windows-latest`) — we don't chase `*-latest` to avoid migration banners.
+GitHub Actions builds and releases automatically (`.github/workflows/` split into `ci.yml` / `test.yml` / `release.yml` / `release-macos.yml` / `release-linux.yml` / `release-windows.yml`): pull requests only run the Ubuntu test suite (`cargo test --workspace --locked`); release builds and packaging run across five jobs for pushes to `main` / `master`, `v*` / `20*` tags, or manual dispatch (macOS Intel/Universal; Linux amd64 and arm64; Windows amd64 and arm64), with artifacts uploaded as Actions Artifacts. Pushes to main update the rolling `latest` release, and tags create a release for that version — macOS produces Intel / Apple Silicon / universal DMGs (`scripts/package-macos.sh`), Linux produces `.deb` / `.rpm` / `.tar.gz` / Arch `.pkg.tar.zst` (`scripts/package-linux.sh`), and Windows produces NSIS installers and MSI packages (`scripts/package-windows.ps1`). All three packaging scripts are shared between local builds and CI, and a single `SHA256SUMS.txt` is generated at release time. CI runners are pinned (`ubuntu-26.04` / `ubuntu-26.04-arm` / `macos-15-intel` / `windows-latest` / `windows-11-arm`) — we don't chase `*-latest` to avoid migration banners.
 
 For detailed walkthroughs, recipes and known limitations, see the [User manual](docs/MANUAL.md) (Chinese).
 

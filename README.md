@@ -1,7 +1,7 @@
 # Markd
 
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue)](./LICENSE)
-[![Build](https://github.com/whboy10000/markd/actions/workflows/build.yml/badge.svg)](https://github.com/whboy10000/markd/actions/workflows/build.yml)
+[![CI](https://github.com/whboy10000/markd/actions/workflows/ci.yml/badge.svg)](https://github.com/whboy10000/markd/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/whboy10000/markd?display_name=tag&sort=date)](https://github.com/whboy10000/markd/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#快速开始)
 
@@ -328,7 +328,7 @@ MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 MARKD_STRESS_KIND=mixed \
 
 ## 构建与发布
 
-GitHub Actions 在 macOS / Windows / Linux 三平台自动构建（`.github/workflows/build.yml`）：push 到 `main` / `master` 或提 PR 时编译并测试，产物上传为 Actions Artifacts；推送 `v*` / `20*` 标签时自动创建 Release——macOS 产出 Intel / Apple Silicon / 通用三种 DMG（`scripts/package-macos.sh`，本地与 CI 同一份逻辑），Linux 产出 `.deb` / `.rpm` / `.tar.gz`，Windows 产出 NSIS 安装程序。三个平台都通过 `scripts/fetch-pandoc.sh` 随包分发 Pandoc 3.14。CI runner 版本固定（`ubuntu-26.04` / `macos-15-intel` / `windows-latest`），不追 `*-latest` 以避免迁移横幅。
+GitHub Actions 自动构建与发布（`.github/workflows/` 拆分为 `ci.yml` / `test.yml` / `release.yml` / `release-macos.yml` / `release-linux.yml` / `release-windows.yml`）：PR 只跑 Ubuntu 测试（`cargo test --workspace --locked`），不编译三平台也不打安装包；push 到 `main` / `master`、推送 `v*` / `20*` 标签或手动触发时才在五个平台任务上 release 构建并打包（macOS Intel/Universal；Linux amd64、arm64；Windows amd64、arm64），产物上传为 Actions Artifacts；push 到主干会更新滚动 `latest` Release，标签会创建对应版本 Release——macOS 产出 Intel / Apple Silicon / 通用三种 DMG（`scripts/package-macos.sh`），Linux 产出 `.deb` / `.rpm` / `.tar.gz` / Arch `.pkg.tar.zst`（`scripts/package-linux.sh`），Windows 产出 NSIS 安装程序与 MSI（`scripts/package-windows.ps1`），三平台脚本本地与 CI 共用同一份逻辑，发布时统一生成 `SHA256SUMS.txt`。CI runner 版本固定（`ubuntu-26.04` / `ubuntu-26.04-arm` / `macos-15-intel` / `windows-latest` / `windows-11-arm`），不追 `*-latest` 以避免迁移横幅。
 
 更详细的使用说明、场景配方与已知限制见 [用户手册](docs/MANUAL.md)。
 

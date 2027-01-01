@@ -1,0 +1,83 @@
+name: Release · Windows
+
+# amd64 / arm64 各自在对应架构的 Windows runner 上原生构建并打包，
+# 产出 NSIS 安装程序与 MSI，由 release.yml 调用。
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 产物版本号（已由 release.yml 校验过）
+        required: true
+        type: string
+      build_id:
+        description: 写入 MARKD_BUILD_ID 的构建标识（version+sha）
+        required: true
+        type: string
+      arch:
+        description: amd64 或 arm64
+        required: true
+        type: string
+    secrets:
+      MARKD_RELEASE_SIGNING_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Windows (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 120
+    env:
+      MARKD_VERSION: ${{ inputs.version }}
+      MARKD_BUILD_ID: ${{ inputs.build_id }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked -p markd -p markd-ai-agent-bin
+
+      # 校验 Windows 产物（PE 架构 + GUI 子系统 + 嵌入图标）并生成 NSIS 安装程序与 MSI，
+      # 打包逻辑在 scripts/package-windows.ps1，本地可复现。
+      - name: Package Windows installer (NSIS + MSI)
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Arch ${{ inputs.arch }}
+
+      # 发布包签名（可选）：仅在这一步注入签名私钥，其余 step 与第三方 action 拿不到 secret。
+      - name: Detect release signing key
+        id: signing
+        shell: bash
+        env:
+          MARKD_RELEASE_SIGNING_KEY: ${{ secrets.MARKD_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -n "${MARKD_RELEASE_SIGNING_KEY}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Sign release artifacts
+        shell: bash
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          MARKD_RELEASE_SIGNING_KEY: ${{ secrets.MARKD_RELEASE_SIGNING_KEY }}
+        run: bash ./scripts/sign-release.sh Markd-*
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: markd-windows-${{ inputs.arch }}
+          path: |
+            Markd-*-setup.exe
+            Markd-*.msi
+            Markd-*.sig
+            SHA256SUMS.txt
+          if-no-files-found: error
