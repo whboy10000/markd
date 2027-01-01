@@ -721,7 +721,8 @@ fn sqlite_errors_classify_by_code() {
         anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code,
-                extended_code: 0,
+                // libsqlite3-sys 0.41 起 extended_code 为 NonZeroI32；分类只看 code。
+                extended_code: std::num::NonZeroI32::new(1).unwrap(),
             },
             None,
         ))
