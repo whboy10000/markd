@@ -1806,8 +1806,8 @@ fn titlebar_click_keeps_scroll_and_focus() {
     );
 
     // 标题栏右侧空白 = 拖动区，只点一下不拖动。
-    // 右侧约 93px 已被终端 / 分隔线 / VIP / 头像按钮占用（VIP 与头像现在可点击，
-    // 分别打开会员中心 / 登录），所以拖动区要取在它们左边。
+    // 右侧约 62px 已被 VIP / 头像按钮占用（终端按钮已移到状态栏），
+    // 所以拖动区要取在它们左边。
     let pos = egui::pos2(WIDTH - 160.0, TITLEBAR_HEIGHT * 0.5);
     for ev in [
         vec![egui::Event::PointerMoved(pos)],
@@ -1899,50 +1899,58 @@ fn titlebar_tabs_draw_no_status_dot() {
     );
 }
 
-/// 标题栏右上角终端按钮悬停时，盒子底色应变成 #E9E9E9。
+/// 终端开关已从标题栏右上角移到状态栏：位于通知铃铛左侧、同在底部状态栏内，
+/// 点击可切换终端展开 / 收起。
 #[test]
-fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
+fn statusbar_terminal_button_sits_left_of_notify_bell() {
     let ctx = egui::Context::default();
     let mut app = test_app();
+    app.doc = Document::new("正文", None);
+    app.home = false;
     let mut frame = eframe::Frame::_new_kittest();
-    // 标题栏面板左右各有 4pt inner_margin，可用右缘是 1276。
-    let terminal_center_x = 1280.0
-        - 4.0
-        - TITLEBAR_RIGHT_PAD
-        - TITLEBAR_AVATAR_W
-        - TITLEBAR_VIP_AVATAR_GAP
-        - TITLEBAR_VIP_W
-        - TITLEBAR_DIVIDER_GAP
-        - TITLEBAR_DIVIDER_W
-        - TITLEBAR_DIVIDER_GAP
-        - TITLEBAR_TERMINAL_W * 0.5;
-    let p = egui::pos2(terminal_center_x, TITLEBAR_HEIGHT * 0.5);
-    run_real_frame(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![egui::Event::PointerMoved(p)],
-    );
-    let (shapes, _) = run_real_frame_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![egui::Event::PointerMoved(p)],
-    );
-    let want = egui::Color32::from_rgb(0xE9, 0xE9, 0xE9);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let terminal = ctx
+        .read_response(egui::Id::unique(crate::app::status_terminal::BUTTON_ID))
+        .expect("状态栏应有终端开关按钮")
+        .rect;
+    let bell = ctx
+        .read_response(egui::Id::unique(crate::app::status_notify::BUTTON_ID))
+        .expect("状态栏应有通知铃铛按钮")
+        .rect;
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape,
-            egui::Shape::Rect(r) if r.fill == want
-                && r.rect.width() >= 20.0
-                && r.rect.height() >= 16.0
-                && r.rect.top() < TITLEBAR_HEIGHT)),
-        "终端按钮悬停底色应为 #E9E9E9"
+        terminal.center().y > 700.0,
+        "终端按钮应位于底部状态栏内，实际 rect={terminal:?}"
     );
+    assert!(
+        terminal.right() <= bell.left() + 0.5 && terminal.center().x < bell.center().x,
+        "终端按钮应紧挨在通知铃铛左侧：terminal={terminal:?} bell={bell:?}"
+    );
+
+    // 点击切换终端展开 / 收起。
+    for ev in [
+        vec![egui::Event::PointerMoved(terminal.center())],
+        vec![pointer_button(terminal.center(), true)],
+        vec![pointer_button(terminal.center(), false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(app.terminal.open, "点击状态栏终端按钮应展开终端面板");
+    for ev in [
+        vec![egui::Event::PointerMoved(terminal.center())],
+        vec![pointer_button(terminal.center(), true)],
+        vec![pointer_button(terminal.center(), false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(!app.terminal.open, "再次点击状态栏终端按钮应收起终端面板");
 }
 
-/// 标题栏终端按钮右侧应有竖线、VIP 标志与占位头像，顺序为 终端 | VIP 头像。
+/// 标题栏右上角只保留 VIP 标志与占位头像，顺序为 VIP → 头像。
 #[test]
-fn titlebar_vip_and_avatar_sit_right_of_terminal_with_divider() {
+fn titlebar_right_keeps_vip_and_avatar_only() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1970,41 +1978,11 @@ fn titlebar_vip_and_avatar_sit_right_of_terminal_with_divider() {
             _ => None,
         })
         .expect("标题栏右上角应有占位头像");
-    let divider = shapes
-        .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if r.rect.top() < TITLEBAR_HEIGHT
-                    && r.rect.width() <= 1.5
-                    && (r.rect.height() - TITLEBAR_DIVIDER_H).abs() < 0.5
-                    && r.fill == app.theme.border =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .expect("终端与 VIP 之间应有竖线分隔");
-
     assert!(
-        divider.center().x < vip.x && vip.x < avatar.x,
-        "右上角控件顺序应从左到右为 竖线 → VIP → 头像：divider={} vip={} avatar={}",
-        divider.center().x,
+        vip.x < avatar.x,
+        "右上角控件顺序应从左到右为 VIP → 头像：vip={} avatar={}",
         vip.x,
         avatar.x
-    );
-    let terminal_right = 1280.0
-        - 4.0
-        - TITLEBAR_RIGHT_PAD
-        - TITLEBAR_AVATAR_W
-        - TITLEBAR_VIP_AVATAR_GAP
-        - TITLEBAR_VIP_W
-        - TITLEBAR_DIVIDER_GAP
-        - TITLEBAR_DIVIDER_W
-        - TITLEBAR_DIVIDER_GAP;
-    assert!(
-        (divider.left() - TITLEBAR_DIVIDER_GAP - terminal_right).abs() < 0.5,
-        "竖线应紧跟在终端按钮右侧：divider.left={} terminal_right={terminal_right}",
-        divider.left()
     );
 }
 
@@ -3779,4 +3757,99 @@ fn open_dialog_remembers_last_directory_and_falls_back_when_missing() {
     assert_eq!(app.open_dialog_start_dir(), None);
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 回归：MarkdAI「模型配置」弹窗里的输入框（API Key 等）必须真的能输入与粘贴。
+///
+/// 弹窗是 `egui::Window`，而且画在 CentralPanel 闭包内的 `markd_ai_view` 里；
+/// 之前 `handle_shortcuts` 在 `markd_ai_page_active()` 分支直接 return，没有像其它
+/// 弹窗那样调用 `formula_studio_clipboard_shortcuts`，导致 ⌘/Ctrl+V 收不到
+/// `Event::Paste`（主窗口关闭了 eframe 的 `clipboard_shortcuts`）。这里点进 API Key
+/// 输入框后真实键入与粘贴，确认草稿确实被改写。
+#[test]
+fn markd_ai_settings_api_key_accepts_typing_and_paste() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 进入 MarkdAI 标签页（内置页面）。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let entry = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "MarkdAI" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("首页应有 MarkdAI 入口");
+    for ev in [
+        vec![egui::Event::PointerMoved(entry)],
+        vec![pointer_button(entry, true)],
+        vec![pointer_button(entry, false)],
+        vec![],
+    ] {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(app.markd_ai_page_active(), "应进入 MarkdAI 页面");
+
+    // 打开模型配置弹窗（手填空白草稿，避开磁盘上的真实 Key）。
+    app.markd_ai_settings_draft = Some((markd_acp::markd_ai::MarkdAiSettings::default(), String::new()));
+    app.markd_ai_settings_error = None;
+    for _ in 0..3 {
+        let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 弹窗里的 API Key 框（空值时显示 hint “sk-...”）。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn find_shape_text(shape: &egui::Shape, want: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == want => {
+                Some(t.pos + t.galley.rect.size() * 0.5)
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(|s| find_shape_text(s, want)),
+            _ => None,
+        }
+    }
+    let hint = shapes
+        .iter()
+        .rev()
+        .find_map(|cs| find_shape_text(&cs.shape, "sk-..."))
+        .expect("模型配置弹窗应画出 API Key 输入框（hint sk-...）");
+
+    // 点进输入框（按下 / 松开在不同帧），随后真实键入。
+    for ev in [
+        vec![egui::Event::PointerMoved(hint)],
+        vec![pointer_button(hint, true)],
+        vec![pointer_button(hint, false)],
+        vec![],
+    ] {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("sk-abc".into())],
+    );
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.markd_ai_settings_draft.as_ref().expect("弹窗草稿应仍在").1,
+        "sk-abc",
+        "API Key 输入框应接受键盘输入"
+    );
+
+    // 粘贴事件（剪贴板快捷键标准化后补发的就是它）。
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Paste("-pasted".into())],
+    );
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.markd_ai_settings_draft.as_ref().expect("弹窗草稿应仍在").1,
+        "sk-abc-pasted",
+        "API Key 输入框应接受粘贴"
+    );
 }

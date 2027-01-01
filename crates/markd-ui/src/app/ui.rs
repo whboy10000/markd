@@ -655,7 +655,7 @@ impl MarkdApp {
                 clicked = true;
             }
 
-            // 右侧：终端图标 | 竖线 | VIP 标志 | 头像（后两个是功能占位）
+            // 右侧：VIP 标志 | 头像（功能占位；终端按钮已移至底部状态栏）
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // 这一段自己控制间距，保证从头像到终端、分隔线的位置精确可控。
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -730,42 +730,6 @@ impl MarkdApp {
                     } else {
                         self.account.open_login();
                     }
-                    clicked = true;
-                }
-                ui.add_space(TITLEBAR_DIVIDER_GAP);
-
-                // 终端与右侧两个占位按钮之间的细分隔线。
-                let (divider_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(TITLEBAR_DIVIDER_W, TITLEBAR_DIVIDER_H),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(
-                    divider_rect,
-                    egui::CornerRadius::same(1),
-                    self.theme.border,
-                );
-                ui.add_space(TITLEBAR_DIVIDER_GAP);
-
-                // 保存按钮已移除，保存仍可通过菜单 / Cmd+S 触发。
-                // 终端开关：编译期嵌入的 terminal-fill.svg（Prompt 符号），
-                // 16px、默认无边框；悬停时盒子底色变为 #E9E9E9（深色跟随主题）。
-                let (icon_rect, icon_resp) = ui.allocate_exact_size(
-                    egui::vec2(TITLEBAR_TERMINAL_W, TITLEBAR_TERMINAL_H),
-                    egui::Sense::click(),
-                );
-                if icon_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(icon_rect, egui::CornerRadius::same(5), hover_bg);
-                }
-                let icon_tint = if icon_resp.hovered() {
-                    self.theme.text.lerp_to_gamma(egui::Color32::WHITE, 0.3)
-                } else {
-                    self.theme.text
-                };
-                self.icons
-                    .paint_ui(ui, icon_rect, "arch:terminal-fill", 16.0, icon_tint);
-                if icon_resp.on_hover_text("终端 (Cmd/Ctrl+J)").clicked() {
-                    self.terminal.toggle();
                     clicked = true;
                 }
                 // 剩余空白 = 拖动区（双击 = 最大化）
@@ -2829,6 +2793,17 @@ impl MarkdApp {
                 notify_anchor = Some(notify_resp.rect);
                 if notify_resp.clicked() {
                     notify_clicked = true;
+                }
+                // 通知铃铛左侧：终端开关（原标题栏右上角，统一收拢到底部状态栏）。
+                let terminal_resp = super::status_terminal::button(
+                    ui,
+                    &self.theme,
+                    &pal,
+                    &mut self.icons,
+                    self.terminal.open,
+                );
+                if terminal_resp.clicked() {
+                    self.terminal.toggle();
                 }
                 status_vsep(ui, &pal);
                 // 光标行列位置（1 起）：每帧由编辑视图按活动块 / 源码偏移刷新。
