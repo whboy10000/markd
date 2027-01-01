@@ -25,6 +25,7 @@ pub(crate) mod local_backup;
 pub(crate) mod media_dialogs;
 pub(crate) mod mindmap;
 pub(crate) mod pandoc_dialog;
+pub(crate) mod pandoc_install_dialog;
 pub(crate) mod pdf_engine_dialog;
 pub(crate) mod pdf_export_dialog;
 pub(crate) mod pickers;
@@ -52,6 +53,7 @@ impl MarkdApp {
         self.mindmap_dialog_window(ctx);
         // 6. 导出与其余插入选择器。
         self.pandoc_dialog_window(ctx);
+        self.pandoc_install_dialog(ctx);
         self.pdf_export_dialog_window(ctx);
         self.self_pdf_dialog_window(ctx);
         self.pdf_engine_install_dialog(ctx);

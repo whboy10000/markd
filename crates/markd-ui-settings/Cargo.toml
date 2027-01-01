@@ -20,3 +20,6 @@ markd-ui-color-picker.workspace = true
 markd-ui-cloud.workspace = true
 # 普惠体按需下载的状态与重试入口。
 markd-core-font.workspace = true
+
+[lints]
+workspace = true

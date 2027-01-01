@@ -4,17 +4,17 @@ Unicode true
 !ifndef VERSION
   !define VERSION "0.1.0"
 !endif
+!ifndef ARCH
+  !define ARCH "amd64"
+!endif
 !ifndef SRCDIR
   !define SRCDIR "..\..\target\release"
-!endif
-!ifndef VENDORDIR
-  !define VENDORDIR "..\..\vendor\windows"
 !endif
 
 !define APPNAME "Markd"
 
 Name "${APPNAME} ${VERSION}"
-OutFile "..\..\Markd-${VERSION}-windows-setup.exe"
+OutFile "..\..\Markd-${VERSION}-windows-${ARCH}-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Markd"
 InstallDirRegKey HKCU "Software\Markd" "InstallDir"
 RequestExecutionLevel user
@@ -38,12 +38,13 @@ Section "Install"
   SetOutPath "$INSTDIR\agent"
   File "${SRCDIR}\markd-agent.exe"
   SetOutPath "$INSTDIR"
-  ; 随包分发 Pandoc：exe 同目录的 vendor\pandoc.exe 会被程序自动找到。
-  CreateDirectory "$INSTDIR\vendor\licenses"
-  SetOutPath "$INSTDIR\vendor"
-  File "${VENDORDIR}\pandoc.exe"
-  SetOutPath "$INSTDIR\vendor\licenses"
-  File "..\..\packaging\third-party\PANDOC-LICENSE.md"
+  ; 第三方声明与内置 markd-agent 的许可证（与仓库根 THIRD-PARTY-NOTICES 同步）。
+  CreateDirectory "$INSTDIR\licenses\agent"
+  SetOutPath "$INSTDIR\licenses"
+  File "..\..\THIRD-PARTY-NOTICES"
+  SetOutPath "$INSTDIR\licenses\agent"
+  File "..\..\agent\LICENSE"
+  File "..\..\agent\THIRD-PARTY-NOTICES"
   SetOutPath "$INSTDIR"
   CreateShortCut "$SMPROGRAMS\Markd.lnk" "$INSTDIR\markd.exe"
   CreateShortCut "$DESKTOP\Markd.lnk" "$INSTDIR\markd.exe"
@@ -74,10 +75,11 @@ Section "Uninstall"
   Delete "$INSTDIR\markd.exe"
   Delete "$INSTDIR\agent\markd-agent.exe"
   RMDir "$INSTDIR\agent"
-  Delete "$INSTDIR\vendor\pandoc.exe"
-  Delete "$INSTDIR\vendor\licenses\PANDOC-LICENSE.md"
-  RMDir "$INSTDIR\vendor\licenses"
-  RMDir "$INSTDIR\vendor"
+  Delete "$INSTDIR\licenses\THIRD-PARTY-NOTICES"
+  Delete "$INSTDIR\licenses\agent\LICENSE"
+  Delete "$INSTDIR\licenses\agent\THIRD-PARTY-NOTICES"
+  RMDir "$INSTDIR\licenses\agent"
+  RMDir "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Markd.lnk"

@@ -5,10 +5,8 @@
 //! 「个人中心」页一致：同一时刻最多一个 MarkdAI 标签页，不挂文档、不可保存。
 
 use super::*;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke};
+use egui::{Align2, Color32, Pos2, Rect};
 use markd_acp::markd_ai::{self, MarkdAiSettings};
-
-const TOPBAR_H: f32 = 48.0;
 
 /// 品牌图标渐变配色（沿用主界面 / 工具条的靛蓝 → 紫）。
 fn brand_gradient(dark: bool) -> (Color32, Color32) {
@@ -25,9 +23,14 @@ fn brand_gradient(dark: bool) -> (Color32, Color32) {
     }
 }
 
-/// MarkdAI 页底色：沿用正文底色，切页时不会出现突兀的色块。
+/// MarkdAI 页底色：与 WorkBuddy 风格整页的主区底色一致（浅色纯白、深色 #1e1e20），
+/// 切页时不会出现突兀的色块。
 pub(super) fn markd_ai_page_color(theme: &Theme) -> Color32 {
-    theme.bg
+    if theme.kind.is_dark() {
+        Color32::from_rgb(30, 30, 32)
+    } else {
+        Color32::WHITE
+    }
 }
 
 /// 画一颗四角星（双星光标识的单个星形），`r` 为外尖半径。
@@ -287,71 +290,17 @@ impl MarkdApp {
         }
     }
 
-    /// MarkdAI 页：MarkdAI 品牌标题栏 + 内置 `markd-agent` 的 ACP 面板。
+    /// MarkdAI 页：WorkBuddy 风格整页（左侧会话栏 + 主区顶栏 + 聊天气泡 + 输入卡），
+    /// 复用内置 `markd-agent` 的 ACP 会话与时间线。
     pub(super) fn markd_ai_view(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
     ) -> Option<HomeAction> {
         let theme = self.theme.clone();
-        let dark = theme.kind.is_dark();
         let avail = ui.available_rect_before_wrap();
         ui.allocate_space(avail.size());
 
-        // ---- 顶部标题栏：MarkdAI 标识 + 名称 + 右侧「模型配置」按钮，底边一条细线 ----
-        let top = Rect::from_min_size(avail.min, egui::vec2(avail.width(), TOPBAR_H));
-        {
-            let painter = ui.painter();
-            painter.rect_filled(top, 0.0, theme.panel);
-            painter.hline(
-                top.x_range(),
-                top.bottom() - 0.5,
-                Stroke::new(1.0, theme.border),
-            );
-            let logo = Rect::from_center_size(
-                Pos2::new(top.left() + 24.0, top.center().y),
-                egui::vec2(22.0, 22.0),
-            );
-            paint_markd_ai_logo(painter, logo, 6, dark);
-            painter.text(
-                Pos2::new(logo.right() + 8.0, top.center().y),
-                Align2::LEFT_CENTER,
-                "MarkdAI",
-                theme.bold_fmt(15.0, theme.text).font_id,
-                theme.text,
-            );
-            painter.text(
-                Pos2::new(logo.right() + 74.0, top.center().y + 1.0),
-                Align2::LEFT_CENTER,
-                "Markd 自有智能体",
-                FontId::proportional(11.5),
-                theme.dim,
-            );
-        }
-
-        let mut open_settings = false;
-        let header_ui_rect = Rect::from_min_max(
-            Pos2::new(top.left() + 180.0, top.top()),
-            Pos2::new(top.right() - 16.0, top.bottom()),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(header_ui_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                let btn = egui::Button::new(
-                    egui::RichText::new("模型配置").size(12.5).color(theme.text),
-                )
-                .fill(theme.bg)
-                .stroke(Stroke::new(1.0, theme.border))
-                .corner_radius(8);
-                if ui.add(btn).on_hover_text("服务商 / 协议 / 模型 / API Key / 联网搜索").clicked() {
-                    open_settings = true;
-                }
-            },
-        );
-
-        // ---- 主体：MarkdAI 专用的 ACP 面板（只连接内置 markd-ai） ----
         let fallback_dir = self
             .doc
             .path
@@ -370,7 +319,6 @@ impl MarkdApp {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let body = Rect::from_min_max(egui::pos2(avail.left(), top.bottom()), avail.max);
         let mut host = acp::MarkdHost {
             doc: &mut self.doc,
             editor: &mut self.editor,
@@ -394,34 +342,27 @@ impl MarkdApp {
         }
 
         let show_theme = theme.clone();
+        let mut outcome = None;
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(body)
+                .max_rect(avail)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(16, 10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(egui::vec2(
-                            (body.width() - 32.0).max(200.0),
-                            (body.height() - 20.0).max(120.0),
-                        ));
-                        let _outcome = self.markd_ai_acp.show(
-                            ui,
-                            ctx,
-                            &mut host,
-                            &mut self.markd_ai_input,
-                            &mut self.markd_ai_focus,
-                            &show_theme,
-                        );
-                    });
+                outcome = Some(self.markd_ai_acp.show_markd_ai_page(
+                    ui,
+                    ctx,
+                    &mut host,
+                    &mut self.markd_ai_input,
+                    &mut self.markd_ai_focus,
+                    &show_theme,
+                ));
             },
         );
         if host.wrote_current {
             self.status = "MarkdAI 已更新当前文档".to_string();
         }
 
-        if open_settings {
+        if outcome.as_ref().is_some_and(|o| o.open_settings) {
             self.open_markd_ai_settings();
         }
         self.markd_ai_settings_window(ctx);

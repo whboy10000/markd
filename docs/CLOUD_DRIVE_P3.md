@@ -4,7 +4,6 @@
 > 范围：第三轮（对外分享、团队空间与权限、安全审计，并补齐前两轮遗留的传输队列、全文搜索与大目录性能底座）
 > 前置文档：`docs/CLOUD_DRIVE_P0_P1.md`、`docs/CLOUD_SYNC.md`、`docs/CLOUD_PROVIDERS.md`、`docs/CLOUD_FOLDERS.md`、`docs/CLOUD_MULTI_SERVER.md`
 > 适用端：Markd 桌面端（Rust / egui 0.37）、`markd-backend`（Rust + PostgreSQL）、`markd-backoffice`（Vue 3 管理端）
-
 ---
 ## 1. 背景与现状
 ### 1.1 前两轮已经完成的能力
@@ -458,7 +457,6 @@ CREATE TABLE cloud_search_meta (
 - **空间所有者离开**：必须先把所有权转让给另一名成员，否则只能先删除空间；
 - **备份云盘**：团队空间仅支持官方云盘；备份镜像仍以只读副本形式存在，只读不可操作；
 - **公开分享**：仅 `read`，不区分角色，只能访问分享目标；`edit` 权限本轮不开放。
-
 ### 5.2 权限判定顺序
 
 ```text

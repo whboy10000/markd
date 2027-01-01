@@ -8,3 +8,6 @@ description = "Markd 主题与配色"
 [dependencies]
 egui.workspace = true
 serde.workspace = true
+
+[lints]
+workspace = true

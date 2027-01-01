@@ -52,3 +52,6 @@ markd-ui-terminal.workspace = true
 markd-ui-clipboard = { workspace = true, features = ["test-support"] }
 markd-ui-editor = { workspace = true, features = ["test-support"] }
 markd-ui-render = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

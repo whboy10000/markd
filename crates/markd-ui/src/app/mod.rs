@@ -932,6 +932,18 @@ struct PdfEngineInstallDialog {
     error: String,
 }
 
+/// 找不到 Pandoc 时的安装引导弹窗（安装包不再内置 Pandoc）。
+/// 挂起本次导出的目标与选项，用户安装/选择成功后自动继续。
+#[derive(Default)]
+struct PandocInstallDialog {
+    open: bool,
+    pending_target: Option<PathBuf>,
+    pending_format: Option<crate::pandoc::ExportFormat>,
+    pending_options: Option<crate::pandoc::PandocExportOptions>,
+    /// 选择文件或重新检测失败时的中文提示。
+    error: String,
+}
+
 /// 一个标签页的完整文档状态。除活动标签外，其余标签的状态都暂存在这里，
 /// 切换时与 MarkdApp 上的 doc/editor/outline/stats 字段整体换出换入。
 struct TabState {
@@ -1131,6 +1143,8 @@ pub struct MarkdApp {
     comment_dialog: dialogs::comment::CommentManager,
     /// Pandoc 导出格式选择弹窗。
     pandoc_dialog: PandocExportDialog,
+    /// 未检测到 Pandoc 时的安装引导弹窗。
+    pandoc_install_dialog: PandocInstallDialog,
     /// 工具页「PDF 导出」的排版与路径配置弹窗。
     pdf_export_dialog: PdfExportDialog,
     /// PDF 排版引擎一键安装引导弹窗。

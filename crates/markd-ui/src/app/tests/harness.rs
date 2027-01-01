@@ -219,6 +219,7 @@ pub(super) fn test_app() -> MarkdApp {
         inline_code_popup: Default::default(),
         comment_dialog: Default::default(),
         pandoc_dialog: Default::default(),
+        pandoc_install_dialog: Default::default(),
         pdf_export_dialog: Default::default(),
         pdf_engine_dialog: Default::default(),
         file_downloads: Vec::new(),

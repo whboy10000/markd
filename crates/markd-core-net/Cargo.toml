@@ -9,3 +9,6 @@ description = "Markd 双栈网络基础设施：IPv4/IPv6 HTTP 客户端、双�
 ureq.workspace = true
 if-addrs = "0.16.0"
 socket2 = "0.6.7"
+
+[lints]
+workspace = true

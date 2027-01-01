@@ -12,3 +12,7 @@ markd-ui-icons.workspace = true
 portable-pty = "0.9.0"
 vte = "0.15.0"
 unicode-width = "0.2"
+libc.workspace = true
+
+[lints]
+workspace = true

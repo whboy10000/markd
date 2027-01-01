@@ -400,18 +400,50 @@ fn toolbar_tools_tab_opens_pandoc_export_dialog() {
     click(&ctx, &mut app, export);
     assert!(!app.pandoc_dialog.open, "确认后应关窗");
 
-    for _ in 0..20 {
-        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
-        if app.status.contains("启动 pandoc 失败") {
-            break;
+    // 配置路径无效：若系统里也检测不到 Pandoc，就弹安装引导窗而不是直接派发导出；
+    // 本机已装 Pandoc（回退到系统安装）时则直接走导出，不弹引导窗。
+    if crate::pandoc::detect_pandoc(&app.config.pandoc_path).is_some() {
+        assert!(
+            !app.pandoc_install_dialog.open,
+            "已检测到系统 Pandoc 时不该弹安装引导窗"
+        );
+    } else {
+        assert!(
+            app.pandoc_install_dialog.open,
+            "未检测到 Pandoc 应弹出安装引导窗"
+        );
+        assert!(
+            app.status.contains("需要先安装 Pandoc"),
+            "状态栏应提示需要安装 Pandoc：{}",
+            app.status
+        );
+        assert!(
+            !app.status.contains("启动 pandoc 失败"),
+            "未安装时不该直接启动 pandoc：{}",
+            app.status
+        );
+        let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+        let texts: Vec<String> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        for label in [
+            "安装 Pandoc",
+            "当前系统未检测到可用的 Pandoc",
+            "选择本地 Pandoc…",
+            "重新检测并导出",
+            "打开下载页",
+            "暂不安装",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == label),
+                "安装引导窗缺少「{label}」：{texts:?}"
+            );
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert!(
-        app.status.contains("启动 pandoc 失败"),
-        "确认导出后应派发 Pandoc 命令，实际状态：{}",
-        app.status
-    );
 }
 #[test]
 fn pandoc_export_target_uses_dialog_inputs() {

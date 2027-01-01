@@ -1,254 +1,162 @@
-//! 终端布局树：分屏与页签。
+//! 终端状态模型：页签、停靠位置、查找与菜单状态。
 //!
-//! 一棵 `Layout` 描述终端面板主体区域怎么被切成若干「窗格」(`Pane`)：
-//! - `Pane` 是一组页签（多个 shell），同一时刻只显示 active 的那个；
-//! - `Split` 把一个区域按方向切成两块，可以任意嵌套，于是能「继续再分屏」。
-//!
-//! 所有 shell 都存在上层 `Terminal::sessions` 里，布局树只持有它们的 id。
+//! 旧版的多层分屏树 / 窗格内页签已移除，页面参照新设计收敛为：
+//! - 顶层页签 `Vec<Tab>`，每个页签最多左右两个窗格；
+//! - 全局 Shell 选择、停靠位置（底部 / 右侧）、标签位置（顶部 / 右侧）；
+//! - 查找状态、重命名弹窗状态、菜单状态与轻提示。
 
-/// 分屏方向。`Horizontal` = 左右排列（中间竖分隔线）；`Vertical` = 上下排列。
+use super::Session;
+use std::path::PathBuf;
+
+/// 终端面板的停靠位置。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum SplitDir {
-    Horizontal,
-    Vertical,
+pub enum Dock {
+    Bottom,
+    Right,
 }
 
-/// 一个窗格：一组页签 + 当前显示哪个。
-#[derive(Clone, Debug)]
-pub(super) struct Pane {
-    pub(super) tabs: Vec<u64>,
-    pub(super) active: u64,
+/// 终端标签栏的位置。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TabsPos {
+    Top,
+    Right,
 }
 
-/// 终端布局树。
-#[derive(Clone, Debug)]
-pub(super) enum Layout {
-    Pane(Pane),
-    Split {
-        dir: SplitDir,
-        /// 第一块（左/上）占的比例，0.15..=0.85。
-        ratio: f32,
-        a: Box<Layout>,
-        b: Box<Layout>,
-    },
+/// 菜单里可选的 Shell。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShellKind {
+    Zsh,
+    Bash,
+    Sh,
 }
 
-impl Layout {
-    pub(super) fn new(session_id: u64) -> Self {
-        Self::Pane(Pane {
-            tabs: vec![session_id],
-            active: session_id,
-        })
-    }
+impl ShellKind {
+    pub const ALL: [ShellKind; 3] = [ShellKind::Zsh, ShellKind::Bash, ShellKind::Sh];
 
-    fn is_empty(&self) -> bool {
-        matches!(self, Self::Pane(p) if p.tabs.is_empty())
-    }
-
-    fn contains(&self, id: u64) -> bool {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Pane(p) => p.tabs.contains(&id),
-            Self::Split { a, b, .. } => a.contains(id) || b.contains(id),
+            ShellKind::Zsh => "zsh",
+            ShellKind::Bash => "bash",
+            ShellKind::Sh => "sh",
         }
     }
 
-    /// 当前 active session 所在的窗格。
-    pub(super) fn active_pane(&self, active: u64) -> Option<&Pane> {
+    pub fn path(self) -> &'static str {
         match self {
-            Self::Pane(p) if p.tabs.contains(&active) => Some(p),
-            Self::Split { a, b, .. } => a.active_pane(active).or_else(|| b.active_pane(active)),
+            ShellKind::Zsh => "/bin/zsh",
+            ShellKind::Bash => "/bin/bash",
+            ShellKind::Sh => "/bin/sh",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "zsh" => Some(ShellKind::Zsh),
+            "bash" => Some(ShellKind::Bash),
+            "sh" => Some(ShellKind::Sh),
             _ => None,
         }
     }
 
-    pub(super) fn active_pane_mut(&mut self, active: u64) -> Option<&mut Pane> {
-        match self {
-            Self::Pane(p) if p.tabs.contains(&active) => Some(p),
-            Self::Split { a, b, .. } => {
-                if a.contains(active) {
-                    a.active_pane_mut(active)
-                } else {
-                    b.active_pane_mut(active)
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// 把 active 所在的窗格一分为二，新窗格里放 `new_id` 这个会话，并成为 active。
-    pub(super) fn split(&mut self, active: u64, dir: SplitDir, new_id: u64) -> bool {
-        match self {
-            Self::Pane(p) if p.active == active => {
-                let original = std::mem::replace(
-                    p,
-                    Pane {
-                        tabs: vec![],
-                        active: 0,
-                    },
-                );
-                *self = Self::Split {
-                    dir,
-                    ratio: 0.5,
-                    a: Box::new(Self::Pane(original)),
-                    b: Box::new(Self::new(new_id)),
-                };
-                true
-            }
-            Self::Pane(_) => false,
-            Self::Split { a, b, .. } => {
-                if a.contains(active) {
-                    a.split(active, dir, new_id)
-                } else {
-                    b.split(active, dir, new_id)
+    /// 平台默认 Shell：优先跟随 `$SHELL`，否则在 macOS / Linux 上回落 zsh / bash。
+    pub fn default_shell() -> Self {
+        if let Ok(shell) = std::env::var("SHELL") {
+            if let Some(name) = std::path::Path::new(&shell)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                if let Some(kind) = Self::from_name(name) {
+                    return kind;
                 }
             }
         }
-    }
-
-    /// 从树里移除一个会话：若它是所在窗格的最后一个页签，整个窗格一并删除，
-    /// 由兄弟子树顶替它的位置（保持布局紧凑）。返回是否找到并移除。
-    pub(super) fn remove(&mut self, id: u64) -> bool {
-        match self {
-            Self::Pane(p) => {
-                let before = p.tabs.len();
-                p.tabs.retain(|t| *t != id);
-                if p.active == id || !p.tabs.contains(&p.active) {
-                    p.active = p.tabs.first().copied().unwrap_or(0);
-                }
-                before != p.tabs.len()
-            }
-            Self::Split { a, b, .. } => {
-                let removed = if a.contains(id) {
-                    let ok = a.remove(id);
-                    if a.is_empty() {
-                        let spare = Box::new(Self::Pane(Pane {
-                            tabs: vec![],
-                            active: 0,
-                        }));
-                        let replacement = std::mem::replace(b, spare);
-                        *self = *replacement;
-                    }
-                    ok
-                } else if b.contains(id) {
-                    let ok = b.remove(id);
-                    if b.is_empty() {
-                        let spare = Box::new(Self::Pane(Pane {
-                            tabs: vec![],
-                            active: 0,
-                        }));
-                        let replacement = std::mem::replace(a, spare);
-                        *self = *replacement;
-                    }
-                    ok
-                } else {
-                    false
-                };
-                removed
-            }
+        if cfg!(windows) {
+            ShellKind::Bash
+        } else if std::path::Path::new("/bin/zsh").exists() {
+            ShellKind::Zsh
+        } else {
+            ShellKind::Bash
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn pane_count(&self) -> usize {
-        match self {
-            Self::Pane(p) => usize::from(!p.tabs.is_empty()),
-            Self::Split { a, b, .. } => a.pane_count() + b.pane_count(),
-        }
-    }
-
-    pub(super) fn session_count(&self) -> usize {
-        match self {
-            Self::Pane(p) => p.tabs.len(),
-            Self::Split { a, b, .. } => a.session_count() + b.session_count(),
-        }
-    }
-
-    /// 任一窗格里第一个页签，用于关闭当前会话后挑一个替补。
-    pub(super) fn first_active(&self) -> Option<u64> {
-        match self {
-            Self::Pane(p) => p.tabs.first().copied(),
-            Self::Split { a, b, .. } => a.first_active().or_else(|| b.first_active()),
-        }
-    }
-
-    /// 把包含 `id` 的窗格的 active 设为它（切换页签）。
-    pub(super) fn set_active(&mut self, id: u64) -> bool {
-        match self {
-            Self::Pane(p) if p.tabs.contains(&id) => {
-                p.active = id;
-                true
-            }
-            Self::Split { a, b, .. } => {
-                if a.contains(id) {
-                    a.set_active(id)
-                } else {
-                    b.set_active(id)
-                }
-            }
-            _ => false,
+    /// 实际要启动的程序路径。macOS / Linux 优先用绝对 `/bin/<shell>`，不存在再交给 PATH。
+    pub fn program(self) -> String {
+        let fixed = self.path();
+        if std::path::Path::new(fixed).exists() {
+            fixed.to_string()
+        } else {
+            self.label().to_string()
         }
     }
 }
 
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
+/// 页签：最多左右两个窗格。单窗格时 `panes.len() == 1`。
+pub(super) struct Tab {
+    pub(super) id: u64,
+    pub(super) custom_name: Option<String>,
+    pub(super) panes: Vec<Session>,
+    pub(super) active_pane: usize,
+    /// 左右分屏时左窗格占的比例。
+    pub(super) split_ratio: f32,
+}
 
-    fn p(id: u64) -> Layout {
-        Layout::new(id)
+impl Tab {
+    pub(super) fn new(id: u64, cwd: PathBuf, shell: ShellKind, session_id: u64) -> Self {
+        Self {
+            id,
+            custom_name: None,
+            panes: vec![Session::new(session_id, cwd, shell)],
+            active_pane: 0,
+            split_ratio: 0.5,
+        }
     }
 
-    #[test]
-    fn split_then_active_pane_is_new() {
-        let mut l = p(1);
-        assert!(l.split(1, SplitDir::Horizontal, 2));
-        assert_eq!(l.pane_count(), 2);
-        assert_eq!(l.active_pane(2).unwrap().active, 2);
-        assert_eq!(l.active_pane(1).unwrap().active, 1);
+    pub(super) fn active_session(&self) -> &Session {
+        self.panes
+            .get(self.active_pane)
+            .or_else(|| self.panes.first())
+            .expect("页签至少有一个窗格")
     }
+}
 
-    #[test]
-    fn nested_split_keeps_all_sessions() {
-        let mut l = p(1);
-        assert!(l.split(1, SplitDir::Horizontal, 2)); // [1 | 2]
-        assert!(l.split(2, SplitDir::Vertical, 3)); // [1 | (2 / 3)]
-        assert_eq!(l.session_count(), 3);
-        assert!(l.active_pane(3).is_some());
-        assert!(l.active_pane(2).is_some());
-        assert!(l.active_pane(1).is_some());
-    }
+/// 一次查找命中：绝对行号 + 列区间（`end_col` 为开区间，包含宽字符占用的第二列）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FindMatch {
+    pub(super) line: usize,
+    pub(super) start_col: usize,
+    pub(super) end_col: usize,
+}
 
-    #[test]
-    fn add_tab_into_active_pane() {
-        let mut l = p(1);
-        l.split(1, SplitDir::Vertical, 2);
-        let pane = l.active_pane_mut(2).unwrap();
-        pane.tabs.push(3);
-        pane.active = 3;
-        assert_eq!(l.session_count(), 3);
-        assert_eq!(l.pane_count(), 2, "新增页签不应增加窗格数");
-        assert_eq!(l.active_pane(3).unwrap().tabs, vec![2, 3]);
-    }
+/// 终端内查找状态。
+#[derive(Default)]
+pub(super) struct FindState {
+    pub(super) open: bool,
+    pub(super) query: String,
+    pub(super) matches: Vec<FindMatch>,
+    /// 当前选中的命中序号，`matches` 为空时为 0。
+    pub(super) index: usize,
+    pub(super) focus_req: bool,
+    pub(super) dirty: bool,
+    /// 输入查询后是否已经把当前命中滚到视野里。
+    pub(super) scroll_req: bool,
+}
 
-    #[test]
-    fn removing_last_tab_collapses_pane() {
-        let mut l = p(1);
-        l.split(1, SplitDir::Horizontal, 2); // [1 | 2]
-        l.active_pane_mut(2).unwrap().tabs.push(3);
-        assert!(l.remove(3));
-        assert_eq!(l.session_count(), 2);
-        assert_eq!(l.pane_count(), 2);
-        // 删掉窗格 2 的最后一个会话后，窗格消失，只剩窗格 1。
-        assert!(l.remove(2));
-        assert_eq!(l.pane_count(), 1);
-        assert_eq!(l.active_pane(1).unwrap().tabs, vec![1]);
-    }
+/// 右上角弹出菜单状态。
+#[derive(Default)]
+pub(super) struct MenuState {
+    pub(super) open: bool,
+    pub(super) submenu_open: bool,
+}
 
-    #[test]
-    fn removing_only_session_leaves_empty_pane() {
-        let mut l = p(1);
-        assert!(l.remove(1));
-        assert_eq!(l.session_count(), 0);
-        assert_eq!(l.pane_count(), 0);
-    }
+/// 重命名标签页弹窗状态。
+pub(super) struct RenameState {
+    pub(super) tab_index: usize,
+    pub(super) text: String,
+    pub(super) focus_req: bool,
+}
+
+/// 底部居中轻提示。
+pub(super) struct Toast {
+    pub(super) text: String,
+    pub(super) until: f64,
 }

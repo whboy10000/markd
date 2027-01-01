@@ -139,7 +139,7 @@ Markd offers four complementary export paths — pick the one that fits the job:
 | **Self-contained HTML** | `Cmd/Ctrl + Shift + E` | None | Sharing with non-technical colleagues, or browser printing |
 | **PDF export (browser print)** | Tools tab → "PDF export" | Local Chrome / Edge / Chromium | Fine control over headers, footers, page numbers, paper, margins and fonts |
 | **Native PDF** | Tools tab → "Native PDF" | None (pure Rust layout engine) | WYSIWYG layout matching the editor, with background watermarks and metadata |
-| **Pandoc export** | Tools tab → "Pandoc export" | Bundled Pandoc 3.14; PDF also needs a typesetting engine | Word, EPUB, LaTeX and ~55 other formats, or academic typesetting via Typst / XeLaTeX |
+| **Pandoc export** | Tools tab → "Pandoc export" | External Pandoc (guided install if missing); PDF also needs a typesetting engine | Word, EPUB, LaTeX and ~55 other formats, or academic typesetting via Typst / XeLaTeX |
 
 - **Self-contained HTML**: CSS, math, highlighting, Mermaid and table styles are all inlined with no external resources; you can embed local images as data URIs ("Embed images when exporting HTML") and open the result automatically. A lone attachment link exports as a file bar with "Download" and "Open in new tab"; a Bilibili video fence becomes a playable `<iframe>`; absolute local paths become `file://` URLs.
 - **PDF export (Tools tab)**: clicking opens a theme-matched configuration dialog with **export path** (defaults to the current document's folder and name, with a "Browse…" button), **paper size** (A4 / A3 / Letter / Legal / B5), **orientation**, **scale**, **four margins** (with sync and Compact / Standard / Roomy presets), **font** (preset stacks or custom CSS `font-family`), **body size and line height**, **header and footer**, header font size, table of contents and print background options, plus a paper preview. Headers and footers support `{title}`, `{date}`, `{page}` and `{total}` placeholders, repeated on every page. Confirmation prints via CDP `Page.printToPDF` (real per-page page numbers and an outline, falling back to command-line printing on older browsers); settings persist in `~/.markd/pdf_export.json`.
@@ -154,10 +154,10 @@ Download the installer for your platform from [Releases](https://github.com/whbo
 | Platform | File | Notes |
 | --- | --- | --- |
 | macOS | `Markd-*-macos-intel.dmg` / `apple-silicon.dmg` / `universal.dmg` | Drag Markd into Applications; on "cannot verify developer" run `xattr -d com.apple.quarantine /Applications/Markd.app` |
-| Windows | `Markd-*-windows-setup.exe` | Install wizard with optional directory; Start-menu and desktop shortcuts created automatically |
-| Linux | `Markd-*-linux-amd64.deb` / `.rpm` / `.tar.gz` | `sudo dpkg -i Markd-*.deb` or `sudo rpm -i Markd-*.rpm`; or run the binary straight from the tarball |
+| Windows | `Markd-*-windows-amd64-setup.exe` / `windows-arm64-setup.exe` (NSIS), plus matching `.msi` (x64 / ARM64) | Install wizard with optional directory; Start-menu and desktop shortcuts created automatically; MSI for managed deployment |
+| Linux | `Markd-*-linux-amd64.*` / `linux-arm64.*`: `.deb` / `.rpm` / `.tar.gz` / `.pkg.tar.zst` (Arch) | `sudo dpkg -i Markd-*.deb`, `sudo rpm -i Markd-*.rpm` or `sudo pacman -U Markd-*.pkg.tar.zst`; or run the binary straight from the tarball |
 
-All installers bundle **Pandoc 3.14** (third-party license in `packaging/third-party/PANDOC-LICENSE.md`) and ship **no font files**.
+None of the installers bundle **Pandoc** (a separate GPL program): the first time you use Pandoc export, Markd detects it automatically and, if it is missing, opens a guide to download it from pandoc.org or pick a local executable. No font files are shipped.
 
 Building from source requires **Rust 1.85+** (the workspace uses `edition = "2024"`):
 
@@ -328,6 +328,8 @@ For detailed walkthroughs, recipes and known limitations, see the [User manual](
 
 This project is released under the [PolyForm Noncommercial License 1.0.0](LICENSE): any **noncommercial use** (personal study, research, hobby projects, use by charities / educational institutions / government bodies, etc.) may freely use, modify, and distribute the software; **commercial use requires separate authorization from the author**. See [`LICENSE`](LICENSE) for the full license text.
 
-See [`COMMERCIAL.md`](COMMERCIAL.md) for commercial licensing scope; see [`TELEMETRY.md`](TELEMETRY.md) for the license-condition heartbeat (telemetry), its data scope and degradation rules.
+Commercial licensing inquiries: <aurelianus@126.com>. See [`COMMERCIAL.md`](COMMERCIAL.md) for commercial licensing scope; see [`TELEMETRY.md`](TELEMETRY.md) for the license-condition heartbeat (telemetry), its data scope and degradation rules.
+
+Third-party software, dependencies and assets (including the Apache-2.0 license of the bundled `markd-agent`) are listed in [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES).
 
 Copyright (c) 2026 aurelianus

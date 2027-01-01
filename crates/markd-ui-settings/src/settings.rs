@@ -5213,6 +5213,8 @@ pub struct Settings {
     acp_config: Option<AcpConfig>,
     /// 已安装智能体命令检测缓存（command -> 是否在 PATH 中找到）。
     acp_detected: Option<std::collections::BTreeMap<String, bool>>,
+    /// 上一次扫描本机智能体命令的时间（egui 秒），用于停留本页时自动重扫。
+    acp_last_scan: f64,
     /// 已安装列表中展开详情的智能体 id。
     acp_expanded: Option<String>,
     /// 「已安装」整段是否折叠（默认展开）。
@@ -5289,6 +5291,7 @@ impl Settings {
         // 每次从外部打开设置都重新读取 ACP 配置，避免面板里改过配置后这里显示旧值。
         self.acp_config = None;
         self.acp_detected = None;
+        self.acp_last_scan = 0.0;
         self.acp_expanded = None;
         self.acp_installed_collapsed = false;
         self.acp_installable_collapsed = false;
@@ -8263,15 +8266,24 @@ impl Settings {
         let mut refresh = false;
         let mut clicked_notice: Option<String> = None;
 
-        // 首次进入本页（或点刷新后）把本机已安装的官方注册表智能体自动并入配置，
-        // 这样用户装过的智能体会直接出现在「已安装」与对话框的智能体列表里。
-        if self.acp_detected.is_none() && sync_detected_registry_agents(&mut config) {
-            changed = true;
-        }
-        // 提前完成本机检测：默认智能体下拉与下方「已安装 / 可安装」列表共用同一份结果。
-        if self.acp_detected.is_none() {
+        // 首次进入本页、点刷新、以及停留本页期间定期重扫本机：把新装好的官方注册表
+        // 智能体自动并入配置，这样装完 Kimi Code 等工具后无需重启就会出现在「已安装」，
+        // 同时从「可安装」里移除，两边计数保持一致。
+        let now = ui.input(|i| i.time);
+        const ACP_AUTO_RESCAN_SECS: f64 = 3.0;
+        let should_rescan =
+            self.acp_detected.is_none() || (now - self.acp_last_scan) >= ACP_AUTO_RESCAN_SECS;
+        if should_rescan {
+            self.acp_last_scan = now;
+            if sync_detected_registry_agents(&mut config) {
+                changed = true;
+            }
+            // 本机检测：默认智能体下拉与下方「已安装 / 可安装」列表共用同一份结果。
             self.acp_detected = Some(detect_acp_commands(&config.agents));
         }
+        // 页面停留期间定时重绘以触发上面的自动重扫，动态反映本机新装 / 卸载的智能体。
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(1500));
         let detected = self.acp_detected.clone().unwrap_or_default();
 
         // ---------- 默认智能体 + 权限 ----------
@@ -8551,6 +8563,7 @@ impl Settings {
             if sync_detected_registry_agents(&mut config) {
                 changed = true;
             }
+            self.acp_last_scan = ui.input(|i| i.time);
             self.acp_detected = Some(detect_acp_commands(&config.agents));
             self.start_acp_registry_refresh();
         }
@@ -10656,13 +10669,13 @@ impl Settings {
                         ui,
                         theme,
                         "Pandoc 可执行文件路径",
-                        "留空时优先使用内置 Pandoc，找不到再回退系统 PATH。",
+                        "留空时自动检测系统 PATH 与常见安装位置；未安装时可从 Pandoc 官网下载安装。",
                         focus,
                         |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut cfg.pandoc_path)
                                     .desired_width(230.0)
-                                    .hint_text("留空：优先用内置 Pandoc"),
+                                    .hint_text("留空：自动检测已安装的 Pandoc"),
                             )
                             .changed()
                         },

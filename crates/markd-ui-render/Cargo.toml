@@ -28,3 +28,6 @@ markd-core-font.workspace = true
 markd-ui-code = { workspace = true, features = ["test-support"] }
 # 模板渲染回归：遍历 Mermaid 工具条下拉里的全部标准模板。
 markd-ui-mermaid.workspace = true
+
+[lints]
+workspace = true

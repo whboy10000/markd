@@ -10,3 +10,6 @@ egui.workspace = true
 markd-core-ast.workspace = true
 lyon.workspace = true
 unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

@@ -8,7 +8,7 @@ use crate::types::AgentConfig;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, Once, RwLock};
 use std::time::Duration;
 
 const REGISTRY_JSON: &str = include_str!("../assets/acp_registry.json");
@@ -573,23 +573,254 @@ pub fn icon_svg_for_agent(agent: &AgentConfig) -> Option<&'static [u8]> {
         .and_then(|reg| icon_svg(&reg.id))
 }
 
-/// 检查命令是否在 PATH（含常见用户级 bin 目录）中可执行。
+/// 去掉重复目录（含空串），保持原有优先级顺序。
+fn dedupe_dirs(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    dirs.into_iter()
+        .filter(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()))
+        .collect()
+}
+
+/// 常见工具的用户级 / 系统级安装目录。
+///
+/// 从 Dock / Finder / 开始菜单启动的 GUI 进程只继承系统精简 PATH，拿不到用户在
+/// shell 里配置的目录（例如 Kimi Code 官方安装器写入 `~/.kimi-code/bin` 的 `kimi`），
+/// 所以需要显式补齐这些常见安装位置，才能正确检测并启动已安装的智能体。
+fn extra_tool_dirs_for(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        for rel in [
+            ".local/bin",
+            "bin",
+            ".kimi-code/bin",
+            ".qoder-cn/entry",
+            ".bun/bin",
+            ".cargo/bin",
+            ".npm-global/bin",
+            ".volta/bin",
+            ".deno/bin",
+            "go/bin",
+            "Library/pnpm",
+            ".local/share/pnpm",
+            ".fnm/current/bin",
+        ] {
+            dirs.push(home.join(rel));
+        }
+        // nvm 安装的 node 全局命令（npx / opencode / copilot 等）。
+        let nvm_node = home.join(".nvm/versions/node");
+        if let Ok(entries) = std::fs::read_dir(&nvm_node) {
+            let mut bins: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path().join("bin"))
+                .filter(|bin| bin.is_dir())
+                .collect();
+            bins.sort();
+            bins.reverse();
+            dirs.extend(bins);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/opt/local/bin"));
+    } else if cfg!(target_os = "windows") {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("pnpm"));
+        }
+    } else {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+    }
+    dedupe_dirs(dirs)
+}
+
+fn base_search_dirs() -> &'static [PathBuf] {
+    static DIRS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        dirs.extend(extra_tool_dirs_for(home.as_deref()));
+        dedupe_dirs(dirs)
+    });
+    &DIRS
+}
+
+/// 登录交互 shell 解析出的 PATH 目录（后台线程探测，结果到达前为空）。
+static SHELL_PATH_DIRS: LazyLock<RwLock<Vec<PathBuf>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+static SHELL_PATH_PROBE: Once = Once::new();
+
+/// 首次需要查命令时启动后台探测：读取登录交互 shell 的 PATH，拿到用户在
+/// `.zshrc` / `.bashrc` 里额外追加的目录（不阻塞 UI 线程）。
+fn ensure_shell_path_probe() {
+    SHELL_PATH_PROBE.call_once(|| {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = std::thread::Builder::new()
+                .name("markd-shell-path".to_string())
+                .spawn(|| {
+                    let dirs = probe_login_shell_path();
+                    if !dirs.is_empty()
+                        && let Ok(mut guard) = SHELL_PATH_DIRS.write()
+                    {
+                        *guard = dirs;
+                    }
+                });
+        }
+    });
+}
+
+/// 运行登录交互 shell 读取 `$PATH`（带超时，避免卡在启动脚本上）。
+#[cfg(not(target_os = "windows"))]
+fn probe_login_shell_path() -> Vec<PathBuf> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let default_shell = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
+    let shell = std::env::var_os("SHELL")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from(default_shell));
+    let mut child = match Command::new(&shell)
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            "printf '__MARKD_PATH__%s__MARKD_END__' \"$PATH\"",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return Vec::new(),
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(2500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Vec::new();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    parse_shell_path_output(&out)
+}
+
+/// 从 shell 输出里提取标记之间的 PATH（忽略 rc 文件可能打印的其他内容）。
+fn parse_shell_path_output(out: &str) -> Vec<PathBuf> {
+    const BEGIN: &str = "__MARKD_PATH__";
+    const END: &str = "__MARKD_END__";
+    let Some(start) = out.find(BEGIN) else {
+        return Vec::new();
+    };
+    let rest = &out[start + BEGIN.len()..];
+    let Some(end) = rest.find(END) else {
+        return Vec::new();
+    };
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    dedupe_dirs(
+        rest[..end]
+            .split(sep)
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+    )
+}
+
+/// 某条裸命令在候选目录里对应的可执行文件名（Windows 兼容 PATHEXT）。
+fn command_candidates(command: &str) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        if Path::new(command).extension().is_some() {
+            return vec![command.to_string()];
+        }
+        let mut names = vec![command.to_string()];
+        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string());
+        for ext in exts.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+            names.push(format!("{command}{}", ext.to_ascii_lowercase()));
+        }
+        names
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![command.to_string()]
+    }
+}
+
+fn find_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let names = command_candidates(command);
+    for dir in dirs {
+        for name in &names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// 解析命令对应的可执行文件路径：含路径分隔符的直接看文件，裸命令按本机检测目录查找。
+pub fn resolve_command(command: &str) -> Option<PathBuf> {
+    let cmd = command.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    let path = Path::new(cmd);
+    if path.is_absolute() || cmd.contains('/') || cmd.contains('\\') {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    ensure_shell_path_probe();
+    if let Some(found) = find_in_dirs(cmd, base_search_dirs()) {
+        return Some(found);
+    }
+    if let Ok(dirs) = SHELL_PATH_DIRS.read()
+        && let Some(found) = find_in_dirs(cmd, &dirs)
+    {
+        return Some(found);
+    }
+    None
+}
+
+/// 检查命令是否在本机可执行（环境 PATH + 常见工具安装目录 + 登录 shell 的 PATH）。
 pub fn command_on_path(command: &str) -> bool {
-    let path = Path::new(command);
-    if path.is_absolute() {
-        return path.is_file();
+    resolve_command(command).is_some()
+}
+
+/// 供智能体子进程使用的 PATH：环境 PATH + 常见工具目录 + 登录 shell 解析出的 PATH。
+pub fn agent_search_dirs() -> Vec<PathBuf> {
+    ensure_shell_path_probe();
+    let mut dirs = base_search_dirs().to_vec();
+    if let Ok(shell) = SHELL_PATH_DIRS.read() {
+        dirs.extend(shell.iter().cloned());
     }
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|v| std::env::split_paths(&v).collect())
-        .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = std::path::PathBuf::from(home);
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join("bin"));
-    }
-    dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(std::path::PathBuf::from("/usr/local/bin"));
-    dirs.iter().any(|dir| dir.join(command).is_file())
+    dedupe_dirs(dirs)
 }
 
 /// 官方注册表全部条目（原始顺序，含旧版兼容条目）。返回当前生效版本的快照。
@@ -732,5 +963,50 @@ mod tests {
                 agent.id
             );
         }
+    }
+
+    /// GUI 启动时拿不到用户 shell 的 PATH，常见安装目录必须显式覆盖（含 Kimi Code）。
+    #[test]
+    fn extra_tool_dirs_cover_kimi_code_installer_location() {
+        let home = Path::new("/tmp/fake-home");
+        let dirs = extra_tool_dirs_for(Some(home));
+        assert!(
+            dirs.contains(&home.join(".kimi-code/bin")),
+            "应包含 Kimi Code 安装目录：{dirs:?}"
+        );
+        assert!(dirs.contains(&home.join(".local/bin")));
+    }
+
+    #[test]
+    fn find_in_dirs_locates_command_in_kimi_dir() {
+        let base = std::env::temp_dir().join(format!("markd-acp-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bin = base.join(".kimi-code/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("kimi"), b"#!/bin/sh\n").unwrap();
+        let dirs = extra_tool_dirs_for(Some(&base));
+        assert_eq!(find_in_dirs("kimi", &dirs), Some(bin.join("kimi")));
+        assert!(find_in_dirs("definitely-missing-cmd", &dirs).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_path_output_is_parsed_between_markers() {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let out = format!(
+            "welcome{begin}/usr/bin{sep}/opt/homebrew/bin{sep}{sep}/usr/local/bin{end}tail",
+            begin = "__MARKD_PATH__",
+            end = "__MARKD_END__",
+        );
+        let dirs = parse_shell_path_output(&out);
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+        assert!(parse_shell_path_output("no markers").is_empty());
     }
 }

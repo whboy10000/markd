@@ -23,6 +23,8 @@ use std::path::PathBuf;
 
 const INPUT_ID: &str = "markd_acp_input";
 
+mod markd_ai_page;
+
 #[derive(Clone, Debug)]
 struct SessionView {
     id: String,
@@ -35,6 +37,8 @@ struct SessionView {
     cancelling: bool,
     transcript: Option<TranscriptWriter>,
     config_options: Vec<SessionConfigOptionInfo>,
+    /// 最近一次收到该会话活动（创建 / 发送 / 流式更新）的时间，用于侧栏「最近」列表显示相对时间。
+    updated_at: Option<std::time::Instant>,
 }
 
 /// 某个智能体在会话配置里上报过的全部模型（ACP `session/new` 或 `config_option_update`）。
@@ -289,6 +293,8 @@ pub struct ShowOutcome {
     /// 本轮提交的文本（即使尚未连接 Agent 也会返回，便于主应用记录）。
     pub sent: Option<String>,
     pub close_requested: bool,
+    /// 页面里的「模型配置」入口被点击：宿主据此打开模型配置弹窗。
+    pub open_settings: bool,
 }
 
 enum UiAction {
@@ -299,6 +305,8 @@ enum UiAction {
     SwitchAgent(String),
     ToggleConfig(bool),
     SelectSession(usize),
+    /// 侧栏「最近」列表删除一个会话（只从列表移除，不会终止后台已建立的会话）。
+    CloseSession(usize),
     SetConfigOption {
         session_id: String,
         config_id: String,
@@ -2007,6 +2015,7 @@ impl AcpPanel {
                     cancelling: false,
                     transcript,
                     config_options,
+                    updated_at: Some(std::time::Instant::now()),
                 });
                 self.current = Some(self.sessions.len() - 1);
                 self.stick_bottom = true;
@@ -2364,6 +2373,9 @@ impl AcpPanel {
             | AcpUpdate::ConfigOptionsUpdated(_)
             | AcpUpdate::Usage(_) => {}
         }
+        if let Some(session) = self.sessions.get_mut(idx) {
+            session.updated_at = Some(std::time::Instant::now());
+        }
         self.stick_bottom = true;
     }
 
@@ -2420,6 +2432,25 @@ impl AcpPanel {
                 if idx < self.sessions.len() {
                     self.current = Some(idx);
                     self.stick_bottom = true;
+                }
+            }
+            UiAction::CloseSession(idx) => {
+                if idx >= self.sessions.len() {
+                    return;
+                }
+                let was_current = self.current == Some(idx);
+                self.sessions.remove(idx);
+                if self.sessions.is_empty() {
+                    self.current = None;
+                    if self.conn == ConnectionState::Ready {
+                        self.request_new_session(host);
+                    }
+                } else if was_current {
+                    // 删除当前会话后回到最新的一条（列表里排在最上面的是最后加入的）。
+                    self.current = Some(self.sessions.len() - 1);
+                    self.stick_bottom = true;
+                } else if let Some(cur) = self.current {
+                    self.current = Some(if cur > idx { cur - 1 } else { cur });
                 }
             }
             UiAction::SetConfigOption {
@@ -2640,6 +2671,7 @@ impl AcpPanel {
             session.items.push(Item::User(text.clone()));
             session.busy = true;
             session.cancelling = false;
+            session.updated_at = Some(std::time::Instant::now());
             if session.title.starts_with("会话 ") && session.items.len() == 1 {
                 session.title = truncate_title(&text);
             }
@@ -2830,6 +2862,58 @@ impl AcpPanel {
                 }
             }
         }
+    }
+
+    /// 流式写入进度卡片：返回 true 表示用户点了「停止写入」。
+    fn streaming_progress_card(&self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+        let mut stop_write_clicked = false;
+        if let Some((label, progress)) = self.streaming_status() {
+            let box_status = self.streaming_box_status();
+            egui::Frame::new()
+                .fill(if theme.kind.is_dark() {
+                    blend_color(theme.panel, Color32::WHITE, 0.04)
+                } else {
+                    blend_color(theme.bg, theme.accent, 0.06)
+                })
+                .stroke(Stroke::new(1.0, theme.accent.gamma_multiply(0.45)))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let pct = (progress * 100.0).round() as u32;
+                        let mut text = if label.is_empty() || label == "当前文档" {
+                            format!("正在写入… {pct}%")
+                        } else {
+                            format!("正在写入{label}… {pct}%")
+                        };
+                        if let Some((done, total)) = box_status {
+                            text.push_str(&format!("（{done}/{total} 块）"));
+                        }
+                        ui.label(RichText::new(text).size(11.5).strong().color(theme.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let btn = egui::Button::new(
+                                RichText::new("停止写入")
+                                    .size(11.0)
+                                    .color(error_color(theme)),
+                            )
+                            .frame(false);
+                            if ui.add(btn).clicked() {
+                                stop_write_clicked = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let bar = egui::ProgressBar::new(progress)
+                        .desired_width(ui.available_width())
+                        .desired_height(5.0)
+                        .fill(theme.accent)
+                        .corner_radius(egui::CornerRadius::same(3));
+                    ui.add(bar);
+                });
+            ui.add_space(4.0);
+        }
+        stop_write_clicked
     }
 
     /// 渲染整个面板。`input` / `focus` 由外壳的 `ai_input` / `ai_focus` 传入以保持旧接口。
@@ -3260,55 +3344,8 @@ impl AcpPanel {
         }
 
         // ---------- 流式写入进度卡片 ----------
-        let mut stop_write_clicked = false;
-        if let Some((label, progress)) = self.streaming_status() {
-            let box_status = self.streaming_box_status();
-            egui::Frame::new()
-                .fill(if theme.kind.is_dark() {
-                    blend_color(theme.panel, Color32::WHITE, 0.04)
-                } else {
-                    blend_color(theme.bg, theme.accent, 0.06)
-                })
-                .stroke(Stroke::new(1.0, theme.accent.gamma_multiply(0.45)))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let pct = (progress * 100.0).round() as u32;
-                        let mut text = if label.is_empty() || label == "当前文档" {
-                            format!("正在写入… {pct}%")
-                        } else {
-                            format!("正在写入{label}… {pct}%")
-                        };
-                        if let Some((done, total)) = box_status {
-                            text.push_str(&format!("（{done}/{total} 块）"));
-                        }
-                        ui.label(RichText::new(text).size(11.5).strong().color(theme.text));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let btn = egui::Button::new(
-                                RichText::new("停止写入")
-                                    .size(11.0)
-                                    .color(error_color(theme)),
-                            )
-                            .frame(false);
-                            if ui.add(btn).clicked() {
-                                stop_write_clicked = true;
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    let bar = egui::ProgressBar::new(progress)
-                        .desired_width(ui.available_width())
-                        .desired_height(5.0)
-                        .fill(theme.accent)
-                        .corner_radius(egui::CornerRadius::same(3));
-                    ui.add(bar);
-                });
-            if stop_write_clicked {
-                self.cancel_streaming(host, "已停止写入，当前文档已恢复");
-            }
-            ui.add_space(4.0);
+        if self.streaming_progress_card(ui, theme) {
+            self.cancel_streaming(host, "已停止写入，当前文档已恢复");
         }
 
         // ---------- 底部输入区（仿对话式圆角输入卡） ----------
@@ -5527,6 +5564,7 @@ mod tests {
             cancelling: false,
             transcript: None,
             config_options: vec![model("moonshotai-cn/kimi-k3.2-flash")],
+            updated_at: None,
         });
         panel.current = Some(0);
         panel.apply_update(
@@ -5585,6 +5623,7 @@ mod tests {
                     }],
                 },
             }],
+            updated_at: None,
         });
         panel.current = Some(0);
 
@@ -6075,6 +6114,7 @@ mod tests {
             cancelling: false,
             transcript: None,
             config_options: Vec::new(),
+            updated_at: None,
         });
         panel.current = Some(0);
         (panel, dir)

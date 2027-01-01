@@ -35,7 +35,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 # 构建签名工具（一次构建，本机全部产物共用）
-cargo build --release -p markd-license --bin markd-license-tool >/dev/null
+cargo build --release --locked -p markd-license --bin markd-license-tool >/dev/null
 TOOL="${CARGO_TARGET_DIR:-$ROOT/target}/release/markd-license-tool"
 
 SUMS="$(dirname "${FILES[0]}")/SHA256SUMS.txt"

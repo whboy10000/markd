@@ -25,3 +25,6 @@ printpdf = { version = "0.14", default-features = false, features = ["png", "jpe
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

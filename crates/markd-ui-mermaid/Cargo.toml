@@ -10,3 +10,6 @@ egui.workspace = true
 markd-core-theme.workspace = true
 markd-ui-icons.workspace = true
 markd-ui-color-picker.workspace = true
+
+[lints]
+workspace = true

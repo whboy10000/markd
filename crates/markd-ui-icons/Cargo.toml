@@ -13,3 +13,6 @@ resvg = { version = "0.47.0", default-features = false }
 [build-dependencies]
 # build.rs 在编译期把 112 个 BPMN SVG 预光栅化成图集，纯几何路径无需字体。
 resvg = { version = "0.47.0", default-features = false }
+
+[lints]
+workspace = true

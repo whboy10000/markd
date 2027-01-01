@@ -8,3 +8,6 @@ description = "Markd 统一拾色器：HSV 选色区、色相条、Hex/RGB 输�
 [dependencies]
 egui.workspace = true
 markd-core-theme.workspace = true
+
+[lints]
+workspace = true

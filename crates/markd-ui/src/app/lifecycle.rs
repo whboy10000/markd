@@ -336,6 +336,7 @@ impl MarkdApp {
             inline_code_popup: inline_code_popup::InlineCodePopupState::default(),
             comment_dialog: super::dialogs::comment::CommentManager::default(),
             pandoc_dialog: PandocExportDialog::load(),
+            pandoc_install_dialog: PandocInstallDialog::default(),
             pdf_export_dialog: PdfExportDialog::load(),
             pdf_engine_dialog: PdfEngineInstallDialog::default(),
             file_downloads: Vec::new(),

@@ -34,8 +34,8 @@
 **安装**：从 [Releases](https://github.com/whboy10000/markd/releases/latest) 下载对应平台的安装包。
 
 - macOS：`Markd-*-macos-universal.dmg`（通用）或按芯片选 intel / apple-silicon；打开后把 Markd 拖进「应用程序」。首次运行若提示「无法验证开发者」，执行 `xattr -d com.apple.quarantine /Applications/Markd.app`。
-- Windows：`Markd-*-windows-setup.exe`，安装向导中可勾选创建桌面与开始菜单快捷方式。
-- Linux：`Markd-*-linux-amd64.deb`（`sudo dpkg -i`）或 `.rpm`（`sudo rpm -i`），两者都会注册应用菜单项；也可以解压 `.tar.gz` 直接跑二进制。
+- Windows：`Markd-*-windows-amd64-setup.exe` / `windows-arm64-setup.exe`（NSIS 安装向导，自动创建开始菜单与桌面快捷方式），或同架构的 `.msi` 安装包（适合批量部署）。
+- Linux：`Markd-*-linux-amd64.*` / `linux-arm64.*` 下的 `.deb`（`sudo dpkg -i`）、`.rpm`（`sudo rpm -i`）、`.pkg.tar.zst`（Arch：`sudo pacman -U`），都会注册应用菜单项；也可以解压 `.tar.gz` 直接跑二进制。
 
 **第一次打开**（全新配置，未写过 `~/.markd/config.json`）会直接给你一个空白文档，并且默认收起侧栏、大纲与格式工具条——界面只有编辑区，先写起来。之后再次启动时：
 
@@ -514,7 +514,7 @@ Markdown 能写的样式有限（颜色、字号、背景框都没有语法）�
 | 导出 HTML 时内嵌图片 | 开关 | 开 |
 | 导出完成后打开文件 | 开关 | 关 |
 | Pandoc 输出格式 | 下拉（全部 Pandoc writer） | HTML5 |
-| Pandoc 可执行文件路径 | 文本框 | 留空（优先用内置副本，再回退 PATH） |
+| Pandoc 可执行文件路径 | 文本框 | 留空（自动检测 PATH 与常见安装位置） |
 | Pandoc 额外参数 | 文本框 | 空 |
 | PDF 排版引擎路径 | 文本框 | 留空（自动检测 Typst > XeLaTeX > WeasyPrint） |
 | PDF 打印浏览器路径 | 文本框 | 留空（自动检测 Chrome / Edge / Chromium） |

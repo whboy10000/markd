@@ -146,7 +146,7 @@ fn pandoc_dialog_confirm_passes_options_to_pandoc() {
         std::fs::write(
             &fake,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf 'ok' > \"$out\"\n",
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pandoc 3.14'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"{}\"\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf 'ok' > \"$out\"\n",
                 log.display()
             ),
         )
@@ -193,6 +193,94 @@ fn pandoc_dialog_confirm_passes_options_to_pandoc() {
         assert!(args.lines().any(|l| l == flag), "缺少 {flag}：{args}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn pandoc_install_guide_detects_local_executable_and_resumes_export() {
+    let dir = std::env::temp_dir().join(format!("markd-pandoc-guide-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("pandoc");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pandoc 3.14'; exit 0; fi\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else shift; fi\ndone\nprintf 'ok' > \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = open_dialog(&ctx);
+    warm(&ctx, &mut app);
+    // 直接构造「未检测到 Pandoc、导出已挂起」的引导窗状态，不依赖本机是否装过 Pandoc。
+    let target = dir.join("引导验证.html");
+    app.pandoc_dialog.open = false;
+    app.pandoc_install_dialog = PandocInstallDialog {
+        open: true,
+        pending_target: Some(target.clone()),
+        pending_format: Some(*crate::pandoc::format_by_id("html5").unwrap()),
+        pending_options: Some(crate::pandoc::PandocExportOptions {
+            toc: true,
+            ..Default::default()
+        }),
+        error: String::new(),
+    };
+    let _ = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let list = texts(&shapes);
+    for label in [
+        "安装 Pandoc",
+        "选择本地 Pandoc…",
+        "重新检测并导出",
+        "打开下载页",
+        "暂不安装",
+    ] {
+        assert!(list.iter().any(|t| t == label), "引导窗缺少「{label}」：{list:?}");
+    }
+
+    // 模拟用户选好了本地 pandoc：确认后记住路径并自动续跑挂起的导出。
+    app.confirm_pandoc_install(&ctx, fake.clone());
+    assert!(!app.pandoc_install_dialog.open, "成功后续跑并关闭引导窗");
+    assert_eq!(app.config.pandoc_path, fake.to_string_lossy());
+
+    let mut done = false;
+    for _ in 0..100 {
+        if app.pandoc.poll(&ctx).is_some() {
+            done = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(done, "续跑的导出应完成：{}", app.status);
+    assert!(target.is_file(), "应写出目标文件：{}", app.status);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn pandoc_install_guide_dismiss_cancels_pending_export() {
+    let ctx = egui::Context::default();
+    let mut app = open_dialog(&ctx);
+    warm(&ctx, &mut app);
+    app.pandoc_dialog.open = false;
+    app.pandoc_install_dialog = PandocInstallDialog {
+        open: true,
+        pending_target: Some(PathBuf::from("/tmp/should-not-exist.md")),
+        pending_format: Some(*crate::pandoc::format_by_id("html5").unwrap()),
+        pending_options: Some(Default::default()),
+        error: String::new(),
+    };
+    app.status = "Pandoc 导出需要先安装 Pandoc，请按引导安装或选择本地程序".to_string();
+    let _ = run_frame_with_windows(&ctx, &mut app, vec![]);
+    click_label(&ctx, &mut app, "暂不安装");
+    assert!(!app.pandoc_install_dialog.open, "「暂不安装」应关闭引导窗");
+    assert!(
+        app.pandoc_install_dialog.pending_target.is_none(),
+        "取消后应丢弃挂起的导出目标"
+    );
+    assert_eq!(app.status, "已取消 Pandoc 导出");
 }
 
 #[test]

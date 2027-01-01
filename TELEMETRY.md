@@ -1,6 +1,6 @@
 # 遥测与许可合规说明（Telemetry & License Compliance）
 
-Markd 基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：**非商业用途可免费使用、修改与分发**，**商业用途须另行获得作者授权**（见 [`COMMERCIAL.md`](COMMERCIAL.md)）。
+Markd 基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：**非商业用途可免费使用、修改与分发**，**商业用途须另行获得作者授权**（见 [`COMMERCIAL.md`](COMMERCIAL.md)，联系邮箱：<aurelianus@126.com>）。
 
 作为该许可的一项条件（License Condition），Markd 客户端在运行期间会向官方许可服务发送一份**许可心跳**。本文说明它发送什么、不发送什么、为什么不可关闭，以及如何自查。
 
@@ -43,7 +43,7 @@ Markd 基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：**非商�
 ## 5. 数据保留与删除
 
 - 本地数据：`~/.markd/install_id`、`~/.markd/license.json`，删除后下次启动会重新生成新的安装标识；
-- 服务端数据：可按 `install_id` 申请删除（联系作者），默认保留最近 90 天心跳活跃记录。
+- 服务端数据：可按 `install_id` 申请删除（联系作者：<aurelianus@126.com>），默认保留最近 90 天心跳活跃记录。
 
 ## 6. 自查
 

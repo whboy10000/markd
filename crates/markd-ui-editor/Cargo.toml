@@ -25,3 +25,6 @@ markd-ui-table.workspace = true
 [dev-dependencies]
 # 测试用真实字体排版（`markd_core_font::fonts::install`）。
 markd-core-font.workspace = true
+
+[lints]
+workspace = true

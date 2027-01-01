@@ -29,7 +29,8 @@ Markd 采用 **PolyForm Noncommercial License 1.0.0** 发布，**商业用途需
 
 ## 如何获取授权
 
-请通过项目仓库 Issue 或作者邮箱联系，说明：使用主体、使用场景、并发席位 / 部署规模、是否需要私有化部署，我们会提供报价与授权协议。
+请通过项目仓库 Issue 或联系邮箱 <aurelianus@126.com> 联系我们，说明：使用主体、使用场景、并发席位 / 部署规模、是否需要私有化部署，我们会提供报价与授权协议。
 
+- 联系邮箱：<aurelianus@126.com>
 - 仓库：<https://github.com/whboy10000/markd>
 - Copyright (c) 2026 aurelianus

@@ -13,3 +13,6 @@ memmap2.workspace = true
 ureq.workspace = true
 sha2.workspace = true
 markd-core-net.workspace = true
+
+[lints]
+workspace = true

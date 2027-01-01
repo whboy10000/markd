@@ -20,3 +20,6 @@ unicode-width = "0.2"
 markd-core.workspace = true
 markd-ui-shared.workspace = true
 markd-ui-color-picker.workspace = true
+
+[lints]
+workspace = true

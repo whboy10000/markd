@@ -26,20 +26,13 @@ if [[ -z "${PROTOC:-}" && -x "$HOME/.markd-tools/protoc-29.3/bin/protoc" ]]; the
 fi
 
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release -p markd --target aarch64-apple-darwin
-cargo build --release -p markd --target x86_64-apple-darwin
+cargo build --release --locked -p markd --target aarch64-apple-darwin
+cargo build --release --locked -p markd --target x86_64-apple-darwin
 if [[ "${MARKD_SKIP_AGENT:-0}" != "1" ]]; then
   # 同仓内置智能体：直接从当前 workspace 构建，不再需要外部 grok-build-main。
-  cargo build --release -p markd-ai-agent-bin --bin markd-agent --target aarch64-apple-darwin
-  cargo build --release -p markd-ai-agent-bin --bin markd-agent --target x86_64-apple-darwin
+  cargo build --release --locked -p markd-ai-agent-bin --bin markd-agent --target aarch64-apple-darwin
+  cargo build --release --locked -p markd-ai-agent-bin --bin markd-agent --target x86_64-apple-darwin
 fi
-
-# 随包分发 Pandoc：用户下载后直接能用全部导出格式，无需自己安装。
-# 两个架构各取一份；universal 版在下面用 lipo 合成，跟主程序一致。
-./scripts/fetch-pandoc.sh macos
-mkdir -p vendor/macos-universal
-lipo -create vendor/macos-x86_64/pandoc vendor/macos-aarch64/pandoc \
-  -output vendor/macos-universal/pandoc
 
 mkdir -p target/release
 lipo -create \
@@ -114,7 +107,7 @@ require_arch() {
 
 # 把单个架构的二进制打包成 .app + DMG。
 pack() {
-  local bin="$1" name="$2" pandoc="$3" agent="$4"
+  local bin="$1" name="$2" agent="$3"
   local APP="dist/Markd-$name.app"
   local req_archs=()
   case "$name" in
@@ -123,7 +116,7 @@ pack() {
     universal) req_archs=(x86_64 arm64) ;;
   esac
   rm -rf "$APP" dist/dmg
-  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/vendor" "$APP/Contents/Resources/vendor/licenses" "$APP/Contents/Resources/agent"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/agent"
   cp "$bin" "$APP/Contents/MacOS/markd"
   for arch in "${req_archs[@]}"; do require_arch "$APP/Contents/MacOS/markd" "$arch"; done
   # MarkdAI 内置智能体：运行时从 Contents/Resources/agent/markd-agent 解析（见 resolve_agent_command）。
@@ -132,15 +125,17 @@ pack() {
     chmod +x "$APP/Contents/Resources/agent/markd-agent"
     for arch in "${req_archs[@]}"; do require_arch "$APP/Contents/Resources/agent/markd-agent" "$arch"; done
   fi
-  # 运行时从 Contents/MacOS/markd 找 ../Resources/vendor/pandoc（见 bundled_executable）。
-  cp "$pandoc" "$APP/Contents/Resources/vendor/pandoc"
-  cp packaging/third-party/PANDOC-LICENSE.md "$APP/Contents/Resources/vendor/licenses/PANDOC-LICENSE.md"
+  # 第三方声明与内置 markd-agent 的许可证（与仓库根 THIRD-PARTY-NOTICES 同步）。
+  mkdir -p "$APP/Contents/Resources/licenses/agent"
+  cp THIRD-PARTY-NOTICES "$APP/Contents/Resources/licenses/THIRD-PARTY-NOTICES"
+  cp agent/LICENSE "$APP/Contents/Resources/licenses/agent/LICENSE"
+  cp agent/THIRD-PARTY-NOTICES "$APP/Contents/Resources/licenses/agent/THIRD-PARTY-NOTICES"
   sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
   cp assets/app-icon/morphe_aurora.icns "$APP/Contents/Resources/AppIcon.icns"
-  chmod +x "$APP/Contents/MacOS/markd" "$APP/Contents/Resources/vendor/pandoc"
+  chmod +x "$APP/Contents/MacOS/markd"
   codesign --force --deep --sign - "$APP" 2>/dev/null || true
   mkdir -p dist/dmg
-  # -Rl 以硬链接复用 .app 内的文件（尤其几百 MB 的 pandoc），避免每做一张 DMG
+  # -Rl 以硬链接复用 .app 内的文件（尤其体积较大的内置二进制），避免每做一张 DMG
   # 就再占一份完整副本；hdiutil 看到的仍是普通文件，DMG 内容不变。
   cp -Rl "$APP" dist/dmg/
   ln -sfn /Applications dist/dmg/Applications
@@ -167,9 +162,9 @@ if [[ -n "$AGENT_INTEL" && -n "$AGENT_ARM64" ]]; then
   fi
   lipo -info "$AGENT_UNIVERSAL"
 fi
-pack target/x86_64-apple-darwin/release/markd intel vendor/macos-x86_64/pandoc "$AGENT_INTEL"
-pack target/aarch64-apple-darwin/release/markd apple-silicon vendor/macos-aarch64/pandoc "$AGENT_ARM64"
-pack target/release/markd-universal universal vendor/macos-universal/pandoc "$AGENT_UNIVERSAL"
+pack target/x86_64-apple-darwin/release/markd intel "$AGENT_INTEL"
+pack target/aarch64-apple-darwin/release/markd apple-silicon "$AGENT_ARM64"
+pack target/release/markd-universal universal "$AGENT_UNIVERSAL"
 
 # 留一份通用 .app 作为本机直接运行的入口（对齐旧版 dist/Markd.app 习惯）
 rm -rf dist/Markd.app

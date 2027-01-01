@@ -352,27 +352,82 @@ impl eframe::App for MarkdApp {
             // 状态栏隐藏时一并收起统计小窗，避免切回时残留旧浮层。
             self.status_stats.close();
         }
-        // 终端面板：位于状态栏上方、横跨整窗；高度同样由自己维护并可拖动上边缘调整。
-        if self.terminal.open && !fullscreen {
-            let h = self.terminal.height.clamp(120.0, 600.0);
-            let panel = egui::Panel::bottom("terminal_panel")
-                .resizable(false)
-                .show_separator_line(true)
-                .exact_size(h)
-                .show(&mut *root_ui, |ui| self.terminal.ui(ui, &ctx2, &self.theme));
-            let r = panel.response.rect;
-            let handle = egui::Rect::from_min_max(
-                egui::pos2(r.min.x, r.min.y - 6.0),
-                egui::pos2(r.max.x, r.min.y + 6.0),
-            );
-            #[allow(deprecated)]
-            let resize_id = egui::Id::unique("terminal_resize");
-            let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
-            if drag.hovered() || drag.dragged() {
-                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            }
-            if drag.dragged() {
-                self.terminal.height = (h - drag.drag_delta().y).clamp(120.0, 600.0);
+        // 终端面板：默认停靠在状态栏上方、横跨整窗；也支持右侧停靠与最大化/编辑区模式。
+        // 高度 / 宽度由终端自己维护，拖上缘或左缘调整。
+        if self.terminal.open && !fullscreen && !self.terminal.fills_editor() {
+            let term_pal = crate::terminal::TermPalette::new(&self.theme);
+            let term_frame = |pal: crate::terminal::TermPalette| {
+                egui::Frame::NONE
+                    .fill(pal.bg)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .outer_margin(egui::Margin {
+                        left: 4,
+                        right: 4,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .inner_margin(egui::Margin::ZERO)
+            };
+            if self.terminal.is_right_docked() && self.terminal.collapsed {
+                // 右侧停靠时收起：只保留顶部一行终端条，不再占满整列高度。
+                egui::Panel::top("terminal_panel_right_collapsed")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(term_frame(term_pal))
+                    .exact_size(35.0)
+                    .show(&mut *root_ui, |ui| self.terminal.ui(ui, &ctx2, &self.theme));
+            } else if self.terminal.is_right_docked() {
+                let max_w = (ctx.content_rect().width() - 260.0).clamp(260.0, 1200.0);
+                let width = self.terminal.width.clamp(260.0, max_w);
+                let panel = egui::Panel::right("terminal_panel_right")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(term_frame(term_pal))
+                    .exact_size(width)
+                    .show(&mut *root_ui, |ui| self.terminal.ui(ui, &ctx2, &self.theme));
+                let r = panel.response.rect;
+                let handle = egui::Rect::from_min_max(
+                    egui::pos2(r.min.x, r.min.y),
+                    egui::pos2(r.min.x + 8.0, r.max.y),
+                );
+                #[allow(deprecated)]
+                let resize_id = egui::Id::unique("terminal_resize_right");
+                let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
+                if drag.hovered() || drag.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if drag.dragged() {
+                    self.terminal.width = (width - drag.drag_delta().x).clamp(260.0, max_w);
+                }
+            } else {
+                let h = if self.terminal.collapsed {
+                    35.0
+                } else {
+                    self.terminal.height.clamp(120.0, 600.0)
+                };
+                let panel = egui::Panel::bottom("terminal_panel")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(term_frame(term_pal))
+                    .exact_size(h)
+                    .show(&mut *root_ui, |ui| self.terminal.ui(ui, &ctx2, &self.theme));
+                let r = panel.response.rect;
+                if !self.terminal.collapsed {
+                    let handle = egui::Rect::from_min_max(
+                        egui::pos2(r.min.x, r.min.y - 6.0),
+                        egui::pos2(r.max.x, r.min.y + 6.0),
+                    );
+                    #[allow(deprecated)]
+                    let resize_id = egui::Id::unique("terminal_resize");
+                    let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
+                    if drag.hovered() || drag.dragged() {
+                        ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                    }
+                    if drag.dragged() {
+                        self.terminal.height = (h - drag.drag_delta().y).clamp(120.0, 600.0);
+                    }
+                }
             }
         }
         // 主界面自带左侧功能栏，文档大纲/文件树不应再占一列；切回文档时按原设置恢复。
@@ -560,6 +615,9 @@ impl eframe::App for MarkdApp {
         } else if show_profile || show_markd_ai {
             // 个人中心 / MarkdAI：顶栏通栏贴边（自绘标题栏 + 底边细线），内容区自己控制留白。
             egui::Margin::same(0)
+        } else if self.terminal.fills_editor() && !fullscreen {
+            // 终端接管编辑区（最大化 / 移到编辑区）：内边距收到 1pt，让自绘卡片铺满。
+            egui::Margin::same(1)
         } else {
             egui::Margin {
                 left: 0,
@@ -577,6 +635,8 @@ impl eframe::App for MarkdApp {
                 super::profile::profile_page_color(&self.theme)
             } else if show_markd_ai {
                 super::markd_ai::markd_ai_page_color(&self.theme)
+            } else if self.terminal.fills_editor() && !fullscreen {
+                crate::terminal::TermPalette::new(&self.theme).bg
             } else {
                 self.theme.bg
             });
@@ -609,6 +669,11 @@ impl eframe::App for MarkdApp {
             .frame(central_frame)
             .show(&mut *root_ui, |ui| {
                 central_rect = ui.max_rect();
+                // 最大化 / 移到编辑区：终端直接接管主编辑区，编辑器本轮不渲染。
+                if self.terminal.fills_editor() && !fullscreen {
+                    self.terminal.ui(ui, &ctx, &self.theme);
+                    return (EditorEvent::None, Vec::new(), None);
+                }
                 if show_home {
                     let actions: Vec<Action> = Vec::new();
                     let act = self.home_view(ui, &ctx);

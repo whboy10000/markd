@@ -792,6 +792,14 @@ impl MarkdApp {
         if self.formula_ocr.is_open() {
             return;
         }
+        // MarkdAI 模型配置弹窗打开时：键盘交给弹窗里的输入框（API 地址 / 模型 / API Key 等），
+        // 其它快捷键全部让位。与其它弹窗一样必须补上剪贴板标准化：主窗口关闭了 eframe 的
+        // `clipboard_shortcuts`（见 main.rs），不补的话弹窗里的 TextEdit 收不到
+        // ⌘/Ctrl+C/X/V，复制粘贴剪切全部失效。
+        if self.markd_ai_settings_draft.is_some() {
+            formula_studio_clipboard_shortcuts(ctx);
+            return;
+        }
         let mac = cfg!(target_os = "macos");
         let (cmd, shift, alt, ctrl) = ctx.input(|i| {
             (

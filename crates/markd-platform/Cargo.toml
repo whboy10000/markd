@@ -13,3 +13,6 @@ markd-core-command.workspace = true
 muda.workspace = true
 core-graphics.workspace = true
 objc2.workspace = true
+
+[lints]
+workspace = true

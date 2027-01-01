@@ -254,29 +254,15 @@ async fn worker_main(
     }
 }
 
-/// GUI 启动的 Markd 往往只拿到系统精简 PATH，补上常见命令行工具的安装目录，
-/// 保证 `~/.local/bin`（如 qoderclicn）、`/opt/homebrew/bin`、`/usr/local/bin` 里的 Agent 都能找到。
+/// GUI 启动的 Markd 往往只拿到系统精简 PATH，补上常见命令行工具的安装目录与环境 / 登录
+/// shell 的 PATH，保证 `~/.kimi-code/bin`、`~/.local/bin`（如 qoderclicn）、
+/// `/opt/homebrew/bin`、`/usr/local/bin` 里的 Agent 及其依赖都能找到。
 fn agent_search_path() -> String {
-    let mut dirs: Vec<String> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(
-            PathBuf::from(home)
-                .join(".local/bin")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    for fixed in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        dirs.push(fixed.to_string());
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for part in std::env::split_paths(&path) {
-            dirs.push(part.to_string_lossy().into_owned());
-        }
-    }
-    let mut seen = HashSet::new();
-    dirs.retain(|d| !d.is_empty() && seen.insert(d.clone()));
-    dirs.join(if cfg!(windows) { ";" } else { ":" })
+    crate::registry::agent_search_dirs()
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(if cfg!(windows) { ";" } else { ":" })
 }
 
 /// GitHub Copilot CLI 只认 `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`，
@@ -363,7 +349,12 @@ async fn run_connection(
     if !envs.iter().any(|(k, _)| k == "PATH") {
         envs.push(("PATH".to_string(), agent_search_path()));
     }
-    let agent_config = AcpAgentConfig::new(&config.command)
+    // 启动前把命令解析成绝对路径：GUI 进程的 PATH 可能缺少登录 shell 里的目录，
+    // 直接交给操作系统按 PATH 查找会启动失败（检测到已安装却连不上）。
+    let program = crate::registry::resolve_command(&config.command)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| config.command.clone());
+    let agent_config = AcpAgentConfig::new(program)
         .args(config.args.clone())
         .envs(envs);
     let agent = AcpAgent::new(agent_config);

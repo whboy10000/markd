@@ -52,6 +52,8 @@ pub(super) struct Screen {
     pub(super) app_cursor: bool,
     pub(super) alt: Option<(Vec<Vec<Cell>>, (usize, usize))>,
     pub(super) replies: Vec<Vec<u8>>,
+    /// 历史总滚动行数（含已被裁剪掉的行）。绝对行号 = scroll_total - scrollback.len() + i。
+    pub(super) scroll_total: usize,
 }
 
 impl Screen {
@@ -77,6 +79,7 @@ impl Screen {
             app_cursor: false,
             alt: None,
             replies: Vec::new(),
+            scroll_total: 0,
         }
     }
 
@@ -103,9 +106,22 @@ impl Screen {
     fn clear_all(&mut self) {
         self.grid = vec![self.blank_row(); self.rows];
         self.scrollback.clear();
+        self.scroll_total = 0;
         self.cur_r = 0;
         self.cur_c = 0;
         self.wrap_pending = false;
+    }
+
+    /// 用户主动清屏（Cmd/Ctrl+K）：清空网格与历史，光标回到左上角。
+    pub(super) fn clear_for_user(&mut self) {
+        self.grid = vec![self.blank_row(); self.rows];
+        self.scrollback.clear();
+        self.scroll_total = 0;
+        self.cur_r = 0;
+        self.cur_c = 0;
+        self.wrap_pending = false;
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows;
     }
 
     pub(super) fn resize(&mut self, rows: usize, cols: usize) {
@@ -119,6 +135,7 @@ impl Screen {
             if self.alt.is_none() {
                 for row in self.grid.drain(..extra) {
                     self.scrollback.push_back(row);
+                    self.scroll_total += 1;
                 }
                 self.trim_scrollback();
             } else {
@@ -151,6 +168,7 @@ impl Screen {
             let removed = self.grid.remove(self.scroll_top.min(self.grid.len() - 1));
             if self.scroll_top == 0 && self.alt.is_none() {
                 self.scrollback.push_back(removed);
+                self.scroll_total += 1;
                 self.trim_scrollback();
             }
             let blank = self.blank_row();

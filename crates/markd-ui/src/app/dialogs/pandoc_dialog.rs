@@ -798,6 +798,19 @@ impl MarkdApp {
             let name = self.pandoc_dialog.name.trim().to_string();
             if name.is_empty() {
                 self.pandoc_dialog.error = "请填写文件名称".to_string();
+            } else if crate::pandoc::detect_pandoc(&self.config.pandoc_path).is_none() {
+                // 安装包不内置 Pandoc：未检测到时先弹引导安装/选择本地程序。
+                let target = pending_target.unwrap();
+                self.pandoc_dialog.save();
+                self.pandoc_dialog.open = false;
+                self.pandoc_install_dialog = PandocInstallDialog {
+                    open: true,
+                    pending_target: Some(target),
+                    pending_format: Some(selected),
+                    pending_options: Some(self.pandoc_dialog.options.clone()),
+                    error: String::new(),
+                };
+                self.status = "Pandoc 导出需要先安装 Pandoc，请按引导安装或选择本地程序".to_string();
             } else if selected.id == "pdf"
                 && engine.is_none()
                 && !self.pandoc_dialog.skip_engine_install

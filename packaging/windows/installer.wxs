@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Markd Windows Installer (MSI) 定义，由 scripts/package-windows.ps1 通过 WiX 3.14 构建。
+     $(var.Version) 必须是 MSI 可接受的数字版本（major.minor.build[.revision]），由脚本从
+     Markd 版本号换算（2026.12.31 -> 26.12.31，见 package-windows.ps1）。
+     $(var.Source) 是暂存目录，包含 markd.exe、agent\markd-agent.exe、licenses\**、icon.ico、license.rtf。 -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <!-- 固定产品族升级码（UpgradeCode），跨版本保持不变，用于 MSI 升级/卸载识别。 -->
+  <Product Id="*" Name="Markd" Language="1033" Version="$(var.Version)" Manufacturer="Markd"
+           UpgradeCode="7E4C2B6A-5D3F-54B9-9D6A-2C8E1F4A7B30">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize"/>
+    <!-- 升级安装前优雅关闭正在运行的 Markd，避免文件被占用导致延后重启。 -->
+    <util:CloseApplication Id="CloseMarkd" CloseMessage="yes" Target="markd.exe" RebootPrompt="no" Timeout="10"/>
+    <util:CloseApplication Id="CloseAgent" Target="markd-agent.exe" RebootPrompt="no" Timeout="5"/>
+    <Property Id="REINSTALLMODE" Value="amus"/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="MarkdIcon" SourceFile="$(var.Source)\icon.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="MarkdIcon"/>
+    <Property Id="ARPHELPLINK" Value="https://github.com/whboy10000/markd"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.Source)\license.rtf"/>
+    <UIRef Id="WixUI_InstallDir"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="Markd">
+          <Component Id="Application" Guid="*" Win64="yes">
+            <File Id="MarkdExe" Source="$(var.Source)\markd.exe" KeyPath="yes"/>
+          </Component>
+          <Directory Id="AgentFolder" Name="agent">
+            <Component Id="AgentBinary" Guid="*" Win64="yes">
+              <File Id="AgentExe" Source="$(var.Source)\agent\markd-agent.exe" KeyPath="yes"/>
+            </Component>
+          </Directory>
+          <Directory Id="LicensesFolder" Name="licenses">
+            <Component Id="ThirdPartyNotices" Guid="*" Win64="yes">
+              <File Id="ThirdPartyNoticesFile" Source="$(var.Source)\licenses\THIRD-PARTY-NOTICES" KeyPath="yes"/>
+            </Component>
+            <Directory Id="AgentLicenseFolder" Name="agent">
+              <Component Id="AgentLicense" Guid="*" Win64="yes">
+                <File Id="AgentLicenseFile" Source="$(var.Source)\licenses\agent\LICENSE" KeyPath="yes"/>
+              </Component>
+              <Component Id="AgentNotices" Guid="*" Win64="yes">
+                <File Id="AgentNoticesFile" Source="$(var.Source)\licenses\agent\THIRD-PARTY-NOTICES" KeyPath="yes"/>
+              </Component>
+            </Directory>
+          </Directory>
+          <!-- 文件关联：注册 Markd.md ProgID，并把 .md / .markdown 指向它（与 NSIS 安装程序一致）。 -->
+          <Component Id="FileAssociations" Guid="*" Win64="yes">
+            <RegistryValue Root="HKLM" Key="Software\Classes\Markd.md" Value="Markdown Document" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Markd.md\DefaultIcon" Value="&quot;[#MarkdExe]&quot;,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Markd.md\shell\open\command" Value="&quot;[#MarkdExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\.md" Value="Markd.md" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\.markdown" Value="Markd.md" Type="string"/>
+          </Component>
+          <!-- 出现在 Windows 设置 -> 默认应用 的候选列表中。 -->
+          <Component Id="Capabilities" Guid="*" Win64="yes">
+            <RegistryValue Root="HKLM" Key="Software\Markd\Capabilities" Name="ApplicationName" Value="Markd" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Markd\Capabilities" Name="ApplicationDescription" Value="Markd Markdown Editor" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Markd\Capabilities\FileAssociations" Name=".md" Value="Markd.md" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Markd\Capabilities\FileAssociations" Name=".markdown" Value="Markd.md" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="Markd" Value="Software\Markd\Capabilities" Type="string"/>
+          </Component>
+          <Component Id="AppPath" Guid="*" Win64="yes">
+            <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\markd.exe" Value="[#MarkdExe]" Type="string" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenuShortcut" Guid="*" Win64="yes">
+          <Shortcut Id="StartMenuShortcut" Name="Markd" Target="[#MarkdExe]" WorkingDirectory="INSTALLFOLDER" Icon="MarkdIcon">
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="com.markd.editor"/>
+          </Shortcut>
+          <RegistryValue Root="HKCU" Key="Software\Markd\MSI" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="*" Win64="yes">
+          <Shortcut Id="DesktopShortcut" Name="Markd" Target="[#MarkdExe]" WorkingDirectory="INSTALLFOLDER" Icon="MarkdIcon"/>
+          <RegistryValue Root="HKCU" Key="Software\Markd\MSI" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="Markd" Level="1">
+      <ComponentRef Id="Application"/>
+      <ComponentRef Id="AgentBinary"/>
+      <ComponentRef Id="ThirdPartyNotices"/>
+      <ComponentRef Id="AgentLicense"/>
+      <ComponentRef Id="AgentNotices"/>
+      <ComponentRef Id="FileAssociations"/>
+      <ComponentRef Id="Capabilities"/>
+      <ComponentRef Id="AppPath"/>
+      <ComponentRef Id="StartMenuShortcut"/>
+      <ComponentRef Id="DesktopShortcut"/>
+    </Feature>
+  </Product>
+</Wix>

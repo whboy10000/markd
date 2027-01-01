@@ -599,44 +599,106 @@ pub fn output_path(path: Option<&Path>, format: &ExportFormat) -> std::io::Resul
     Ok(base)
 }
 
-/// 查找随应用分发的 pandoc 副本。
-///
-/// 优先级由调用方决定：`resolve_executable` 先看用户设置，再看这里。
-/// 候选路径覆盖三种发行布局：
-/// - macOS .app: `Contents/MacOS/markd` → `Contents/Resources/vendor/pandoc`
-/// - Windows: exe 同目录 `vendor/pandoc.exe`
-/// - Linux 包: `/usr/share/markd/vendor/pandoc`
-///
-/// 以及仓库里直接 `cargo run` 时的 `vendor/pandoc`。
-pub fn bundled_executable() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let exe_name = if cfg!(windows) {
-        "pandoc.exe"
-    } else {
-        "pandoc"
-    };
-    let mut candidates = vec![dir.join("vendor").join(exe_name)];
-    #[cfg(target_os = "macos")]
-    candidates.push(dir.join("../Resources/vendor/pandoc"));
-    #[cfg(target_os = "linux")]
-    {
-        candidates.push(PathBuf::from("/usr/share/markd/vendor/pandoc"));
-        candidates.push(dir.join("../share/markd/vendor/pandoc"));
-    }
-    candidates.into_iter().find(|p| p.is_file())
+/// Pandoc 官方安装说明页。
+pub const DOWNLOAD_PAGE: &str = "https://pandoc.org/installing.html";
+/// Pandoc 官方 Releases 页（各平台安装包下载）。
+pub const RELEASES_PAGE: &str = "https://github.com/jgm/pandoc/releases";
+
+/// 检测到的 Pandoc 可执行文件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectedPandoc {
+    /// 可执行文件路径（尽量是绝对路径）。
+    pub path: String,
+    /// `--version` 输出的首行，供 UI 展示。
+    pub version: Option<String>,
 }
 
-/// 决定实际用哪个 pandoc：用户设置 > 内置副本 > PATH。
+/// 探测指定文件能否作为 Pandoc 运行：能成功执行 `--version` 即视为可用。
+pub fn probe(executable: &str) -> Option<DetectedPandoc> {
+    let executable = executable.trim();
+    if executable.is_empty() {
+        return None;
+    }
+    let version = crate::engine::probe_version(executable)?;
+    Some(DetectedPandoc {
+        path: executable.to_string(),
+        version: Some(version),
+    })
+}
+
+/// 各平台常见的 Pandoc 安装位置。
+///
+/// GUI 应用经常拿不到登录 shell 的 PATH（例如 macOS 从 Finder 启动时看不到
+/// Homebrew 的 `/opt/homebrew/bin`），所以除 PATH 外再探测这些固定路径。
+fn common_install_candidates() -> Vec<PathBuf> {
+    let exe = if cfg!(windows) { "pandoc.exe" } else { "pandoc" };
+    let mut paths = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+            paths.push(PathBuf::from(dir).join(exe));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
+            paths.push(PathBuf::from(dir).join(exe));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join(".local").join("bin").join(exe));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            paths.push(PathBuf::from(&pf).join("Pandoc").join(exe));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            paths.push(PathBuf::from(&pf86).join("Pandoc").join(exe));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(&local).join("Pandoc").join(exe));
+        }
+    }
+    paths
+}
+
+/// 查找可用的 Pandoc：用户设置 > PATH > 各平台常见安装位置。
+///
+/// 用户设置的路径无效（比如程序被卸载了）时继续回退到系统检测，不直接报错。
+/// Markd 安装包不内置 Pandoc，首次未检测到时由 UI 引导用户安装或选择本地文件。
+pub fn detect_pandoc(configured: &str) -> Option<DetectedPandoc> {
+    let configured = configured.trim();
+    if !configured.is_empty()
+        && let Some(found) = probe(configured)
+    {
+        return Some(found);
+    }
+    if let Some(found) = probe("pandoc") {
+        let path = crate::engine::resolve_in_path("pandoc");
+        return Some(DetectedPandoc { path, ..found });
+    }
+    for candidate in common_install_candidates() {
+        if candidate.is_file()
+            && let Some(found) = probe(&candidate.to_string_lossy())
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 决定实际用哪个 pandoc：用户设置（可运行才采用）> 自动检测（PATH / 常见安装位置）
+/// > PATH 里的 `pandoc`。与 [`detect_pandoc`] 口径一致：配置路径失效时回退到系统安装，
+/// 不会拿一个不存在的路径去启动进程。
 pub fn resolve_executable(configured: &str) -> String {
     let configured = configured.trim();
-    if !configured.is_empty() {
+    if !configured.is_empty() && probe(configured).is_some() {
         return configured.to_string();
     }
-    if let Some(p) = bundled_executable() {
-        return p.to_string_lossy().to_string();
-    }
-    "pandoc".to_string()
+    detect_pandoc("")
+        .map(|found| found.path)
+        .unwrap_or_else(|| "pandoc".to_string())
 }
 
 /// Typst 把以 `/` 开头的路径解释为「项目根目录相对路径」（默认 CWD）。
@@ -776,7 +838,7 @@ pub fn convert(req: PandocRequest, is_cancelled: impl Fn() -> bool) -> Result<Pa
 
     let mut child = build_command(&req).spawn().map_err(|e| {
         format!(
-            "启动 pandoc 失败（{}）：{e}。请确认安装包自带 Pandoc、系统已安装，或在「偏好设置 → 导出」里指定可执行文件路径。",
+            "启动 pandoc 失败（{}）：{e}。请先安装 Pandoc，或在「偏好设置 → 导出」里指定可执行文件路径。",
             req.executable
         )
     })?;
@@ -1051,6 +1113,28 @@ mod tests {
         let before = ids.len();
         ids.dedup();
         assert_eq!(before, ids.len(), "格式表和 --to id 不能重复");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_pandoc_honours_configured_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("markd-pandoc-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("pandoc");
+        std::fs::write(&fake, "#!/bin/sh\necho 'pandoc 3.14'\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(probe("definitely-not-a-real-pandoc-xyz").is_none());
+        let found = detect_pandoc(&fake.to_string_lossy()).expect("应探测到配置的 pandoc");
+        assert_eq!(PathBuf::from(&found.path), fake);
+        assert_eq!(found.version.as_deref(), Some("pandoc 3.14"));
+        assert_eq!(
+            resolve_executable(&format!(" {} ", fake.display())),
+            fake.to_string_lossy()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

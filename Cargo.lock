@@ -9654,6 +9654,7 @@ name = "markd-ui-terminal"
 version = "2026.12.31"
 dependencies = [
  "egui",
+ "libc",
  "markd-core",
  "markd-ui-icons",
  "portable-pty",

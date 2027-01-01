@@ -3193,6 +3193,42 @@ fn all_detected(acp: &markd_acp::AcpConfig) -> std::collections::BTreeMap<String
         .collect()
 }
 
+/// 本机装上 Kimi Code（启动命令 kimi）后：并入配置出现在「已安装」，
+/// 同时从「可安装」移出，保证两边数量正好一增一减。
+#[test]
+fn detected_kimi_code_moves_from_installable_to_installed() {
+    let mut acp = markd_acp::AcpConfig::default();
+    let reg = markd_acp::registry::registry_agent("kimi-code").expect("注册表应包含 Kimi Code");
+    assert!(
+        reg.detect_commands.iter().any(|c| c == "kimi"),
+        "Kimi Code 应通过 kimi 命令检测"
+    );
+    let detected_before = all_detected(&acp);
+    let before = acp_installable_agents(&acp, &detected_before);
+    assert!(before.iter().any(|r| r.id == "kimi-code"));
+
+    // 模拟检测到 kimi 后并入配置：走注册表生成命令 kimi acp。
+    acp.agents.push(reg.to_agent_config(Some("kimi")));
+    let detected_after = all_detected(&acp);
+    let installed = acp
+        .agents
+        .iter()
+        .find(|a| a.id == "kimi-code")
+        .expect("检测到后应并入配置");
+    assert_eq!(installed.command, "kimi");
+    assert_eq!(installed.args, vec!["acp".to_string()]);
+    let registry = markd_acp::registry::registry_agents();
+    assert!(acp_installed_visible(installed, &detected_after, &registry));
+
+    let after = acp_installable_agents(&acp, &detected_after);
+    assert!(!after.iter().any(|r| r.id == "kimi-code"));
+    assert_eq!(
+        after.len() + 1,
+        before.len(),
+        "已安装增加一个，可安装应正好减少一个"
+    );
+}
+
 /// 已卸载的官方注册表智能体：从「已安装」移出，回到「可安装」列表里引导重装；
 /// 重新安装后（检测恢复）再回到「已安装」；自定义智能体命令找不到时仍留在「已安装」。
 #[test]

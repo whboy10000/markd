@@ -6,3 +6,6 @@ license.workspace = true
 description = "Markd 命令定义"
 
 [dependencies]
+
+[lints]
+workspace = true

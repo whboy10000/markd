@@ -1,7 +1,5 @@
 //! egui 按键到 PTY 字节序列的映射。
 
-use super::*;
-
 /// 把 egui 按键转成写入 PTY 的字节序列。
 pub(super) fn key_bytes(key: egui::Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
     use egui::Key;

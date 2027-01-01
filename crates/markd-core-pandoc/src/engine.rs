@@ -109,7 +109,7 @@ pub fn engine_available(cmd: &str) -> bool {
 }
 
 /// 探测可执行文件的 `--version`。只认退出码成功。
-fn probe_version(executable: &str) -> Option<String> {
+pub(crate) fn probe_version(executable: &str) -> Option<String> {
     let out = Command::new(executable).arg("--version").output().ok()?;
     if !out.status.success() {
         return None;
@@ -124,7 +124,7 @@ fn probe_version(executable: &str) -> Option<String> {
 }
 
 /// 在 PATH 中解析命令的绝对路径；找不到时退回命令名本身。
-fn resolve_in_path(name: &str) -> String {
+pub(crate) fn resolve_in_path(name: &str) -> String {
     let Some(path_env) = std::env::var_os("PATH") else {
         return name.to_string();
     };

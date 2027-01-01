@@ -139,7 +139,7 @@ Markd 提供四条互补的导出链路，按需求选择：
 | **自包含 HTML** | `Cmd/Ctrl + Shift + E` | 无 | 分享给非技术同事，或浏览器直接打印 |
 | **PDF 导出（浏览器打印）** | 工具页「PDF 导出」 | 本机 Chrome / Edge / Chromium | 需要精细控制页眉页脚、页码、纸张、页边距与字体 |
 | **自研 PDF** | 工具页「自研PDF」 | 无（纯 Rust 内置排版） | 按编辑态所见即所得样式直接排版，支持背景水印与元数据 |
-| **Pandoc 导出** | 工具页「Pandoc 导出」 | 随包内置 Pandoc 3.14；PDF 需额外排版引擎 | Word / EPUB / LaTeX / 约 55 种格式，或用 Typst / XeLaTeX 做学术排版 |
+| **Pandoc 导出** | 工具页「Pandoc 导出」 | 外部 Pandoc（未安装时引导安装）；PDF 需额外排版引擎 | Word / EPUB / LaTeX / 约 55 种格式，或用 Typst / XeLaTeX 做学术排版 |
 
 - **自包含 HTML**：CSS、公式、代码高亮、Mermaid、表格样式全部内联，无外部资源依赖；可设置「导出 HTML 时内嵌图片」（把本地图片转 data URI）与「导出完成后打开文件」。独占一段的附件链接导出成带「下载 / 新标签页打开」的附件条，B 站视频围栏导出成可播放的 `<iframe>`，本地绝对路径转成 `file://`。
 - **PDF 导出（工具页）**：点击后弹出与主题一致的配置窗口，可设置**导出路径**（默认与当前文档同名同目录，支持「浏览…」）、**纸张**（A4 / A3 / Letter / Legal / B5）、**方向**、**缩放**、**四边页边距**（含四边同步与紧凑 / 标准 / 宽松预设）、**字体**（预置栈或自定义 CSS `font-family`）、**正文字号与行距**、**页眉与页脚**、页眉字号、是否包含目录与打印背景，并附纸面预览。页眉页脚支持 `{title}`、`{date}`、`{page}`、`{total}` 四个占位符，每页重复显示。确认后由浏览器通过 CDP `Page.printToPDF` 打印（真实逐页页码与书签大纲，老版本浏览器自动降级为命令行打印）；配置保存在 `~/.markd/pdf_export.json`。
@@ -154,10 +154,10 @@ Markd 提供四条互补的导出链路，按需求选择：
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
 | macOS | `Markd-*-macos-intel.dmg` / `apple-silicon.dmg` / `universal.dmg` | 拖进 Applications；首次运行若提示「无法验证开发者」：`xattr -d com.apple.quarantine /Applications/Markd.app` |
-| Windows | `Markd-*-windows-setup.exe` | 安装向导可选目录，自动创建开始菜单与桌面快捷方式 |
-| Linux | `Markd-*-linux-amd64.deb` / `.rpm` / `.tar.gz` | `sudo dpkg -i Markd-*.deb` 或 `sudo rpm -i Markd-*.rpm`；也可直接解压二进制 |
+| Windows | `Markd-*-windows-amd64-setup.exe` / `windows-arm64-setup.exe`（NSIS），以及同名 `.msi`（x64 / ARM64） | 安装向导可选目录，自动创建开始菜单与桌面快捷方式；MSI 适用于批量部署 |
+| Linux | `Markd-*-linux-amd64.*` / `linux-arm64.*`：`.deb` / `.rpm` / `.tar.gz` / `.pkg.tar.zst`（Arch） | `sudo dpkg -i Markd-*.deb`、`sudo rpm -i Markd-*.rpm` 或 `sudo pacman -U Markd-*.pkg.tar.zst`；也可直接解压 `.tar.gz` |
 
-三个平台的安装包都随包分发 **Pandoc 3.14**（第三方授权见 `packaging/third-party/PANDOC-LICENSE.md`），不含任何字体文件。
+三个平台的安装包都**不内置 Pandoc**（GPL 许可的独立程序）：首次使用「Pandoc 导出」时会自动检测，未安装则弹出引导页，可从 Pandoc 官网下载安装或选择本地可执行文件；安装包不含任何字体文件。
 
 从源码运行需要 **Rust 1.85+**（workspace 使用 `edition = "2024"`）：
 
@@ -336,6 +336,8 @@ GitHub Actions 自动构建与发布（`.github/workflows/` 拆分为 `ci.yml` /
 
 本项目基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：任何**非商业用途**（个人学习、研究、爱好项目、公益 / 教育 / 政府机构使用等）均可自由使用、修改与分发；**商业用途需要另行获得作者授权**。完整协议见 [`LICENSE`](LICENSE)。
 
-商业授权范围与获取方式见 [`COMMERCIAL.md`](COMMERCIAL.md)；作为许可条件的许可心跳（遥测）采集范围、隐私说明与降级规则见 [`TELEMETRY.md`](TELEMETRY.md)。
+商业授权范围与获取方式见 [`COMMERCIAL.md`](COMMERCIAL.md)（联系邮箱：<aurelianus@126.com>）；作为许可条件的许可心跳（遥测）采集范围、隐私说明与降级规则见 [`TELEMETRY.md`](TELEMETRY.md)。
+
+第三方软件、依赖与素材的许可声明（含内置智能体 `markd-agent` 的 Apache-2.0 许可等）见 [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES)。
 
 Copyright (c) 2026 aurelianus

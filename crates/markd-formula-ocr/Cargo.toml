@@ -31,3 +31,6 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 markd-core-math.workspace = true
+
+[lints]
+workspace = true

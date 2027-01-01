@@ -13,3 +13,6 @@ test-support = []
 arboard.workspace = true
 egui.workspace = true
 markd-core.workspace = true
+
+[lints]
+workspace = true
