@@ -23,7 +23,9 @@ backon = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 fs2 = { workspace = true }
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+# 与 workspace 中 gcloud-storage 的 `jwt-aws-lc-rs` 统一使用 aws_lc_rs 后端：
+# 同时启用 rust_crypto 与 aws_lc_rs 会让 jsonwebtoken 无法自动确定 CryptoProvider 并在运行时 panic。
+jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
 obfstr = { workspace = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
