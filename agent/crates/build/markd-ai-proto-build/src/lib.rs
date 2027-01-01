@@ -151,11 +151,23 @@ impl XaiProtoBuilder {
         }
 
         // Can only process one input file when using --dependency_out=FILE.
+        // 用临时文件承载依赖清单与描述符输出，避免 /dev/stdout、/dev/null
+        // 这类 Unix 设备路径在 Windows 上不存在导致 protoc 失败。
         for proto in protos {
+            let dep_file =
+                tempfile::NamedTempFile::new().context("create protoc dependency file")?;
+            let descriptor_file =
+                tempfile::NamedTempFile::new().context("create protoc descriptor file")?;
+            let dep_path = dep_file.path().to_path_buf();
+            let descriptor_path = descriptor_file.path().to_path_buf();
+
             let mut command = Command::new(protoc.unwrap_or(Path::new("protoc")));
             command
-                .arg("--dependency_out=/dev/stdout")
-                .arg("--descriptor_set_out=/dev/null");
+                .arg(format!("--dependency_out={}", dep_path.display()))
+                .arg(format!(
+                    "--descriptor_set_out={}",
+                    descriptor_path.display()
+                ));
 
             // Add protoc's well-known types include directory first (if found).
             // This is needed for Bazel sandboxed builds where protoc and its
@@ -181,22 +193,23 @@ impl XaiProtoBuilder {
                 return Err(anyhow::anyhow!("protoc command failed"));
             }
 
+            // `dep_file` / `descriptor_file` 在本轮循环结束前保持存活，避免临时文件被提前删除。
             let output =
-                String::from_utf8(output.stdout).context("protoc command output not UTF-8")?;
+                fs::read_to_string(dep_file.path()).context("protoc dependency output not UTF-8")?;
 
             let mut lines = output.lines();
             let first_line = lines.next().context("protoc command output is empty")?;
-            let prefix = "/dev/null:";
-            let rem = first_line.strip_prefix(prefix).with_context(|| {
-                format!("protoc command output must start with /dev/null: {output:?}")
+            let prefix = format!("{}:", descriptor_path.display());
+            let rem = first_line.strip_prefix(prefix.as_str()).with_context(|| {
+                format!("protoc dependency output must start with {prefix}: {output:?}")
             })?;
             for line in iter::once(rem).chain(lines) {
                 let line = line.trim();
-                let line = line.strip_suffix("\\").unwrap_or(line);
+                let line = line.strip_suffix("\\").unwrap_or(line).trim_end();
                 // Depending on absolute paths like
                 // /Users/user/homebrew/Cellar/protobuf/29.1/include/google/protobuf/timestamp.proto
                 // is valid, but we want to have output more deterministic.
-                if line.contains("/include/google/protobuf/") {
+                if line.replace('\\', "/").contains("/include/google/protobuf/") {
                     continue;
                 }
 

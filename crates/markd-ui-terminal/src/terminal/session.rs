@@ -221,11 +221,16 @@ fn identity() -> &'static (String, String, PathBuf) {
 fn query_hostname() -> Option<String> {
     #[cfg(unix)]
     {
-        let mut buf = [0i8; 256];
-        let rc = unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) };
+        // c_char 在不同平台不同（Linux aarch64 为 u8，x86_64 / macOS 为 i8），
+        // 统一用字节缓冲再转换成 c_char 指针，避免按架构编译失败。
+        let mut buf = [0u8; 256];
+        let rc = unsafe {
+            libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len())
+        };
         if rc == 0 {
-            let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
-            let name = cstr.to_string_lossy().to_string();
+            // gethostname 不保证以 NUL 结尾，按第一个 NUL 截断。
+            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let name = String::from_utf8_lossy(&buf[..len]).to_string();
             // 去掉 `.local` 之类后缀，保持标签简短。
             if let Some((head, _)) = name.split_once('.') {
                 if !head.is_empty() {
