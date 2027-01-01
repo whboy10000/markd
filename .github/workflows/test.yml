@@ -10,6 +10,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # 全量 workspace 测试的 target 体积很大（含 agent crates），关闭增量编译与 debuginfo，
+  # 避免托管 runner 磁盘被撑满导致 runner 进程异常退出（No space left on device）。
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   test:
@@ -17,6 +21,13 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
+      # GitHub 托管 runner 根分区空间有限，先清理预装但测试用不到的 SDK 腾出磁盘。
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+            /opt/google/chrome /usr/local/share/chromium /opt/hostedtoolcache/CodeQL
+          df -h /
+
       # 拉全分支/标签引用：gitgraph 的 load_repo 测试读取工作区自身仓库，
       # 断言能看到 origin/* 远程跟踪分支。tag push 下 checkout 默认只取 tag
       # 对象（detached HEAD），没有 refs/remotes/origin/*，会导致该测试误报失败。
