@@ -126,6 +126,25 @@ impl MarkdApp {
 
     pub(super) fn apply_selbar_action(&mut self, action: selbar::Action, ctx: &egui::Context) {
         match action {
+            selbar::Action::Ai => {
+                // 记录选中内容并展开 AI 选区菜单（改写 / 精简 / 扩写 / 翻译 / 校对 / 解释 / 自定义）。
+                let selected = crate::editor::selection_text(&self.doc, &self.editor)
+                    .map(|(_, _, _, t)| t)
+                    .unwrap_or_default();
+                let mut quoted = String::new();
+                let total = selected.chars().count();
+                for ch in selected.chars().take(2000) {
+                    quoted.push(ch);
+                }
+                if total > 2000 {
+                    quoted.push_str("\n…（已截断）");
+                }
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("markd_selbar_ai_menu"), true);
+                    d.insert_temp(egui::Id::unique("markd_selbar_ai_text"), quoted);
+                });
+                return;
+            }
             selbar::Action::Bold => self.execute(Command::Bold, ctx),
             selbar::Action::Italic => self.execute(Command::Italic, ctx),
             selbar::Action::Underline => self.execute(Command::Underline, ctx),
@@ -343,6 +362,104 @@ impl MarkdApp {
             // 应用后把焦点还给活动块，后续还能继续用工具条或键盘操作。
             self.editor.focus_req = Some(self.editor.active);
         }
+        self.show_selbar_ai_menu(ctx);
+    }
+
+    /// P1：选区工具条 `✦ AI` 的菜单（改写/精简/扩写/翻译/校对/解释/自定义指令）。
+    fn show_selbar_ai_menu(&mut self, ctx: &egui::Context) {
+        let menu_id = egui::Id::unique("markd_selbar_ai_menu");
+        if !ctx.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false) {
+            return;
+        }
+        let quoted = ctx
+            .data(|d| d.get_temp::<String>(egui::Id::unique("markd_selbar_ai_text")))
+            .unwrap_or_default();
+        let anchor = self.selbar.last_bar_rect.unwrap_or_else(|| {
+            egui::Rect::from_min_size(egui::pos2(120.0, 120.0), egui::vec2(10.0, 10.0))
+        });
+        let options: [(&str, &str); 7] = [
+            ("改写", "polish"),
+            ("精简", "condense"),
+            ("扩写", "expand"),
+            ("翻译", "translate"),
+            ("校对", "proofread"),
+            ("解释", "explain"),
+            ("自定义指令…", "custom"),
+        ];
+        let mut picked: Option<&str> = None;
+        let mut close = false;
+        let area = egui::Area::new(egui::Id::unique("markd_selbar_ai_menu_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(anchor.left(), anchor.bottom() + 8.0))
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(self.theme.panel)
+                    .stroke(egui::Stroke::new(1.0, self.theme.border))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(168.0);
+                        for (label, id) in options {
+                            let resp = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(label).size(12.5).color(self.theme.text),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(egui::Stroke::NONE),
+                            );
+                            if resp.clicked() {
+                                picked = Some(id);
+                            }
+                        }
+                    });
+            });
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            let pos = ctx
+                .input(|i| i.pointer.interact_pos())
+                .unwrap_or(egui::Pos2::ZERO);
+            if !area.response.rect.contains(pos) && !anchor.contains(pos) && picked.is_none() {
+                close = true;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && picked.is_none() {
+            close = true;
+        }
+        if let Some(id) = picked {
+            self.launch_selbar_ai_action(id, &quoted);
+            close = true;
+        }
+        if close {
+            ctx.data_mut(|d| d.insert_temp(menu_id, false));
+        }
+    }
+
+    fn launch_selbar_ai_action(&mut self, id: &str, quoted: &str) {
+        let quoted_block = quoted
+            .lines()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let prompt = match id {
+            "explain" => format!(
+                "请解释下面这段选中的内容，说明含义、关键概念及其在文档中的作用，不要直接改写原文：\n\n{quoted_block}\n\n"
+            ),
+            "custom" => format!("{quoted_block}\n\n"),
+            skill_id => {
+                let instruction = format!(
+                    "以下是用户选中的内容：\n\n{quoted_block}\n\n请按技能要求处理；需要写回文档时使用 propose 模式生成变更提案。"
+                );
+                markd_ui_acp::capabilities::builtin_skills()
+                    .into_iter()
+                    .find(|s| s.id == skill_id)
+                    .map(|s| s.render_prompt(&instruction))
+                    .unwrap_or_else(|| instruction)
+            }
+        };
+        self.markd_ai_input = prompt;
+        self.markd_ai_focus = true;
+        self.open_markd_ai_tab();
+        self.reset_selection_bar();
     }
 }
 

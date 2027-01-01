@@ -1272,6 +1272,8 @@ pub struct MarkdApp {
     markd_ai_input: String,
     /// MarkdAI 页输入框首次聚焦标记。
     markd_ai_focus: bool,
+    /// P1：导出前检查工作流待自动发送的 prompt（打开 MarkdAI 页后提交）。
+    markd_ai_auto_prompt: Option<String>,
     /// MarkdAI 模型配置弹窗草稿：`(设置, API Key 明文)`；Some 表示弹窗打开。
     markd_ai_settings_draft: Option<(markd_acp::markd_ai::MarkdAiSettings, String)>,
     /// 保存配置失败时的提示。

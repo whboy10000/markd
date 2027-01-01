@@ -63,7 +63,7 @@ fn selbar_appears_on_drag_selection_and_bold_click_applies() {
         .expect("拖选后应显示选中文字快捷栏");
     assert!(bar.height() > 40.0, "快捷栏应有完整高度: {bar:?}");
     // 最左侧是「清除格式」（宽 50）与分隔线；「加粗」位于它们之后，按钮 40×42。
-    let bold_center = egui::pos2(bar.left() + 85.0, bar.top() + 5.0 + 21.0);
+    let bold_center = egui::pos2(bar.left() + 137.0, bar.top() + 5.0 + 21.0);
     run_real_frame(
         &ctx,
         &mut app,
@@ -248,8 +248,8 @@ fn selbar_color_palette_applies_text_color() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let bar = app.selbar.last_bar_rect.expect("拖选后应显示快捷栏");
-    // 「字体颜色」位于最左侧「清除格式」之后，整体比旧布局右移 50 + 2 + 7 = 59。
-    let color_center = egui::pos2(bar.left() + 529.0 + 25.0, bar.top() + 26.0);
+    // P1 在浮条最左侧新增「✦ AI」按钮（宽 50 + 间隔 2），后续按钮整体右移 52。
+    let color_center = egui::pos2(bar.left() + 529.0 + 52.0 + 25.0, bar.top() + 26.0);
     run_real_frame(
         &ctx,
         &mut app,
@@ -852,7 +852,7 @@ fn quote_bold_from_selbar_actually_turns_selected_text_bold() {
         .selbar
         .last_bar_rect
         .expect("拖选后应显示选中文字快捷栏");
-    let bold_center = egui::pos2(bar.left() + 85.0, bar.top() + 5.0 + 21.0);
+    let bold_center = egui::pos2(bar.left() + 137.0, bar.top() + 5.0 + 21.0);
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
@@ -1342,7 +1342,7 @@ fn quote_visible_span_tag_can_be_selected_and_deleted() {
 }
 
 #[test]
-fn selbar_clear_format_sits_leftmost_and_clears_selection() {
+fn selbar_ai_is_leftmost_and_clear_format_clears_selection() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.doc = Document::new("**加粗文字**", None);
@@ -1379,6 +1379,21 @@ fn selbar_clear_format_sits_leftmost_and_clears_selection() {
         .last_bar_rect
         .expect("拖选后应显示选中文字快捷栏");
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let ai_x = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("AI")
+                    && t.pos.x >= bar.left()
+                    && t.pos.x <= bar.right()
+                    && t.pos.y >= bar.top()
+                    && t.pos.y <= bar.bottom() =>
+            {
+                Some(t.pos.x)
+            }
+            _ => None,
+        })
+        .expect("浮条应渲染「✦ AI」按钮");
     let clear_x = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
@@ -1396,11 +1411,11 @@ fn selbar_clear_format_sits_leftmost_and_clears_selection() {
         })
         .expect("浮条应渲染「加粗」按钮");
     assert!(
-        clear_x < bold_x,
-        "「清除格式」必须排在浮条最左侧：clear={clear_x}, bold={bold_x}"
+        ai_x < clear_x && clear_x < bold_x,
+        "「✦ AI」必须排在最左侧，其后是「清除格式」与「加粗」：ai={ai_x}, clear={clear_x}, bold={bold_x}"
     );
-    // 最左侧第一个按钮：容器左内边距 6，按钮「清除格式」宽 50、高 42。
-    let clear_center = egui::pos2(bar.left() + 6.0 + 25.0, bar.top() + 5.0 + 21.0);
+    // 左侧第一个「✦ AI」宽 50、间隔 2 之后是「清除格式」（宽 50、高 42）。
+    let clear_center = egui::pos2(bar.left() + 6.0 + 50.0 + 2.0 + 25.0, bar.top() + 5.0 + 21.0);
     run_real_frame_stable_ext(
         &ctx,
         &mut app,

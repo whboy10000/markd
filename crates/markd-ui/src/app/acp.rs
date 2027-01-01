@@ -5,9 +5,10 @@ use crate::ast::Block;
 use crate::document::{OutlineItem, Stats};
 use crate::editor::EditorState;
 use markd_ui_acp::{
-    revision_conflict_error, BlockInfo, ChangeMode, ChangeOp, ChangePreview, ChangeResult,
-    ChangeSet, ChangeSummary, CursorInfo, DocumentSnapshot, EditorContext, HeadingInfo,
-    HostAccess, HostCapabilities, OpenDocumentInfo, SelectionInfo, WriteTarget,
+    BlockInfo, ChangeMode, ChangeOp, ChangePreview, ChangeResult, ChangeSet, ChangeSummary,
+    ComponentRequest, CursorInfo, DocumentSnapshot, EditorContext, HeadingInfo, HostAccess,
+    HostCapabilities, OpenDocumentInfo, RevealResult, SelectionInfo, WorkspaceInfo, WriteTarget,
+    revision_conflict_error,
 };
 use std::path::{Path, PathBuf};
 
@@ -67,6 +68,132 @@ fn block_kind_lang(block: &Block) -> (&'static str, Option<String>) {
     }
 }
 
+/// 把结构化组件请求转换成规范 Markdown（`markd_insert_component`）。
+fn component_markdown(req: &ComponentRequest) -> Result<String, String> {
+    let data = &req.data;
+    let str_field = |key: &str| -> Option<String> {
+        data.get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    };
+    let kind = req.kind.trim().to_lowercase();
+    match kind.as_str() {
+        "table" | "live_table" => {
+            if let Some(md) = str_field("markdown") {
+                return Ok(md);
+            }
+            let headers: Vec<String> = data
+                .get("headers")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .map(|x| match x {
+                            serde_json::Value::String(s) => s.replace('|', "\\|"),
+                            other => other.to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rows: Vec<Vec<String>> = data
+                .get("rows")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .map(|row| {
+                            row.as_array()
+                                .map(|cells| {
+                                    cells
+                                        .iter()
+                                        .map(|x| match x {
+                                            serde_json::Value::String(s) => s.replace('|', "\\|"),
+                                            other => other.to_string(),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if headers.is_empty() && rows.is_empty() {
+                return Err("table 组件需要 data.headers / data.rows 或 data.markdown".to_string());
+            }
+            let cols = headers
+                .len()
+                .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                .max(1);
+            let mut out = String::new();
+            if !headers.is_empty() {
+                let mut cells = headers.clone();
+                cells.resize(cols, String::new());
+                out.push_str(&format!("| {} |\n", cells.join(" | ")));
+            } else {
+                out.push_str(&format!("| {} |\n", vec![" "; cols].join(" | ")));
+            }
+            out.push_str(&format!("| {} |\n", vec!["---"; cols].join(" | ")));
+            for row in rows {
+                let mut cells = row;
+                cells.resize(cols, String::new());
+                out.push_str(&format!("| {} |\n", cells.join(" | ")));
+            }
+            if kind == "live_table" {
+                out.push_str("^ live-table {\"filters\":[]}");
+            }
+            Ok(out.trim_end().to_string())
+        }
+        "mermaid" | "chart" => {
+            let source = str_field("source")
+                .or_else(|| str_field("markdown"))
+                .ok_or_else(|| "mermaid/chart 组件需要 data.source".to_string())?;
+            if source.trim().is_empty() {
+                return Err("mermaid/chart 组件 data.source 不能为空".to_string());
+            }
+            Ok(format!("```mermaid\n{}\n```", source.trim_end()))
+        }
+        "code" => {
+            let lang = str_field("lang").unwrap_or_default();
+            let code = str_field("code")
+                .or_else(|| str_field("markdown"))
+                .ok_or_else(|| "code 组件需要 data.code".to_string())?;
+            Ok(format!(
+                "```{}\n{}\n```",
+                lang.trim(),
+                code.trim_end_matches('\n')
+            ))
+        }
+        "image" => {
+            let url = str_field("url")
+                .or_else(|| str_field("path"))
+                .ok_or_else(|| "image 组件需要 data.url 或 data.path".to_string())?;
+            let alt = str_field("alt").unwrap_or_default();
+            Ok(format!("![{}]({})", alt, url))
+        }
+        "callout" => {
+            let ckind = str_field("kind")
+                .unwrap_or_else(|| "note".to_string())
+                .to_uppercase();
+            let allowed = ["NOTE", "TIP", "IMPORTANT", "CAUTION", "WARNING"];
+            if !allowed.contains(&ckind.as_str()) {
+                return Err(format!(
+                    "callout 组件 kind 非法：{ckind}（允许 NOTE/TIP/IMPORTANT/CAUTION/WARNING）"
+                ));
+            }
+            let text = str_field("text")
+                .or_else(|| str_field("markdown"))
+                .ok_or_else(|| "callout 组件需要 data.text".to_string())?;
+            let body = text
+                .lines()
+                .map(|line| format!("> {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(format!("> [!{ckind}]\n{body}"))
+        }
+        other => Err(format!(
+            "不支持的组件类型：{other}（支持 table / live_table / mermaid / chart / code / image / callout）"
+        )),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ResolvedChange {
     new_source: String,
@@ -100,9 +227,7 @@ fn append_new_blocks(out: &mut Vec<String>, pending_blank: &mut bool, group: Vec
     if group.is_empty() {
         return;
     }
-    if group.first().is_some_and(|s| !s.is_empty())
-        && out.last().is_some_and(|s| !s.is_empty())
-    {
+    if group.first().is_some_and(|s| !s.is_empty()) && out.last().is_some_and(|s| !s.is_empty()) {
         out.push(String::new());
     }
     for block in group {
@@ -148,8 +273,8 @@ fn validate_frontmatter(content: &str) -> Result<String, String> {
             ));
         }
     }
-    let parsed: serde_yaml::Value = serde_yaml::from_str(trimmed)
-        .map_err(|e| format!("YAML Front Matter 校验失败：{e}"))?;
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(trimmed).map_err(|e| format!("YAML Front Matter 校验失败：{e}"))?;
     if !parsed.is_mapping() {
         return Err("YAML Front Matter 校验失败：顶层必须是键值映射".to_string());
     }
@@ -284,7 +409,8 @@ impl MarkdHost<'_> {
         let src = self.doc.source();
         let doc_was_empty = src.trim().is_empty();
         let old_chars = src.chars().count().max(1);
-        let first_is_frontmatter = matches!(self.doc.blocks.first(), Some(Block::FrontMatter { .. }));
+        let first_is_frontmatter =
+            matches!(self.doc.blocks.first(), Some(Block::FrontMatter { .. }));
         let block_srcs: Vec<String> = self
             .doc
             .blocks
@@ -357,10 +483,12 @@ impl MarkdHost<'_> {
                         truncate_preview(&source[local_s..local_e], 60),
                         truncate_preview(text, 60)
                     );
-                    range_edits
-                        .entry(block_idx)
-                        .or_default()
-                        .push((*start, *end, text.clone(), idx));
+                    range_edits.entry(block_idx).or_default().push((
+                        *start,
+                        *end,
+                        text.clone(),
+                        idx,
+                    ));
                     deleted_total += deleted;
                     added_total += added;
                     summaries.push(ChangeSummary {
@@ -396,7 +524,9 @@ impl MarkdHost<'_> {
                     };
                     let parsed = parse_change_blocks(content);
                     if parsed.is_empty() {
-                        return Err(format!("ops[{idx}]（{op_name}）：content 无法解析为 Markdown 块"));
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）：content 无法解析为 Markdown 块"
+                        ));
                     }
                     if let Some((_, other)) = insertions.get(&boundary) {
                         return Err(format!(
@@ -458,10 +588,7 @@ impl MarkdHost<'_> {
                         risky = true;
                         had_empty_replacement = true;
                     }
-                    let deleted = block_srcs[*start..=*end]
-                        .join("\n")
-                        .chars()
-                        .count();
+                    let deleted = block_srcs[*start..=*end].join("\n").chars().count();
                     let added = parsed.join("\n").chars().count();
                     let target = format!("blocks {start}..={end}");
                     let desc = if added == 0 {
@@ -501,10 +628,7 @@ impl MarkdHost<'_> {
                     for bi in *start..=*end {
                         consumed[bi] = true;
                     }
-                    let deleted = block_srcs[*start..=*end]
-                        .join("\n")
-                        .chars()
-                        .count();
+                    let deleted = block_srcs[*start..=*end].join("\n").chars().count();
                     let target = format!("blocks {start}..={end}");
                     risky = true;
                     structural = true;
@@ -581,10 +705,7 @@ impl MarkdHost<'_> {
                 "set_frontmatter 与修改/删除首块的块级操作重叠，请合并为单个操作".to_string(),
             );
         }
-        if first_is_frontmatter
-            && frontmatter_op.is_some()
-            && range_edits.contains_key(&0)
-        {
+        if first_is_frontmatter && frontmatter_op.is_some() && range_edits.contains_key(&0) {
             return Err(
                 "set_frontmatter 与对首块（Front Matter）的 replace_range 重叠，请合并为单个操作"
                     .to_string(),
@@ -596,12 +717,10 @@ impl MarkdHost<'_> {
             let original = &block_srcs[*bi];
             let mut byte_edits: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
             for (cs, ce, text, _) in edits {
-                let bs = char_to_byte(original, *cs).ok_or_else(|| {
-                    format!("ops 中块 #{bi} 的 start={cs} 不是有效字符边界")
-                })?;
-                let be = char_to_byte(original, *ce).ok_or_else(|| {
-                    format!("ops 中块 #{bi} 的 end={ce} 不是有效字符边界")
-                })?;
+                let bs = char_to_byte(original, *cs)
+                    .ok_or_else(|| format!("ops 中块 #{bi} 的 start={cs} 不是有效字符边界"))?;
+                let be = char_to_byte(original, *ce)
+                    .ok_or_else(|| format!("ops 中块 #{bi} 的 end={ce} 不是有效字符边界"))?;
                 byte_edits.push((bs, be, text.clone()));
             }
             byte_edits.sort_by_key(|(s, e, _)| (*s, *e));
@@ -640,11 +759,7 @@ impl MarkdHost<'_> {
                 i += 1;
                 continue;
             }
-            append_original_block(
-                &mut out,
-                &mut pending_blank,
-                final_block_srcs[i].clone(),
-            );
+            append_original_block(&mut out, &mut pending_blank, final_block_srcs[i].clone());
             i += 1;
         }
         if let Some((group, _)) = insertions.remove(&n) {
@@ -697,11 +812,7 @@ impl MarkdHost<'_> {
         })
     }
 
-    fn preview_for_change(
-        &self,
-        change: &ChangeSet,
-        resolved: &ResolvedChange,
-    ) -> ChangePreview {
+    fn preview_for_change(&self, change: &ChangeSet, resolved: &ResolvedChange) -> ChangePreview {
         let payload = serde_json::to_string(change).unwrap_or_default();
         let proposal_id = format!(
             "prop-{}-{:016x}",
@@ -748,7 +859,8 @@ impl MarkdHost<'_> {
         let target_source = resolved.new_source.clone();
         let current_len = self.doc.source().len();
         let applied_with_incremental =
-            self.doc.replace_source_range(0, current_len, &target_source);
+            self.doc
+                .replace_source_range(0, current_len, &target_source);
         if !applied_with_incremental || self.doc.source() != target_source {
             self.doc.set_source(&target_source);
         }
@@ -775,6 +887,11 @@ impl MarkdHost<'_> {
     }
 
     /// 写入后统一刷新大纲、统计与活动块下标；清掉可能过期的表格草稿。
+    fn outline_refresh(&mut self) {
+        *self.outline = self.doc.outline();
+        *self.stats = self.doc.stats();
+    }
+
     fn after_write(&mut self) {
         *self.outline = self.doc.outline();
         *self.stats = self.doc.stats();
@@ -823,6 +940,218 @@ impl MarkdHost<'_> {
             pos = be + 1;
         }
         Some(last)
+    }
+
+    /// P1：按块 / 字符定位并高亮。单文档宿主只接受当前文档。
+    fn reveal_block_range(
+        &mut self,
+        block: Option<usize>,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<RevealResult, String> {
+        let n = self.doc.blocks.len();
+        if n == 0 {
+            return Err("当前文档没有可定位的块".to_string());
+        }
+        let bi = block.unwrap_or(self.editor.active).min(n - 1);
+        let block_chars = self.doc.blocks[bi].source().chars().count();
+        let start = start.unwrap_or(0).min(block_chars);
+        let end = end.unwrap_or(start).min(block_chars).max(start);
+        self.editor.active = bi;
+        self.editor.scroll_req = Some(bi);
+        self.editor.scroll_top = true;
+        self.editor.focus_req = Some(bi);
+        self.editor.caret_req = Some((bi, start));
+        self.editor.last_cursor = start;
+        self.editor.cross_sel = None;
+        self.editor.last_sel = (end > start).then_some((bi, start, end));
+        self.editor.ai_write_highlight = Some(crate::editor::AiWriteHighlight {
+            blocks: vec![bi],
+            started: std::time::Instant::now(),
+            duration: 2.4,
+        });
+        Ok(RevealResult {
+            ok: true,
+            document_id: None,
+            block: bi,
+            revision: self.doc.rev,
+            message: format!("已定位到块 #{bi}（字符 {start}..{end}）"),
+        })
+    }
+
+    fn create_doc_impl(
+        &mut self,
+        title: Option<&str>,
+        path: Option<&Path>,
+        markdown: Option<&str>,
+    ) -> Result<OpenDocumentInfo, String> {
+        let content = markdown.unwrap_or("");
+        let path = if let Some(p) = path {
+            let p = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.fallback_dir.join(p)
+            };
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
+            }
+            std::fs::write(&p, content)
+                .map_err(|e| format!("写入新文档失败 {}：{e}", p.display()))?;
+            Some(p)
+        } else {
+            None
+        };
+        let _ = title;
+        *self.doc = crate::document::Document::new(content, path.clone());
+        *self.editor = EditorState::default();
+        *self.outline = self.doc.outline();
+        *self.stats = self.doc.stats();
+        self.wrote_current = true;
+        Ok(OpenDocumentInfo {
+            id: 0,
+            title: title
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| t.to_string())
+                .or_else(|| {
+                    path.as_ref()
+                        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                })
+                .unwrap_or_else(|| "未命名".to_string()),
+            path,
+            dirty: self.doc.dirty,
+            revision: self.doc.rev,
+        })
+    }
+
+    fn open_doc_impl(&mut self, path: &Path) -> Result<OpenDocumentInfo, String> {
+        let p = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.fallback_dir.join(path)
+        };
+        let source = std::fs::read_to_string(&p)
+            .map_err(|e| format!("打开文档失败 {}：{e}", p.display()))?;
+        *self.doc = crate::document::Document::new(&source, Some(p.clone()));
+        *self.editor = EditorState::default();
+        *self.outline = self.doc.outline();
+        *self.stats = self.doc.stats();
+        self.wrote_current = true;
+        Ok(OpenDocumentInfo {
+            id: 0,
+            title: p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "未命名".to_string()),
+            path: Some(p),
+            dirty: self.doc.dirty,
+            revision: self.doc.rev,
+        })
+    }
+
+    fn save_doc_impl(&mut self, path: Option<&Path>) -> Result<OpenDocumentInfo, String> {
+        if let Some(p) = path {
+            let p = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.fallback_dir.join(p)
+            };
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
+            }
+            self.doc.path = Some(p);
+        }
+        let Some(p) = self.doc.path.clone() else {
+            return Err("当前文档尚未保存，请先提供保存路径（另存为）".to_string());
+        };
+        self.doc
+            .save()
+            .map_err(|e| format!("保存失败 {}：{e}", p.display()))?;
+        Ok(OpenDocumentInfo {
+            id: 0,
+            title: p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "未命名".to_string()),
+            path: Some(p),
+            dirty: self.doc.dirty,
+            revision: self.doc.rev,
+        })
+    }
+
+    fn insert_component_impl(&mut self, req: &ComponentRequest) -> Result<ChangeResult, String> {
+        let markdown = component_markdown(req)?;
+        let n = self.doc.blocks.len();
+        let op = if let (Some(start), Some(end)) = (req.replace_start, req.replace_end) {
+            ChangeOp::ReplaceBlocks {
+                start: start.min(n.saturating_sub(1)),
+                end: end.min(n.saturating_sub(1)),
+                content: markdown,
+            }
+        } else if let Some(after) = req.after_block {
+            ChangeOp::InsertBlockAfter {
+                block: after.min(n.saturating_sub(1)),
+                content: markdown,
+            }
+        } else {
+            ChangeOp::InsertBlockAfter {
+                block: n.saturating_sub(1),
+                content: markdown,
+            }
+        };
+        let change = ChangeSet {
+            base_revision: Some(self.doc.rev),
+            target_document: None,
+            intent: Some(format!("插入 {} 组件", req.kind)),
+            mode: ChangeMode::Apply,
+            ops: vec![op],
+        };
+        self.apply_change_set(&change)
+    }
+
+    fn undo_last_change_impl(&mut self) -> Result<ChangeResult, String> {
+        let prev = self.doc.rev;
+        if !self.doc.undo() {
+            return Err("没有可撤销的修改".to_string());
+        }
+        self.after_write();
+        let revision = self.doc.rev;
+        Ok(ChangeResult {
+            ok: true,
+            revision,
+            previous_revision: prev,
+            document_id: None,
+            source_hash: fnv_hex(&self.doc.source()),
+            op_count: 1,
+            deleted_chars: 0,
+            added_chars: 0,
+            message: format!("已撤销最近一次修改，文档 revision {prev} → {revision}"),
+        })
+    }
+
+    fn workspace_info_impl(&mut self) -> WorkspaceInfo {
+        let root = self.default_cwd();
+        let is_git = root.join(".git").exists();
+        let git_branch = if is_git {
+            std::fs::read_to_string(root.join(".git").join("HEAD"))
+                .ok()
+                .and_then(|h| h.trim().strip_prefix("ref: ").map(|s| s.to_string()))
+                .and_then(|r| r.rsplit('/').next().map(|s| s.to_string()))
+        } else {
+            None
+        };
+        WorkspaceInfo {
+            root: Some(root.display().to_string()),
+            name: root
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            is_git,
+            git_branch,
+            git_dirty: None,
+            open_documents: self.open_documents(),
+        }
     }
 }
 
@@ -1167,7 +1496,76 @@ impl HostAccess for MarkdHost<'_> {
         self.after_write();
         Ok(())
     }
+
+    fn reveal_range(
+        &mut self,
+        document: Option<&str>,
+        block: Option<usize>,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<RevealResult, String> {
+        if let Some(sel) = document.map(str::trim).filter(|s| !s.is_empty()) {
+            let current_match = self.doc.path.as_ref().is_some_and(|p| {
+                p.display().to_string().eq_ignore_ascii_case(sel)
+                    || p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(sel))
+                    || p.file_stem()
+                        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(sel))
+            });
+            if !current_match && sel != "current" {
+                return Err(format!("当前宿主只有一篇文档，找不到“{sel}”"));
+            }
+        }
+        self.reveal_block_range(block, start, end)
+    }
+
+    fn create_document(
+        &mut self,
+        title: Option<&str>,
+        path: Option<&Path>,
+        markdown: Option<&str>,
+    ) -> Result<OpenDocumentInfo, String> {
+        self.create_doc_impl(title, path, markdown)
+    }
+
+    fn open_document(&mut self, path: &Path) -> Result<OpenDocumentInfo, String> {
+        self.open_doc_impl(path)
+    }
+
+    fn save_document(
+        &mut self,
+        document: Option<&str>,
+        path: Option<&Path>,
+    ) -> Result<OpenDocumentInfo, String> {
+        if let Some(sel) = document.map(str::trim).filter(|s| !s.is_empty()) {
+            let current_match = self.doc.path.as_ref().is_some_and(|p| {
+                p.display().to_string().eq_ignore_ascii_case(sel)
+                    || p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(sel))
+            });
+            if !current_match && sel != "current" {
+                return Err(format!("当前宿主只有一篇文档，找不到“{sel}”"));
+            }
+        }
+        self.save_doc_impl(path)
+    }
+
+    fn insert_component(&mut self, request: &ComponentRequest) -> Result<ChangeResult, String> {
+        self.insert_component_impl(request)
+    }
+
+    fn workspace_info(&mut self) -> WorkspaceInfo {
+        self.workspace_info_impl()
+    }
+
+    fn undo_last_change(&mut self) -> Result<ChangeResult, String> {
+        self.undo_last_change_impl()
+    }
 }
+/// MarkdAiHost 在 MarkdAI 页内新建/打开文档时使用的临时 uid 起点；
+/// 宿主返回后由 `markd_ai_view` 为这些文档创建真实标签页并替换 uid。
+pub(super) const SYNTHETIC_DOC_UID_BASE: u64 = 1 << 63;
+
 /// MarkdAI 多标签宿主里的一篇已打开文档：文档状态 + 标签元数据。
 pub(super) struct MarkdAiDocument {
     pub uid: u64,
@@ -1590,6 +1988,200 @@ impl HostAccess for MarkdAiHost<'_> {
     fn highlight_written_range(&mut self, start: usize, end: usize) {
         self.with_current(|| (), |host| host.highlight_written_range(start, end))
     }
+
+    fn reveal_range(
+        &mut self,
+        document: Option<&str>,
+        block: Option<usize>,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<RevealResult, String> {
+        if let Some(sel) = document.map(str::trim).filter(|s| !s.is_empty()) {
+            self.select_document(sel)?;
+        }
+        let document_id = self.current_uid();
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| {
+                let mut res = host.reveal_block_range(block, start, end)?;
+                res.document_id = document_id;
+                Ok(res)
+            },
+        )
+    }
+
+    fn create_document(
+        &mut self,
+        title: Option<&str>,
+        path: Option<&Path>,
+        markdown: Option<&str>,
+    ) -> Result<OpenDocumentInfo, String> {
+        let content = markdown.unwrap_or("");
+        let path = path.map(|p| {
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.fallback_dir.join(p)
+            }
+        });
+        if let Some(p) = &path {
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
+            }
+            std::fs::write(p, content)
+                .map_err(|e| format!("写入新文档失败 {}：{e}", p.display()))?;
+        }
+        let uid = SYNTHETIC_DOC_UID_BASE.saturating_add(self.docs.len() as u64 + 1);
+        let title = title
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| t.to_string())
+            .or_else(|| {
+                path.as_ref()
+                    .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            })
+            .unwrap_or_else(|| format!("未命名-{}", self.docs.len() + 1));
+        let doc = crate::document::Document::new(content, path.clone());
+        let outline = doc.outline();
+        let stats = doc.stats();
+        self.docs.push(MarkdAiDocument {
+            uid,
+            title,
+            doc,
+            editor: EditorState::default(),
+            outline,
+            stats,
+            last_active: false,
+        });
+        let idx = self.docs.len() - 1;
+        Ok(self.switch_to(idx))
+    }
+
+    fn open_document(&mut self, path: &Path) -> Result<OpenDocumentInfo, String> {
+        let p = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.fallback_dir.join(path)
+        };
+        if let Some(idx) = self
+            .docs
+            .iter()
+            .position(|d| d.doc.path.as_deref().is_some_and(|x| same_path(x, &p)))
+        {
+            return Ok(self.switch_to(idx));
+        }
+        let source = std::fs::read_to_string(&p)
+            .map_err(|e| format!("打开文档失败 {}：{e}", p.display()))?;
+        let uid = SYNTHETIC_DOC_UID_BASE.saturating_add(self.docs.len() as u64 + 1);
+        let title = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名".to_string());
+        let doc = crate::document::Document::new(&source, Some(p));
+        let outline = doc.outline();
+        let stats = doc.stats();
+        self.docs.push(MarkdAiDocument {
+            uid,
+            title,
+            doc,
+            editor: EditorState::default(),
+            outline,
+            stats,
+            last_active: false,
+        });
+        let idx = self.docs.len() - 1;
+        Ok(self.switch_to(idx))
+    }
+
+    fn save_document(
+        &mut self,
+        document: Option<&str>,
+        path: Option<&Path>,
+    ) -> Result<OpenDocumentInfo, String> {
+        if let Some(sel) = document.map(str::trim).filter(|s| !s.is_empty()) {
+            self.select_document(sel)?;
+        }
+        let Some(idx) = self.current else {
+            return Err("当前没有打开的 Markdown 文档".to_string());
+        };
+        let target = path.map(|p| {
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.fallback_dir.join(p)
+            }
+        });
+        self.with_slot(
+            idx,
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| {
+                if let Some(p) = target {
+                    if let Some(parent) = p.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
+                    }
+                    host.doc.path = Some(p);
+                }
+                let Some(p) = host.doc.path.clone() else {
+                    return Err("当前文档尚未保存，请先提供保存路径（另存为）".to_string());
+                };
+                host.doc
+                    .save()
+                    .map_err(|e| format!("保存失败 {}：{e}", p.display()))?;
+                host.outline_refresh();
+                Ok(())
+            },
+        )?;
+        Ok(self.info_of(idx))
+    }
+
+    fn insert_component(&mut self, request: &ComponentRequest) -> Result<ChangeResult, String> {
+        let current_id = self.current_uid();
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| {
+                let mut result = host.insert_component_impl(request)?;
+                result.document_id = current_id;
+                Ok(result)
+            },
+        )
+    }
+
+    fn workspace_info(&mut self) -> WorkspaceInfo {
+        let root = self.default_cwd();
+        let is_git = root.join(".git").exists();
+        let git_branch = if is_git {
+            std::fs::read_to_string(root.join(".git").join("HEAD"))
+                .ok()
+                .and_then(|h| h.trim().strip_prefix("ref: ").map(|s| s.to_string()))
+                .and_then(|r| r.rsplit('/').next().map(|s| s.to_string()))
+        } else {
+            None
+        };
+        WorkspaceInfo {
+            root: Some(root.display().to_string()),
+            name: root
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            is_git,
+            git_branch,
+            git_dirty: None,
+            open_documents: self.open_documents(),
+        }
+    }
+
+    fn undo_last_change(&mut self) -> Result<ChangeResult, String> {
+        let current_id = self.current_uid();
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| {
+                let mut result = host.undo_last_change_impl()?;
+                result.document_id = current_id;
+                Ok(result)
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1865,7 +2457,6 @@ mod tests {
         );
     }
 
-
     fn make_change(base: u64, ops: Vec<ChangeOp>) -> ChangeSet {
         ChangeSet {
             base_revision: Some(base),
@@ -1903,7 +2494,11 @@ mod tests {
                 assert_eq!(b.source_hash, fnv_hex(&b.source));
             }
             assert_eq!(snap.blocks[0].kind, "heading");
-            assert!(snap.blocks.iter().any(|b| b.kind == "heading" && b.preview.contains("小节")));
+            assert!(
+                snap.blocks
+                    .iter()
+                    .any(|b| b.kind == "heading" && b.preview.contains("小节"))
+            );
         }
     }
 
@@ -1953,7 +2548,10 @@ mod tests {
 
     #[test]
     fn changeset_propose_is_side_effect_free_and_stale_apply_is_409() {
-        let mut doc = Document::new("第一段\n\n第二段", Some(PathBuf::from("/tmp/markd-p0-propose.md")));
+        let mut doc = Document::new(
+            "第一段\n\n第二段",
+            Some(PathBuf::from("/tmp/markd-p0-propose.md")),
+        );
         doc.record();
         let original = doc.source();
         let base = doc.rev;
@@ -1972,9 +2570,14 @@ mod tests {
         proposed_change.mode = ChangeMode::Propose;
         let preview = {
             let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
-            host.propose_change_set(&proposed_change).expect("提案应成功")
+            host.propose_change_set(&proposed_change)
+                .expect("提案应成功")
         };
-        assert!(preview.proposal_id.starts_with("prop-"), "{}", preview.proposal_id);
+        assert!(
+            preview.proposal_id.starts_with("prop-"),
+            "{}",
+            preview.proposal_id
+        );
         assert_eq!(preview.mode, "propose");
         assert_eq!(preview.base_revision, base);
         assert_eq!(preview.current_revision, base);
@@ -2006,7 +2609,10 @@ mod tests {
 
     #[test]
     fn changeset_validates_ranges_unicode_overlap_and_ops() {
-        let mut doc = Document::new("你好世界\n\n第二段", Some(PathBuf::from("/tmp/markd-p0-ops.md")));
+        let mut doc = Document::new(
+            "你好世界\n\n第二段",
+            Some(PathBuf::from("/tmp/markd-p0-ops.md")),
+        );
         let mut editor = EditorState::default();
         let mut outline = Vec::new();
         let mut stats = Stats::default();
@@ -2069,7 +2675,9 @@ mod tests {
                 "P0 暂未接入",
             ),
         ] {
-            let err = host.apply_change_set(&make_change(base, vec![op])).unwrap_err();
+            let err = host
+                .apply_change_set(&make_change(base, vec![op]))
+                .unwrap_err();
             assert!(err.contains(needle), "错误信息应包含 {needle}：{err}");
             assert_eq!(host.doc.source(), snapshot, "失败操作不应修改文档");
         }
@@ -2098,7 +2706,10 @@ mod tests {
 
     #[test]
     fn changeset_insert_delete_and_frontmatter_ops_work() {
-        let mut doc = Document::new("第一段\n\n第二段", Some(PathBuf::from("/tmp/markd-p0-more.md")));
+        let mut doc = Document::new(
+            "第一段\n\n第二段",
+            Some(PathBuf::from("/tmp/markd-p0-more.md")),
+        );
         let mut editor = EditorState::default();
         let mut outline = Vec::new();
         let mut stats = Stats::default();
@@ -2151,11 +2762,16 @@ mod tests {
         ))
         .unwrap();
         assert!(
-            host.doc.source().starts_with("---\ntitle: 测试\ntags:\n  - p0\n---"),
+            host.doc
+                .source()
+                .starts_with("---\ntitle: 测试\ntags:\n  - p0\n---"),
             "{}",
             host.doc.source()
         );
-        assert!(matches!(host.doc.blocks.first(), Some(Block::FrontMatter { .. })));
+        assert!(matches!(
+            host.doc.blocks.first(),
+            Some(Block::FrontMatter { .. })
+        ));
     }
 
     #[test]
@@ -2205,7 +2821,10 @@ mod tests {
         let found_original = versions
             .iter()
             .any(|v| backup.select_for_test(*v).as_deref() == Some(original));
-        assert!(found_original, "备份里应能读回写入前原文，版本：{versions:?}");
+        assert!(
+            found_original,
+            "备份里应能读回写入前原文，版本：{versions:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2316,5 +2935,109 @@ mod tests {
             assert!(target.excerpt.contains("第二章代码实现"));
             assert!(target.outline.iter().any(|h| h.contains("第二章")));
         }
+    }
+    #[test]
+    fn p1_host_insert_component_reveal_and_undo_last_change() {
+        let original = "# 标题\n\n正文";
+        let mut doc = Document::new(original, Some(PathBuf::from("/tmp/markd-p1-host.md")));
+        doc.record();
+        let depth_before = doc.undo_depth();
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            let req = ComponentRequest {
+                kind: "mermaid".into(),
+                after_block: Some(1),
+                data: serde_json::json!({ "source": "graph TD; A-->B" }),
+                replace_start: None,
+                replace_end: None,
+            };
+            let res = host.insert_component(&req).unwrap();
+            assert!(res.ok);
+            let snap = host.document_snapshot();
+            assert!(
+                snap.blocks
+                    .iter()
+                    .any(|b| b.source.contains("```mermaid") && b.source.contains("A-->B")),
+                "应插入 mermaid 代码块"
+            );
+            let reveal = host.reveal_range(None, Some(2), Some(0), Some(3)).unwrap();
+            assert!(reveal.ok, "定位应成功：{}", reveal.message);
+            let undo = host.undo_last_change().unwrap();
+            assert!(undo.ok);
+        }
+        assert_eq!(doc.source(), original, "撤销最近一次变更应恢复原文");
+        assert_eq!(doc.undo_depth(), depth_before);
+
+        // 不支持未知组件 / 无法撤销时给出明确错误
+        {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            let bad = ComponentRequest {
+                kind: "unknown".into(),
+                after_block: None,
+                data: serde_json::Value::Null,
+                replace_start: None,
+                replace_end: None,
+            };
+            assert!(host.insert_component(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn p1_multi_doc_host_create_open_save_document_and_reveal() {
+        let dir = std::env::temp_dir().join(format!("markd-p1-multidoc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut docs: Vec<MarkdAiDocument> = Vec::new();
+        let mut current: Option<usize> = None;
+        let mut selected_override: Option<u64> = None;
+        {
+            let mut host = MarkdAiHost {
+                docs: &mut docs,
+                current,
+                selected_override: &mut selected_override,
+                fallback_dir: dir.clone(),
+                wrote_current: false,
+                wrote_title: None,
+                backup: None,
+            };
+            let created = host
+                .create_document(Some("新文章"), None, Some("# 新文章\n\n第一段"))
+                .unwrap();
+            assert!(created.id >= SYNTHETIC_DOC_UID_BASE);
+            assert!(created.title.contains("新文章"));
+
+            let file = dir.join("额外.md");
+            std::fs::write(&file, "# 额外\n\n内容").unwrap();
+            let opened = host.open_document(&file).unwrap();
+            assert!(opened.title.contains("额外"));
+
+            // 切回新文章并保存到磁盘
+            let saved_path = dir.join("新文章.md");
+            let created_id = created.id.to_string();
+            let saved = host
+                .save_document(Some(&created_id), Some(&saved_path))
+                .unwrap();
+            assert!(saved.path.is_some());
+            assert!(saved_path.exists());
+            assert!(
+                std::fs::read_to_string(&saved_path)
+                    .unwrap()
+                    .contains("第一段")
+            );
+
+            let reveal = host.reveal_range(None, Some(0), None, None).unwrap();
+            assert!(reveal.ok);
+            let info = host.workspace_info();
+            assert_eq!(info.root.as_deref(), Some(dir.to_string_lossy().as_ref()));
+            assert_eq!(info.open_documents.len(), 2);
+            host.select_document(&created_id).unwrap();
+            current = host.current;
+        }
+        assert_eq!(docs.len(), 2);
+        assert_eq!(current, Some(0), "保存后当前文档应仍为新建文章");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

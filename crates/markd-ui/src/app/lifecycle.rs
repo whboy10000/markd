@@ -409,6 +409,7 @@ impl MarkdApp {
             markd_ai_acp: markd_ai::new_markd_ai_panel(),
             markd_ai_input: String::new(),
             markd_ai_focus: false,
+            markd_ai_auto_prompt: None,
             markd_ai_settings_draft: None,
             markd_ai_settings_error: None,
             markd_ai_reconnect: false,

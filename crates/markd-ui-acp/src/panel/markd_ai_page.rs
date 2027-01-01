@@ -21,8 +21,6 @@ use egui::{
 };
 
 const WB_PAGE_STATE_ID: &str = "markd_ai_wb_page_state";
-const PLUGINS: [&str; 3] = ["联网搜索", "文件读取", "代码执行"];
-const SKILLS: [&str; 3] = ["网页开发", "数据分析", "写作润色"];
 
 // ---------------------------------------------------------------------------
 // 调色板（浅色逐项取自原型 CSS；深色按同一层级派生）
@@ -215,12 +213,9 @@ enum WbIcon {
     PlusCircle,
     Expert,
     Clock,
-    Book,
-    Grid,
     Chat,
     Close,
     Plus,
-    Plugin,
     Skill,
     Research,
     Globe,
@@ -305,43 +300,6 @@ fn paint_wb_icon(painter: &egui::Painter, rect: Rect, icon: WbIcon, color: Color
             painter.circle_stroke(p(12.0, 12.0), 8.6 * k, Stroke::new(sw, color));
             line(&[p(12.0, 7.3), p(12.0, 12.0), p(15.2, 14.0)]);
         }
-        WbIcon::Book => {
-            line(&[
-                p(5.0, 4.5),
-                p(10.2, 4.5),
-                p(11.4, 5.0),
-                p(12.1, 6.0),
-                p(12.5, 6.8),
-                p(12.5, 20.0),
-                p(11.0, 18.7),
-                p(10.2, 18.0),
-                p(5.0, 18.0),
-                p(5.0, 4.5),
-            ]);
-            line(&[
-                p(19.0, 4.5),
-                p(13.8, 4.5),
-                p(12.6, 5.0),
-                p(11.9, 6.0),
-                p(11.5, 6.8),
-                p(11.5, 20.0),
-                p(13.0, 18.7),
-                p(13.8, 18.0),
-                p(19.0, 18.0),
-                p(19.0, 4.5),
-            ]);
-        }
-        WbIcon::Grid => {
-            for (x, y) in [
-                (7.0, 7.0),
-                (17.0, 7.0),
-                (7.0, 17.0),
-                (17.0, 17.0),
-                (12.0, 12.0),
-            ] {
-                painter.circle_filled(p(x, y), 1.7 * k, color);
-            }
-        }
         WbIcon::Chat => {
             line(&[
                 p(20.0, 11.5),
@@ -372,23 +330,6 @@ fn paint_wb_icon(painter: &egui::Painter, rect: Rect, icon: WbIcon, color: Color
         WbIcon::Plus => {
             line(&[p(12.0, 5.0), p(12.0, 19.0)]);
             line(&[p(5.0, 12.0), p(19.0, 12.0)]);
-        }
-        WbIcon::Plugin => {
-            line(&[p(9.0, 3.0), p(9.0, 7.0)]);
-            line(&[p(15.0, 3.0), p(15.0, 7.0)]);
-            line(&[
-                p(7.0, 7.0),
-                p(17.0, 7.0),
-                p(17.0, 10.5),
-                p(16.0, 12.6),
-                p(14.0, 14.1),
-                p(12.0, 15.0),
-                p(10.0, 14.1),
-                p(8.0, 12.6),
-                p(7.0, 10.5),
-                p(7.0, 7.0),
-            ]);
-            line(&[p(12.0, 15.0), p(12.0, 21.0)]);
         }
         WbIcon::Skill => {
             line(&[
@@ -494,7 +435,6 @@ fn paint_wb_icon(painter: &egui::Painter, rect: Rect, icon: WbIcon, color: Color
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WbMenu {
-    Plugin,
     Skill,
     Permission,
     Mode,
@@ -508,8 +448,14 @@ struct WbPageState {
     search_query: String,
     search_focus: bool,
     menu_open: Option<WbMenu>,
-    selected_plugin: Option<usize>,
-    selected_skill: Option<usize>,
+    /// 当前选中的技能 id（内置 + 本地技能包）。
+    selected_skill: Option<String>,
+    /// 手动「记住一条」弹层状态。
+    memory_dialog_open: bool,
+    memory_text: String,
+    memory_scope: usize,
+    /// 侧栏「能力中心」请求打开设置页。
+    open_settings_requested: bool,
     research_on: bool,
     web_search_on: bool,
     /// 临时提示条（文案 + 过期时间，秒）。
@@ -528,8 +474,11 @@ impl Default for WbPageState {
             search_query: String::new(),
             search_focus: false,
             menu_open: None,
-            selected_plugin: None,
             selected_skill: None,
+            memory_dialog_open: false,
+            memory_text: String::new(),
+            memory_scope: 0,
+            open_settings_requested: false,
             research_on: false,
             web_search_on: false,
             toast: None,
@@ -863,6 +812,7 @@ impl AcpPanel {
         theme: &Theme,
     ) -> ShowOutcome {
         self.poll(ctx, host);
+        self.refresh_proposal_staleness(host);
         let stream_dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.08);
         self.advance_streaming(stream_dt, host);
         if self.streaming.is_some() {
@@ -945,23 +895,42 @@ impl AcpPanel {
 
         // ---------- 提交输入（与旧面板一致：Enter / 发送按钮） ----------
         if res.enter_send || res.send_clicked {
-            let text = input.trim().to_string();
+            let typed = input.trim().to_string();
+            let skill = state
+                .selected_skill
+                .as_deref()
+                .and_then(|id| self.capabilities.skill(id))
+                .cloned();
+            let text = match &skill {
+                Some(skill) => skill.render_prompt(&typed),
+                None => typed.clone(),
+            };
             let busy = self
                 .current
                 .and_then(|idx| self.sessions.get(idx))
                 .map(|s| s.busy)
                 .unwrap_or(false);
-            if !text.is_empty() && busy {
+            if !text.trim().is_empty() && busy {
                 self.notice = Some("正在回复中，请等待完成或点击停止".to_string());
-            } else if !text.is_empty() {
+            } else if !text.trim().is_empty() {
                 if self.current.is_some() {
                     // 多文档时先判定指令是否明确指向某篇文档；有歧义就保留输入，不发送。
-                    if let Err(err) = host.auto_select_document_for_prompt(&text) {
+                    let probe = if typed.is_empty() {
+                        text.clone()
+                    } else {
+                        typed.clone()
+                    };
+                    if let Err(err) = host.auto_select_document_for_prompt(&probe) {
                         self.notice = Some(err.clone());
                         state.toast(ctx, err);
                     } else {
                         input.clear();
-                        outcome.sent = Some(text.clone());
+                        state.selected_skill = None;
+                        outcome.sent = Some(if typed.is_empty() {
+                            text.clone()
+                        } else {
+                            typed
+                        });
                         self.send_text(text, host);
                         if let Some(idx) = self.current {
                             if let Some(s) = self.sessions.get(idx) {
@@ -978,6 +947,11 @@ impl AcpPanel {
                         Some("尚未连接 Agent：请先点击「连接 MarkdAI」并等待会话创建".to_string());
                 }
             }
+        }
+
+        if state.open_settings_requested {
+            state.open_settings_requested = false;
+            outcome.open_settings = true;
         }
 
         for action in actions {
@@ -1125,12 +1099,9 @@ impl AcpPanel {
 
                 // ---- 主导航 ----
                 ui.add_space(14.0);
-                let nav: [(&str, WbIcon); 5] = [
+                let nav: [(&str, WbIcon); 2] = [
                     ("新建任务", WbIcon::PlusCircle),
-                    ("专家·技能·连接器", WbIcon::Expert),
-                    ("定时任务", WbIcon::Clock),
-                    ("资料库", WbIcon::Book),
-                    ("发现", WbIcon::Grid),
+                    ("能力中心 · 技能 / 记忆 / MCP / 工作流", WbIcon::Expert),
                 ];
                 for (label, icon) in nav {
                     let (row, resp) = ui.allocate_exact_size(vec2(sidebar_w, 34.0), Sense::click());
@@ -1149,10 +1120,11 @@ impl AcpPanel {
                         wb.nav_icon,
                         1.65,
                     );
+                    let shown = truncate_to_px(label, (sidebar_w - 62.0).max(60.0), 13.0);
                     ui.painter().text(
                         pos2(item.left() + 8.0 + 17.0 + 10.0, item.center().y),
                         Align2::LEFT_CENTER,
-                        label,
+                        shown,
                         FontId::proportional(13.0),
                         wb.nav_text,
                     );
@@ -1172,7 +1144,52 @@ impl AcpPanel {
                                 state.toast(ctx, "已新建任务，可以开始对话");
                             }
                         } else {
-                            state.toast(ctx, format!("「{label}」为演示入口"));
+                            state.open_settings_requested = true;
+                        }
+                    }
+                }
+
+                // ---- 文档工作流（真实模板，点击即运行） ----
+                if !self.capabilities.workflows.is_empty() {
+                    ui.add_space(8.0);
+                    let (lab_row, _) =
+                        ui.allocate_exact_size(vec2(sidebar_w, 22.0), Sense::hover());
+                    ui.painter().text(
+                        pos2(lab_row.left() + 18.0, lab_row.center().y),
+                        Align2::LEFT_CENTER,
+                        "文档工作流",
+                        FontId::proportional(11.0),
+                        wb.section_label,
+                    );
+                    for wf in &self.capabilities.workflows {
+                        let (row, resp) =
+                            ui.allocate_exact_size(vec2(sidebar_w, 28.0), Sense::click());
+                        let item = inset_x(row, 10.0, 10.0);
+                        if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(item, CornerRadius::same(7), wb.hover);
+                        }
+                        paint_wb_icon(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                pos2(item.left() + 8.0 + 7.5, item.center().y),
+                                vec2(14.0, 14.0),
+                            ),
+                            WbIcon::Clock,
+                            wb.rec_icon,
+                            1.6,
+                        );
+                        let shown = truncate_to_px(&wf.name, (sidebar_w - 58.0).max(60.0), 12.0);
+                        ui.painter().text(
+                            pos2(item.left() + 8.0 + 15.0 + 7.0, item.center().y),
+                            Align2::LEFT_CENTER,
+                            shown,
+                            FontId::proportional(12.0),
+                            wb.rec_text,
+                        );
+                        if resp.on_hover_text(wf.description.clone()).clicked() {
+                            actions.push(UiAction::RunWorkflow(wf.id.clone()));
+                            state.toast(ctx, format!("已触发工作流：{}", wf.name));
                         }
                     }
                 }
@@ -1265,10 +1282,40 @@ impl AcpPanel {
                             );
                         }
 
+                        let mut last_binding_group: Option<String> = None;
                         for idx in visible {
                             let Some(session) = self.sessions.get(idx) else {
                                 continue;
                             };
+                            let group = session
+                                .binding
+                                .document_title
+                                .clone()
+                                .filter(|t| !t.trim().is_empty())
+                                .or_else(|| {
+                                    session.binding.workspace_root.as_ref().and_then(|p| {
+                                        std::path::Path::new(p)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                    })
+                                })
+                                .unwrap_or_else(|| "未绑定文档".to_string());
+                            if last_binding_group.as_deref() != Some(group.as_str()) {
+                                let (grow, _) =
+                                    ui.allocate_exact_size(vec2(sidebar_w, 20.0), Sense::hover());
+                                let glabel = format!(
+                                    "文档 · {}",
+                                    truncate_to_px(&group, (sidebar_w - 46.0).max(60.0), 10.5)
+                                );
+                                ui.painter().text(
+                                    pos2(grow.left() + 18.0, grow.center().y),
+                                    Align2::LEFT_CENTER,
+                                    glabel,
+                                    FontId::proportional(10.5),
+                                    wb.section_label,
+                                );
+                                last_binding_group = Some(group);
+                            }
                             let title = session_display_title(session);
                             let time = session_time_label(session);
                             let active = self.current == Some(idx);
@@ -1869,13 +1916,46 @@ impl AcpPanel {
                             idx,
                             i,
                         );
+                        ui.horizontal(|ui| {
+                            let remember = egui::Button::new(
+                                RichText::new("记住这条回复").size(11.0).color(wb.text_sub),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE);
+                            if ui
+                                .add(remember)
+                                .on_hover_text("保存到显式记忆（当前文档作用域），下次提问自动带上")
+                                .clicked()
+                            {
+                                let snippet: String = text.chars().take(800).collect();
+                                actions.push(UiAction::AddMemory {
+                                    scope: "document".to_string(),
+                                    text: snippet,
+                                });
+                            }
+                        });
                     }
+                }
+                Item::Proposal(p) => {
+                    render_proposal_card(ui, wb, theme, p, actions);
+                    ui.add_space(4.0);
                 }
                 other => {
                     render_item(ui, other, theme);
                 }
             });
             ui.add_space(8.0);
+        }
+
+        // 任务面板（计划进度 / 当前工具 / Shell 可见记录 / 取消按钮）
+        let overview = self.task_overview();
+        if overview.running
+            || overview.plan_total > 0
+            || overview.tool_count > 0
+            || !overview.shell_entries.is_empty()
+        {
+            render_task_panel(ui, wb, theme, &overview, actions);
+            ui.add_space(6.0);
         }
 
         // 权限确认卡片 / 覆盖全文确认卡片 / 流式写入进度卡片
@@ -2029,6 +2109,60 @@ impl AcpPanel {
                     });
                     ui.add_space(6.0);
                 }
+                let active_skill = state
+                    .selected_skill
+                    .as_deref()
+                    .and_then(|id| self.capabilities.skill(id))
+                    .cloned();
+                // ---- 上下文胶囊：当前文档块数 / 选区 / 打开文档 / 适用记忆 ----
+                let snapshot = host.document_snapshot();
+                let mut chips: Vec<String> = Vec::new();
+                if snapshot.has_document {
+                    chips.push(format!("文档 {} 块", snapshot.block_count));
+                }
+                if let Some(sel) = &snapshot.selection {
+                    chips.push(format!("选区 {} 字", sel.text.chars().count()));
+                }
+                let open_count = host.open_documents().len();
+                if open_count > 1 {
+                    chips.push(format!("打开 {open_count} 篇"));
+                }
+                let mem_count = self.applicable_memory_count(host);
+                if mem_count > 0 {
+                    chips.push(format!("记忆 {mem_count} 条"));
+                }
+                if let Some(skill) = &active_skill {
+                    chips.push(format!("技能：{}", skill.name));
+                }
+                if !chips.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                        for chip in chips {
+                            let font = FontId::proportional(10.5);
+                            let tw = ui
+                                .painter()
+                                .layout_no_wrap(chip.clone(), font.clone(), wb.text_sub)
+                                .size()
+                                .x;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(tw + 14.0, 18.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(9),
+                                wb.text_btn_hover.gamma_multiply(0.7),
+                            );
+                            ui.painter().text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                chip,
+                                font,
+                                wb.text_sub,
+                            );
+                            let _ = resp;
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
                 let rows = lines.clamp(2, 7);
                 let ta_resp = ui.add_sized(
                     vec2(ui.available_width(), textarea_h),
@@ -2047,10 +2181,114 @@ impl AcpPanel {
                 }
                 let _ = ta_resp;
 
+                // ---- 斜杠技能菜单：输入 / 开头时按名称实时筛选真实技能 ----
+                if input.starts_with('/') && !input.contains('\n') && !input.contains(' ') {
+                    let query = input.trim_start_matches('/').to_lowercase();
+                    let matches: Vec<_> = self
+                        .capabilities
+                        .skills
+                        .iter()
+                        .filter(|s| {
+                            query.is_empty()
+                                || s.name.to_lowercase().contains(&query)
+                                || s.id.to_lowercase().contains(&query)
+                        })
+                        .take(6)
+                        .cloned()
+                        .collect();
+                    if !matches.is_empty() {
+                        egui::Frame::new()
+                            .fill(wb.menu_bg)
+                            .stroke(Stroke::new(1.0, wb.menu_border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for skill in matches {
+                                    let row_label =
+                                        format!("{}  ·  {}", skill.name, skill.description);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(row_label).size(12.0).color(wb.text),
+                                            )
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.selected_skill = Some(skill.id.clone());
+                                        input.clear();
+                                        state.toast(ctx, format!("已选择技能：{}", skill.name));
+                                    }
+                                }
+                            });
+                        ui.add_space(4.0);
+                    }
+                }
+
+                // ---- 「记住一条」手动显式记忆弹层 ----
+                if state.memory_dialog_open {
+                    egui::Frame::new()
+                        .fill(wb.menu_bg)
+                        .stroke(Stroke::new(1.0, wb.menu_border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("保存到显式记忆（下次提问自动附加）")
+                                    .size(12.0)
+                                    .color(wb.text_sub),
+                            );
+                            ui.horizontal(|ui| {
+                                for (idx, label) in ["本文档", "工作区", "全局"].iter().enumerate()
+                                {
+                                    let selected = state.memory_scope == idx;
+                                    if ui.selectable_label(selected, *label).clicked() {
+                                        state.memory_scope = idx;
+                                    }
+                                }
+                            });
+                            ui.add(
+                                egui::TextEdit::multiline(&mut state.memory_text)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("例如：术语「快排」统一写作快速排序"),
+                            );
+                            ui.horizontal(|ui| {
+                                if wb_primary_button(ui, wb, "保存记忆").clicked() {
+                                    let text = state.memory_text.trim().to_string();
+                                    if text.is_empty() {
+                                        state.toast(ctx, "请输入要记住的内容");
+                                    } else {
+                                        let scope = match state.memory_scope {
+                                            1 => "workspace",
+                                            2 => "global",
+                                            _ => "document",
+                                        };
+                                        actions.push(UiAction::AddMemory {
+                                            scope: scope.to_string(),
+                                            text,
+                                        });
+                                        state.memory_text.clear();
+                                        state.memory_dialog_open = false;
+                                    }
+                                }
+                                if wb_text_button(ui, wb, "取消", None, false, WbBtnKind::Normal)
+                                    .clicked()
+                                {
+                                    state.memory_dialog_open = false;
+                                    state.memory_text.clear();
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+
                 ui.add_space(8.0);
                 let (bar_rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-                let mut plugin_rect = Rect::NOTHING;
                 let mut skill_rect = Rect::NOTHING;
                 let mut perm_rect = Rect::NOTHING;
                 let mut mode_rect = Rect::NOTHING;
@@ -2121,29 +2359,26 @@ impl AcpPanel {
                             }
                         }
 
-                        let plugin_btn = wb_text_button(
-                            ui,
-                            wb,
-                            "插件",
-                            Some(WbIcon::Plugin),
-                            true,
-                            WbBtnKind::Normal,
-                        );
-                        plugin_rect = plugin_btn.rect;
-                        if plugin_btn.clicked() {
-                            state.menu_open = if state.menu_open == Some(WbMenu::Plugin) {
-                                None
-                            } else {
-                                Some(WbMenu::Plugin)
-                            };
-                        }
+                        let skill_label = match &active_skill {
+                            Some(s) => truncate_to_px(&format!("技能·{}", s.name), 86.0, 12.0),
+                            None => "技能".to_string(),
+                        };
+                        let skill_kind = if active_skill.is_some() {
+                            WbBtnKind::Active {
+                                bg: wb.research_bg,
+                                fg: wb.research_fg,
+                                hover_bg: wb.research_hover,
+                            }
+                        } else {
+                            WbBtnKind::Normal
+                        };
                         let skill_btn = wb_text_button(
                             ui,
                             wb,
-                            "技能",
+                            &skill_label,
                             Some(WbIcon::Skill),
                             true,
-                            WbBtnKind::Normal,
+                            skill_kind,
                         );
                         skill_rect = skill_btn.rect;
                         if skill_btn.clicked() {
@@ -2152,6 +2387,22 @@ impl AcpPanel {
                             } else {
                                 Some(WbMenu::Skill)
                             };
+                        }
+                        let mem_kind = if state.memory_dialog_open {
+                            WbBtnKind::Active {
+                                bg: wb.research_bg,
+                                fg: wb.research_fg,
+                                hover_bg: wb.research_hover,
+                            }
+                        } else {
+                            WbBtnKind::Normal
+                        };
+                        if wb_text_button(ui, wb, "记住", None, false, mem_kind)
+                            .on_hover_text("手动保存一条显式记忆")
+                            .clicked()
+                        {
+                            state.memory_dialog_open = !state.memory_dialog_open;
+                            state.menu_open = None;
                         }
                         let research_kind = if state.research_on {
                             WbBtnKind::Active {
@@ -2336,48 +2587,44 @@ impl AcpPanel {
                 // ---- 下拉菜单 ----
                 let mut open_menu_rect: Option<Rect> = None;
                 match state.menu_open {
-                    Some(WbMenu::Plugin) => {
-                        let anchor = plugin_rect;
-                        if anchor.is_positive() {
-                            let items: Vec<String> =
-                                PLUGINS.iter().map(|s| s.to_string()).collect();
-                            let (picked, mr) = wb_menu_popup(
-                                ctx,
-                                wb,
-                                ui,
-                                "plugin",
-                                anchor,
-                                &items,
-                                state.selected_plugin,
-                                150.0,
-                            );
-                            open_menu_rect = Some(mr);
-                            if let Some(i) = picked {
-                                state.selected_plugin = Some(i);
-                                state.menu_open = None;
-                                state.toast(ctx, format!("已启用插件：{}", PLUGINS[i]));
-                            }
-                        }
-                    }
                     Some(WbMenu::Skill) => {
                         let anchor = skill_rect;
                         if anchor.is_positive() {
-                            let items: Vec<String> = SKILLS.iter().map(|s| s.to_string()).collect();
-                            let (picked, mr) = wb_menu_popup(
-                                ctx,
-                                wb,
-                                ui,
-                                "skill",
-                                anchor,
-                                &items,
-                                state.selected_skill,
-                                150.0,
-                            );
+                            let skills: Vec<_> = self.capabilities.skills.clone();
+                            let items: Vec<String> = skills
+                                .iter()
+                                .map(|s| {
+                                    format!(
+                                        "{}（{}）",
+                                        s.name,
+                                        if s.builtin { "内置" } else { "本地" }
+                                    )
+                                })
+                                .collect();
+                            let cur = state
+                                .selected_skill
+                                .as_deref()
+                                .and_then(|id| skills.iter().position(|s| s.id == id));
+                            let (picked, mr) =
+                                wb_menu_popup(ctx, wb, ui, "skill", anchor, &items, cur, 190.0);
                             open_menu_rect = Some(mr);
                             if let Some(i) = picked {
-                                state.selected_skill = Some(i);
+                                if let Some(skill) = skills.get(i) {
+                                    if state.selected_skill.as_deref() == Some(skill.id.as_str()) {
+                                        state.selected_skill = None;
+                                        state.toast(ctx, format!("已取消技能：{}", skill.name));
+                                    } else {
+                                        state.selected_skill = Some(skill.id.clone());
+                                        state.toast(
+                                            ctx,
+                                            format!(
+                                                "已选择技能：{}（发送时套用写作指令）",
+                                                skill.name
+                                            ),
+                                        );
+                                    }
+                                }
                                 state.menu_open = None;
-                                state.toast(ctx, format!("已选择技能：{}", SKILLS[i]));
                             }
                         }
                     }
@@ -2490,10 +2737,9 @@ impl AcpPanel {
                             let pos = ctx
                                 .input(|i| i.pointer.interact_pos())
                                 .unwrap_or(Pos2::ZERO);
-                            let on_trigger =
-                                [plugin_rect, skill_rect, perm_rect, mode_rect, document_rect]
-                                    .iter()
-                                    .any(|r| r.contains(pos));
+                            let on_trigger = [skill_rect, perm_rect, mode_rect, document_rect]
+                                .iter()
+                                .any(|r| r.contains(pos));
                             if !mr.contains(pos) && !on_trigger {
                                 state.menu_open = None;
                             }
@@ -2554,6 +2800,188 @@ fn paint_wb_toast(ui: &egui::Ui, wb: &WbPal, main_rect: Rect, text: &str) {
         galley,
         wb.toast_fg,
     );
+}
+
+/// P1：内联变更提案卡片（待确认 → 已应用 → 可撤销 / 已拒绝 / 已失效）。
+fn render_proposal_card(
+    ui: &mut egui::Ui,
+    wb: &WbPal,
+    theme: &Theme,
+    p: &ProposalItem,
+    actions: &mut Vec<UiAction>,
+) {
+    let (status_color, status_label) = match &p.status {
+        ProposalStatus::Pending => (Color32::from_rgb(52, 120, 246), "待确认"),
+        ProposalStatus::Applied => (Color32::from_rgb(34, 160, 94), "已应用"),
+        ProposalStatus::Rejected => (Color32::from_rgb(130, 130, 138), "已拒绝"),
+        ProposalStatus::Undone => (Color32::from_rgb(130, 130, 138), "已撤销"),
+        ProposalStatus::Stale => (Color32::from_rgb(214, 122, 28), "已失效"),
+    };
+    egui::Frame::new()
+        .fill(wb.menu_bg)
+        .stroke(Stroke::new(1.0, status_color.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("变更提案").size(11.0).color(wb.text_sub));
+                ui.label(RichText::new(&p.title).size(12.5).strong().color(wb.text));
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(status_label).size(11.0).color(status_color));
+                });
+            });
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(format!("目标文档：{}", p.target_title))
+                    .size(11.5)
+                    .color(wb.text_sub),
+            );
+            if !p.preview.summary.trim().is_empty() {
+                ui.label(RichText::new(&p.preview.summary).size(12.0).color(wb.text));
+            }
+            for ch in p.preview.changes.iter().take(5) {
+                let line = format!(
+                    "· [{}] {}  +{} / -{}  {}",
+                    ch.op, ch.target, ch.added_chars, ch.deleted_chars, ch.summary
+                );
+                ui.label(
+                    RichText::new(truncate_to_px(&line, 520.0, 11.5))
+                        .size(11.5)
+                        .color(wb.text_sub),
+                );
+            }
+            if p.preview.changes.len() > 5 {
+                ui.label(
+                    RichText::new(format!("… 另有 {} 处变更", p.preview.changes.len() - 5))
+                        .size(11.0)
+                        .color(wb.text_sub),
+                );
+            }
+            if let Some(err) = &p.error {
+                ui.label(
+                    RichText::new(err)
+                        .size(11.5)
+                        .color(Color32::from_rgb(210, 70, 70)),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                match &p.status {
+                    ProposalStatus::Pending => {
+                        if wb_primary_button(ui, wb, "应用写入").clicked() {
+                            actions.push(UiAction::ProposalAccept(p.id.clone()));
+                        }
+                        if wb_text_button(ui, wb, "定位", None, false, WbBtnKind::Normal).clicked()
+                        {
+                            actions.push(UiAction::ProposalLocate(p.id.clone()));
+                        }
+                        if wb_text_button(ui, wb, "拒绝", None, false, WbBtnKind::Normal).clicked()
+                        {
+                            actions.push(UiAction::ProposalReject(p.id.clone()));
+                        }
+                    }
+                    ProposalStatus::Applied => {
+                        if wb_text_button(ui, wb, "定位", None, false, WbBtnKind::Normal).clicked()
+                        {
+                            actions.push(UiAction::ProposalLocate(p.id.clone()));
+                        }
+                        if wb_text_button(ui, wb, "撤销这次变更", None, false, WbBtnKind::Normal)
+                            .clicked()
+                        {
+                            actions.push(UiAction::ProposalUndo(p.id.clone()));
+                        }
+                    }
+                    ProposalStatus::Rejected | ProposalStatus::Undone | ProposalStatus::Stale => {
+                        if wb_text_button(ui, wb, "定位", None, false, WbBtnKind::Normal).clicked()
+                        {
+                            actions.push(UiAction::ProposalLocate(p.id.clone()));
+                        }
+                    }
+                }
+                let _ = theme;
+            });
+        });
+}
+
+/// P1：实时任务面板（计划进度 / 当前工具 / 可见 Shell 记录 / 取消任务）。
+fn render_task_panel(
+    ui: &mut egui::Ui,
+    wb: &WbPal,
+    theme: &Theme,
+    ov: &TaskOverview,
+    actions: &mut Vec<UiAction>,
+) {
+    egui::Frame::new()
+        .fill(wb.menu_bg)
+        .stroke(Stroke::new(1.0, wb.menu_border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let state_label = if ov.running { "运行中" } else { "已结束" };
+                ui.label(RichText::new("任务面板").size(12.0).strong().color(wb.text));
+                ui.label(RichText::new(state_label).size(11.0).color(wb.text_sub));
+                if ov.plan_total > 0 {
+                    ui.label(
+                        RichText::new(format!("计划 {}/{}", ov.plan_done, ov.plan_total))
+                            .size(11.0)
+                            .color(wb.text_sub),
+                    );
+                }
+                if ov.tool_count > 0 {
+                    ui.label(
+                        RichText::new(format!("工具调用 {} 次", ov.tool_count))
+                            .size(11.0)
+                            .color(wb.text_sub),
+                    );
+                }
+                if ov.running {
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if wb_text_button(ui, wb, "取消任务", None, false, WbBtnKind::Danger)
+                            .clicked()
+                        {
+                            actions.push(UiAction::Stop);
+                        }
+                    });
+                }
+            });
+            if !ov.title.trim().is_empty() {
+                ui.label(
+                    RichText::new(format!("任务：{}", ov.title))
+                        .size(11.5)
+                        .color(wb.text),
+                );
+            }
+            if let Some(tool) = &ov.current_tool {
+                ui.label(
+                    RichText::new(format!("当前工具：{tool}"))
+                        .size(11.5)
+                        .color(wb.text_sub),
+                );
+            }
+            if !ov.shell_entries.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Agent 终端记录")
+                        .size(11.0)
+                        .color(wb.text_sub),
+                );
+                for entry in ov.shell_entries.iter().rev().take(4) {
+                    ui.label(
+                        RichText::new(format!("$ {}  [{}]", entry.command, entry.status))
+                            .size(11.0)
+                            .color(wb.text),
+                    );
+                    if !entry.output.trim().is_empty() {
+                        let out: String = entry.output.chars().take(120).collect();
+                        ui.label(RichText::new(out).size(10.5).color(wb.text_sub));
+                    }
+                }
+            }
+            let _ = theme;
+        });
 }
 
 #[cfg(test)]
@@ -2648,6 +3076,7 @@ mod tests {
                     }],
                 },
             }],
+            binding: SessionBinding::default(),
             updated_at: None,
         }
     }
@@ -2669,18 +3098,16 @@ mod tests {
             "MarkdAI",
             "Markd 自有智能体",
             "新建任务",
-            "专家·技能·连接器",
-            "定时任务",
-            "资料库",
-            "发现",
+            "能力中心",
+            "文档工作流",
             "模型配置",
         ] {
             assert!(all.contains(needle), "缺少文本 `{needle}`:\n{all}");
         }
         for needle in [
             "描述任务，Agent 帮你处理",
-            "插件",
             "技能",
+            "记住",
             "思考研究",
             "联网搜索",
             "每次询问",
@@ -2728,16 +3155,16 @@ mod tests {
         // 会话标题沿用原名（非空会话不显示「新建任务」）
         assert!(all.contains("会话 1"), "{all}");
 
-        // 打开插件菜单：出现在按钮上方
+        // 打开技能菜单：显示真实内置技能（不再是静态假插件）
         let mut state = WbPageState::default();
-        state.menu_open = Some(WbMenu::Plugin);
+        state.menu_open = Some(WbMenu::Skill);
         h.ctx
             .data_mut(|d| d.insert_temp(egui::Id::new(WB_PAGE_STATE_ID), state));
         h.frame(&mut panel, &mut host, &mut input, &mut focus);
         let texts = h.frame(&mut panel, &mut host, &mut input, &mut focus);
         let all = texts.join("\n");
-        for needle in ["联网搜索", "文件读取", "代码执行"] {
-            assert!(all.contains(needle), "插件菜单缺少 `{needle}`:\n{all}");
+        for needle in ["表格整理", "校对检查", "翻译", "内置"] {
+            assert!(all.contains(needle), "技能菜单缺少 `{needle}`:\n{all}");
         }
 
         // 权限菜单
@@ -2751,5 +3178,24 @@ mod tests {
         for needle in ["完全访问", "仅当前会话", "每次询问"] {
             assert!(all.contains(needle), "权限菜单缺少 `{needle}`:\n{all}");
         }
+    }
+    #[test]
+    fn p1_slash_menu_lists_real_builtin_skills() {
+        let dir = temp_dir("slash");
+        let panel_dir = temp_dir("slash-panel");
+        let mut panel =
+            AcpPanel::with_paths(panel_dir.join("config.json"), panel_dir.join("sessions"));
+        let mut host = FsHost::new(dir.clone());
+        let mut input = "/表格".to_string();
+        let mut focus = false;
+        let h = Harness::new();
+        h.frame(&mut panel, &mut host, &mut input, &mut focus);
+        let texts = h.frame(&mut panel, &mut host, &mut input, &mut focus);
+        let all = texts.join("\n");
+        assert!(
+            all.contains("表格整理"),
+            "斜杠菜单应筛出「表格整理」技能:\n{all}"
+        );
+        assert!(!all.contains("网页开发"), "不应再出现静态假技能:\n{all}");
     }
 }

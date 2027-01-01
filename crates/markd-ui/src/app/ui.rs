@@ -905,6 +905,44 @@ impl MarkdApp {
         self.status = "已取消 MarkdAI 写入并恢复文档".to_string();
     }
 
+    /// P1：状态栏任务胶囊的「取消任务」：对 MarkdAI 绑定的目标文档执行取消/回滚。
+    pub(super) fn cancel_markd_ai_task_from_statusbar(&mut self) {
+        let fallback_dir = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.config
+                    .workspace
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let (target_uid, mut target_state, target_was_active) = self.take_markd_ai_target_state();
+        let has_target = target_uid.is_some();
+        let mut host = acp::MarkdHost {
+            doc: &mut target_state.doc,
+            editor: &mut target_state.editor,
+            outline: &mut target_state.outline,
+            stats: &mut target_state.stats,
+            fallback_dir,
+            wrote_current: false,
+            backup: None,
+        };
+        self.markd_ai_acp.cancel_current_task(&mut host);
+        drop(host);
+        if has_target {
+            self.put_markd_ai_target_state(target_uid, target_state, target_was_active);
+        }
+        self.status = "已取消 MarkdAI 当前任务".to_string();
+    }
+
     /// 右侧 ACP Agent 面板：连接外部编码 Agent、流式会话、权限确认与输入框。
     pub(super) fn ai_panel(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -2787,6 +2825,60 @@ impl MarkdApp {
             let backup_resp = local_backup_pill(ui, &self.theme, &pal, backup_on);
             if backup_resp.clicked() {
                 self.backup.open_for_doc(&self.doc);
+            }
+
+            // P1：MarkdAI 任务胶囊（运行中显示计划进度 / 当前工具，点击打开任务面板，■ 取消）。
+            let overview = self.markd_ai_acp.task_overview();
+            if overview.running
+                || overview.plan_total > 0
+                || overview.streaming
+                || overview.pending_write
+            {
+                status_vsep(ui, &pal);
+                let mut label = if overview.streaming {
+                    let pct = self
+                        .markd_ai_acp
+                        .streaming_status()
+                        .map(|(_, p)| (p * 100.0).round() as i32)
+                        .unwrap_or(0);
+                    format!("AI 写入中 {pct}%")
+                } else if overview.running {
+                    match &overview.current_tool {
+                        Some(tool) => format!("AI · {tool}"),
+                        None => "AI 任务中".to_string(),
+                    }
+                } else if overview.pending_write {
+                    "AI 待确认写入".to_string()
+                } else {
+                    "AI 任务".to_string()
+                };
+                if overview.plan_total > 0 {
+                    label.push_str(&format!(" {}/{}", overview.plan_done, overview.plan_total));
+                }
+                label = if label.chars().count() > 26 {
+                    format!("{}…", label.chars().take(26).collect::<String>())
+                } else {
+                    label
+                };
+                let capsule =
+                    egui::Button::new(RichText::new(label).size(12.0).color(pal.tool_label))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE);
+                if ui
+                    .add(capsule)
+                    .on_hover_text("查看 MarkdAI 任务面板")
+                    .clicked()
+                {
+                    self.open_markd_ai_tab();
+                }
+                if overview.running {
+                    let stop = egui::Button::new(RichText::new("■").size(11.0).color(pal.ink_soft))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE);
+                    if ui.add(stop).on_hover_text("取消当前 AI 任务").clicked() {
+                        self.cancel_markd_ai_task_from_statusbar();
+                    }
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -485,10 +485,35 @@ fn register_form_local_validation_blocks_submit() {
 /// 点顶栏「退出账号」→ 关闭个人中心并恢复「登录」胶囊。
 #[test]
 fn login_against_mock_backend_then_open_profile_and_logout() {
-    let server = spawn_mock(vec![
+    let mut replies = vec![
         ok_reply("POST", "/api/v1/auth/login", 200, MOCK_AUTH_RESPONSE),
         ok_reply("POST", "/api/v1/auth/logout", 200, r#"{"ok":true}"#),
-    ]);
+    ];
+    // 登录成功后客户端会在后台拉会员快照与官方云盘工作区，mock 一并返回，
+    // 避免未配置的 500 覆盖登录欢迎提示。
+    for _ in 0..3 {
+        replies.push(ok_reply("GET", "/api/v1/me/membership", 200, "{}"));
+        replies.push(ok_reply("GET", "/api/v1/membership/plans", 200, "{}"));
+        replies.push(ok_reply(
+            "GET",
+            "/api/v1/cloud/workspace",
+            200,
+            r#"{"workspace_id":"ws-mock"}"#,
+        ));
+        replies.push(ok_reply(
+            "GET",
+            "/api/v1/cloud/files",
+            200,
+            r#"{"files":[]}"#,
+        ));
+        replies.push(ok_reply(
+            "GET",
+            "/api/v1/cloud/usage",
+            200,
+            r#"{"bytes_used":0}"#,
+        ));
+    }
+    let server = spawn_mock(replies);
     let (ctx, mut app, mut frame) = setup();
     app.account.set_base_url(&server.base_url);
 

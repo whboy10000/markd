@@ -24,6 +24,14 @@ pub const HOST_TOOL_NAMES: &[&str] = &[
     "markd_get_blocks",
     "markd_get_selection",
     "markd_apply_changeset",
+    "markd_reveal_range",
+    "markd_get_outline",
+    "markd_create_document",
+    "markd_open_document",
+    "markd_save_document",
+    "markd_insert_component",
+    "markd_get_workspace_info",
+    "markd_undo_last_change",
 ];
 
 /// 写入 Markdown 的目标位置。
@@ -168,6 +176,45 @@ pub struct DocumentSnapshot {
     pub blocks: Vec<BlockInfo>,
 }
 
+/// 定位文档位置的结果。
+#[derive(Clone, Debug, Serialize)]
+pub struct RevealResult {
+    pub ok: bool,
+    pub document_id: Option<u64>,
+    pub block: usize,
+    pub revision: u64,
+    pub message: String,
+}
+
+/// 工作区摘要信息（`markd_get_workspace_info` 返回）。
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WorkspaceInfo {
+    pub root: Option<String>,
+    pub name: String,
+    pub is_git: bool,
+    pub git_branch: Option<String>,
+    pub git_dirty: Option<bool>,
+    pub open_documents: Vec<OpenDocumentInfo>,
+}
+
+/// 插入结构化组件的请求（`markd_insert_component`）。
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct ComponentRequest {
+    /// table / mermaid / chart / live_table / code / image / callout。
+    pub kind: String,
+    /// 插入到该块之后；`None` 表示文档末尾。
+    #[serde(default)]
+    pub after_block: Option<usize>,
+    /// 结构化参数：不同 kind 使用不同字段。
+    #[serde(default)]
+    pub data: serde_json::Value,
+    /// 可选：替换已有块（块下标，含两端）。
+    #[serde(default)]
+    pub replace_start: Option<usize>,
+    #[serde(default)]
+    pub replace_end: Option<usize>,
+}
+
 /// 宿主能力特性开关。
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HostFeatures {
@@ -214,6 +261,7 @@ impl HostCapabilities {
                 changesets: true,
                 proposals: true,
                 block_read: true,
+                terminal: true,
                 ..HostFeatures::default()
             },
             tools: HOST_TOOL_NAMES.iter().map(|s| s.to_string()).collect(),
@@ -475,9 +523,7 @@ impl AgentContextEnvelope {
                     })
                 })
                 .unwrap_or_else(|| "当前文档".to_string());
-            let dirty = target_info
-                .map(|d| d.dirty)
-                .unwrap_or(snapshot.dirty);
+            let dirty = target_info.map(|d| d.dirty).unwrap_or(snapshot.dirty);
             let focus_block = snapshot
                 .selection
                 .as_ref()
@@ -743,6 +789,65 @@ pub trait HostAccess {
         )
     }
 
+    /// 滚动定位到指定文档的块 / 字符区间并短暂高亮（P1 变更卡片「定位」）。
+    fn reveal_range(
+        &mut self,
+        _document: Option<&str>,
+        _block: Option<usize>,
+        _start: Option<usize>,
+        _end: Option<usize>,
+    ) -> Result<RevealResult, String> {
+        Err("当前宿主不支持定位到文档位置".to_string())
+    }
+
+    /// 新建一个 Markdown 文档标签页；`path` 给出时保存到磁盘，否则新建未保存标签页。
+    fn create_document(
+        &mut self,
+        _title: Option<&str>,
+        _path: Option<&Path>,
+        _markdown: Option<&str>,
+    ) -> Result<OpenDocumentInfo, String> {
+        Err("当前宿主不支持新建文档".to_string())
+    }
+
+    /// 打开磁盘上的 Markdown 文档（已打开则切换到该标签页）。
+    fn open_document(&mut self, _path: &Path) -> Result<OpenDocumentInfo, String> {
+        Err("当前宿主不支持打开文档".to_string())
+    }
+
+    /// 保存指定文档（`document` 为 `None` 表示当前目标文档）；`path` 为未保存文档提供另存为路径。
+    fn save_document(
+        &mut self,
+        _document: Option<&str>,
+        _path: Option<&Path>,
+    ) -> Result<OpenDocumentInfo, String> {
+        Err("当前宿主不支持保存文档".to_string())
+    }
+
+    /// 插入结构化组件（表格 / Mermaid / 图表 / 代码块 / 图片 / 提示框）。
+    fn insert_component(&mut self, _request: &ComponentRequest) -> Result<ChangeResult, String> {
+        Err("当前宿主不支持插入结构化组件".to_string())
+    }
+
+    /// 工作区信息（根目录、是否 Git 仓库、打开文档列表）。
+    fn workspace_info(&mut self) -> WorkspaceInfo {
+        WorkspaceInfo {
+            root: Some(self.default_cwd().display().to_string()),
+            name: self
+                .default_cwd()
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            open_documents: self.open_documents(),
+            ..WorkspaceInfo::default()
+        }
+    }
+
+    /// 撤销最近一次 Agent 写入批次（P1 变更卡片「撤销本次修改」）。
+    fn undo_last_change(&mut self) -> Result<ChangeResult, String> {
+        Err("当前宿主不支持撤销最近一次变更".to_string())
+    }
+
     /// 是否支持编辑器内的流式写入动画（逐帧替换、单步撤销、可取消回滚）。
     fn supports_stream_edit(&self) -> bool {
         false
@@ -811,7 +916,6 @@ impl HostAccess for FsHost {
         self.cwd.clone()
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -916,7 +1020,10 @@ mod tests {
         assert!(env.open_documents[1].target);
         assert_eq!(env.open_documents[0].revision, 2);
         assert_eq!(env.open_documents[1].revision, 7);
-        assert_eq!(env.context_options, vec!["current_document", "selection", "open_documents"]);
+        assert_eq!(
+            env.context_options,
+            vec!["current_document", "selection", "open_documents"]
+        );
         assert_eq!(env.workspace.root.as_deref(), Some("/work"));
     }
 

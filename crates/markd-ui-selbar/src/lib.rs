@@ -1,7 +1,7 @@
 //! 选中文字后的轻量快捷工具栏（`selbar`）。
 //!
 //! 视觉与交互按参考网页 `.selbar` 1:1 复刻：胶囊玻璃底、14px 圆角、
-//! 底部小三角箭头、13 个「图标 + 文字」按钮、悬停提示、字体颜色 / 高亮
+//! 底部小三角箭头、14 个「图标 + 文字」按钮、悬停提示、字体颜色 / 高亮
 //! 两个弹出调色板。组件只负责画界面与收集动作，真正的格式化仍由
 //! `markd-ui` 映射到现有编辑器命令。
 
@@ -34,6 +34,8 @@ pub const DEFAULT_MARK_COLOR: [u8; 3] = [0xfd, 0xe6, 0x8a];
 /// 快捷栏产生的动作，由上层映射到现有的编辑器命令。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// P1：✦ AI 入口（打开 AI 选区菜单：改写 / 精简 / 扩写 / 翻译 / 校对 / 解释 / 自定义）。
+    Ai,
     Bold,
     Italic,
     Underline,
@@ -132,6 +134,7 @@ struct Btn {
 
 #[derive(Clone, Copy)]
 enum Icon {
+    Ai,
     Bold,
     Italic,
     Underline,
@@ -200,6 +203,16 @@ pub fn show_in(
     let now = ctx.input(|i| i.time);
 
     let buttons: Vec<Btn> = vec![
+        Btn {
+            label: "✦ AI",
+            tip: "AI 处理选区 · 改写 / 精简 / 扩写 / 翻译 / 校对 / 解释",
+            icon: Icon::Ai,
+            swatch: None,
+            caret: true,
+            palette: None,
+            action: Some(Action::Ai),
+            on: false,
+        },
         Btn {
             label: "清除格式",
             tip: "清除格式 · ⌘\\",
@@ -334,7 +347,7 @@ pub fn show_in(
 
     // 布局：左右 6、上下 5，按钮间 2；三处分隔线各占 1 + 左右 3。
     // 清除格式固定在浮条最左侧，随后才是字符格式 / 列表 / 颜色三组。
-    let sep_after = [0usize, 7usize, 10usize];
+    let sep_after = [1usize, 9usize, 12usize];
     let mut width = 12.0f32;
     for (i, b) in buttons.iter().enumerate() {
         if i > 0 {
@@ -1008,6 +1021,28 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
     // SVG viewBox 是 24×24，线宽按同一比例缩到 16px 图标上。
     let w = sw * rect.width() / 24.0;
     match icon {
+        Icon::Ai => {
+            // 四角星（✦）轮廓 + 右上小星点
+            path(
+                p,
+                rect,
+                fg,
+                &[
+                    (10.0, 4.0),
+                    (11.6, 9.0),
+                    (16.6, 10.6),
+                    (11.6, 12.2),
+                    (10.0, 17.2),
+                    (8.4, 12.2),
+                    (3.4, 10.6),
+                    (8.4, 9.0),
+                    (10.0, 4.0),
+                ],
+                w * 0.9,
+            );
+            path(p, rect, fg, &[(18.2, 3.6), (18.2, 7.2)], w);
+            path(p, rect, fg, &[(16.4, 5.4), (20.0, 5.4)], w);
+        }
         Icon::Bold => {
             path(p, rect, fg, &[(7.0, 5.0), (13.2, 5.0)], w);
             arc(

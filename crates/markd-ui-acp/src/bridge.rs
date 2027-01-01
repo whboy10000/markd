@@ -48,11 +48,7 @@ impl BridgeReply {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_pair(
-    ) -> (
-        Self,
-        std::sync::mpsc::Receiver<Result<String, String>>,
-    ) {
+    pub(crate) fn test_pair() -> (Self, std::sync::mpsc::Receiver<Result<String, String>>) {
         let (tx, rx) = mpsc::channel();
         (Self { tx }, rx)
     }
@@ -790,6 +786,96 @@ fn tools_schema() -> Value {
                 "required": ["base_revision", "ops"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "markd_reveal_range",
+            "description": "滚动定位 Markd 文档并高亮指定块或字符区间。可选 document 切换目标；block 为块下标，start/end 为块源码内字符下标（不含 end）。返回定位后的 document_id、block 与 revision。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": { "type": "string", "description": "可选：目标文档 id、标题、文件名或路径" },
+                    "block": { "type": "integer", "minimum": 0, "description": "块下标；省略时按 start/end 所在块或当前活动块" },
+                    "start": { "type": "integer", "minimum": 0, "description": "可选：块内字符起始下标" },
+                    "end": { "type": "integer", "minimum": 0, "description": "可选：块内字符结束下标（不含）" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_get_outline",
+            "description": "读取 Markd 当前写入目标文档的标题大纲（level/title/line/char_offset/block）与 revision。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": { "type": "string", "description": "可选：目标文档 id、标题、文件名或路径" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_create_document",
+            "description": "新建 Markdown 文档并打开标签页。可提供 title、path（提供时写入磁盘并保存）与初始 markdown；返回新文档的 id、标题、路径、dirty 与 revision。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "可选：文档标题（未提供时取文件名或「未命名」）" },
+                    "path": { "type": "string", "description": "可选：保存路径；省略则新建未保存标签页" },
+                    "markdown": { "type": "string", "description": "可选：初始 Markdown 内容" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_open_document",
+            "description": "打开磁盘上的 Markdown 文档（已打开则切换到该标签页），返回 id、标题、路径、dirty 与 revision。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "要打开的 Markdown 文件路径（绝对路径或相对于当前工作区）" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_save_document",
+            "description": "保存当前目标文档（或 document 指定的已打开文档），返回保存后的路径、dirty 与 revision。未保存的新文档必须先提供路径（另存为）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": { "type": "string", "description": "可选：要保存的文档 id、标题、文件名或路径；省略为当前目标" },
+                    "path": { "type": "string", "description": "可选：未保存文档的另存为路径" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_insert_component",
+            "description": "向文档插入结构化组件（table/mermaid/chart/live_table/code/image/callout）。调用方传结构化 data，宿主生成规范 Markdown 并通过 ChangeSet 写入（需要 base_revision）；after_block 指定插入到该块之后，省略为文末；replace_start/replace_end 可替换已有块。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base_revision": { "type": "integer", "minimum": 0, "description": "必填：变更基于的文档 revision" },
+                    "document": { "type": "string", "description": "可选：目标文档 id、标题、文件名或路径" },
+                    "kind": { "type": "string", "enum": ["table", "mermaid", "chart", "live_table", "code", "image", "callout"], "description": "组件类型" },
+                    "after_block": { "type": "integer", "minimum": 0, "description": "可选：插入到该块之后" },
+                    "replace_start": { "type": "integer", "minimum": 0, "description": "可选：替换起始块下标（含）" },
+                    "replace_end": { "type": "integer", "minimum": 0, "description": "可选：替换结束块下标（含）" },
+                    "data": { "type": "object", "description": "组件结构化参数，例如 table 的 headers/rows、code 的 lang/code、mermaid 的 source、callout 的 kind/text" }
+                },
+                "required": ["base_revision", "kind", "data"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_get_workspace_info",
+            "description": "读取当前工作区信息：根目录、名称、是否 Git 仓库与分支/脏状态、以及已打开文档列表。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "markd_undo_last_change",
+            "description": "撤销最近一次 Agent 写入批次（文档撤销栈一步），返回恢复后的 revision 与 source_hash。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }
     ])
 }
@@ -822,6 +908,18 @@ mod tests {
         assert!(names.contains(&"markd_get_blocks"));
         assert!(names.contains(&"markd_get_selection"));
         assert!(names.contains(&"markd_apply_changeset"));
+        for name in [
+            "markd_reveal_range",
+            "markd_get_outline",
+            "markd_create_document",
+            "markd_open_document",
+            "markd_save_document",
+            "markd_insert_component",
+            "markd_get_workspace_info",
+            "markd_undo_last_change",
+        ] {
+            assert!(names.contains(&name), "missing P1 tool {name}");
+        }
     }
 
     #[test]

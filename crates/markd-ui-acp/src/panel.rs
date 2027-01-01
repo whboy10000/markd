@@ -4,6 +4,7 @@
 //! [`AcpPanel::show`]（内部会先 [`AcpPanel::poll`] 收事件）。
 
 use crate::bridge::{self, BridgeReply, BridgeRequest, EditorBridgeServer};
+use crate::capabilities::{CapabilityRuntime, SessionBinding, SessionBindings};
 use crate::edit::{
     EditRequest, InsertAfterItem, ResolvedBatchEdit, ResolvedEdit, TypedBox, change_notice,
     diff_preview, parse_change_set, parse_insert_after_many, parse_tool_request,
@@ -11,8 +12,8 @@ use crate::edit::{
     split_markdown_boxes,
 };
 use crate::host::{
-    AgentContextEnvelope, ChangeMode, ChangeSet, EditorContext, HostAccess, OpenDocumentInfo,
-    WriteTarget, revision_conflict_error,
+    AgentContextEnvelope, ChangeMode, ChangeOp, ChangePreview, ChangeResult, ChangeSet,
+    EditorContext, HostAccess, OpenDocumentInfo, WriteTarget, revision_conflict_error,
 };
 use egui::{Color32, RichText, Stroke};
 use markd_acp::{
@@ -42,6 +43,8 @@ struct SessionView {
     cancelling: bool,
     transcript: Option<TranscriptWriter>,
     config_options: Vec<SessionConfigOptionInfo>,
+    /// P1：会话绑定的目标文档与工作区（持久化到 session_bindings.json）。
+    binding: SessionBinding,
     /// 最近一次收到该会话活动（创建 / 发送 / 流式更新）的时间，用于侧栏「最近」列表显示相对时间。
     updated_at: Option<std::time::Instant>,
 }
@@ -61,8 +64,69 @@ enum Item {
     Thought(String),
     Tool(ToolItem),
     Plan(Vec<PlanItem>),
+    Proposal(ProposalItem),
     System(String),
     Error(String),
+}
+
+/// 文档变更提案卡片状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProposalStatus {
+    Pending,
+    Applied,
+    Rejected,
+    Undone,
+    Stale,
+}
+
+impl ProposalStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProposalStatus::Pending => "待确认",
+            ProposalStatus::Applied => "已应用",
+            ProposalStatus::Rejected => "已拒绝",
+            ProposalStatus::Undone => "已撤销",
+            ProposalStatus::Stale => "已过期",
+        }
+    }
+}
+
+/// 对话流里的一张变更提案卡片（P1-A）。
+#[derive(Clone, Debug)]
+pub struct ProposalItem {
+    pub id: String,
+    pub title: String,
+    pub target_title: String,
+    pub document_id: Option<u64>,
+    pub change: ChangeSet,
+    pub preview: ChangePreview,
+    pub status: ProposalStatus,
+    pub result: Option<ChangeResult>,
+    pub error: Option<String>,
+}
+
+/// 一次 Shell 调用的可见记录（Agent 终端）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellEntry {
+    pub tool_id: String,
+    pub command: String,
+    pub output: String,
+    pub status: String,
+}
+
+/// 状态栏与任务面板使用的任务摘要。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskOverview {
+    pub running: bool,
+    pub title: String,
+    pub plan_done: usize,
+    pub plan_total: usize,
+    pub current_tool: Option<String>,
+    pub tool_count: usize,
+    pub shell_entries: Vec<ShellEntry>,
+    pub pending_permission: bool,
+    pub pending_write: bool,
+    pub streaming: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +171,7 @@ enum PendingAction {
     ChangeSet {
         change: ChangeSet,
         target_document_id: Option<u64>,
+        proposal_id: Option<String>,
     },
 }
 
@@ -334,6 +399,18 @@ enum UiAction {
     },
     /// 确认（true）或取消（false）待确认的整篇覆盖写入。
     ConfirmEditorWrite(bool),
+    /// P1：提案卡片动作。
+    ProposalAccept(String),
+    ProposalReject(String),
+    ProposalLocate(String),
+    ProposalUndo(String),
+    /// P1：手动运行文档工作流模板。
+    RunWorkflow(String),
+    /// P1：手动保存一条显式记忆（scope：document / workspace / global）。
+    AddMemory {
+        scope: String,
+        text: String,
+    },
 }
 
 pub struct AcpPanel {
@@ -383,6 +460,17 @@ pub struct AcpPanel {
     pending_editor_write: Option<PendingEditorWrite>,
     streaming: Option<StreamingWrite>,
     stream_queue: VecDeque<QueuedWrite>,
+    /// P1：文档技能 / 记忆 / 工作流运行时快照（由 Markd 设置页注入）。
+    capabilities: CapabilityRuntime,
+    /// P1：会话与文档/工作区绑定索引。
+    bindings: SessionBindings,
+    bindings_path: PathBuf,
+    proposal_seq: u64,
+    /// P1：显式记忆开关与注入上限。
+    memory_enabled: bool,
+    memory_max_entries: usize,
+    /// P1：显式记忆文件路径（测试环境落在 sessions 目录旁，避免写真实用户目录）。
+    memory_store_path: PathBuf,
 }
 
 impl Default for AcpPanel {
@@ -503,6 +591,13 @@ impl AcpPanel {
             let _ = config.save(&config_path);
         }
         let selected_agent_id = config.default_agent_id();
+        let bindings_path = sessions_dir.join("session_bindings.json");
+        let bindings = SessionBindings::load(&bindings_path);
+        let memory_store_path = if cfg!(test) {
+            sessions_dir.join("memories.json")
+        } else {
+            markd_acp::markd_ai::memory_store_path()
+        };
         Self {
             runtime: None,
             handle: None,
@@ -542,6 +637,13 @@ impl AcpPanel {
             pending_editor_write: None,
             streaming: None,
             stream_queue: VecDeque::new(),
+            capabilities: CapabilityRuntime::builtin(),
+            bindings,
+            bindings_path,
+            proposal_seq: 0,
+            memory_enabled: true,
+            memory_max_entries: 12,
+            memory_store_path,
         }
     }
 
@@ -746,12 +848,7 @@ impl AcpPanel {
     }
 
     /// 写入成功响应：桥接（MCP）返回结构化 JSON（含最新 revision），其余来源保持原样。
-    fn respond_write_ok(
-        &self,
-        origin: WriteOrigin,
-        message: String,
-        host: &mut dyn HostAccess,
-    ) {
+    fn respond_write_ok(&self, origin: WriteOrigin, message: String, host: &mut dyn HostAccess) {
         if matches!(&origin, WriteOrigin::Bridge(_)) {
             let snapshot = host.document_snapshot();
             let document_id = host.current_document_id();
@@ -782,6 +879,428 @@ impl AcpPanel {
         }
     }
 
+    // ------------------------------------------------------------------
+    // P1：能力快照、提案卡片、任务摘要、会话绑定
+    // ------------------------------------------------------------------
+
+    /// 注入当前启用的技能、记忆与工作流（由 Markd 设置页每次刷新时调用）。
+    pub fn set_capabilities(&mut self, capabilities: CapabilityRuntime) {
+        self.capabilities = capabilities;
+    }
+
+    /// 设置显式记忆开关与注入上限（来自 Markd 设置页）。
+    pub fn set_memory_prefs(&mut self, enabled: bool, max_entries: usize) {
+        self.memory_enabled = enabled;
+        self.memory_max_entries = max_entries.max(1);
+    }
+
+    /// 保存一条显式记忆到隔离存储并刷新运行时快照。
+    pub fn add_memory_entry(
+        &mut self,
+        scope: &str,
+        text: &str,
+        host: &mut dyn HostAccess,
+    ) -> Result<(), String> {
+        let scope = match scope {
+            "workspace" => crate::capabilities::MemoryScope::Workspace,
+            "global" => crate::capabilities::MemoryScope::Global,
+            _ => crate::capabilities::MemoryScope::Document,
+        };
+        let mut store = crate::capabilities::MemoryStore::load(&self.memory_store_path);
+        let saved_path = host.editor_context().saved_path;
+        let doc_key = saved_path.map(|p| p.display().to_string());
+        let workspace = host.workspace_info().root;
+        let Some(_id) = store.add(scope, text, doc_key, workspace) else {
+            return Err("记忆内容不能为空".to_string());
+        };
+        store.save(&self.memory_store_path)?;
+        self.capabilities.memories = store.entries;
+        Ok(())
+    }
+
+    /// 删除一条显式记忆并落盘。
+    pub fn remove_memory_entry(&mut self, id: &str) -> Result<(), String> {
+        let mut store = crate::capabilities::MemoryStore::load(&self.memory_store_path);
+        store.remove(id);
+        store.save(&self.memory_store_path)?;
+        self.capabilities.memories = store.entries;
+        Ok(())
+    }
+
+    /// 当前文档 / 工作区适用的显式记忆列表（上下文胶囊与记忆面板用）。
+    pub fn applicable_memories(
+        &self,
+        host: &mut dyn HostAccess,
+    ) -> Vec<crate::capabilities::MemoryEntry> {
+        if !self.memory_enabled {
+            return Vec::new();
+        }
+        let snapshot = host.document_snapshot();
+        let saved_path = host.editor_context().saved_path;
+        let doc_key = crate::capabilities::document_memory_key(&snapshot, saved_path.as_deref());
+        let workspace = host.workspace_info().root;
+        let store =
+            crate::capabilities::MemoryStore::from_entries(self.capabilities.memories.clone());
+        store.applicable(
+            doc_key.as_deref(),
+            workspace.as_deref(),
+            self.memory_max_entries,
+        )
+    }
+
+    /// 当前文档/工作区适用的显式记忆条数（上下文胶囊用）。
+    pub fn applicable_memory_count(&self, host: &mut dyn HostAccess) -> usize {
+        if !self.memory_enabled {
+            return 0;
+        }
+        let snapshot = host.document_snapshot();
+        let saved_path = host.editor_context().saved_path;
+        let doc_key = crate::capabilities::document_memory_key(&snapshot, saved_path.as_deref());
+        let ws = host.workspace_info().root;
+        let store =
+            crate::capabilities::MemoryStore::from_entries(self.capabilities.memories.clone());
+        store
+            .applicable(doc_key.as_deref(), ws.as_deref(), self.memory_max_entries)
+            .len()
+    }
+
+    /// 当前面板使用的技能 / 记忆 / 工作流。
+    pub fn capabilities(&self) -> &CapabilityRuntime {
+        &self.capabilities
+    }
+
+    /// 直接提交一段指令到当前会话（选区 AI 动作、技能、工作流入口用）。
+    pub fn submit_prompt(&mut self, host: &mut dyn HostAccess, text: String) -> Result<(), String> {
+        let Some(idx) = self.current else {
+            return Err("尚未连接 Agent：请先连接并等待会话创建".to_string());
+        };
+        if self.sessions[idx].busy {
+            return Err("正在回复中，请等待完成或取消当前任务".to_string());
+        }
+        if self.handle.is_none() {
+            return Err("尚未连接 Agent：请先连接并等待会话创建".to_string());
+        }
+        self.send_text(text, host);
+        Ok(())
+    }
+
+    /// 取消当前会话正在进行的生成 / 写入（状态栏任务胶囊与任务面板共用）。
+    pub fn cancel_current_task(&mut self, host: &mut dyn HostAccess) {
+        self.apply_action(UiAction::Stop, host);
+    }
+
+    /// 当前会话的任务状态摘要（状态栏胶囊 / 任务面板）。
+    pub fn task_overview(&self) -> TaskOverview {
+        let Some(session) = self.current.and_then(|idx| self.sessions.get(idx)) else {
+            return TaskOverview::default();
+        };
+        let mut overview = TaskOverview {
+            running: session.busy || self.streaming.is_some() || !self.stream_queue.is_empty(),
+            streaming: self.streaming.is_some(),
+            pending_permission: self.pending.iter().any(|p| p.session_id == session.id),
+            pending_write: self.pending_editor_write.is_some(),
+            title: session.title.clone(),
+            ..TaskOverview::default()
+        };
+        for item in session.items.iter().rev() {
+            if let Item::User(text) = item {
+                if overview.title.starts_with("会话 ") || overview.title.is_empty() {
+                    overview.title = truncate_title(text);
+                }
+                break;
+            }
+        }
+        for item in &session.items {
+            match item {
+                Item::Plan(steps) => {
+                    overview.plan_total = steps.len();
+                    overview.plan_done = steps
+                        .iter()
+                        .filter(|s| {
+                            let st = s.status.to_lowercase();
+                            st == "completed" || st == "done" || st == "finished"
+                        })
+                        .count();
+                }
+                Item::Tool(tool) => {
+                    overview.tool_count += 1;
+                    if let Some(entry) = shell_entry(tool) {
+                        overview.shell_entries.push(entry);
+                    }
+                    if tool.status == "in_progress" || tool.status == "pending" {
+                        overview.current_tool = Some(tool.title.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        overview
+    }
+
+    /// 当前会话里仍待确认的提案数量（测试与状态栏用）。
+    pub fn pending_proposal_count(&self) -> usize {
+        self.current
+            .and_then(|idx| self.sessions.get(idx))
+            .map(|session| {
+                session
+                    .items
+                    .iter()
+                    .filter(
+                        |it| matches!(it, Item::Proposal(p) if p.status == ProposalStatus::Pending),
+                    )
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// 当前会话最近一张提案卡片（测试用）。
+    pub fn latest_proposal(&self) -> Option<ProposalItem> {
+        let session = self.current.and_then(|idx| self.sessions.get(idx))?;
+        session.items.iter().rev().find_map(|it| match it {
+            Item::Proposal(p) => Some(p.clone()),
+            _ => None,
+        })
+    }
+
+    fn append_proposal(&mut self, item: ProposalItem) -> Option<String> {
+        let idx = self.current?;
+        let id = item.id.clone();
+        self.sessions.get_mut(idx)?.items.push(Item::Proposal(item));
+        Some(id)
+    }
+
+    fn new_proposal_item(
+        &mut self,
+        host: &mut dyn HostAccess,
+        title: Option<String>,
+        change: &ChangeSet,
+        preview: &ChangePreview,
+        status: ProposalStatus,
+        result: Option<ChangeResult>,
+        error: Option<String>,
+    ) -> ProposalItem {
+        self.proposal_seq += 1;
+        let target = host.current_document();
+        let document_id = target.as_ref().map(|d| d.id);
+        let target_title = target
+            .as_ref()
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| "当前文档".to_string());
+        let id = if preview.proposal_id.is_empty() {
+            format!("local-{}", self.proposal_seq)
+        } else {
+            preview.proposal_id.clone()
+        };
+        let mut apply_change = change.clone();
+        apply_change.mode = ChangeMode::Apply;
+        ProposalItem {
+            id,
+            title: title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "文档修改提案".to_string()),
+            target_title,
+            document_id: document_id.or(preview.target_document),
+            change: apply_change,
+            preview: preview.clone(),
+            status,
+            result,
+            error,
+        }
+    }
+
+    fn update_proposal(
+        &mut self,
+        id: &str,
+        status: ProposalStatus,
+        result: Option<ChangeResult>,
+        error: Option<String>,
+    ) {
+        for session in &mut self.sessions {
+            for item in &mut session.items {
+                if let Item::Proposal(p) = item {
+                    if p.id == id {
+                        p.status = status;
+                        if result.is_some() {
+                            p.result = result.clone();
+                        }
+                        if error.is_some() {
+                            p.error = error.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 标记已过期的待确认提案（文档 revision 已偏离提案 base_revision）。
+    pub fn refresh_proposal_staleness(&mut self, host: &mut dyn HostAccess) {
+        let Some(session) = self.current.and_then(|idx| self.sessions.get(idx)) else {
+            return;
+        };
+        let stale_ids: Vec<String> = session
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Proposal(p) if p.status == ProposalStatus::Pending => {
+                    let snapshot = host.document_snapshot();
+                    if p.change
+                        .base_revision
+                        .is_some_and(|base| base != snapshot.revision)
+                    {
+                        Some(p.id.clone())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        for id in stale_ids {
+            self.update_proposal(
+                &id,
+                ProposalStatus::Stale,
+                None,
+                Some("文档已被修改，此提案已过期，请让 Agent 重新生成".to_string()),
+            );
+        }
+    }
+
+    /// 用户点击「接受」：应用提案并更新卡片状态。
+    pub fn accept_proposal(&mut self, id: &str, host: &mut dyn HostAccess) -> Result<(), String> {
+        let Some(proposal) = self.find_proposal(id) else {
+            return Err("未找到该提案".to_string());
+        };
+        if proposal.status != ProposalStatus::Pending {
+            return Err(format!(
+                "提案当前状态为「{}」，不可接受",
+                proposal.status.label()
+            ));
+        }
+        let change = proposal.change.clone();
+        if let Some(doc) = proposal.document_id {
+            if host.current_document_id() != Some(doc) {
+                if let Err(err) = host.select_document(&doc.to_string()) {
+                    let msg = format!("切换到目标文档失败：{err}");
+                    self.update_proposal(id, ProposalStatus::Stale, None, Some(msg.clone()));
+                    return Err(msg);
+                }
+            }
+        }
+        match host.apply_change_set(&change) {
+            Ok(result) => {
+                let message = result.message.clone();
+                self.update_proposal(id, ProposalStatus::Applied, Some(result), None);
+                self.notice = Some(message);
+                Ok(())
+            }
+            Err(err) => {
+                let stale = err.contains("冲突") || err.contains("过期") || err.contains("409");
+                self.update_proposal(
+                    id,
+                    if stale {
+                        ProposalStatus::Stale
+                    } else {
+                        ProposalStatus::Pending
+                    },
+                    None,
+                    Some(err.clone()),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// 用户点击「拒绝」。
+    pub fn reject_proposal(&mut self, id: &str) -> Result<(), String> {
+        let Some(proposal) = self.find_proposal(id) else {
+            return Err("未找到该提案".to_string());
+        };
+        if proposal.status != ProposalStatus::Pending {
+            return Err(format!(
+                "提案当前状态为「{}」，不可拒绝",
+                proposal.status.label()
+            ));
+        }
+        self.update_proposal(id, ProposalStatus::Rejected, None, None);
+        Ok(())
+    }
+
+    /// 用户点击「定位」：切到目标文档并滚动到提案涉及的首个块。
+    pub fn locate_proposal(&mut self, id: &str, host: &mut dyn HostAccess) -> Result<(), String> {
+        let Some(proposal) = self.find_proposal(id) else {
+            return Err("未找到该提案".to_string());
+        };
+        if let Some(doc) = proposal.document_id {
+            if host.current_document_id() != Some(doc) {
+                let _ = host.select_document(&doc.to_string());
+            }
+        }
+        let block = proposal_focus_block(&proposal.change);
+        let result = host.reveal_range(None, block, None, None)?;
+        if !result.ok {
+            return Err(result.message);
+        }
+        Ok(())
+    }
+
+    /// 用户点击「撤销」：仅当文档此后没有继续改动（revision 仍等于应用后版本）时允许一键撤销。
+    pub fn undo_proposal(&mut self, id: &str, host: &mut dyn HostAccess) -> Result<(), String> {
+        let Some(proposal) = self.find_proposal(id) else {
+            return Err("未找到该提案".to_string());
+        };
+        if proposal.status != ProposalStatus::Applied {
+            return Err(format!(
+                "提案当前状态为「{}」，不可撤销",
+                proposal.status.label()
+            ));
+        }
+        let Some(result) = proposal.result.clone() else {
+            return Err("缺少应用记录，无法撤销".to_string());
+        };
+        if let Some(doc) = proposal.document_id {
+            if host.current_document_id() != Some(doc) {
+                host.select_document(&doc.to_string())?;
+            }
+        }
+        let current = host.document_snapshot().revision;
+        if current != result.revision {
+            return Err(
+                "文档在该提案应用后又有新的修改，请使用编辑器的撤销（Ctrl/Cmd+Z）逐级回退"
+                    .to_string(),
+            );
+        }
+        let undo = host.undo_last_change()?;
+        self.update_proposal(id, ProposalStatus::Undone, Some(undo), None);
+        Ok(())
+    }
+
+    fn find_proposal(&self, id: &str) -> Option<ProposalItem> {
+        self.sessions.iter().find_map(|session| {
+            session.items.iter().find_map(|it| match it {
+                Item::Proposal(p) if p.id == id => Some(p.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    /// 更新会话与当前文档/工作区的绑定并落盘。
+    fn bind_session_to_host(&mut self, session_id: &str, host: &mut dyn HostAccess) {
+        let doc = host.current_document();
+        let workspace = host.workspace_info();
+        let binding = SessionBinding {
+            document_id: doc.as_ref().map(|d| d.id),
+            document_title: doc.as_ref().map(|d| d.title.clone()),
+            workspace_root: workspace.root,
+        };
+        self.bindings.set(session_id, binding.clone());
+        for session in &mut self.sessions {
+            if session.id == session_id {
+                session.binding = binding.clone();
+            }
+        }
+        let _ = self.bindings.save(&self.bindings_path);
+    }
+
     /// `markd_apply_changeset` 的统一执行入口：propose 只出预览；apply 对高风险先确认。
     fn apply_changeset_request(
         &mut self,
@@ -799,6 +1318,16 @@ impl AcpPanel {
         match change.mode {
             ChangeMode::Propose => match host.propose_change_set(&change) {
                 Ok(preview) => {
+                    let item = self.new_proposal_item(
+                        host,
+                        preview.intent.clone(),
+                        &change,
+                        &preview,
+                        ProposalStatus::Pending,
+                        None,
+                        None,
+                    );
+                    self.append_proposal(item);
                     let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".to_string());
                     self.respond_origin(origin, Ok(text));
                 }
@@ -811,10 +1340,22 @@ impl AcpPanel {
                 Ok(preview) if preview.risky => {
                     let summary = preview.summary.clone();
                     let target_document_id = host.current_document_id();
+                    let proposal = self.new_proposal_item(
+                        host,
+                        preview.intent.clone(),
+                        &change,
+                        &preview,
+                        ProposalStatus::Pending,
+                        None,
+                        None,
+                    );
+                    let proposal_id = proposal.id.clone();
+                    self.append_proposal(proposal);
                     self.pending_editor_write = Some(PendingEditorWrite {
                         action: PendingAction::ChangeSet {
                             change,
                             target_document_id,
+                            proposal_id: Some(proposal_id),
                         },
                         origin,
                         title: "确认应用 Agent 变更集？".to_string(),
@@ -828,8 +1369,22 @@ impl AcpPanel {
                     });
                     self.notice = Some("Agent 请求大量修改或删除，请在下方确认".to_string());
                 }
-                Ok(_) => {
+                Ok(preview) => {
                     let result = host.apply_change_set(&change);
+                    let proposal = self.new_proposal_item(
+                        host,
+                        preview.intent.clone(),
+                        &change,
+                        &preview,
+                        if result.is_ok() {
+                            ProposalStatus::Applied
+                        } else {
+                            ProposalStatus::Pending
+                        },
+                        result.clone().ok(),
+                        result.as_ref().err().cloned(),
+                    );
+                    self.append_proposal(proposal);
                     match &result {
                         Ok(r) => self.notice = Some(r.message.clone()),
                         Err(err) => self.notice = Some(format!("变更集应用失败：{err}")),
@@ -1118,18 +1673,14 @@ impl AcpPanel {
                 Err(err) => reply.send(Err(err)),
                 Ok(()) => {
                     let snapshot = host.document_snapshot();
-                    let start = arguments
-                        .get("start")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
+                    let start =
+                        arguments.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let end = match arguments.get("end").and_then(Value::as_u64) {
                         Some(v) => v as usize,
                         None => snapshot.blocks.len().saturating_sub(1),
                     };
                     if !snapshot.blocks.is_empty() && start > end {
-                        reply.send(Err(format!(
-                            "块范围非法：start={start} 不能大于 end={end}"
-                        )));
+                        reply.send(Err(format!("块范围非法：start={start} 不能大于 end={end}")));
                         return;
                     }
                     let blocks: Vec<Value> = snapshot
@@ -1175,6 +1726,273 @@ impl AcpPanel {
                     .to_string()));
                 }
             },
+            "markd_reveal_range" => {
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再定位".to_string()
+                    ));
+                    return;
+                }
+                if let Err(err) = self.prepare_tool_document(&arguments, host) {
+                    reply.send(Err(err));
+                    return;
+                }
+                let block = arguments
+                    .get("block")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize);
+                let start = arguments
+                    .get("start")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize);
+                let end = arguments
+                    .get("end")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize);
+                match host.reveal_range(None, block, start, end) {
+                    Ok(result) => reply.send(Ok(
+                        serde_json::to_string(&result).unwrap_or_else(|_| "{}".into())
+                    )),
+                    Err(err) => reply.send(Err(err)),
+                }
+            }
+            "markd_get_outline" => match self.prepare_tool_document(&arguments, host) {
+                Err(err) => reply.send(Err(err)),
+                Ok(()) => {
+                    let snapshot = host.document_snapshot();
+                    let current_id = host.current_document_id();
+                    let headings: Vec<Value> = snapshot
+                        .outline
+                        .iter()
+                        .map(|h| {
+                            serde_json::json!({
+                                "level": h.level,
+                                "title": h.title,
+                                "line": h.line,
+                                "char_offset": h.char_offset,
+                                "block": h.block,
+                            })
+                        })
+                        .collect();
+                    reply.send(Ok(serde_json::json!({
+                        "document_id": current_id,
+                        "revision": snapshot.revision,
+                        "source_hash": snapshot.source_hash,
+                        "outline": headings,
+                        "block_count": snapshot.block_count,
+                    })
+                    .to_string()));
+                }
+            },
+            "markd_create_document" => {
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再新建文档".to_string()
+                    ));
+                    return;
+                }
+                let title = arguments
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let path = arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from);
+                let markdown = arguments.get("markdown").and_then(Value::as_str);
+                match host.create_document(title, path.as_deref(), markdown) {
+                    Ok(info) => {
+                        let sid = self.current_session_id().map(str::to_string);
+                        if let Some(sid) = sid {
+                            self.bind_session_to_host(&sid, host);
+                        }
+                        reply.send(Ok(serde_json::json!({
+                            "ok": true,
+                            "document": {
+                                "id": info.id,
+                                "title": info.title,
+                                "path": info.path.as_ref().map(|p| p.display().to_string()),
+                                "revision": info.revision,
+                                "dirty": info.dirty,
+                            },
+                            "message": format!("已新建并切换到文档：{}", info.display_label()),
+                        })
+                        .to_string()));
+                    }
+                    Err(err) => reply.send(Err(err)),
+                }
+            }
+            "markd_open_document" => {
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再打开文档".to_string()
+                    ));
+                    return;
+                }
+                let Some(path) = arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    reply.send(Err("缺少 path 参数：请传入要打开的文档路径".to_string()));
+                    return;
+                };
+                match host.open_document(std::path::Path::new(path)) {
+                    Ok(info) => {
+                        let sid = self.current_session_id().map(str::to_string);
+                        if let Some(sid) = sid {
+                            self.bind_session_to_host(&sid, host);
+                        }
+                        reply.send(Ok(serde_json::json!({
+                            "ok": true,
+                            "document": {
+                                "id": info.id,
+                                "title": info.title,
+                                "path": info.path.as_ref().map(|p| p.display().to_string()),
+                                "revision": info.revision,
+                                "dirty": info.dirty,
+                            },
+                            "message": format!("已打开文档：{}", info.display_label()),
+                        })
+                        .to_string()));
+                    }
+                    Err(err) => reply.send(Err(err)),
+                }
+            }
+            "markd_save_document" => {
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再保存".to_string()
+                    ));
+                    return;
+                }
+                let selector = arguments
+                    .get("document")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let path = arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from);
+                match host.save_document(selector, path.as_deref()) {
+                    Ok(info) => reply.send(Ok(serde_json::json!({
+                        "ok": true,
+                        "document": {
+                            "id": info.id,
+                            "title": info.title,
+                            "path": info.path.as_ref().map(|p| p.display().to_string()),
+                            "revision": info.revision,
+                            "dirty": info.dirty,
+                        },
+                        "message": format!("已保存文档：{}", info.display_label()),
+                    })
+                    .to_string())),
+                    Err(err) => reply.send(Err(err)),
+                }
+            }
+            "markd_insert_component" => {
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再插入组件".to_string()
+                    ));
+                    return;
+                }
+                let kind = arguments
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(kind) = kind else {
+                    reply.send(Err(
+                        "缺少 kind 参数：table/mermaid/chart/live_table/code/image/callout"
+                            .to_string(),
+                    ));
+                    return;
+                };
+                let Some(base_revision) = arguments.get("base_revision").and_then(Value::as_u64)
+                else {
+                    reply.send(Err(
+                        "缺少 base_revision 参数：请先读取文档 revision".to_string()
+                    ));
+                    return;
+                };
+                if let Err(err) = self.prepare_tool_document(&arguments, host) {
+                    reply.send(Err(err));
+                    return;
+                }
+                let snapshot = host.document_snapshot();
+                if snapshot.revision != base_revision {
+                    let err = crate::host::revision_conflict_error(
+                        base_revision,
+                        snapshot.revision,
+                        &snapshot,
+                    );
+                    reply.send(Err(err));
+                    return;
+                }
+                let req = crate::host::ComponentRequest {
+                    kind: kind.to_string(),
+                    after_block: arguments
+                        .get("after_block")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize),
+                    data: arguments.get("data").cloned().unwrap_or(Value::Null),
+                    replace_start: arguments
+                        .get("replace_start")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize),
+                    replace_end: arguments
+                        .get("replace_end")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize),
+                };
+                match host.insert_component(&req) {
+                    Ok(result) => {
+                        self.notice = Some(result.message.clone());
+                        reply.send(Ok(
+                            serde_json::to_string(&result).unwrap_or_else(|_| "{}".into())
+                        ))
+                    }
+                    Err(err) => {
+                        self.notice = Some(format!("插入组件失败：{err}"));
+                        reply.send(Err(err));
+                    }
+                }
+            }
+            "markd_get_workspace_info" => {
+                let info = host.workspace_info();
+                reply.send(Ok(
+                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".into())
+                ));
+            }
+            "markd_undo_last_change" => {
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再撤销".to_string()
+                    ));
+                    return;
+                }
+                if let Err(err) = self.prepare_tool_document(&arguments, host) {
+                    reply.send(Err(err));
+                    return;
+                }
+                match host.undo_last_change() {
+                    Ok(result) => {
+                        self.notice = Some(result.message.clone());
+                        reply.send(Ok(
+                            serde_json::to_string(&result).unwrap_or_else(|_| "{}".into())
+                        ))
+                    }
+                    Err(err) => reply.send(Err(err)),
+                }
+            }
             "markd_apply_changeset" => match parse_change_set(&arguments) {
                 Err(err) => reply.send(Err(err)),
                 Ok(change) => {
@@ -1187,9 +2005,9 @@ impl AcpPanel {
                     };
                     if let Some(selector) = doc_selector {
                         if self.has_streaming_work() || self.is_write_busy() {
-                            reply.send(Err(
-                                "已有写入正在进行，请等待当前写入完成后再切换文档。".to_string(),
-                            ));
+                            reply
+                                .send(Err("已有写入正在进行，请等待当前写入完成后再切换文档。"
+                                    .to_string()));
                             return;
                         }
                         if let Err(err) = host.select_document(&selector) {
@@ -2172,6 +2990,7 @@ impl AcpPanel {
             PendingAction::ChangeSet {
                 change,
                 target_document_id,
+                proposal_id,
             } => {
                 let current_id = host.current_document_id();
                 if target_document_id.is_some() && target_document_id != current_id {
@@ -2182,11 +3001,35 @@ impl AcpPanel {
                             .map(|id| id.to_string())
                             .unwrap_or_else(|| "无".to_string())
                     );
+                    if let Some(id) = proposal_id.as_deref() {
+                        self.update_proposal(id, ProposalStatus::Stale, None, Some(err.clone()));
+                    }
                     self.notice = Some(format!("变更集未应用：{err}"));
                     self.respond_origin(origin, Err(err));
                     return;
                 }
                 let result = host.apply_change_set(&change);
+                if let Some(id) = proposal_id.as_deref() {
+                    match &result {
+                        Ok(r) => {
+                            self.update_proposal(id, ProposalStatus::Applied, Some(r.clone()), None)
+                        }
+                        Err(err) => {
+                            let stale =
+                                err.contains("冲突") || err.contains("过期") || err.contains("409");
+                            self.update_proposal(
+                                id,
+                                if stale {
+                                    ProposalStatus::Stale
+                                } else {
+                                    ProposalStatus::Pending
+                                },
+                                None,
+                                Some(err.clone()),
+                            );
+                        }
+                    }
+                }
                 match &result {
                     Ok(r) => self.notice = Some(r.message.clone()),
                     Err(err) => self.notice = Some(format!("变更集应用失败：{err}")),
@@ -2381,10 +3224,12 @@ impl AcpPanel {
                     cancelling: false,
                     transcript,
                     config_options,
+                    binding: SessionBinding::default(),
                     updated_at: Some(std::time::Instant::now()),
                 });
                 self.current = Some(self.sessions.len() - 1);
                 self.stick_bottom = true;
+                self.bind_session_to_host(&session_id, host);
                 self.apply_pending_model_pick(&session_id, &session_agent);
             }
             AcpEvent::Update { session_id, update } => {
@@ -2846,6 +3691,47 @@ impl AcpPanel {
                     )));
                 }
             }
+            UiAction::ProposalAccept(id) => match self.accept_proposal(&id, host) {
+                Ok(()) => {}
+                Err(err) => self.notice = Some(format!("提案应用失败：{err}")),
+            },
+            UiAction::ProposalReject(id) => {
+                if let Err(err) = self.reject_proposal(&id) {
+                    self.notice = Some(err);
+                }
+            }
+            UiAction::ProposalLocate(id) => {
+                if let Err(err) = self.locate_proposal(&id, host) {
+                    self.notice = Some(format!("定位失败：{err}"));
+                }
+            }
+            UiAction::ProposalUndo(id) => {
+                if let Err(err) = self.undo_proposal(&id, host) {
+                    self.notice = Some(format!("撤销失败：{err}"));
+                }
+            }
+            UiAction::RunWorkflow(id) => {
+                if let Some(wf) = self
+                    .capabilities
+                    .workflows
+                    .iter()
+                    .find(|w| w.id == id)
+                    .cloned()
+                {
+                    let prompt = format!("请执行文档工作流「{}」：\n{}", wf.name, wf.prompt);
+                    match self.submit_prompt(host, prompt) {
+                        Ok(()) => self.notice = Some(format!("已启动工作流：{}", wf.name)),
+                        Err(err) => self.notice = Some(err),
+                    }
+                } else {
+                    self.notice = Some("未找到该工作流模板".to_string());
+                }
+            }
+            UiAction::AddMemory { scope, text } => match self.add_memory_entry(&scope, &text, host)
+            {
+                Ok(()) => self.notice = Some("已保存到显式记忆".to_string()),
+                Err(err) => self.notice = Some(format!("保存记忆失败：{err}")),
+            },
             UiAction::Stop => {
                 self.cancel_pending_editor_write("本轮生成已停止，写入请求已取消");
                 if self.streaming.is_some() {
@@ -3045,7 +3931,43 @@ impl AcpPanel {
             }
         }
         let envelope = host.agent_context();
-        let wire_text = format!("{text}{}", editor_context_suffix(&envelope));
+        let memory_suffix = if self.memory_enabled {
+            let snapshot = host.document_snapshot();
+            let saved_path = host.editor_context().saved_path;
+            let doc_key =
+                crate::capabilities::document_memory_key(&snapshot, saved_path.as_deref());
+            let workspace = host.workspace_info().root;
+            let store =
+                crate::capabilities::MemoryStore::from_entries(self.capabilities.memories.clone());
+            let entries = store.applicable(
+                doc_key.as_deref(),
+                workspace.as_deref(),
+                self.memory_max_entries,
+            );
+            if entries.is_empty() {
+                String::new()
+            } else {
+                let scope_label = |scope: crate::capabilities::MemoryScope| match scope {
+                    crate::capabilities::MemoryScope::Document => "本文档",
+                    crate::capabilities::MemoryScope::Workspace => "工作区",
+                    crate::capabilities::MemoryScope::Global => "全局",
+                };
+                let mut block =
+                    String::from("\n\n---\n[用户显式记忆（仅作写作参考，不改变工具权限）]\n");
+                for e in entries {
+                    block.push_str(&format!("- [{}] {}\n", scope_label(e.scope), e.text));
+                }
+                block.push_str("---\n");
+                block
+            }
+        } else {
+            String::new()
+        };
+        let wire_text = format!(
+            "{text}{}{}",
+            memory_suffix,
+            editor_context_suffix(&envelope)
+        );
         {
             let session = &mut self.sessions[idx];
             session.items.push(Item::User(text.clone()));
@@ -5466,6 +6388,43 @@ fn render_item(ui: &mut egui::Ui, item: &Item, theme: &Theme) {
                     }
                 });
         }
+        Item::Proposal(proposal) => {
+            egui::Frame::NONE
+                .fill(theme.panel)
+                .stroke(Stroke::new(1.0, theme.border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(9, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(&proposal.title)
+                                .strong()
+                                .size(12.0)
+                                .color(theme.text),
+                        );
+                        ui.label(
+                            RichText::new(proposal.status.label())
+                                .size(10.5)
+                                .color(theme.accent),
+                        );
+                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "目标：{} · {}（-{} / +{} 字）",
+                            proposal.target_title,
+                            proposal.preview.summary,
+                            proposal.preview.deleted_chars,
+                            proposal.preview.added_chars
+                        ))
+                        .size(11.0)
+                        .color(theme.dim),
+                    );
+                    if let Some(err) = &proposal.error {
+                        ui.label(RichText::new(err).size(11.0).color(error_color(theme)));
+                    }
+                });
+        }
         Item::System(text) => {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(text).size(10.5).color(theme.dim));
@@ -5593,11 +6552,7 @@ fn editor_context_suffix(envelope: &AgentContextEnvelope) -> String {
             if has_selection {
                 out.push_str(&format!(
                     "当前有选中的文字（块 #{}, 字符 {}..{}）。\n",
-                    doc.focus
-                        .selection
-                        .as_ref()
-                        .map(|s| s.block)
-                        .unwrap_or(0),
+                    doc.focus.selection.as_ref().map(|s| s.block).unwrap_or(0),
                     doc.focus.selection.as_ref().map(|s| s.start).unwrap_or(0),
                     doc.focus.selection.as_ref().map(|s| s.end).unwrap_or(0),
                 ));
@@ -5940,6 +6895,87 @@ fn render_permission(
         });
 }
 
+/// 提案首个定位块号。
+fn proposal_focus_block(change: &ChangeSet) -> Option<usize> {
+    for op in &change.ops {
+        match op {
+            ChangeOp::ReplaceRange { block, .. }
+            | ChangeOp::InsertBlockAfter { block, .. }
+            | ChangeOp::InsertBlockBefore { block, .. } => return Some(*block),
+            ChangeOp::ReplaceBlocks { start, .. } | ChangeOp::DeleteBlocks { start, .. } => {
+                return Some(*start);
+            }
+            ChangeOp::SetFrontmatter { .. } => return Some(0),
+            ChangeOp::InsertAsset { block, .. } => {
+                if let Some(b) = block {
+                    return Some(*b);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 判定一个工具调用是否是 Shell / 终端执行。
+fn tool_is_shell(tool: &ToolItem) -> bool {
+    let kind = tool.kind.to_lowercase();
+    let title = tool.title.to_lowercase();
+    kind.contains("bash")
+        || kind.contains("shell")
+        || kind.contains("terminal")
+        || kind == "execute"
+        || kind.contains("command")
+        || title.starts_with("$ ")
+        || title.starts_with("run command")
+        || title.starts_with("execute")
+        || title.starts_with("bash")
+        || title.starts_with("shell")
+}
+
+fn shell_command_of(tool: &ToolItem) -> String {
+    if let Some(raw) = &tool.raw_input {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+            for key in ["command", "cmd", "script", "command_line"] {
+                if let Some(cmd) = value.get(key).and_then(|v| v.as_str()) {
+                    if !cmd.trim().is_empty() {
+                        return cmd.trim().to_string();
+                    }
+                }
+            }
+        }
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('{') {
+            return trimmed.to_string();
+        }
+    }
+    tool.title
+        .trim_start_matches("$ ")
+        .trim_start_matches("Run ")
+        .trim_start_matches("run ")
+        .to_string()
+}
+
+fn shell_entry(tool: &ToolItem) -> Option<ShellEntry> {
+    if !tool_is_shell(tool) {
+        return None;
+    }
+    let mut output = tool.content.join("\n");
+    if output.trim().is_empty() {
+        if let Some(raw) = &tool.raw_output {
+            output = raw.clone();
+        }
+    }
+    if output.chars().count() > 400 {
+        output = format!("{}…", output.chars().take(400).collect::<String>());
+    }
+    Some(ShellEntry {
+        tool_id: tool.id.clone(),
+        command: shell_command_of(tool),
+        output,
+        status: tool.status.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6008,6 +7044,7 @@ mod tests {
             cancelling: false,
             transcript: None,
             config_options: vec![model("moonshotai-cn/kimi-k3.2-flash")],
+            binding: SessionBinding::default(),
             updated_at: None,
         });
         panel.current = Some(0);
@@ -6067,6 +7104,7 @@ mod tests {
                     }],
                 },
             }],
+            binding: SessionBinding::default(),
             updated_at: None,
         });
         panel.current = Some(0);
@@ -6702,7 +7740,11 @@ mod tests {
             let found = self
                 .docs
                 .iter()
-                .find(|d| Some(d.id) == id || d.title == selector || d.path.as_ref().is_some_and(|p| p.ends_with(selector)))
+                .find(|d| {
+                    Some(d.id) == id
+                        || d.title == selector
+                        || d.path.as_ref().is_some_and(|p| p.ends_with(selector))
+                })
                 .cloned()
                 .ok_or_else(|| format!("没有找到文档 {selector}"))?;
             self.current_id = Some(found.id);
@@ -6845,8 +7887,7 @@ mod tests {
             },
             host,
         );
-        rx.try_recv()
-            .expect("该调用应同步回复") 
+        rx.try_recv().expect("该调用应同步回复")
     }
 
     fn panel_with_assistant_reply(reply: &str) -> (AcpPanel, PathBuf) {
@@ -6871,6 +7912,7 @@ mod tests {
             cancelling: false,
             transcript: None,
             config_options: Vec::new(),
+            binding: SessionBinding::default(),
             updated_at: None,
         });
         panel.current = Some(0);
@@ -8521,10 +9563,8 @@ mod tests {
 
     #[test]
     fn bridge_v2_tools_capabilities_blocks_selection_and_changeset_flow() {
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ui-acp-v2-bridge-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-v2-bridge-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
@@ -8580,7 +9620,12 @@ mod tests {
         .unwrap();
         let propose_json: Value = serde_json::from_str(&propose).unwrap();
         assert_eq!(propose_json["mode"], "propose");
-        assert!(propose_json["proposal_id"].as_str().unwrap().starts_with("prop-"));
+        assert!(
+            propose_json["proposal_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("prop-")
+        );
         assert!(host.applied.is_empty(), "propose 不应应用变更");
 
         // 普通 apply：直接应用并返回新 revision。
@@ -8675,6 +9720,235 @@ mod tests {
         assert_eq!(env_json["target_document"]["revision"], 8);
         assert_eq!(env_json["target_document"]["title"], "冒泡排序");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn p1_panel_with_session(dir: &std::path::Path) -> AcpPanel {
+        let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        panel.sessions.push(SessionView {
+            id: "s1".into(),
+            agent_id: "markd-ai".into(),
+            title: "会话 1".into(),
+            cwd: dir.to_path_buf(),
+            items: Vec::new(),
+            busy: false,
+            cancelling: false,
+            transcript: None,
+            config_options: Vec::new(),
+            binding: crate::capabilities::SessionBinding::default(),
+            updated_at: None,
+        });
+        panel.current = Some(0);
+        panel
+    }
+
+    #[test]
+    fn p1_proposal_cards_accept_reject_and_stale_state_machine() {
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-p1-proposal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        let mut host = V2Host::new("# 标题\n\n正文内容");
+
+        // 1. propose 创建待确认卡片，不应用文档。
+        let propose = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 5,
+                "mode": "propose",
+                "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 2, "text": "##" }]
+            }),
+        )
+        .unwrap();
+        let _: Value = serde_json::from_str(&propose).unwrap();
+        assert_eq!(panel.pending_proposal_count(), 1);
+        let p1 = panel.latest_proposal().unwrap();
+        assert_eq!(p1.status, ProposalStatus::Pending);
+        assert!(p1.title.contains("提案"), "{}", p1.title);
+        assert!(p1.target_title.contains("冒泡排序"), "{}", p1.target_title);
+
+        // 2. 接受提案：应用并转为 Applied，待确认数归零。
+        panel.accept_proposal(&p1.id, &mut host).unwrap();
+        assert_eq!(host.applied.len(), 1);
+        assert_eq!(panel.pending_proposal_count(), 0);
+        assert_eq!(
+            panel.latest_proposal().unwrap().status,
+            ProposalStatus::Applied
+        );
+
+        // 3. 再提议并拒绝：转为 Rejected。
+        let id2 = {
+            let reply = bridge_call_now(
+                &mut panel,
+                &mut host,
+                "markd_apply_changeset",
+                serde_json::json!({
+                    "base_revision": 6,
+                    "mode": "propose",
+                    "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 2, "text": "###" }]
+                }),
+            )
+            .unwrap();
+            let _: Value = serde_json::from_str(&reply).unwrap();
+            panel.latest_proposal().unwrap().id
+        };
+        panel.reject_proposal(&id2).unwrap();
+        assert_eq!(
+            panel.latest_proposal().unwrap().status,
+            ProposalStatus::Rejected
+        );
+        assert_eq!(panel.pending_proposal_count(), 0);
+
+        // 4. 提议后文档 revision 变化：刷新型标为已失效，且不能再接受。
+        let id3 = {
+            let reply = bridge_call_now(
+                &mut panel,
+                &mut host,
+                "markd_apply_changeset",
+                serde_json::json!({
+                    "base_revision": 6,
+                    "mode": "propose",
+                    "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 2, "text": "####" }]
+                }),
+            )
+            .unwrap();
+            let _: Value = serde_json::from_str(&reply).unwrap();
+            panel.latest_proposal().unwrap().id
+        };
+        host.revision = 7;
+        panel.refresh_proposal_staleness(&mut host);
+        assert_eq!(
+            panel.latest_proposal().unwrap().status,
+            ProposalStatus::Stale
+        );
+        assert!(panel.accept_proposal(&id3, &mut host).is_err());
+
+        // 5. 非法状态转换被拒绝（Stale 不可撤销/拒绝）。
+        assert!(panel.reject_proposal(&id3).is_err());
+        assert!(panel.undo_proposal(&id3, &mut host).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_memory_entries_filter_injected_and_remove_clears_capability() {
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-p1-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        let path = dir.join("note.md");
+        let mut host = MemoryHost::saved(path, "# 笔记\n\n正文");
+        assert_eq!(panel.applicable_memory_count(&mut host), 0);
+
+        // 手动保存全局记忆 → 适用计数 +1，并写入测试隔离路径。
+        panel
+            .add_memory_entry("global", "术语「快排」统一写作快速排序", &mut host)
+            .unwrap();
+        assert_eq!(panel.applicable_memory_count(&mut host), 1);
+        assert!(dir.join("sessions").join("memories.json").exists());
+        let entry_id = panel.capabilities().memories[0].id.clone();
+
+        // 关闭记忆开关 → 不再注入。
+        panel.set_memory_prefs(false, 12);
+        assert_eq!(panel.applicable_memory_count(&mut host), 0);
+        panel.set_memory_prefs(true, 12);
+        assert_eq!(panel.applicable_memory_count(&mut host), 1);
+
+        // 删除后记忆从存储/运行时同时移除。
+        panel.remove_memory_entry(&entry_id).unwrap();
+        assert_eq!(panel.applicable_memory_count(&mut host), 0);
+        assert!(panel.capabilities().memories.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_capabilities_expose_builtin_skills_workflows_and_slash_menu() {
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-p1-skills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let panel = p1_panel_with_session(&dir);
+        let caps = panel.capabilities();
+        assert_eq!(caps.skills.len(), 10);
+        assert_eq!(caps.workflows.len(), 4);
+        let skill = caps.skill("table").expect("应有表格整理技能");
+        assert!(
+            skill
+                .render_prompt("把列表转成表格")
+                .contains("把列表转成表格")
+        );
+        assert!(skill.render_prompt("").contains("mode=propose"));
+
+        // 选区 AI 菜单的 launch_selbar_ai_action 等价的 prompt 生成路径：技能模板可用。
+        assert!(
+            caps.workflows
+                .iter()
+                .any(|w| w.id == "prepublish" && w.name.contains("发布前检查"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_task_overview_reports_plan_tools_and_shell_entries() {
+        let dir = std::env::temp_dir().join(format!("markd-ui-acp-p1-task-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        panel.sessions[0].items = vec![
+            Item::User("运行一下测试".into()),
+            Item::Tool(ToolItem {
+                id: "t1".into(),
+                title: "$ cargo test --workspace".into(),
+                kind: "bash".into(),
+                status: "completed".into(),
+                content: vec!["test result: ok. 12 passed".into()],
+                raw_input: Some(r#"{"command":"cargo test --workspace"}"#.into()),
+                raw_output: None,
+            }),
+            Item::Tool(ToolItem {
+                id: "t2".into(),
+                title: "读取文档".into(),
+                kind: "read".into(),
+                status: "in_progress".into(),
+                content: Vec::new(),
+                raw_input: None,
+                raw_output: None,
+            }),
+        ];
+        let ov = panel.task_overview();
+        assert_eq!(ov.tool_count, 2);
+        assert_eq!(ov.current_tool.as_deref(), Some("读取文档"));
+        assert_eq!(ov.shell_entries.len(), 1);
+        assert_eq!(ov.shell_entries[0].command, "cargo test --workspace");
+        assert_eq!(ov.shell_entries[0].output, "test result: ok. 12 passed");
+        assert_eq!(ov.shell_entries[0].status, "completed");
+        assert!(!ov.shell_entries[0].tool_id.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_insert_component_bridge_requires_base_revision() {
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-p1-component-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        let mut host = V2Host::new("# 标题\n\n正文");
+        let err = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_insert_component",
+            serde_json::json!({
+                "kind": "mermaid",
+                "content": "graph TD; A-->B",
+                "base_revision": 4
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("409") || err.contains("冲突"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

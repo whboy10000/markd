@@ -34,6 +34,150 @@ pub struct MarkdAiSettings {
     pub max_completion_tokens: u32,
     /// 是否启用 provider 原生联网搜索（hosted web_search）。
     pub web_search: bool,
+    /// 写作与审阅偏好（P1）。
+    pub review: ReviewSettings,
+    /// 终端 / Shell 执行策略（P1）。
+    pub shell: ShellSettings,
+    /// 文档技能设置（P1）。
+    pub skills: SkillSettings,
+    /// 显式记忆设置（P1）。
+    pub memory: MemorySettings,
+    /// MCP 连接器（P1）。
+    pub mcp: McpSettings,
+    /// 文档工作流设置（P1）。
+    pub workflows: WorkflowSettings,
+}
+
+/// 写作与审阅偏好。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReviewSettings {
+    pub auto_apply_small: bool,
+    pub max_auto_changed_chars: usize,
+    pub propose_destructive: bool,
+    pub locate_after_apply: bool,
+}
+
+impl Default for ReviewSettings {
+    fn default() -> Self {
+        Self {
+            auto_apply_small: true,
+            max_auto_changed_chars: 2000,
+            propose_destructive: true,
+            locate_after_apply: true,
+        }
+    }
+}
+
+/// 终端执行策略。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ShellSettings {
+    /// ask / session / workspace / full。
+    pub policy: String,
+    pub allow_in_session: bool,
+    pub block_dangerous: bool,
+}
+
+impl Default for ShellSettings {
+    fn default() -> Self {
+        Self {
+            policy: "ask".to_string(),
+            allow_in_session: true,
+            block_dangerous: true,
+        }
+    }
+}
+
+/// 文档技能设置。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SkillSettings {
+    pub disabled: Vec<String>,
+    pub workspace_dir: bool,
+    pub recent: Vec<String>,
+}
+
+impl Default for SkillSettings {
+    fn default() -> Self {
+        Self {
+            disabled: Vec::new(),
+            workspace_dir: true,
+            recent: Vec::new(),
+        }
+    }
+}
+
+/// 记忆设置。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MemorySettings {
+    pub enabled: bool,
+    pub mode: String,
+    pub max_entries: usize,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: "manual_only".to_string(),
+            max_entries: 12,
+        }
+    }
+}
+
+/// 单个 MCP Server 配置。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct McpServerSettings {
+    pub name: String,
+    /// stdio 启动命令；HTTP 连接填 url 时可为空。
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Streamable HTTP URL。
+    pub url: String,
+    pub enabled: bool,
+    /// 只读连接器：仅用于查询资料，不向外部写入。
+    pub readonly: bool,
+}
+
+impl Default for McpServerSettings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            url: String::new(),
+            enabled: true,
+            readonly: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct McpSettings {
+    pub servers: Vec<McpServerSettings>,
+}
+
+/// 文档工作流设置。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkflowSettings {
+    pub run_before_export: bool,
+    pub last_run: Option<String>,
+}
+
+impl Default for WorkflowSettings {
+    fn default() -> Self {
+        Self {
+            run_before_export: false,
+            last_run: None,
+        }
+    }
 }
 
 impl Default for MarkdAiSettings {
@@ -47,6 +191,12 @@ impl Default for MarkdAiSettings {
             context_window: 256_000,
             max_completion_tokens: 4096,
             web_search: true,
+            review: ReviewSettings::default(),
+            shell: ShellSettings::default(),
+            skills: SkillSettings::default(),
+            memory: MemorySettings::default(),
+            mcp: McpSettings::default(),
+            workflows: WorkflowSettings::default(),
         }
     }
 }
@@ -69,6 +219,12 @@ pub fn provider_presets() -> Vec<(&'static str, &'static str, MarkdAiSettings)> 
         context_window: ctx,
         max_completion_tokens: max_out,
         web_search: web,
+        review: ReviewSettings::default(),
+        shell: ShellSettings::default(),
+        skills: SkillSettings::default(),
+        memory: MemorySettings::default(),
+        mcp: McpSettings::default(),
+        workflows: WorkflowSettings::default(),
     };
     vec![
         (
@@ -185,6 +341,21 @@ pub fn acp_sessions_dir() -> PathBuf {
     home_dir().join("acp").join("sessions")
 }
 
+/// 显式记忆存储目录（位于隔离的 Markd agent home 下）。
+pub fn memory_store_path() -> PathBuf {
+    home_dir().join("memory").join("memories.json")
+}
+
+/// 本地导入技能目录（全局）；工作区技能放在 `<workspace>/.markd/skills`。
+pub fn skills_store_dir() -> PathBuf {
+    home_dir().join("skills")
+}
+
+/// 会话与文档/工作区绑定索引。
+pub fn session_bindings_path() -> PathBuf {
+    home_dir().join("session_bindings.json")
+}
+
 fn key_store_file() -> PathBuf {
     home_dir().join("api_key.json")
 }
@@ -229,7 +400,10 @@ impl MarkdAiSettings {
         out.push_str("model_provider = \"markd\"\n");
         out.push_str(&format!("model = \"{}\"\n", toml_escape(&self.model)));
         out.push_str(&format!("name = \"{}\"\n", toml_escape(&self.model)));
-        out.push_str(&format!("context_window = {}\n", self.context_window.max(1024)));
+        out.push_str(&format!(
+            "context_window = {}\n",
+            self.context_window.max(1024)
+        ));
         out.push_str(&format!(
             "max_completion_tokens = {}\n",
             self.max_completion_tokens.max(256)
@@ -240,6 +414,45 @@ impl MarkdAiSettings {
         ));
         // 关闭 xAI 遥测 / 托管配置 / 远端公告与 xAI 专属媒体生成，保证智能体完全由本地配置驱动。
         out.push_str("\n[features]\ntelemetry = false\nmanaged_config = false\nimage_gen = false\nvideo_gen = false\n");
+        // MCP 连接器写入 agent 原生支持的 `[mcp_servers.<name>]` 配置段。
+        for server in &self.mcp.servers {
+            let name = server.name.trim();
+            if name.is_empty() || !server.enabled {
+                continue;
+            }
+            let key = name.replace(
+                |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "-",
+            );
+            if key.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("\n[mcp_servers.{}]\n", key));
+            out.push_str(&format!("enabled = {}\n", server.enabled));
+            if !server.url.trim().is_empty() {
+                out.push_str(&format!("url = \"{}\"\n", toml_escape(server.url.trim())));
+            } else if !server.command.trim().is_empty() {
+                out.push_str(&format!(
+                    "command = \"{}\"\n",
+                    toml_escape(server.command.trim())
+                ));
+                if !server.args.is_empty() {
+                    let args = server
+                        .args
+                        .iter()
+                        .map(|a| format!("\"{}\"", toml_escape(a)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str(&format!("args = [{}]\n", args));
+                }
+            }
+            if !server.env.is_empty() {
+                out.push_str(&format!("\n[mcp_servers.{}.env]\n", key));
+                for (k, v) in &server.env {
+                    out.push_str(&format!("{} = \"{}\"\n", k, toml_escape(v)));
+                }
+            }
+        }
         out
     }
 }
@@ -363,8 +576,7 @@ pub fn ensure_initialized() {
                 !c.markd_ai_only
                     || c.agents.len() != 1
                     || c.agents.first().map(|a| a.id.as_str()) != Some(MARKD_AI_AGENT_ID)
-                    || c.agents.first().map(|a| a.command.clone())
-                        != Some(resolve_agent_command())
+                    || c.agents.first().map(|a| a.command.clone()) != Some(resolve_agent_command())
             })
             .unwrap_or(true),
         Err(_) => true,
@@ -400,7 +612,40 @@ mod tests {
                 web_search: false,
                 ..MarkdAiSettings::default()
             };
-            assert!(off.render_config_toml().contains("supports_backend_search = false"));
+            assert!(
+                off.render_config_toml()
+                    .contains("supports_backend_search = false")
+            );
         }
+    }
+
+    #[test]
+    fn config_toml_writes_enabled_mcp_servers_only() {
+        let mut team = McpServerSettings {
+            name: "team-docs".to_string(),
+            command: "npx".to_string(),
+            args: vec!["-y".to_string(), "@example/mcp".to_string()],
+            ..Default::default()
+        };
+        team.env.insert("TOKEN".to_string(), "abc".to_string());
+        let disabled = McpServerSettings {
+            name: "disabled-one".to_string(),
+            command: "echo".to_string(),
+            enabled: false,
+            ..Default::default()
+        };
+        let settings = MarkdAiSettings {
+            mcp: McpSettings {
+                servers: vec![team, disabled],
+            },
+            ..MarkdAiSettings::default()
+        };
+        let toml = settings.render_config_toml();
+        assert!(toml.contains("[mcp_servers.team-docs]"), "{toml}");
+        assert!(toml.contains("command = \"npx\""), "{toml}");
+        assert!(toml.contains("args = [\"-y\", \"@example/mcp\"]"), "{toml}");
+        assert!(toml.contains("[mcp_servers.team-docs.env]"), "{toml}");
+        assert!(toml.contains("TOKEN = \"abc\""), "{toml}");
+        assert!(!toml.contains("disabled-one"), "{toml}");
     }
 }

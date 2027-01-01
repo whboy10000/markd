@@ -740,6 +740,30 @@ impl MarkdApp {
             Ok(_) => self.status = "已导出 HTML".to_string(),
             Err(e) => self.status = format!("导出失败: {}", e),
         }
+        self.maybe_run_pre_export_workflow();
+    }
+
+    /// P1：设置里开启「导出前运行文档检查工作流」时，导出后打开 MarkdAI 并自动提交
+    /// 「发布前检查」工作流（不阻塞导出产物生成）。
+    pub(super) fn maybe_run_pre_export_workflow(&mut self) {
+        if cfg!(test) {
+            return;
+        }
+        let settings = markd_acp::markd_ai::MarkdAiSettings::load();
+        if !settings.workflows.run_before_export {
+            return;
+        }
+        let Some(wf) = markd_ui_acp::capabilities::builtin_workflows()
+            .into_iter()
+            .find(|w| w.id == "prepublish")
+        else {
+            return;
+        };
+        let prompt = format!("请执行文档工作流「{}」：\n{}", wf.name, wf.prompt);
+        self.markd_ai_auto_prompt = Some(prompt.clone());
+        self.markd_ai_input = prompt;
+        self.markd_ai_focus = true;
+        self.open_markd_ai_tab();
     }
 
     /// 打开 Pandoc 导出弹窗。格式默认值来自设置页，目录与文件名来自当前文档；
@@ -1026,6 +1050,7 @@ impl MarkdApp {
         self.pdf_browser_prompt = false;
         self.pdf.start(request, ctx);
         self.status = "正在生成 PDF…".to_string();
+        self.maybe_run_pre_export_workflow();
     }
 
     pub(super) fn next_theme(&mut self) {

@@ -103,7 +103,8 @@ impl MarkdApp {
         self.markd_ai_settings_error = None;
     }
 
-    /// MarkdAI 模型配置弹窗：预设 / 协议 / 地址 / 模型 / 上下文 / 输出上限 / 原生联网搜索 / API Key。
+    /// MarkdAI 能力中心弹窗：模型与连接 / 写作与审阅 / 技能 / 终端与 Shell / MCP /
+    /// 记忆 / 自动化 / 权限与隐私。
     fn markd_ai_settings_window(&mut self, ctx: &egui::Context) {
         let Some((mut draft, mut key)) = self.markd_ai_settings_draft.take() else {
             return;
@@ -115,124 +116,534 @@ impl MarkdApp {
         let mut save_clicked = false;
         let mut cancel_clicked = false;
 
-        egui::Window::new("MarkdAI 模型配置")
+        egui::Window::new("MarkdAI 能力中心")
             .collapsible(false)
-            .resizable(false)
-            .default_width(470.0)
+            .resizable(true)
+            .default_width(780.0)
+            .default_height(660.0)
             .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.set_width(470.0);
-                ui.spacing_mut().item_spacing.y = 10.0;
-
-                ui.label(egui::RichText::new("服务商预设").size(12.0).color(label_color));
-                let current_name = markd_ai::provider_presets()
-                    .into_iter()
-                    .find(|(id, _, _)| *id == draft.preset)
-                    .map(|(_, name, _)| name)
-                    .unwrap_or("自定义");
-                egui::ComboBox::from_id_salt("markd-ai-preset")
-                    .selected_text(current_name)
-                    .width(430.0)
-                    .show_ui(ui, |ui| {
-                        for (id, name, _) in markd_ai::provider_presets() {
-                            if ui
-                                .selectable_label(draft.preset == id, name)
-                                .clicked()
-                                && draft.preset != id
-                            {
-                                markd_ai::apply_preset(&mut draft, id);
-                            }
-                        }
-                    });
-
-                egui::Grid::new("markd-ai-settings-grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
+                ui.set_width(760.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let mut test_notice: Option<String> = None;
+                egui::ScrollArea::vertical()
+                    .max_height(500.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.label("协议");
-                        let proto_name = markd_ai::PROTOCOLS
-                            .iter()
-                            .find(|(id, _)| *id == draft.protocol)
-                            .map(|(_, name)| *name)
-                            .unwrap_or(draft.protocol.as_str());
-                        egui::ComboBox::from_id_salt("markd-ai-protocol")
-                            .selected_text(proto_name)
-                            .width(340.0)
-                            .show_ui(ui, |ui| {
-                                for (id, name) in markd_ai::PROTOCOLS {
-                                    ui.selectable_value(&mut draft.protocol, id.to_string(), *name);
-                                }
+                        // ================= 模型与连接 =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("模型与连接").size(13.0).strong(),
+                        )
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("服务商预设").size(12.0).color(label_color));
+                            let current_name = markd_ai::provider_presets()
+                                .into_iter()
+                                .find(|(id, _, _)| *id == draft.preset)
+                                .map(|(_, name, _)| name)
+                                .unwrap_or("自定义");
+                            egui::ComboBox::from_id_salt("markd-ai-preset")
+                                .selected_text(current_name)
+                                .width(420.0)
+                                .show_ui(ui, |ui| {
+                                    for (id, name, _) in markd_ai::provider_presets() {
+                                        if ui
+                                            .selectable_label(draft.preset == id, name)
+                                            .clicked()
+                                            && draft.preset != id
+                                        {
+                                            markd_ai::apply_preset(&mut draft, id);
+                                        }
+                                    }
+                                });
+
+                            egui::Grid::new("markd-ai-settings-grid")
+                                .num_columns(2)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label("协议");
+                                    let proto_name = markd_ai::PROTOCOLS
+                                        .iter()
+                                        .find(|(id, _)| *id == draft.protocol)
+                                        .map(|(_, name)| *name)
+                                        .unwrap_or(draft.protocol.as_str());
+                                    egui::ComboBox::from_id_salt("markd-ai-protocol")
+                                        .selected_text(proto_name)
+                                        .width(360.0)
+                                        .show_ui(ui, |ui| {
+                                            for (id, name) in markd_ai::PROTOCOLS {
+                                                ui.selectable_value(
+                                                    &mut draft.protocol,
+                                                    id.to_string(),
+                                                    *name,
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+
+                                    ui.label("API 地址");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.base_url)
+                                            .hint_text("https://api.moonshot.cn/v1")
+                                            .desired_width(360.0),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("模型");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.model)
+                                            .hint_text("kimi-k3.2-flash")
+                                            .desired_width(360.0),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("上下文窗口");
+                                    ui.add(
+                                        egui::DragValue::new(&mut draft.context_window)
+                                            .range(1_024..=4_000_000)
+                                            .speed(1024.0),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("最大输出 Token");
+                                    ui.add(
+                                        egui::DragValue::new(&mut draft.max_completion_tokens)
+                                            .range(1..=1_000_000)
+                                            .speed(128.0),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("API Key");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut key)
+                                            .password(true)
+                                            .hint_text("sk-...")
+                                            .desired_width(360.0),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Key 环境变量");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.env_key)
+                                            .hint_text("KIMI_API_KEY")
+                                            .desired_width(360.0),
+                                    );
+                                    ui.end_row();
+                                });
+
+                            ui.checkbox(
+                                &mut draft.web_search,
+                                "启用 Provider 原生联网搜索（hosted web_search）",
+                            );
+                            if draft.protocol == "anthropic-messages" {
+                                ui.label(
+                                    egui::RichText::new("Anthropic Messages 的 API 地址会自动补全 /v1。")
+                                        .size(11.5)
+                                        .color(label_color),
+                                );
+                            }
+                        });
+
+                        // ================= 写作与审阅 =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("写作与审阅").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.checkbox(
+                                &mut draft.review.auto_apply_small,
+                                "小改动自动应用（不弹确认卡；超过阈值仍转为提案）",
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("自动应用字数阈值");
+                                ui.add(
+                                    egui::DragValue::new(&mut draft.review.max_auto_changed_chars)
+                                        .range(0..=200_000)
+                                        .speed(50.0),
+                                );
                             });
-                        ui.end_row();
+                            ui.checkbox(
+                                &mut draft.review.propose_destructive,
+                                "删除 / 整篇覆盖类破坏性修改一律先提案",
+                            );
+                            ui.checkbox(
+                                &mut draft.review.locate_after_apply,
+                                "应用变更后自动定位到修改位置",
+                            );
+                        });
 
-                        ui.label("API 地址");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut draft.base_url)
-                                .hint_text("https://api.moonshot.cn/v1")
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
+                        // ================= 技能 Skills =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("技能 Skills").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.checkbox(
+                                &mut draft.skills.workspace_dir,
+                                "加载工作区技能包（.markd/skills）",
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "全局技能目录：{}",
+                                    markd_ai::skills_store_dir().display()
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("内置文档技能（取消勾选即停用）")
+                                    .size(12.0)
+                                    .color(label_color),
+                            );
+                            for skill in markd_ui_acp::capabilities::builtin_skills() {
+                                let mut enabled =
+                                    !draft.skills.disabled.contains(&skill.id);
+                                let label = format!("{} · {}", skill.name, skill.description);
+                                if ui.checkbox(&mut enabled, label).changed() {
+                                    if enabled {
+                                        draft.skills.disabled.retain(|id| id != &skill.id);
+                                    } else if !draft.skills.disabled.contains(&skill.id) {
+                                        draft.skills.disabled.push(skill.id.clone());
+                                    }
+                                }
+                            }
+                            let local = markd_ui_acp::capabilities::load_all_skills(
+                                Some(&markd_ai::skills_store_dir()),
+                                None,
+                                &[],
+                            );
+                            let local: Vec<_> = local.into_iter().filter(|s| !s.builtin).collect();
+                            if local.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "尚无本地技能：在全局技能目录或工作区 .markd/skills 放入 markdown 技能文件即可自动发现。",
+                                    )
+                                    .size(11.5)
+                                    .color(label_color),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "本地技能包（{} 个）",
+                                        local.len()
+                                    ))
+                                    .size(12.0)
+                                    .color(label_color),
+                                );
+                                for skill in local {
+                                    ui.label(format!("· {} · {}", skill.name, skill.description));
+                                }
+                            }
+                        });
 
-                        ui.label("模型");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut draft.model)
-                                .hint_text("kimi-k3.2-flash")
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
+                        // ================= 终端与 Shell =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("终端与 Shell").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.label("执行策略");
+                            egui::ComboBox::from_id_salt("markd-ai-shell-policy")
+                                .selected_text(match draft.shell.policy.as_str() {
+                                    "session" => "会话内允许",
+                                    "workspace" => "仅工作区",
+                                    "full" => "完全允许",
+                                    _ => "每次询问",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.shell.policy,
+                                        "ask".to_string(),
+                                        "每次询问",
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.shell.policy,
+                                        "session".to_string(),
+                                        "会话内允许",
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.shell.policy,
+                                        "workspace".to_string(),
+                                        "仅工作区",
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.shell.policy,
+                                        "full".to_string(),
+                                        "完全允许",
+                                    );
+                                });
+                            ui.checkbox(
+                                &mut draft.shell.allow_in_session,
+                                "允许在会话内复用已批准的命令",
+                            );
+                            ui.checkbox(
+                                &mut draft.shell.block_dangerous,
+                                "拦截危险命令（rm -rf /、格式化、提权等）",
+                            );
+                            ui.label(
+                                egui::RichText::new("所有 Shell 调用都会记录在 MarkdAI 的 Agent 终端记录中，可随时查看与取消。")
+                                    .size(11.5)
+                                    .color(label_color),
+                            );
+                        });
 
-                        ui.label("上下文窗口");
-                        ui.add(
-                            egui::DragValue::new(&mut draft.context_window)
-                                .range(1_024..=4_000_000)
-                                .speed(1024.0),
-                        );
-                        ui.end_row();
+                        // ================= MCP 连接器 =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("MCP 连接器").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "连接外部 MCP Server（stdio 命令或 Streamable HTTP URL）。启用后写入智能体配置，只读连接器不会写入外部。",
+                                )
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            let mut remove_idx: Option<usize> = None;
+                            for i in 0..draft.mcp.servers.len() {
+                                ui.push_id(("mcp-server", i), |ui| {
+                                    let server = &mut draft.mcp.servers[i];
+                                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("名称").size(12.0));
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut server.name)
+                                                    .hint_text("team-docs")
+                                                    .desired_width(180.0),
+                                            );
+                                            ui.checkbox(&mut server.enabled, "启用");
+                                            ui.checkbox(&mut server.readonly, "只读");
+                                            if ui.button("测试连接").clicked() {
+                                                if server.name.trim().is_empty() {
+                                                    test_notice = Some("MCP 连接器名称不能为空".into());
+                                                } else if !server.url.trim().is_empty() {
+                                                    if server.url.starts_with("http://")
+                                                        || server.url.starts_with("https://")
+                                                    {
+                                                        test_notice = Some(format!(
+                                                            "配置校验通过：将以 HTTP 连接 {}",
+                                                            server.url.trim()
+                                                        ));
+                                                    } else {
+                                                        test_notice = Some(
+                                                            "HTTP URL 需以 http:// 或 https:// 开头".into(),
+                                                        );
+                                                    }
+                                                } else if !server.command.trim().is_empty() {
+                                                    test_notice = Some(format!(
+                                                        "配置校验通过：将启动命令 {} {}",
+                                                        server.command.trim(),
+                                                        server.args.join(" ")
+                                                    ));
+                                                } else {
+                                                    test_notice = Some(
+                                                        "请填写 stdio 启动命令或 HTTP URL".into(),
+                                                    );
+                                                }
+                                            }
+                                            if ui.button("删除").clicked() {
+                                                remove_idx = Some(i);
+                                            }
+                                        });
+                                        egui::Grid::new(("mcp-grid", i))
+                                            .num_columns(2)
+                                            .spacing([10.0, 5.0])
+                                            .show(ui, |ui| {
+                                                ui.label("HTTP URL");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut server.url)
+                                                        .hint_text("https://example.com/mcp")
+                                                        .desired_width(420.0),
+                                                );
+                                                ui.end_row();
+                                                ui.label("stdio 命令");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut server.command)
+                                                        .hint_text("npx")
+                                                        .desired_width(420.0),
+                                                );
+                                                ui.end_row();
+                                                ui.label("参数（每行一个）");
+                                                let mut args_text = server.args.join("\n");
+                                                if ui
+                                                    .add(
+                                                        egui::TextEdit::multiline(&mut args_text)
+                                                            .desired_rows(2)
+                                                            .desired_width(420.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    server.args = args_text
+                                                        .lines()
+                                                        .map(str::trim)
+                                                        .filter(|s| !s.is_empty())
+                                                        .map(str::to_string)
+                                                        .collect();
+                                                }
+                                                ui.end_row();
+                                                ui.label("环境变量（KEY=VALUE）");
+                                                let mut env_text = server
+                                                    .env
+                                                    .iter()
+                                                    .map(|(k, v)| format!("{k}={v}"))
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                if ui
+                                                    .add(
+                                                        egui::TextEdit::multiline(&mut env_text)
+                                                            .desired_rows(2)
+                                                            .desired_width(420.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    server.env.clear();
+                                                    for line in env_text.lines() {
+                                                        if let Some((k, v)) = line.split_once('=') {
+                                                            let k = k.trim();
+                                                            if !k.is_empty() {
+                                                                server.env.insert(
+                                                                    k.to_string(),
+                                                                    v.trim().to_string(),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                ui.end_row();
+                                            });
+                                    });
+                                });
+                            }
+                            if let Some(i) = remove_idx {
+                                draft.mcp.servers.remove(i);
+                            }
+                            if ui.button("＋ 添加 MCP 连接器").clicked() {
+                                let n = draft.mcp.servers.len() + 1;
+                                draft.mcp.servers.push(
+                                    markd_acp::markd_ai::McpServerSettings {
+                                        name: format!("server-{n}"),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            if let Some(notice) = &test_notice {
+                                ui.label(
+                                    egui::RichText::new(notice)
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(37, 99, 235)),
+                                );
+                            }
+                        });
 
-                        ui.label("最大输出 Token");
-                        ui.add(
-                            egui::DragValue::new(&mut draft.max_completion_tokens)
-                                .range(1..=1_000_000)
-                                .speed(128.0),
-                        );
-                        ui.end_row();
+                        // ================= 记忆 Memory =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("记忆 Memory").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.checkbox(&mut draft.memory.enabled, "启用显式记忆注入");
+                            ui.checkbox(
+                                &mut false,
+                                "自动长期记忆（P1 不启用，只支持手动保存）",
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("每次注入上限");
+                                ui.add(
+                                    egui::DragValue::new(&mut draft.memory.max_entries)
+                                        .range(0..=64),
+                                );
+                                ui.label("条");
+                            });
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "隔离存储位置：{}",
+                                    markd_ai::memory_store_path().display()
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            let memory_path = markd_ai::memory_store_path();
+                            let mut store = if cfg!(test) {
+                                markd_ui_acp::capabilities::MemoryStore::from_entries(vec![])
+                            } else {
+                                markd_ui_acp::capabilities::MemoryStore::load(&memory_path)
+                            };
+                            if store.entries.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "还没有显式记忆：可在 MarkdAI 对话里点「记住这条回复」或在输入区点「记住」添加。",
+                                    )
+                                    .size(11.5)
+                                    .color(label_color),
+                                );
+                            } else {
+                                let mut remove_id: Option<String> = None;
+                                for entry in &store.entries {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "[{}] {}",
+                                                entry.scope.label(),
+                                                entry.text
+                                            ))
+                                            .size(12.0),
+                                        );
+                                        if ui.small_button("删除").clicked() {
+                                            remove_id = Some(entry.id.clone());
+                                        }
+                                    });
+                                }
+                                if let Some(id) = remove_id {
+                                    store.remove(&id);
+                                    let _ = store.save(&memory_path);
+                                }
+                                if ui.button("清空全部记忆").clicked() {
+                                    store.entries.clear();
+                                    let _ = store.save(&memory_path);
+                                }
+                            }
+                        });
 
-                        ui.label("API Key");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut key)
-                                .password(true)
-                                .hint_text("sk-...")
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
+                        // ================= 自动化 =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("自动化").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.checkbox(
+                                &mut draft.workflows.run_before_export,
+                                "导出前运行文档检查工作流",
+                            );
+                            if let Some(last) = &draft.workflows.last_run {
+                                ui.label(format!("最近运行：{last}"));
+                            }
+                            ui.label(
+                                egui::RichText::new(
+                                    "文档工作流模板（在 MarkdAI 侧栏「文档工作流」中手动触发）：",
+                                )
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            for wf in markd_ui_acp::capabilities::builtin_workflows() {
+                                ui.label(format!("· {} — {}", wf.name, wf.description));
+                            }
+                        });
 
-                        ui.label("Key 环境变量");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut draft.env_key)
-                                .hint_text("KIMI_API_KEY")
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
+                        // ================= 权限与隐私 =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("权限与隐私").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            ui.label("· API Key 保存在本机加密文件，不写入 config.toml。");
+                            ui.label("· 所有文档写入先生成备份，单步可撤销；破坏性修改走变更提案卡片。");
+                            ui.label("· Shell 危险命令默认拦截；MCP 连接器可设为只读。");
+                            ui.label("· 显式记忆保存在独立目录 ~/.markd/agent/memory，不进入项目仓库。");
+                        });
                     });
-
-                ui.checkbox(&mut draft.web_search, "启用 Provider 原生联网搜索（hosted web_search）");
-                let ws_hint = if draft.protocol == "openai-responses" {
-                    "按当前协议随请求下发 hosted web_search 工具，模型可自行决定是否搜索。"
-                } else {
-                    "当前构建仅在 OpenAI Responses 协议下下发 hosted web_search；其它协议暂以本地工具/后续接入为准。"
-                };
-                ui.label(egui::RichText::new(ws_hint).size(11.5).color(label_color));
-                if draft.protocol == "anthropic-messages" {
-                    ui.label(
-                        egui::RichText::new("Anthropic Messages 的 API 地址会自动补全 /v1。")
-                            .size(11.5)
-                            .color(label_color),
-                    );
-                }
 
                 if let Some(err) = &self.markd_ai_settings_error {
-                    ui.label(egui::RichText::new(err).size(12.0).color(Color32::from_rgb(220, 38, 38)));
+                    ui.label(
+                        egui::RichText::new(err)
+                            .size(12.0)
+                            .color(Color32::from_rgb(220, 38, 38)),
+                    );
                 }
 
                 ui.separator();
@@ -280,6 +691,40 @@ impl MarkdApp {
                 self.markd_ai_settings_draft = None;
                 self.markd_ai_settings_error = None;
                 self.markd_ai_reconnect = true;
+                // 立即把新的技能 / 记忆 / 工作流设置同步到面板，无需等待重连。
+                let workspace_root = self
+                    .doc
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| self.config.workspace.as_ref().map(PathBuf::from));
+                let workspace_skills = workspace_root
+                    .as_ref()
+                    .map(|r| r.join(".markd").join("skills"));
+                let skills = markd_ui_acp::capabilities::load_all_skills(
+                    Some(&markd_ai::skills_store_dir()),
+                    if draft.skills.workspace_dir {
+                        workspace_skills.as_deref()
+                    } else {
+                        None
+                    },
+                    &draft.skills.disabled,
+                );
+                let memories = if cfg!(test) {
+                    Vec::new()
+                } else {
+                    markd_ui_acp::capabilities::MemoryStore::load(&markd_ai::memory_store_path())
+                        .entries
+                };
+                self.markd_ai_acp
+                    .set_capabilities(markd_ui_acp::capabilities::CapabilityRuntime {
+                        skills,
+                        memories,
+                        workflows: markd_ui_acp::capabilities::builtin_workflows(),
+                    });
+                self.markd_ai_acp
+                    .set_memory_prefs(draft.memory.enabled, draft.memory.max_entries);
             } else {
                 self.markd_ai_settings_error = Some(errors.join("；"));
                 self.markd_ai_settings_draft = Some((draft, key));
@@ -458,6 +903,7 @@ impl MarkdApp {
                     .or_else(|| (!docs.is_empty()).then(|| docs.len() - 1))
             });
         let initial_target_title = current.and_then(|i| docs.get(i)).map(|d| d.title.clone());
+        let workspace_root = fallback_dir.clone();
         let mut selected_override = self.markd_ai_target_uid;
         let mut host = acp::MarkdAiHost {
             docs: &mut docs,
@@ -482,6 +928,54 @@ impl MarkdApp {
             }
         }
 
+        // P1：导出前检查等工作流发出的待发送 prompt：连接就绪后自动提交一次。
+        if let Some(prompt) = self.markd_ai_auto_prompt.clone() {
+            if self.markd_ai_acp.current_session_id().is_some() {
+                self.markd_ai_auto_prompt = None;
+                match self.markd_ai_acp.submit_prompt(&mut host, prompt) {
+                    Ok(()) => {
+                        self.markd_ai_input.clear();
+                        if !cfg!(test) {
+                            let mut s = MarkdAiSettings::load();
+                            s.workflows.last_run = Some(format!(
+                                "发布前检查 · {}",
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0)
+                            ));
+                            let _ = s.save_files();
+                        }
+                    }
+                    Err(err) => {
+                        self.status = format!("自动提交工作流失败：{err}");
+                    }
+                }
+            }
+        }
+
+        // P1：把真实技能（内置 + 本地技能包）、显式记忆与工作流模板注入面板。
+        let ai_settings = MarkdAiSettings::load();
+        let workspace_skills = workspace_root.join(".markd").join("skills");
+        let skills = markd_ui_acp::capabilities::load_all_skills(
+            Some(&markd_ai::skills_store_dir()),
+            Some(&workspace_skills),
+            &ai_settings.skills.disabled,
+        );
+        let memories = if cfg!(test) {
+            Vec::new()
+        } else {
+            markd_ui_acp::capabilities::MemoryStore::load(&markd_ai::memory_store_path()).entries
+        };
+        self.markd_ai_acp
+            .set_capabilities(markd_ui_acp::capabilities::CapabilityRuntime {
+                skills,
+                memories,
+                workflows: markd_ui_acp::capabilities::builtin_workflows(),
+            });
+        self.markd_ai_acp
+            .set_memory_prefs(ai_settings.memory.enabled, ai_settings.memory.max_entries);
+
         let show_theme = theme.clone();
         let mut outcome = None;
         ui.scope_builder(
@@ -502,17 +996,43 @@ impl MarkdApp {
         let wrote_current = host.wrote_current;
         let wrote_title = host.wrote_title.clone();
         drop(host);
-        self.markd_ai_target_uid = selected_override;
+        let mut uid_remap: Vec<(u64, u64)> = Vec::new();
         for d in docs {
             let acp::MarkdAiDocument {
                 uid,
-                title: _,
+                title,
                 doc,
                 editor,
                 outline,
                 stats,
                 last_active: _,
             } = d;
+            if uid >= acp::SYNTHETIC_DOC_UID_BASE {
+                // Agent 新建 / 打开的新文档：落成真实标签页（MarkdAI 页保持活动，标签暂存在 tabs 里）。
+                let real_uid = self.next_tab_uid();
+                let seq = if doc.path.is_none() {
+                    let s = self.untitled_seq;
+                    self.untitled_seq += 1;
+                    s
+                } else {
+                    0
+                };
+                self.tabs.push(Tab {
+                    uid: real_uid,
+                    kind: TabKind::Document,
+                    path: doc.path.clone(),
+                    seq,
+                    state: Some(TabState {
+                        doc,
+                        editor,
+                        outline,
+                        stats,
+                    }),
+                });
+                let _ = title;
+                uid_remap.push((uid, real_uid));
+                continue;
+            }
             if detached_active_uid == Some(uid) {
                 self.doc = doc;
                 self.editor = editor;
@@ -539,6 +1059,15 @@ impl MarkdApp {
                 });
             }
         }
+        for (old, new) in &uid_remap {
+            if selected_override == Some(*old) {
+                selected_override = Some(*new);
+            }
+            if self.markd_ai_target_uid == Some(*old) {
+                self.markd_ai_target_uid = Some(*new);
+            }
+        }
+        self.markd_ai_target_uid = selected_override;
         if wrote_current {
             let label = wrote_title
                 .or(initial_target_title)
