@@ -56,13 +56,44 @@ if [[ -n "${CI:-}" ]]; then
   df -h .
 fi
 
+# 定位 MarkdAI 内置智能体二进制：优先显式环境变量（按架构），其次 vendor/agent/<arch>/markd-agent。
+# 可用 MARKD_AGENT_BIN 提供单份通用二进制，或 MARKD_SKIP_AGENT=1 跳过（仅本地调试）。
+resolve_agent() {
+  local arch="$1"
+  local upper
+  upper="$(echo "$arch" | tr '[:lower:]-' '[:upper:]_')"
+  local var="MARKD_AGENT_BIN_${upper}"
+  local candidate="${!var:-}"
+  if [[ -z "$candidate" ]]; then candidate="${MARKD_AGENT_BIN:-}"; fi
+  if [[ -z "$candidate" && -f "vendor/agent/$arch/markd-agent" ]]; then
+    candidate="vendor/agent/$arch/markd-agent"
+  fi
+  if [[ -z "$candidate" && -f "vendor/agent/universal/markd-agent" ]]; then
+    candidate="vendor/agent/universal/markd-agent"
+  fi
+  if [[ -z "$candidate" || ! -f "$candidate" ]]; then
+    if [[ "${MARKD_SKIP_AGENT:-0}" == "1" ]]; then
+      echo ""
+      return 0
+    fi
+    echo "缺少 markd-agent（$arch）。请先构建智能体并放到 vendor/agent/$arch/markd-agent，或设置 MARKD_AGENT_BIN_${upper} / MARKD_AGENT_BIN；本地调试可设 MARKD_SKIP_AGENT=1。" >&2
+    exit 1
+  fi
+  echo "$candidate"
+}
+
 # 把单个架构的二进制打包成 .app + DMG。
 pack() {
-  local bin="$1" name="$2" pandoc="$3"
+  local bin="$1" name="$2" pandoc="$3" agent="$4"
   local APP="dist/Markd-$name.app"
   rm -rf "$APP" dist/dmg
-  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/vendor" "$APP/Contents/Resources/vendor/licenses"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/vendor" "$APP/Contents/Resources/vendor/licenses" "$APP/Contents/Resources/agent"
   cp "$bin" "$APP/Contents/MacOS/markd"
+  # MarkdAI 内置智能体：运行时从 Contents/Resources/agent/markd-agent 解析（见 resolve_agent_command）。
+  if [[ -n "$agent" ]]; then
+    cp "$agent" "$APP/Contents/Resources/agent/markd-agent"
+    chmod +x "$APP/Contents/Resources/agent/markd-agent"
+  fi
   # 运行时从 Contents/MacOS/markd 找 ../Resources/vendor/pandoc（见 bundled_executable）。
   cp "$pandoc" "$APP/Contents/Resources/vendor/pandoc"
   cp packaging/third-party/PANDOC-LICENSE.md "$APP/Contents/Resources/vendor/licenses/PANDOC-LICENSE.md"
@@ -82,9 +113,21 @@ pack() {
   [[ -n "${CI:-}" ]] && df -h .
 }
 
-pack target/x86_64-apple-darwin/release/markd intel vendor/macos-x86_64/pandoc
-pack target/aarch64-apple-darwin/release/markd apple-silicon vendor/macos-aarch64/pandoc
-pack target/release/markd-universal universal vendor/macos-universal/pandoc
+AGENT_INTEL="$(resolve_agent intel)"
+AGENT_ARM64="$(resolve_agent arm64)"
+AGENT_UNIVERSAL="$AGENT_ARM64"
+if [[ -n "$AGENT_INTEL" && -n "$AGENT_ARM64" ]]; then
+  mkdir -p vendor/agent/universal
+  if lipo -create "$AGENT_INTEL" "$AGENT_ARM64" -output vendor/agent/universal/markd-agent 2>/dev/null; then
+    AGENT_UNIVERSAL="vendor/agent/universal/markd-agent"
+  else
+    echo "[warn] markd-agent 无法 lipo 合并，universal 包将使用 arm64 版本" >&2
+    AGENT_UNIVERSAL="$AGENT_ARM64"
+  fi
+fi
+pack target/x86_64-apple-darwin/release/markd intel vendor/macos-x86_64/pandoc "$AGENT_INTEL"
+pack target/aarch64-apple-darwin/release/markd apple-silicon vendor/macos-aarch64/pandoc "$AGENT_ARM64"
+pack target/release/markd-universal universal vendor/macos-universal/pandoc "$AGENT_UNIVERSAL"
 
 # 留一份通用 .app 作为本机直接运行的入口（对齐旧版 dist/Markd.app 习惯）
 rm -rf dist/Markd.app

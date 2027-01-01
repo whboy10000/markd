@@ -211,7 +211,11 @@ impl MarkdAiSettings {
 
     /// 生成 `markd-agent` 使用的 `config.toml`。
     pub fn render_config_toml(&self) -> String {
-        let web_hosted_ok = self.web_search && self.protocol == "openai-responses";
+        // 三种协议都支持 provider 原生 hosted 联网搜索：
+        // - openai-responses: `web_search` hosted tool + backend tool events
+        // - anthropic-messages: `web_search_20250305` + server_tool_use/web_search_tool_result 回放
+        // - openai-chat: `web_search_options` + url_citation annotations
+        let web_hosted_ok = self.web_search;
         let mut out = String::new();
         out.push_str("# 由 MarkdAI 设置页自动生成，请勿手动写入明文 API Key。\n");
         out.push_str("# API Key 保存在 Markd 本机加密凭据库，启动时以环境变量注入。\n\n");
@@ -234,6 +238,8 @@ impl MarkdAiSettings {
             "supports_backend_search = {}\n",
             if web_hosted_ok { "true" } else { "false" }
         ));
+        // 关闭 xAI 遥测 / 托管配置 / 远端公告与 xAI 专属媒体生成，保证智能体完全由本地配置驱动。
+        out.push_str("\n[features]\ntelemetry = false\nmanaged_config = false\nimage_gen = false\nvideo_gen = false\n");
         out
     }
 }
@@ -360,5 +366,36 @@ pub fn ensure_initialized() {
     };
     if need_write {
         let _ = markd_ai_acp_config().save(&acp_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_toml_enables_hosted_search_for_all_protocols_and_disables_xai_features() {
+        for (protocol, _) in PROTOCOLS {
+            let settings = MarkdAiSettings {
+                protocol: protocol.to_string(),
+                web_search: true,
+                ..MarkdAiSettings::default()
+            };
+            let toml = settings.render_config_toml();
+            assert!(
+                toml.contains("supports_backend_search = true"),
+                "protocol {protocol} should enable hosted web search: {toml}"
+            );
+            assert!(toml.contains("[features]"));
+            assert!(toml.contains("telemetry = false"));
+            assert!(toml.contains("managed_config = false"));
+            // 关闭联网搜索时不声明 hosted 搜索能力
+            let off = MarkdAiSettings {
+                protocol: protocol.to_string(),
+                web_search: false,
+                ..MarkdAiSettings::default()
+            };
+            assert!(off.render_config_toml().contains("supports_backend_search = false"));
+        }
     }
 }
