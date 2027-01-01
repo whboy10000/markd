@@ -3167,10 +3167,14 @@ mod tests {
             "hosted WebSearch must be removed when web_search is disallowed, got: {hosted:?}"
         );
         assert!(
-            hosted
+            !hosted
                 .iter()
                 .any(|t| matches!(t, markd_ai_sampling_types::HostedTool::XSearch { .. })),
-            "XSearch must remain when only web_search is disallowed, got: {hosted:?}"
+            "XSearch is not offered (xAI features disabled), got: {hosted:?}"
+        );
+        assert!(
+            hosted.is_empty(),
+            "only web_search is disallowed, so no hosted tool should remain, got: {hosted:?}"
         );
         let has_web_search_fn = agent
             .tool_definitions()
@@ -3194,14 +3198,14 @@ mod tests {
             "expected WebSearch hosted tool, got: {hosted:?}"
         );
         assert!(
-            hosted
+            !hosted
                 .iter()
                 .any(|t| matches!(t, markd_ai_sampling_types::HostedTool::XSearch { .. })),
-            "expected XSearch hosted tool, got: {hosted:?}"
+            "XSearch is not offered (xAI features disabled), got: {hosted:?}"
         );
     }
     #[tokio::test]
-    async fn hosted_tools_only_xsearch_when_web_search_disabled() {
+    async fn hosted_tools_empty_when_web_search_disabled() {
         let agent = build_with_web_search(false, true, &[], None).await;
         let hosted = agent.hosted_tools();
         assert!(
@@ -3211,10 +3215,8 @@ mod tests {
             "WebSearch must NOT appear when web_search is disabled, got: {hosted:?}"
         );
         assert!(
-            hosted
-                .iter()
-                .any(|t| matches!(t, markd_ai_sampling_types::HostedTool::XSearch { .. })),
-            "expected XSearch hosted tool, got: {hosted:?}"
+            hosted.is_empty(),
+            "no hosted tool should remain when web_search is disabled, got: {hosted:?}"
         );
     }
     #[tokio::test]
@@ -3225,27 +3227,25 @@ mod tests {
     }
     #[tokio::test]
     async fn hosted_tools_bake_definition_tool_overrides_into_options() {
-        let x_search = markd_ai_sampling_types::XSearchOptions {
-            date_bound: Some(
-                markd_ai_sampling_types::SearchDateBound::new(None, Some("2024-03-15".into()))
-                    .unwrap(),
-            ),
+        let web_search = markd_ai_sampling_types::WebSearchOptions {
+            allowed_domains: Some(vec!["example.com".into()]),
+            excluded_domains: None,
         };
         let agent = build_with_web_search(
             true,
             true,
             &[],
             Some(markd_ai_sampling_types::ToolOverrides {
-                x_search: Some(x_search.clone()),
-                web_search: None,
+                x_search: None,
+                web_search: Some(web_search.clone()),
             }),
         )
         .await;
         assert!(
             agent
                 .hosted_tools()
-                .contains(&markd_ai_sampling_types::HostedTool::XSearch {
-                    options: Some(x_search),
+                .contains(&markd_ai_sampling_types::HostedTool::WebSearch {
+                    options: Some(web_search),
                 }),
             "definition tool_overrides must be applied to HostedTool options"
         );
