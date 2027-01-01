@@ -295,6 +295,8 @@ pub(super) fn test_app() -> MarkdApp {
         markd_ai_settings_error: None,
         markd_ai_reconnect: false,
         markd_ai_started: false,
+        last_doc_tab_uid: None,
+        markd_ai_target_uid: None,
         completion: completion::CompletionService::disabled_for_tests(),
         ai_panel_open: false,
         ai_input: String::new(),

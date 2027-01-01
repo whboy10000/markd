@@ -46,6 +46,16 @@ impl BridgeReply {
     pub fn send(self, result: Result<String, String>) {
         let _ = self.tx.send(result);
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_pair(
+    ) -> (
+        Self,
+        std::sync::mpsc::Receiver<Result<String, String>>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        (Self { tx }, rx)
+    }
 }
 
 /// 一个等待 UI 线程处理的编辑器工具调用。
@@ -519,6 +529,15 @@ fn content_schema() -> Value {
             "content": {
                 "type": "string",
                 "description": "要写入 Markdown 编辑器的 Markdown 内容"
+            },
+            "document": {
+                "type": "string",
+                "description": "可选：指定要写入的已打开文档（文档 id、标题、文件名或完整路径）。省略时写入当前写入目标；可先用 markd_list_documents 查看全部已打开文档。"
+            },
+            "base_revision": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "可选：写入所基于的文档 revision（从 markd_get_document / markd_get_selection 或上次写入结果获取）；与当前 revision 不一致时返回 409 冲突，不覆盖用户修改。"
             }
         },
         "required": ["content"],
@@ -564,7 +583,9 @@ fn tools_schema() -> Value {
                     "anchor": { "type": "string", "description": "insert_after / insert_before：定位用的原文字，默认必须唯一匹配" },
                     "content": { "type": "string", "description": "insert_after / insert_before / insert_at_heading_end：要插入的 Markdown 内容" },
                     "heading": { "type": "string", "description": "insert_at_heading_end：目标章节的标题文本（不含 # 号，需唯一）" },
-                    "occurrence": { "type": "integer", "minimum": 1, "description": "可选，从 1 开始：明确指定匹配第几处" }
+                    "occurrence": { "type": "integer", "minimum": 1, "description": "可选，从 1 开始：明确指定匹配第几处" },
+                    "document": { "type": "string", "description": "可选：指定要修改的已打开文档（id、标题、文件名或完整路径）；省略时修改当前写入目标" },
+                    "base_revision": { "type": "integer", "minimum": 0, "description": "可选：修改所基于的文档 revision；与当前 revision 不一致时返回 409 冲突" }
                 },
                 "required": ["operation"],
                 "additionalProperties": false
@@ -589,7 +610,9 @@ fn tools_schema() -> Value {
                             "required": ["anchor", "content"],
                             "additionalProperties": false
                         }
-                    }
+                    },
+                    "document": { "type": "string", "description": "可选：指定要修改的已打开文档（id、标题、文件名或完整路径）；省略时修改当前写入目标" },
+                    "base_revision": { "type": "integer", "minimum": 0, "description": "可选：修改所基于的文档 revision；与当前 revision 不一致时返回 409 冲突" }
                 },
                 "required": ["items"],
                 "additionalProperties": false
@@ -597,8 +620,176 @@ fn tools_schema() -> Value {
         },
         {
             "name": "markd_get_document",
-            "description": "读取 Markd 当前打开文档的 Markdown 源码、保存路径、是否已保存，以及文档结构快照：outline 标题大纲（level/title/line/char_offset/block）、cursor 光标位置（active_block/line/col）、selection 选区（块内起止与选中文本或 null）、total_lines/total_chars/block_count。修改文档前应先调用它确认结构。",
+            "description": "读取 Markd 当前写入目标文档的 Markdown 源码、保存路径、是否已保存，以及文档结构快照：revision、source_hash、dirty、outline 标题大纲（level/title/line/char_offset/block）、blocks 块摘要（block/id/kind/lang/char_start/char_end/source_hash/preview）、cursor 光标位置（active_block/char_offset/line/col）、selection 选区（块内起止与选中文本或 null）、total_lines/total_chars/block_count。可用可选 document 参数先切换目标文档。修改文档前应先调用它确认 revision 与结构。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": {
+                        "type": "string",
+                        "description": "可选：要读取的已打开文档（文档 id、标题、文件名或完整路径）；省略时读取当前写入目标"
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_list_documents",
+            "description": "列出 Markd 当前打开的全部 Markdown 文档：id、标题、保存路径、是否有未保存修改，以及哪一篇是当前写入目标。多标签 / 多文档场景下，写入前可先调用它确认目标。",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "markd_select_document",
+            "description": "切换 Markd 的当前写入目标文档；后续写入和读取默认作用于该文档。document 可传文档 id、标题、文件名或完整路径；匹配到多个文档时会报错并列出候选，此时请使用完整文件名或 id。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": {
+                        "type": "string",
+                        "description": "目标文档：文档 id、标题、文件名或完整路径"
+                    }
+                },
+                "required": ["document"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_get_host_capabilities",
+            "description": "协商 Markd 宿主能力：返回 protocol_version（2 起支持文档 revision、块摘要、ChangeSet 与提案）、app_version、features 能力开关与 tools 工具列表。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_get_blocks",
+            "description": "按块下标范围读取 Markd 当前写入目标文档的块摘要与块源码（含 block/id/kind/lang/char_start/char_end/source_hash/preview/source 与文档 revision）。start 为起始块下标（含，默认 0），end 为结束块下标（含，省略则到末尾）。需要精确修改某块前可先调用它。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": {
+                        "type": "string",
+                        "description": "可选：指定要读取的已打开文档（文档 id、标题、文件名或完整路径）；省略时读取当前写入目标"
+                    },
+                    "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "起始块下标（含），默认 0"
+                    },
+                    "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "结束块下标（含），省略时读取到末尾"
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_get_selection",
+            "description": "读取 Markd 当前写入目标文档的选区、光标与选区所在块：返回 revision、has_selection、selection（block/start/end/text，块内字符下标）、selection_block（完整块信息）、cursor（block/char_offset/line/col）与 active_block。用于精确改写用户选中的文字。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": {
+                        "type": "string",
+                        "description": "可选：指定要读取的已打开文档（文档 id、标题、文件名或完整路径）；省略时读取当前写入目标"
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "markd_apply_changeset",
+            "description": "向 Markd 文档提交结构化变更集（ChangeSet），是 v2 首选写入口。必须提供 base_revision（来自 markd_get_document / markd_get_selection / 上次写入结果）。ops 支持：replace_range（block/start/end/text，块源码内字符下标，end 不含）、insert_block_after / insert_block_before（block/content）、replace_blocks（start/end 为块下标，含两端；content 为空等价删除）、delete_blocks（start/end，含两端）、set_frontmatter（content 为 YAML 正文）、insert_asset（P0 未接入，会返回明确错误）。mode=apply（默认）直接应用（高风险删除/大量修改会弹窗确认）；mode=propose 只返回 proposal_id、差异摘要与当前 revision，不修改文档。一次 apply 为单步撤销事务，应用前记录备份快照；base_revision 过期返回 409 Conflict，请重新读取后重提。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "必填：变更集所基于的文档 revision"
+                    },
+                    "document": {
+                        "type": "string",
+                        "description": "可选：指定目标文档（id、标题、文件名或完整路径）；省略时使用当前写入目标"
+                    },
+                    "target_document": {
+                        "description": "可选：目标文档 id 或标题/文件名/路径（与 document 等价，可放在 ChangeSet 内）",
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "integer", "minimum": 0 }
+                        ]
+                    },
+                    "intent": {
+                        "type": "string",
+                        "description": "可选：本次修改意图的自然语言说明"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["apply", "propose"],
+                        "description": "apply（默认）直接应用；propose 只返回提案与差异摘要，不修改文档"
+                    },
+                    "ops": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "按顺序执行的变更操作数组；所有操作基于同一个 base_revision，区间不能重叠",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {
+                                    "type": "string",
+                                    "enum": [
+                                        "replace_range",
+                                        "insert_block_after",
+                                        "insert_block_before",
+                                        "replace_blocks",
+                                        "delete_blocks",
+                                        "set_frontmatter",
+                                        "insert_asset"
+                                    ],
+                                    "description": "操作类型"
+                                },
+                                "block": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "description": "块下标（replace_range / insert_block_after / insert_block_before / insert_asset 可选）"
+                                },
+                                "start": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "description": "块内字符起始下标（replace_range）或起始块下标（replace_blocks / delete_blocks，含）"
+                                },
+                                "end": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "description": "块内字符结束下标（replace_range，不含）或结束块下标（replace_blocks / delete_blocks，含）"
+                                },
+                                "text": {
+                                    "type": "string",
+                                    "description": "replace_range：替换后的文本（可为空字符串表示删除）"
+                                },
+                                "content": {
+                                    "type": "string",
+                                    "description": "插入/替换的 Markdown 内容（insert_block_after / insert_block_before / replace_blocks），或 YAML 正文（set_frontmatter）"
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "description": "insert_asset：图片/附件路径（P0 会返回未接入错误）"
+                                },
+                                "alt": {
+                                    "type": "string",
+                                    "description": "insert_asset：可选替代文本"
+                                }
+                            },
+                            "required": ["op"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["base_revision", "ops"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -625,6 +816,12 @@ mod tests {
         assert!(names.contains(&"markd_insert_after_many"));
         assert!(names.contains(&"markd_get_document"));
         assert!(names.contains(&"markd_edit_document"));
+        assert!(names.contains(&"markd_list_documents"));
+        assert!(names.contains(&"markd_select_document"));
+        assert!(names.contains(&"markd_get_host_capabilities"));
+        assert!(names.contains(&"markd_get_blocks"));
+        assert!(names.contains(&"markd_get_selection"));
+        assert!(names.contains(&"markd_apply_changeset"));
     }
 
     #[test]

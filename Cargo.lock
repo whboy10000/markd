@@ -9390,6 +9390,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -9401,6 +9402,7 @@ dependencies = [
  "markd-acp",
  "markd-core-theme",
  "markd-ui-icons",
+ "serde",
  "serde_json",
 ]
 

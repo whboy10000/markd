@@ -146,6 +146,10 @@ impl MarkdApp {
             return;
         }
         let tab = &mut self.tabs[self.active];
+        self.last_doc_tab_uid = Some(tab.uid);
+        // 从文档标签切走（进入 MarkdAI / 个人中心或关闭文档）后，显式目标复位：
+        // 下次从另一篇文档进入 MarkdAI 时自动跟随最近活动的文档。
+        self.markd_ai_target_uid = None;
         tab.path = self.doc.path.clone();
         tab.state = Some(TabState {
             doc: std::mem::replace(&mut self.doc, Document::new("", None)),
@@ -160,6 +164,13 @@ impl MarkdApp {
         let Some(st) = self.tabs.get_mut(i).and_then(|t| t.state.take()) else {
             return;
         };
+        if self
+            .tabs
+            .get(i)
+            .is_some_and(|t| t.kind == TabKind::Document)
+        {
+            self.last_doc_tab_uid = Some(self.tabs[i].uid);
+        }
         self.active = i;
         self.doc = st.doc;
         self.editor = st.editor;
@@ -415,6 +426,16 @@ impl MarkdApp {
         let was_active = i == self.active;
         let label = self.tab_label(i);
         let dirty = self.tab_dirty(i);
+        let closing_uid = self.tabs[i].uid;
+        let closing_doc = self.tabs[i].kind == TabKind::Document;
+        // 关闭的正好是 MarkdAI 正在绑定的文档标签：先把进行中的写入回滚，避免流式任务
+        // 之后落到别的文档或空占位上。
+        if closing_doc
+            && self.markd_ai_target_tab_uid() == Some(closing_uid)
+            && self.markd_ai_acp.has_streaming_work()
+        {
+            self.cancel_markd_ai_stream_if_active();
+        }
         // 关闭标签即丢弃其恢复点（无论保存或放弃），避免下次启动弹出幽灵草稿。
         // 个人中心不是文档，没有恢复点。
         if self.tabs[i].kind == TabKind::Document {
@@ -435,6 +456,8 @@ impl MarkdApp {
         if was_active && self.tabs.len() == 1 {
             self.cancel_acp_stream_if_active();
             self.tabs.clear();
+            self.last_doc_tab_uid = None;
+            self.markd_ai_target_uid = None;
             self.doc = Document::new("", None);
             self.editor = EditorState::default();
             self.outline.clear();
@@ -450,6 +473,12 @@ impl MarkdApp {
             self.stash_active();
         }
         self.tabs.remove(i);
+        if closing_doc && self.last_doc_tab_uid == Some(closing_uid) {
+            self.last_doc_tab_uid = None;
+        }
+        if closing_doc && self.markd_ai_target_uid == Some(closing_uid) {
+            self.markd_ai_target_uid = None;
+        }
         if was_active {
             let next = i.min(self.tabs.len() - 1);
             self.load_tab(next);

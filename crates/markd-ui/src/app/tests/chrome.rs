@@ -710,13 +710,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "主界面底部不应再显示汇总提示栏"
     );
     // 默认状态对齐 sidebar.html：位置/云盘展开，本地折叠；标签与云文件子项默认收起。
-    for text in [
-        "云文件",
-        "知识群",
-        "我的设备",
-        "标签",
-        "回收站",
-    ] {
+    for text in ["云文件", "知识群", "我的设备", "标签", "回收站"] {
         assert!(has_in(&shapes, text), "默认展开的云盘分组应渲染「{text}」");
     }
     for text in [
@@ -752,14 +746,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     click_sidebar_text(&ctx, &mut app, &mut frame, p);
     assert_eq!(app.home_nav_groups, [true, true, false]);
     let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
-    for text in [
-        "云文件",
-        "知识群",
-        "我的设备",
-        "标签",
-        "回收站",
-        "本地",
-    ] {
+    for text in ["云文件", "知识群", "我的设备", "标签", "回收站", "本地"] {
         assert!(has_in(&shapes, text), "展开后应渲染导航项「{text}」");
     }
 
@@ -769,10 +756,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     assert!(app.home_tags_expanded, "点击「标签」应展开默认标签列表");
     let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
     for text in ["红色", "橙色", "黄色", "绿色", "蓝色", "灰色"] {
-        assert!(
-            has_in(&shapes, text),
-            "展开标签后应渲染默认标签「{text}」"
-        );
+        assert!(has_in(&shapes, text), "展开标签后应渲染默认标签「{text}」");
     }
 
     // 点「本地」分组头展开：桌面/文稿出现。
@@ -1231,7 +1215,11 @@ fn home_nav_click_only_moves_highlight() {
             modifiers: Default::default(),
         }],
     );
-    assert_eq!(app.home_nav, crate::app::home::HOME_NAV_CLOUD, "点击「云文件」后高亮应挪过去");
+    assert_eq!(
+        app.home_nav,
+        crate::app::home::HOME_NAV_CLOUD,
+        "点击「云文件」后高亮应挪过去"
+    );
     assert!(app.home, "点占位导航不应离开主界面");
 }
 
@@ -1250,24 +1238,22 @@ fn home_markd_ai_entry_opens_builtin_tab() {
             _ => None,
         })
     };
-    let click = |ctx: &egui::Context,
-                 app: &mut MarkdApp,
-                 frame: &mut eframe::Frame,
-                 pos: egui::Pos2| {
-        for pressed in [true, false] {
-            run_real_frame_ext(
-                ctx,
-                app,
-                frame,
-                vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                }],
-            );
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                run_real_frame_ext(
+                    ctx,
+                    app,
+                    frame,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let entry = find_text(&shapes, "MarkdAI").expect("「位置」分组下应有 MarkdAI 按钮");
@@ -1307,7 +1293,10 @@ fn home_markd_ai_entry_opens_builtin_tab() {
     assert_eq!(app.tabs.len(), 2, "新建文档应追加一个文档标签");
     assert!(!app.markd_ai_page_active());
     app.switch_tab(0);
-    assert!(app.markd_ai_page_active(), "切回 MarkdAI 标签应回到 MarkdAI 页");
+    assert!(
+        app.markd_ai_page_active(),
+        "切回 MarkdAI 标签应回到 MarkdAI 页"
+    );
     app.close_tab_now(0);
     assert!(
         !app.home && !app.markd_ai_page_active(),
@@ -1315,6 +1304,275 @@ fn home_markd_ai_entry_opens_builtin_tab() {
     );
     app.close_tab_now(0);
     assert!(app.home, "关掉最后一个标签后应回到主界面");
+}
+
+/// MarkdAI 标签页自身不挂文档：打开后新建 / 保存另一个文档，MarkdAI 读写的目标
+/// 必须是最近活动的那个文档标签（而不是标签页里的空占位文档）。
+#[test]
+fn markd_ai_binds_last_saved_document_for_read_and_insert() {
+    use markd_ui_acp::{HostAccess, WriteTarget};
+
+    let mut app = test_app();
+    app.new_document();
+    let path = std::env::temp_dir().join(format!(
+        "markd-ai-target-read-write-{}.md",
+        std::process::id()
+    ));
+    app.doc = Document::new("# 冒泡排序\n\n原始正文", Some(path.clone()));
+    app.tabs[app.active].path = Some(path.clone());
+    let doc_uid = app.tabs[app.active].uid;
+
+    app.open_markd_ai_tab();
+    assert!(app.markd_ai_page_active());
+    assert_eq!(app.markd_ai_target_tab_uid(), Some(doc_uid));
+
+    let (uid, mut state, was_active) = app.take_markd_ai_target_state();
+    assert_eq!(uid, Some(doc_uid));
+    assert!(!was_active, "MarkdAI 活跃时目标文档暂存在它自己的标签页里");
+    assert_eq!(state.doc.source(), "# 冒泡排序\n\n原始正文");
+    {
+        let mut host = acp::MarkdHost {
+            doc: &mut state.doc,
+            editor: &mut state.editor,
+            outline: &mut state.outline,
+            stats: &mut state.stats,
+            fallback_dir: std::env::temp_dir(),
+            wrote_current: false,
+            backup: None,
+        };
+        assert!(
+            host.current_context_file().is_some(),
+            "MarkdAI 应能发现已保存的目标文档"
+        );
+        let snapshot = host.document_snapshot();
+        assert!(snapshot.total_chars > 0, "MarkdAI 应能读到目标文档正文");
+        assert_eq!(
+            snapshot.outline.first().map(|h| h.title.as_str()),
+            Some("冒泡排序")
+        );
+        host.write_markdown(WriteTarget::Append, "## 插入结果\n\n已插入")
+            .expect("目标文档已保存，追加写入应成功");
+    }
+    app.put_markd_ai_target_state(uid, state, was_active);
+
+    let doc_idx = app.tabs.iter().position(|t| t.uid == doc_uid).unwrap();
+    app.switch_tab(doc_idx);
+    assert!(
+        app.doc.source().contains("## 插入结果"),
+        "切回文档标签后应看到 MarkdAI 写入的内容：{}",
+        app.doc.source()
+    );
+    assert_eq!(app.doc.path.as_deref(), Some(path.as_path()));
+}
+
+/// 从 MarkdAI 新建并保存新文档再切回 MarkdAI：目标应跟随最近活动的文档标签，
+/// 且真实渲染一帧后目标文档的暂存状态必须原样放回（不能被取走丢失）。
+#[test]
+fn markd_ai_follows_recent_document_and_restores_state_after_frame() {
+    let mut app = test_app();
+    app.new_document();
+    let path_a = std::env::temp_dir().join(format!("markd-ai-target-a-{}.md", std::process::id()));
+    app.doc = Document::new("# 文档 A", Some(path_a.clone()));
+    app.tabs[app.active].path = Some(path_a);
+    let uid_a = app.tabs[app.active].uid;
+
+    app.open_markd_ai_tab();
+    assert_eq!(app.markd_ai_target_tab_uid(), Some(uid_a));
+
+    // 在 MarkdAI 页上新建标签页并写入 / 保存文档 B。
+    app.new_document();
+    let uid_b = app.tabs[app.active].uid;
+    assert_ne!(uid_b, uid_a);
+    let path_b = std::env::temp_dir().join(format!("markd-ai-target-b-{}.md", std::process::id()));
+    app.doc = Document::new("# 冒泡排序\n\n待插入位置", Some(path_b.clone()));
+    app.tabs[app.active].path = Some(path_b);
+
+    let ai_idx = app
+        .tabs
+        .iter()
+        .position(|t| t.kind == TabKind::MarkdAi)
+        .unwrap();
+    app.switch_tab(ai_idx);
+    assert!(app.markd_ai_page_active());
+    assert_eq!(
+        app.markd_ai_target_tab_uid(),
+        Some(uid_b),
+        "目标应是最近活动的已保存文档 B，而不是更早的 A"
+    );
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+
+    let b_idx = app.tabs.iter().position(|t| t.uid == uid_b).unwrap();
+    let state = app.tabs[b_idx]
+        .state
+        .as_ref()
+        .expect("MarkdAI 页渲染结束后目标文档状态应放回标签页");
+    assert_eq!(state.doc.source(), "# 冒泡排序\n\n待插入位置");
+
+    let (uid, state, was_active) = app.take_markd_ai_target_state();
+    assert_eq!(uid, Some(uid_b));
+    assert!(!was_active);
+    assert_eq!(state.doc.source(), "# 冒泡排序\n\n待插入位置");
+    app.put_markd_ai_target_state(uid, state, was_active);
+}
+
+/// 目标文档恰好是当前活动文档时（离开 MarkdAI 后取消流式写入），取出 / 放回
+/// 应完整保留 self.doc / editor / outline / stats。
+#[test]
+fn markd_ai_target_state_detaches_and_restores_active_document() {
+    let mut app = test_app();
+    app.new_document();
+    let path =
+        std::env::temp_dir().join(format!("markd-ai-target-active-{}.md", std::process::id()));
+    app.doc = Document::new("# 当前文档\n\n正文", Some(path));
+    let uid = app.tabs[app.active].uid;
+
+    let (taken_uid, state, was_active) = app.take_markd_ai_target_state();
+    assert_eq!(taken_uid, Some(uid));
+    assert!(was_active, "目标就是当前活动文档时应从 self.doc 字段取出");
+    assert!(app.doc.source().is_empty(), "取出后活动字段暂时是空占位");
+    app.put_markd_ai_target_state(taken_uid, state, was_active);
+    assert_eq!(app.doc.source(), "# 当前文档\n\n正文");
+}
+
+/// 多文档宿主：按标题 / 文件名 / id 切换目标，写入只落到目标文档；
+/// 对已打开文档路径的 fs 读写直接走内存文档。
+#[test]
+fn markd_ai_host_selects_document_and_writes_only_target() {
+    use markd_ui_acp::{HostAccess, WriteTarget};
+
+    let dir = std::env::temp_dir().join(format!("markd-ai-multi-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path_a = dir.join("alpha.md");
+    let path_b = dir.join("beta.md");
+    let mk = |uid: u64, title: &str, path: &std::path::Path, src: &str| acp::MarkdAiDocument {
+        uid,
+        title: title.to_string(),
+        doc: Document::new(src, Some(path.to_path_buf())),
+        editor: crate::editor::EditorState::default(),
+        outline: Vec::new(),
+        stats: crate::document::Stats::default(),
+        last_active: false,
+    };
+    let mut docs = vec![
+        mk(1, "Alpha 笔记", &path_a, "# Alpha\n\nA 正文"),
+        mk(2, "Beta 笔记", &path_b, "# Beta\n\nB 正文"),
+    ];
+    let mut override_uid = None;
+    {
+        let mut host = acp::MarkdAiHost {
+            docs: &mut docs,
+            current: Some(0),
+            selected_override: &mut override_uid,
+            fallback_dir: dir.clone(),
+            wrote_current: false,
+            wrote_title: None,
+            backup: None,
+        };
+        assert_eq!(host.open_documents().len(), 2);
+        assert_eq!(host.current_document_id(), Some(1));
+
+        let info = host.select_document("beta.md").expect("按文件名应能切到 B");
+        assert_eq!(info.id, 2);
+        assert_eq!(host.current_document_id(), Some(2));
+        assert_eq!(*host.selected_override, Some(2));
+
+        host.write_markdown(WriteTarget::Append, "\n\n## 追加到 B")
+            .unwrap();
+        let b_source = host.read_file(&path_b).expect("打开文档应走内存读取");
+        assert!(b_source.contains("## 追加到 B"), "{b_source}");
+        let a_source = host.read_file(&path_a).unwrap();
+        assert!(
+            !a_source.contains("## 追加到 B"),
+            "A 不应被写入：{a_source}"
+        );
+
+        // 按 id 切换
+        let info = host.select_document("1").expect("按 id 应能切回 A");
+        assert_eq!(info.id, 1);
+        assert_eq!(*host.selected_override, Some(1));
+
+        // 通过打开文档路径写入：直接更新内存文档
+        host.write_file(&path_b, "# Beta 最新\n\n内存更新").unwrap();
+        assert_eq!(host.read_file(&path_b).unwrap(), "# Beta 最新\n\n内存更新");
+    }
+    assert_eq!(docs[0].doc.source(), "# Alpha\n\nA 正文");
+    assert_eq!(docs[1].doc.source(), "# Beta 最新\n\n内存更新");
+}
+
+/// 发送前按用户指令自动选目标：明确写「写入 beta.md」就切到 beta；
+/// 「把 beta 移到 alpha」按目标关键词识别 alpha；同时提到两篇又不指明则报歧义且不改目标。
+#[test]
+fn markd_ai_host_auto_selects_target_from_prompt_and_rejects_ambiguity() {
+    use markd_ui_acp::{HostAccess, WriteTarget};
+
+    let dir = std::env::temp_dir().join(format!("markd-ai-auto-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path_a = dir.join("alpha.md");
+    let path_b = dir.join("beta.md");
+    let mk = |uid: u64, title: &str, path: &std::path::Path, src: &str| acp::MarkdAiDocument {
+        uid,
+        title: title.to_string(),
+        doc: Document::new(src, Some(path.to_path_buf())),
+        editor: crate::editor::EditorState::default(),
+        outline: Vec::new(),
+        stats: crate::document::Stats::default(),
+        last_active: false,
+    };
+    let mut docs = vec![
+        mk(11, "Alpha 笔记", &path_a, "# Alpha"),
+        mk(12, "Beta 笔记", &path_b, "# Beta"),
+    ];
+    let mut override_uid = None;
+    {
+        let mut host = acp::MarkdAiHost {
+            docs: &mut docs,
+            current: Some(0),
+            selected_override: &mut override_uid,
+            fallback_dir: dir.clone(),
+            wrote_current: false,
+            wrote_title: None,
+            backup: None,
+        };
+        // 明确写入目标
+        let info = host
+            .auto_select_document_for_prompt("帮我写个冒泡排序，写入 beta.md")
+            .expect("单个明确目标不应报错");
+        assert_eq!(info.map(|i| i.id), Some(12));
+        assert_eq!(host.current_document_id(), Some(12));
+        assert_eq!(*host.selected_override, Some(12));
+
+        // 带目标关键词区分来源与目标：移到 alpha.md
+        let info = host
+            .auto_select_document_for_prompt("把 beta.md 的内容移到 alpha.md")
+            .expect("目标关键词应区分来源与目标");
+        assert_eq!(info.map(|i| i.id), Some(11));
+        assert_eq!(host.current_document_id(), Some(11));
+        assert_eq!(*host.selected_override, Some(11));
+
+        // 同时提到两篇但无目标关键词：报歧义，保持当前目标不变
+        let err = host
+            .auto_select_document_for_prompt("把 alpha.md 和 beta.md 都整理一下")
+            .expect_err("歧义指令应报错");
+        assert!(err.contains("多个打开的文档"), "{err}");
+        assert!(err.contains("写入目标"), "{err}");
+        assert_eq!(host.current_document_id(), Some(11));
+
+        // 未提到任何打开文档：保持当前目标
+        let info = host
+            .auto_select_document_for_prompt("帮我写一个冒泡排序")
+            .expect("未提及文档不应报错");
+        assert!(info.is_none());
+        assert_eq!(host.current_document_id(), Some(11));
+
+        // 指令里的目标文档写入只落到 alpha
+        host.write_markdown(WriteTarget::Append, "\n\n排序代码")
+            .unwrap();
+    }
+    assert!(docs[0].doc.source().contains("排序代码"));
+    assert!(!docs[1].doc.source().contains("排序代码"));
 }
 
 /// 点击「云文件」后右侧显示 FTP 连接表单，空主机点连接会给出校验提示。
@@ -1707,7 +1965,10 @@ fn home_star_and_share_show_placeholder() {
         has(&shapes, "登录 Markd 账号后使用团队空间"),
         "团队空间页应展示登录引导或空间内容"
     );
-    assert!(!has(&shapes, "正在开发中，请稍后"), "团队空间不应再是占位页");
+    assert!(
+        !has(&shapes, "正在开发中，请稍后"),
+        "团队空间不应再是占位页"
+    );
     assert!(!has(&shapes, "最近文档"), "团队空间页不应显示最近文档");
     for nav in [7usize, 8, 10] {
         // 云盘分组（云文件已是真实云盘页面，标签页单独测试）
@@ -3794,7 +4055,10 @@ fn markd_ai_settings_api_key_accepts_typing_and_paste() {
     assert!(app.markd_ai_page_active(), "应进入 MarkdAI 页面");
 
     // 打开模型配置弹窗（手填空白草稿，避开磁盘上的真实 Key）。
-    app.markd_ai_settings_draft = Some((markd_acp::markd_ai::MarkdAiSettings::default(), String::new()));
+    app.markd_ai_settings_draft = Some((
+        markd_acp::markd_ai::MarkdAiSettings::default(),
+        String::new(),
+    ));
     app.markd_ai_settings_error = None;
     for _ in 0..3 {
         let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -3834,7 +4098,10 @@ fn markd_ai_settings_api_key_accepts_typing_and_paste() {
     );
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(
-        app.markd_ai_settings_draft.as_ref().expect("弹窗草稿应仍在").1,
+        app.markd_ai_settings_draft
+            .as_ref()
+            .expect("弹窗草稿应仍在")
+            .1,
         "sk-abc",
         "API Key 输入框应接受键盘输入"
     );
@@ -3848,7 +4115,10 @@ fn markd_ai_settings_api_key_accepts_typing_and_paste() {
     );
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(
-        app.markd_ai_settings_draft.as_ref().expect("弹窗草稿应仍在").1,
+        app.markd_ai_settings_draft
+            .as_ref()
+            .expect("弹窗草稿应仍在")
+            .1,
         "sk-abc-pasted",
         "API Key 输入框应接受粘贴"
     );

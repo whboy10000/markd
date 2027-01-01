@@ -1,9 +1,13 @@
 //! ACP 面板的宿主适配：把编辑器文档、真实文件与工作目录能力暴露给 `markd-ui-acp`。
 
+use crate::app::dialogs::backup::BackupUi;
+use crate::ast::Block;
 use crate::document::{OutlineItem, Stats};
 use crate::editor::EditorState;
 use markd_ui_acp::{
-    DocumentSnapshot, EditorContext, HeadingInfo, HostAccess, SelectionInfo, WriteTarget,
+    revision_conflict_error, BlockInfo, ChangeMode, ChangeOp, ChangePreview, ChangeResult,
+    ChangeSet, ChangeSummary, CursorInfo, DocumentSnapshot, EditorContext, HeadingInfo,
+    HostAccess, HostCapabilities, OpenDocumentInfo, SelectionInfo, WriteTarget,
 };
 use std::path::{Path, PathBuf};
 
@@ -14,6 +18,142 @@ pub(super) struct MarkdHost<'a> {
     pub stats: &'a mut Stats,
     pub fallback_dir: PathBuf,
     pub wrote_current: bool,
+    /// 可选的本地版本备份：Agent 写入前把原始内容记成快照。
+    pub backup: Option<&'a mut BackupUi>,
+}
+
+fn fnv1a64(text: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn fnv_hex(text: &str) -> String {
+    format!("{:016x}", fnv1a64(text))
+}
+
+/// 把块内字符下标转成字节下标；`char_idx` 超出范围时返回 `None`。
+fn char_to_byte(text: &str, char_idx: usize) -> Option<usize> {
+    if char_idx == text.chars().count() {
+        return Some(text.len());
+    }
+    text.char_indices().nth(char_idx).map(|(i, _)| i)
+}
+
+fn block_kind_lang(block: &Block) -> (&'static str, Option<String>) {
+    match block {
+        Block::Heading { .. } => ("heading", None),
+        Block::Paragraph { .. } => ("paragraph", None),
+        Block::Div { .. } => ("div", None),
+        Block::Quote { .. } => ("quote", None),
+        Block::List { .. } => ("list", None),
+        Block::Code { lang, .. } => (
+            "code",
+            (!lang.trim().is_empty()).then(|| lang.trim().to_string()),
+        ),
+        Block::CodeGroup { .. } => ("code_group", None),
+        Block::Table { .. } => ("table", None),
+        Block::LiveTable { .. } => ("live_table", None),
+        Block::Rule { .. } => ("rule", None),
+        Block::Math { .. } => ("math", None),
+        Block::Diagram { kind, .. } => ("diagram", Some(format!("{kind:?}").to_lowercase())),
+        Block::FrontMatter { .. } => ("frontmatter", None),
+        Block::Footnote { .. } => ("footnote", None),
+        Block::Toc { .. } => ("toc", None),
+        Block::Blank { .. } => ("blank", None),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedChange {
+    new_source: String,
+    summaries: Vec<ChangeSummary>,
+    deleted_chars: usize,
+    added_chars: usize,
+    risky: bool,
+}
+
+fn char_ranges_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
+    if a_start == a_end && b_start == b_end {
+        return a_start == b_start;
+    }
+    if a_start == a_end {
+        return b_start <= a_start && a_start <= b_end;
+    }
+    if b_start == b_end {
+        return a_start <= b_start && b_start <= a_end;
+    }
+    a_start < b_end && b_start < a_end
+}
+
+fn parse_change_blocks(content: &str) -> Vec<String> {
+    crate::ast::parse(content)
+        .into_iter()
+        .map(|b| b.source().to_string())
+        .collect()
+}
+
+fn append_new_blocks(out: &mut Vec<String>, pending_blank: &mut bool, group: Vec<String>) {
+    if group.is_empty() {
+        return;
+    }
+    if group.first().is_some_and(|s| !s.is_empty())
+        && out.last().is_some_and(|s| !s.is_empty())
+    {
+        out.push(String::new());
+    }
+    for block in group {
+        out.push(block);
+    }
+    *pending_blank = out.last().is_some_and(|s| !s.is_empty());
+}
+
+fn append_original_block(out: &mut Vec<String>, pending_blank: &mut bool, source: String) {
+    if source.is_empty() {
+        out.push(source);
+        *pending_blank = false;
+        return;
+    }
+    if *pending_blank {
+        if out.last().is_some_and(|s| !s.is_empty()) {
+            out.push(String::new());
+        }
+        *pending_blank = false;
+    }
+    out.push(source);
+}
+
+fn truncate_preview(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out.replace('\n', "\n")
+}
+
+fn validate_frontmatter(content: &str) -> Result<String, String> {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim_matches('\n');
+    if trimmed.trim().is_empty() {
+        return Err("set_frontmatter 的 content 不能为空".to_string());
+    }
+    for (idx, line) in trimmed.lines().enumerate() {
+        if line.trim() == "---" {
+            return Err(format!(
+                "YAML Front Matter 校验失败：第 {} 行不能是 --- 分隔线",
+                idx + 1
+            ));
+        }
+    }
+    let parsed: serde_yaml::Value = serde_yaml::from_str(trimmed)
+        .map_err(|e| format!("YAML Front Matter 校验失败：{e}"))?;
+    if !parsed.is_mapping() {
+        return Err("YAML Front Matter 校验失败：顶层必须是键值映射".to_string());
+    }
+    Ok(format!("---\n{trimmed}\n---"))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -27,6 +167,613 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 impl MarkdHost<'_> {
+    /// Agent 写入前把原始内容记入本地版本备份（未启用备份或文档未保存时跳过）。
+    fn snapshot_agent_backup(&mut self) {
+        let Some(path) = self.doc.path.clone() else {
+            return;
+        };
+        let before = self.doc.source();
+        if let Some(backup) = self.backup.as_deref_mut() {
+            let _ = backup.record_saved(&path, &before);
+        }
+    }
+
+    /// 构建文档结构快照：大纲、光标、选区、revision、源码哈希与块摘要。
+    fn snapshot_document(&mut self) -> DocumentSnapshot {
+        self.doc.ensure_block_ids();
+        let src = self.doc.source();
+        let mut blocks = Vec::with_capacity(self.doc.blocks.len());
+        let mut block_lines = Vec::with_capacity(self.doc.blocks.len());
+        let mut char_pos = 0usize;
+        let mut line_no = 1usize;
+        for (i, block) in self.doc.blocks.iter().enumerate() {
+            let source = block.source().to_string();
+            let chars = source.chars().count();
+            let (kind, lang) = block_kind_lang(block);
+            blocks.push(BlockInfo {
+                block: i,
+                id: self.doc.block_id(i).to_string(),
+                kind: kind.to_string(),
+                lang,
+                char_start: char_pos,
+                char_end: char_pos + chars,
+                source_hash: fnv_hex(&source),
+                preview: truncate_preview(&source, 160),
+                source: source.clone(),
+            });
+            block_lines.push(line_no);
+            line_no += source.matches('\n').count() + 1;
+            char_pos = char_pos + chars + 1;
+        }
+        let outline = self
+            .doc
+            .outline()
+            .into_iter()
+            .map(|item| {
+                let block = item.block.min(self.doc.blocks.len().saturating_sub(1));
+                let (line, char_offset) = match (block_lines.get(block), blocks.get(block)) {
+                    (Some(line), Some(info)) => (*line, info.char_start),
+                    _ => (1, 0),
+                };
+                HeadingInfo {
+                    level: item.level,
+                    title: item.title,
+                    line,
+                    char_offset,
+                    block: item.block,
+                }
+            })
+            .collect();
+        let selection = crate::editor::selection_text(self.doc, self.editor).map(
+            |(block, start, end, text)| SelectionInfo {
+                block,
+                start,
+                end,
+                text,
+            },
+        );
+        let cursor_line = self.editor.cursor_line.max(1);
+        let cursor_col = self.editor.cursor_col.max(1);
+        DocumentSnapshot {
+            outline,
+            active_block: self.editor.active,
+            cursor_line,
+            cursor_col,
+            cursor: CursorInfo {
+                block: self.editor.active,
+                char_offset: self.editor.last_cursor,
+                line: cursor_line,
+                col: cursor_col,
+            },
+            selection,
+            total_lines: src.lines().count().max(1),
+            total_chars: src.chars().count(),
+            block_count: self.doc.blocks.len(),
+            revision: self.doc.rev,
+            source_hash: fnv_hex(&src),
+            dirty: self.doc.dirty,
+            has_document: true,
+            blocks,
+        }
+    }
+
+    /// 校验 ChangeSet 的 base_revision 与各操作，并在块序列上组合出最终源码。
+    /// 块级操作（插入/替换/删除）按 Markdown 块语义重组，自动补齐空行分隔；
+    /// 块内 replace_range 使用块源码字符下标，与其他操作基于同一初始快照解析。
+    fn resolve_change_set(&mut self, change: &ChangeSet) -> Result<ResolvedChange, String> {
+        if self.doc.path.is_none() {
+            return Err("当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string());
+        }
+        let Some(base_revision) = change.base_revision else {
+            return Err(
+                "变更集缺少 base_revision：请先从 markd_get_document / markd_get_selection 获取当前 revision"
+                    .to_string(),
+            );
+        };
+        let snapshot = self.snapshot_document();
+        if base_revision != snapshot.revision {
+            return Err(revision_conflict_error(
+                base_revision,
+                snapshot.revision,
+                &snapshot,
+            ));
+        }
+        if change.ops.is_empty() {
+            return Err("ops 不能为空：至少需要一个变更操作".to_string());
+        }
+        let src = self.doc.source();
+        let doc_was_empty = src.trim().is_empty();
+        let old_chars = src.chars().count().max(1);
+        let first_is_frontmatter = matches!(self.doc.blocks.first(), Some(Block::FrontMatter { .. }));
+        let block_srcs: Vec<String> = self
+            .doc
+            .blocks
+            .iter()
+            .map(|b| b.source().to_string())
+            .collect();
+        let n = block_srcs.len();
+
+        let mut consumed = vec![false; n];
+        // 原块下标 -> 块内字符区间替换列表：(start_char, end_char, replacement, op_index)
+        let mut range_edits: std::collections::BTreeMap<usize, Vec<(usize, usize, String, usize)>> =
+            std::collections::BTreeMap::new();
+        // 原块区间起点 -> (终点, 替换块列表, op_index)
+        let mut replacements: std::collections::BTreeMap<usize, (usize, Vec<String>, usize)> =
+            std::collections::BTreeMap::new();
+        // 插入边界（0..=n）-> 新块列表
+        let mut insertions: std::collections::BTreeMap<usize, (Vec<String>, usize)> =
+            std::collections::BTreeMap::new();
+        // (原块下标, 是否插在后面, op_index)
+        let mut insertion_target_flags: Vec<(usize, bool, usize)> = Vec::new();
+        let mut frontmatter_op: Option<(String, usize)> = None;
+        let mut had_empty_replacement = false;
+
+        let mut summaries: Vec<ChangeSummary> = Vec::new();
+        let mut deleted_total = 0usize;
+        let mut added_total = 0usize;
+        let mut risky = false;
+        let mut structural = false;
+
+        for (idx, op) in change.ops.iter().enumerate() {
+            let op_name = op.name();
+            match op {
+                ChangeOp::ReplaceRange {
+                    block,
+                    start,
+                    end,
+                    text,
+                } => {
+                    let block_idx = *block;
+                    let Some(source) = block_srcs.get(block_idx) else {
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）：块下标 {block_idx} 不存在（当前共 {n} 块）"
+                        ));
+                    };
+                    let char_len = source.chars().count();
+                    if start > end || *end > char_len {
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）：块 #{block_idx} 的字符区间 {start}..{end} 非法（块共 {char_len} 字符）"
+                        ));
+                    }
+                    let local_s = char_to_byte(source, *start).ok_or_else(|| {
+                        format!("ops[{idx}]（{op_name}）：start={start} 不是有效字符边界")
+                    })?;
+                    let local_e = char_to_byte(source, *end).ok_or_else(|| {
+                        format!("ops[{idx}]（{op_name}）：end={end} 不是有效字符边界")
+                    })?;
+                    if let Some(list) = range_edits.get(&block_idx) {
+                        for (s, e, _, other) in list {
+                            if char_ranges_overlap(*start, *end, *s, *e) {
+                                return Err(format!(
+                                    "ops[{idx}]（{op_name}）与 ops[{other}] 在块 #{block_idx} 的区间重叠（{start}..{end} 与 {s}..{e}），请合并为一个操作"
+                                ));
+                            }
+                        }
+                    }
+                    let deleted = source[local_s..local_e].chars().count();
+                    let added = text.chars().count();
+                    let desc = format!(
+                        "块 #{block_idx} 字符 {start}..{end}：{} → {}",
+                        truncate_preview(&source[local_s..local_e], 60),
+                        truncate_preview(text, 60)
+                    );
+                    range_edits
+                        .entry(block_idx)
+                        .or_default()
+                        .push((*start, *end, text.clone(), idx));
+                    deleted_total += deleted;
+                    added_total += added;
+                    summaries.push(ChangeSummary {
+                        index: idx,
+                        op: op_name.to_string(),
+                        target: format!("block {block_idx}[{start}..{end}]"),
+                        deleted_chars: deleted,
+                        added_chars: added,
+                        summary: desc,
+                    });
+                }
+                ChangeOp::InsertBlockAfter { block, content }
+                | ChangeOp::InsertBlockBefore { block, content } => {
+                    let after = matches!(op, ChangeOp::InsertBlockAfter { .. });
+                    let content = content.trim_matches('\n');
+                    if content.trim().is_empty() {
+                        return Err(format!("ops[{idx}]（{op_name}）：content 不能为空"));
+                    }
+                    let boundary = if n == 0 {
+                        if *block != 0 {
+                            return Err(format!(
+                                "ops[{idx}]（{op_name}）：文档没有块，block 只能为 0"
+                            ));
+                        }
+                        0
+                    } else {
+                        if *block >= n {
+                            return Err(format!(
+                                "ops[{idx}]（{op_name}）：块下标 {block} 不存在（当前共 {n} 块）"
+                            ));
+                        }
+                        if after { *block + 1 } else { *block }
+                    };
+                    let parsed = parse_change_blocks(content);
+                    if parsed.is_empty() {
+                        return Err(format!("ops[{idx}]（{op_name}）：content 无法解析为 Markdown 块"));
+                    }
+                    if let Some((_, other)) = insertions.get(&boundary) {
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）与 ops[{other}] 落在同一插入点（边界 {boundary}），请合并为单个操作"
+                        ));
+                    }
+                    let added = content.chars().count();
+                    let target = if n == 0 {
+                        "开头".to_string()
+                    } else if after {
+                        format!("block {block} 之后")
+                    } else {
+                        format!("block {block} 之前")
+                    };
+                    insertions.insert(boundary, (parsed, idx));
+                    insertion_target_flags.push((*block, after, idx));
+                    structural = true;
+                    added_total += added;
+                    summaries.push(ChangeSummary {
+                        index: idx,
+                        op: op_name.to_string(),
+                        target: target.clone(),
+                        deleted_chars: 0,
+                        added_chars: added,
+                        summary: format!("在 {target} 插入 {added} 字"),
+                    });
+                }
+                ChangeOp::ReplaceBlocks {
+                    start,
+                    end,
+                    content,
+                } => {
+                    if n == 0 {
+                        return Err(format!("ops[{idx}]（{op_name}）：文档没有块可替换"));
+                    }
+                    if start > end || *end >= n {
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）：块区间 {start}..={end} 非法（当前共 {n} 块）"
+                        ));
+                    }
+                    for (rs, (re, _, other)) in replacements.iter() {
+                        if *start <= *re && *rs <= *end {
+                            return Err(format!(
+                                "ops[{idx}]（{op_name}）与 ops[{other}] 的块区间重叠（{start}..={end} 与 {rs}..={re}）"
+                            ));
+                        }
+                    }
+                    for bi in *start..=*end {
+                        consumed[bi] = true;
+                    }
+                    let content_trim = content.trim_end();
+                    let trimmed = content_trim.trim_matches('\n');
+                    let parsed = if trimmed.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        parse_change_blocks(trimmed)
+                    };
+                    if parsed.is_empty() || parsed.iter().all(|s| s.trim().is_empty()) {
+                        risky = true;
+                        had_empty_replacement = true;
+                    }
+                    let deleted = block_srcs[*start..=*end]
+                        .join("\n")
+                        .chars()
+                        .count();
+                    let added = parsed.join("\n").chars().count();
+                    let target = format!("blocks {start}..={end}");
+                    let desc = if added == 0 {
+                        format!("删除 {target}（{deleted} 字）")
+                    } else {
+                        format!("替换 {target}：{deleted} 字 → {added} 字")
+                    };
+                    replacements.insert(*start, (*end, parsed, idx));
+                    structural = true;
+                    deleted_total += deleted;
+                    added_total += added;
+                    summaries.push(ChangeSummary {
+                        index: idx,
+                        op: op_name.to_string(),
+                        target,
+                        deleted_chars: deleted,
+                        added_chars: added,
+                        summary: desc,
+                    });
+                }
+                ChangeOp::DeleteBlocks { start, end } => {
+                    if n == 0 {
+                        return Err(format!("ops[{idx}]（{op_name}）：文档没有块可删除"));
+                    }
+                    if start > end || *end >= n {
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）：块区间 {start}..={end} 非法（当前共 {n} 块）"
+                        ));
+                    }
+                    for (rs, (re, _, other)) in replacements.iter() {
+                        if *start <= *re && *rs <= *end {
+                            return Err(format!(
+                                "ops[{idx}]（{op_name}）与 ops[{other}] 的块区间重叠（{start}..={end} 与 {rs}..={re}）"
+                            ));
+                        }
+                    }
+                    for bi in *start..=*end {
+                        consumed[bi] = true;
+                    }
+                    let deleted = block_srcs[*start..=*end]
+                        .join("\n")
+                        .chars()
+                        .count();
+                    let target = format!("blocks {start}..={end}");
+                    risky = true;
+                    structural = true;
+                    had_empty_replacement = true;
+                    replacements.insert(*start, (*end, Vec::new(), idx));
+                    deleted_total += deleted;
+                    summaries.push(ChangeSummary {
+                        index: idx,
+                        op: op_name.to_string(),
+                        target: target.clone(),
+                        deleted_chars: deleted,
+                        added_chars: 0,
+                        summary: format!("删除 {target}（{deleted} 字）"),
+                    });
+                }
+                ChangeOp::SetFrontmatter { content } => {
+                    let fm = validate_frontmatter(content)?;
+                    if let Some((_, other)) = frontmatter_op {
+                        return Err(format!(
+                            "ops[{idx}]（{op_name}）与 ops[{other}] 都修改 YAML Front Matter，请合并为一个操作"
+                        ));
+                    }
+                    let deleted = if first_is_frontmatter {
+                        block_srcs.first().map(|s| s.chars().count()).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let added = fm.chars().count();
+                    let target = "frontmatter".to_string();
+                    let summary = if first_is_frontmatter {
+                        "更新 YAML Front Matter".to_string()
+                    } else {
+                        "新增 YAML Front Matter".to_string()
+                    };
+                    frontmatter_op = Some((fm, idx));
+                    structural = true;
+                    deleted_total += deleted;
+                    added_total += added;
+                    summaries.push(ChangeSummary {
+                        index: idx,
+                        op: op_name.to_string(),
+                        target,
+                        deleted_chars: deleted,
+                        added_chars: added,
+                        summary,
+                    });
+                }
+                ChangeOp::InsertAsset { .. } => {
+                    return Err(format!(
+                        "ops[{idx}]（insert_asset）：P0 暂未接入图片/附件插入管线；请改用 insert_block_after 写入 Markdown 图片语法，或先在编辑器中插入图片"
+                    ));
+                }
+            }
+        }
+
+        // 块内替换不能落在被 replace_blocks / delete_blocks 消费的块上。
+        for bi in range_edits.keys() {
+            if consumed[*bi] {
+                return Err(format!(
+                    "变更集中的修改区间重叠：块 #{bi} 同时被 replace_range 与块级替换/删除操作修改，请合并为单个操作"
+                ));
+            }
+        }
+        // 插入目标块不能已被消费。
+        for (target, _, idx) in &insertion_target_flags {
+            if n > 0 && *target < n && consumed[*target] {
+                return Err(format!(
+                    "ops[{idx}] 的插入目标块 #{target} 与 replace_blocks / delete_blocks 区间重叠，请合并或调整操作"
+                ));
+            }
+        }
+        if first_is_frontmatter && frontmatter_op.is_some() && consumed[0] {
+            return Err(
+                "set_frontmatter 与修改/删除首块的块级操作重叠，请合并为单个操作".to_string(),
+            );
+        }
+        if first_is_frontmatter
+            && frontmatter_op.is_some()
+            && range_edits.contains_key(&0)
+        {
+            return Err(
+                "set_frontmatter 与对首块（Front Matter）的 replace_range 重叠，请合并为单个操作"
+                    .to_string(),
+            );
+        }
+        // 先把块内 replace_range（基于原块字符下标）写入块源码。
+        let mut final_block_srcs = block_srcs.clone();
+        for (bi, edits) in range_edits.iter() {
+            let original = &block_srcs[*bi];
+            let mut byte_edits: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+            for (cs, ce, text, _) in edits {
+                let bs = char_to_byte(original, *cs).ok_or_else(|| {
+                    format!("ops 中块 #{bi} 的 start={cs} 不是有效字符边界")
+                })?;
+                let be = char_to_byte(original, *ce).ok_or_else(|| {
+                    format!("ops 中块 #{bi} 的 end={ce} 不是有效字符边界")
+                })?;
+                byte_edits.push((bs, be, text.clone()));
+            }
+            byte_edits.sort_by_key(|(s, e, _)| (*s, *e));
+            let mut next = original.clone();
+            for (bs, be, text) in byte_edits.into_iter().rev() {
+                next.replace_range(bs..be, &text);
+            }
+            final_block_srcs[*bi] = next;
+        }
+
+        let mut frontmatter_pending: Option<String> = None;
+        if let Some((fm, _)) = frontmatter_op {
+            if first_is_frontmatter && !consumed[0] {
+                final_block_srcs[0] = fm;
+            } else {
+                frontmatter_pending = Some(fm);
+            }
+        }
+
+        // 按原块顺序重组最终块序列，并在插入/替换的新块两侧补齐空行分隔。
+        let mut out: Vec<String> = Vec::new();
+        let mut pending_blank = false;
+        let mut i = 0usize;
+        while i < n {
+            if let Some((group, _)) = insertions.remove(&i) {
+                append_new_blocks(&mut out, &mut pending_blank, group);
+            }
+            if let Some((end, group, _)) = replacements.get(&i) {
+                let end = *end;
+                let group = group.clone();
+                append_new_blocks(&mut out, &mut pending_blank, group);
+                i = end + 1;
+                continue;
+            }
+            if consumed[i] || (doc_was_empty && final_block_srcs[i].is_empty()) {
+                i += 1;
+                continue;
+            }
+            append_original_block(
+                &mut out,
+                &mut pending_blank,
+                final_block_srcs[i].clone(),
+            );
+            i += 1;
+        }
+        if let Some((group, _)) = insertions.remove(&n) {
+            append_new_blocks(&mut out, &mut pending_blank, group);
+        }
+        if let Some(fm) = frontmatter_pending {
+            if out.iter().all(|s| s.trim().is_empty()) {
+                out = vec![fm];
+            } else {
+                out.insert(0, fm);
+            }
+        }
+        // 删除/清空块后可能留下相邻空块（原内容两侧各有一条空行），合并为一条；
+        // 消费首/尾块后遗留的空块也从边缘裁掉，避免输出多余空行。
+        if structural && had_empty_replacement {
+            let mut dedup: Vec<String> = Vec::with_capacity(out.len());
+            for block in out {
+                if block.is_empty() && dedup.last().is_some_and(|s| s.is_empty()) {
+                    continue;
+                }
+                dedup.push(block);
+            }
+            out = dedup;
+        }
+        if structural {
+            if n > 0 && consumed[0] {
+                while out.first().is_some_and(|s| s.is_empty()) {
+                    out.remove(0);
+                }
+            }
+            if n > 0 && consumed[n - 1] {
+                while out.last().is_some_and(|s| s.is_empty()) {
+                    out.pop();
+                }
+            }
+        }
+        let new_source = out.join("\n");
+        if new_source == src {
+            return Err("变更集没有产生任何实际修改".to_string());
+        }
+        if deleted_total > 2000 || (deleted_total > 200 && deleted_total * 5 > old_chars) {
+            risky = true;
+        }
+        Ok(ResolvedChange {
+            new_source,
+            summaries,
+            deleted_chars: deleted_total,
+            added_chars: added_total,
+            risky,
+        })
+    }
+
+    fn preview_for_change(
+        &self,
+        change: &ChangeSet,
+        resolved: &ResolvedChange,
+    ) -> ChangePreview {
+        let payload = serde_json::to_string(change).unwrap_or_default();
+        let proposal_id = format!(
+            "prop-{}-{:016x}",
+            self.doc.rev,
+            fnv1a64(&format!("{payload}|{}", self.doc.rev))
+        );
+        let summary_parts: Vec<String> = resolved
+            .summaries
+            .iter()
+            .map(|s| s.summary.clone())
+            .collect();
+        let summary = if summary_parts.is_empty() {
+            "无变更".to_string()
+        } else {
+            summary_parts.join("；")
+        };
+        ChangePreview {
+            proposal_id,
+            mode: match change.mode {
+                ChangeMode::Apply => "apply".to_string(),
+                ChangeMode::Propose => "propose".to_string(),
+            },
+            base_revision: change.base_revision.unwrap_or(0),
+            current_revision: self.doc.rev,
+            target_document: None,
+            intent: change.intent.clone(),
+            summary,
+            changes: resolved.summaries.clone(),
+            deleted_chars: resolved.deleted_chars,
+            added_chars: resolved.added_chars,
+            risky: resolved.risky,
+        }
+    }
+
+    /// 把已经校验过的 ChangeSet 落到文档：单步撤销事务 + 写前备份快照。
+    fn apply_resolved_change(
+        &mut self,
+        change: &ChangeSet,
+        resolved: &ResolvedChange,
+    ) -> Result<ChangeResult, String> {
+        let previous_revision = self.doc.rev;
+        self.snapshot_agent_backup();
+        self.doc.record();
+        let target_source = resolved.new_source.clone();
+        let current_len = self.doc.source().len();
+        let applied_with_incremental =
+            self.doc.replace_source_range(0, current_len, &target_source);
+        if !applied_with_incremental || self.doc.source() != target_source {
+            self.doc.set_source(&target_source);
+        }
+        self.doc.record();
+        self.after_write();
+        let revision = self.doc.rev;
+        let source_hash = fnv_hex(&self.doc.source());
+        let op_count = change.ops.len();
+        let message = format!(
+            "已应用变更集（{} 处操作，-{} 字 / +{} 字），文档 revision {} → {}",
+            op_count, resolved.deleted_chars, resolved.added_chars, previous_revision, revision
+        );
+        Ok(ChangeResult {
+            ok: true,
+            revision,
+            previous_revision,
+            document_id: None,
+            source_hash,
+            op_count,
+            deleted_chars: resolved.deleted_chars,
+            added_chars: resolved.added_chars,
+            message,
+        })
+    }
+
     /// 写入后统一刷新大纲、统计与活动块下标；清掉可能过期的表格草稿。
     fn after_write(&mut self) {
         *self.outline = self.doc.outline();
@@ -92,8 +839,13 @@ impl HostAccess for MarkdHost<'_> {
     fn write_file(&mut self, path: &Path, content: &str) -> Result<(), String> {
         if let Some(current) = &self.doc.path {
             if same_path(current, path) {
-                self.doc.set_source(content);
-                self.after_write();
+                if self.doc.source() != content {
+                    self.snapshot_agent_backup();
+                    self.doc.record();
+                    self.doc.set_source(content);
+                    self.doc.record();
+                    self.after_write();
+                }
                 return Ok(());
             }
         }
@@ -141,62 +893,12 @@ impl HostAccess for MarkdHost<'_> {
         }
     }
 
+    fn host_capabilities(&mut self) -> HostCapabilities {
+        HostCapabilities::markd(false)
+    }
+
     fn document_snapshot(&mut self) -> DocumentSnapshot {
-        let src = self.doc.source();
-        let mut block_offsets = Vec::with_capacity(self.doc.blocks.len());
-        let mut pos = 0usize;
-        for block in &self.doc.blocks {
-            block_offsets.push(pos);
-            pos += block.source().len() + 1;
-        }
-        let outline = self
-            .doc
-            .outline()
-            .into_iter()
-            .map(|item| {
-                let byte = block_offsets
-                    .get(item.block)
-                    .copied()
-                    .unwrap_or(0)
-                    .min(src.len());
-                let mut line = 1usize;
-                let mut chars = 0usize;
-                for (byte_idx, ch) in src.char_indices() {
-                    if byte_idx >= byte {
-                        break;
-                    }
-                    chars += 1;
-                    if ch == '\n' {
-                        line += 1;
-                    }
-                }
-                HeadingInfo {
-                    level: item.level,
-                    title: item.title,
-                    line,
-                    char_offset: chars,
-                    block: item.block,
-                }
-            })
-            .collect();
-        let selection = crate::editor::selection_text(self.doc, self.editor).map(
-            |(block, start, end, text)| SelectionInfo {
-                block,
-                start,
-                end,
-                text: text.chars().take(200).collect(),
-            },
-        );
-        DocumentSnapshot {
-            outline,
-            active_block: self.editor.active,
-            cursor_line: self.editor.cursor_line.max(1),
-            cursor_col: self.editor.cursor_col.max(1),
-            selection,
-            total_lines: src.lines().count().max(1),
-            total_chars: src.chars().count(),
-            block_count: self.doc.blocks.len(),
-        }
+        self.snapshot_document()
     }
 
     fn apply_source_edit(
@@ -216,13 +918,33 @@ impl HostAccess for MarkdHost<'_> {
         {
             return Err("编辑区间无效（文档可能已变化），请重新读取文档后再试".to_string());
         }
+        if src[start..end] == *replacement {
+            return Ok(());
+        }
+        self.snapshot_agent_backup();
+        self.doc.record();
         if !self.doc.replace_source_range(start, end, replacement) {
             let mut next = src;
             next.replace_range(start..end, replacement);
             self.doc.set_source(&next);
         }
+        self.doc.record();
         self.after_write();
         Ok(())
+    }
+
+    fn propose_change_set(&mut self, change: &ChangeSet) -> Result<ChangePreview, String> {
+        let resolved = self.resolve_change_set(change)?;
+        let mut preview = self.preview_for_change(change, &resolved);
+        preview.target_document = self.current_document_id();
+        Ok(preview)
+    }
+
+    fn apply_change_set(&mut self, change: &ChangeSet) -> Result<ChangeResult, String> {
+        let resolved = self.resolve_change_set(change)?;
+        let mut result = self.apply_resolved_change(change, &resolved)?;
+        result.document_id = self.current_document_id();
+        Ok(result)
     }
 
     fn supports_stream_edit(&self) -> bool {
@@ -233,8 +955,9 @@ impl HostAccess for MarkdHost<'_> {
         if self.doc.path.is_none() {
             return Err("当前文档尚未保存，请先保存（Cmd/Ctrl+S）后再写入".to_string());
         }
-        // 先把此前用户尚未闭合的编辑收成一组，动画期间的多次 stream_replace
-        // 才会独立累计成同一组，提交时记一步撤销、取消时整组回滚。
+        // Agent 流式写入前先记一份原内容备份，并把此前用户尚未闭合的编辑收成一组；
+        // 动画期间的多次 stream_replace 才会独立累计成同一组，提交时记一步撤销、取消时整组回滚。
+        self.snapshot_agent_backup();
         self.doc.record();
         self.editor.ai_write_highlight = None;
         Ok(())
@@ -385,6 +1108,11 @@ impl HostAccess for MarkdHost<'_> {
         if content.trim().is_empty() {
             return Err("写入内容为空".to_string());
         }
+        if target == WriteTarget::Selection && !self.editor_context().has_selection {
+            return Err("当前没有选中内容，无法替换选区".to_string());
+        }
+        self.snapshot_agent_backup();
+        self.doc.record();
         match target {
             WriteTarget::Append => {
                 let src = self.doc.source();
@@ -435,10 +1163,435 @@ impl HostAccess for MarkdHost<'_> {
                 self.doc.set_source(content);
             }
         }
+        self.doc.record();
         self.after_write();
         Ok(())
     }
 }
+/// MarkdAI 多标签宿主里的一篇已打开文档：文档状态 + 标签元数据。
+pub(super) struct MarkdAiDocument {
+    pub uid: u64,
+    pub title: String,
+    pub doc: crate::document::Document,
+    pub editor: EditorState,
+    pub outline: Vec<OutlineItem>,
+    pub stats: Stats,
+    /// 是否是用户最近一次激活的文档标签（用于默认目标提示）。
+    pub last_active: bool,
+}
+
+/// MarkdAI 页面的多文档宿主：持有所有打开的文档标签状态，写入工具默认作用在
+/// 当前目标文档上；支持列出/切换目标、按用户指令自动选文档，以及按路径直接
+/// 读写任意一篇已打开文档。
+pub(super) struct MarkdAiHost<'a> {
+    pub docs: &'a mut Vec<MarkdAiDocument>,
+    pub current: Option<usize>,
+    /// 持久化的显式目标（`MarkdApp::markd_ai_target_uid`）：用户或智能体切换目标后写回。
+    pub selected_override: &'a mut Option<u64>,
+    pub fallback_dir: PathBuf,
+    pub wrote_current: bool,
+    pub wrote_title: Option<String>,
+    /// 可选的本地版本备份：Agent 写入前记录目标文档原内容快照。
+    pub backup: Option<&'a mut BackupUi>,
+}
+
+impl MarkdAiHost<'_> {
+    fn current_uid(&self) -> Option<u64> {
+        self.current.and_then(|i| self.docs.get(i)).map(|d| d.uid)
+    }
+
+    fn info_of(&self, idx: usize) -> OpenDocumentInfo {
+        let d = &self.docs[idx];
+        OpenDocumentInfo {
+            id: d.uid,
+            title: d.title.clone(),
+            path: d.doc.path.clone(),
+            dirty: d.doc.dirty,
+            revision: d.doc.rev,
+        }
+    }
+
+    fn doc_keys(doc: &MarkdAiDocument) -> Vec<String> {
+        let mut keys = vec![doc.title.clone()];
+        if let Some(path) = &doc.doc.path {
+            keys.push(path.display().to_string());
+            if let Some(name) = path.file_name() {
+                keys.push(name.to_string_lossy().into_owned());
+            }
+            if let Some(stem) = path.file_stem() {
+                keys.push(stem.to_string_lossy().into_owned());
+            }
+        }
+        keys.into_iter()
+            .map(|k| k.trim().to_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect()
+    }
+
+    fn doc_matches_exact(doc: &MarkdAiDocument, selector_lc: &str) -> bool {
+        Self::doc_keys(doc).iter().any(|k| k == selector_lc)
+    }
+
+    fn doc_matches_partial(doc: &MarkdAiDocument, selector_lc: &str) -> bool {
+        if selector_lc.chars().count() < 2 {
+            return false;
+        }
+        Self::doc_keys(doc).iter().any(|k| k.contains(selector_lc))
+    }
+
+    fn open_docs_summary(&self) -> String {
+        self.docs
+            .iter()
+            .map(|d| format!("{}（#{}）", d.title, d.uid))
+            .collect::<Vec<_>>()
+            .join("、")
+    }
+
+    fn switch_to(&mut self, idx: usize) -> OpenDocumentInfo {
+        let uid = self.docs[idx].uid;
+        self.current = Some(idx);
+        *self.selected_override = Some(uid);
+        self.info_of(idx)
+    }
+
+    fn with_slot<R>(
+        &mut self,
+        idx: usize,
+        default: impl FnOnce() -> R,
+        f: impl FnOnce(&mut MarkdHost<'_>) -> R,
+    ) -> R {
+        if idx >= self.docs.len() {
+            return default();
+        }
+        let fallback_dir = self.fallback_dir.clone();
+        let backup = self.backup.as_deref_mut();
+        let slot = &mut self.docs[idx];
+        let title = slot.title.clone();
+        let mut host = MarkdHost {
+            doc: &mut slot.doc,
+            editor: &mut slot.editor,
+            outline: &mut slot.outline,
+            stats: &mut slot.stats,
+            fallback_dir,
+            wrote_current: false,
+            backup,
+        };
+        let out = f(&mut host);
+        let wrote = host.wrote_current;
+        drop(host);
+        if wrote {
+            self.wrote_current = true;
+            self.wrote_title = Some(title);
+        }
+        out
+    }
+
+    fn with_current<R>(
+        &mut self,
+        default: impl FnOnce() -> R,
+        f: impl FnOnce(&mut MarkdHost<'_>) -> R,
+    ) -> R {
+        let Some(idx) = self.current else {
+            return default();
+        };
+        self.with_slot(idx, default, f)
+    }
+}
+
+impl HostAccess for MarkdAiHost<'_> {
+    fn read_file(&mut self, path: &Path) -> Result<String, String> {
+        if let Some(idx) = self
+            .docs
+            .iter()
+            .position(|d| d.doc.path.as_deref().is_some_and(|p| same_path(p, path)))
+        {
+            return Ok(self.docs[idx].doc.source());
+        }
+        std::fs::read_to_string(path).map_err(|e| format!("读取失败 {}：{e}", path.display()))
+    }
+
+    fn write_file(&mut self, path: &Path, content: &str) -> Result<(), String> {
+        if let Some(idx) = self
+            .docs
+            .iter()
+            .position(|d| d.doc.path.as_deref().is_some_and(|p| same_path(p, path)))
+        {
+            return self.with_slot(idx, || Ok(()), |host| host.write_file(path, content));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
+        }
+        let tmp = path.with_extension("markd-acp-tmp");
+        std::fs::write(&tmp, content).map_err(|e| format!("写入失败 {}：{e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("写入失败 {}：{e}", path.display())
+        })
+    }
+
+    fn default_cwd(&mut self) -> PathBuf {
+        let fallback = self.fallback_dir.clone();
+        self.with_current(|| fallback, |host| host.default_cwd())
+    }
+
+    fn current_context_file(&mut self) -> Option<PathBuf> {
+        self.with_current(|| None, |host| host.current_context_file())
+    }
+
+    fn open_documents(&mut self) -> Vec<OpenDocumentInfo> {
+        (0..self.docs.len()).map(|i| self.info_of(i)).collect()
+    }
+
+    fn current_document_id(&mut self) -> Option<u64> {
+        self.current_uid()
+    }
+
+    fn select_document(&mut self, selector: &str) -> Result<OpenDocumentInfo, String> {
+        let selector = selector.trim();
+        if selector.is_empty() {
+            return Err("请提供要切换的文档标题、文件名、路径或 id".to_string());
+        }
+        if self.docs.is_empty() {
+            return Err("当前没有打开的 Markdown 文档".to_string());
+        }
+        if let Ok(id) = selector.parse::<u64>() {
+            if let Some(idx) = self.docs.iter().position(|d| d.uid == id) {
+                return Ok(self.switch_to(idx));
+            }
+        }
+        let selector_lc = selector.to_lowercase();
+        let mut exact: Vec<usize> = self
+            .docs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| Self::doc_matches_exact(d, &selector_lc))
+            .map(|(i, _)| i)
+            .collect();
+        if exact.is_empty() {
+            exact = self
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| Self::doc_matches_partial(d, &selector_lc))
+                .map(|(i, _)| i)
+                .collect();
+        }
+        match exact.as_slice() {
+            [idx] => Ok(self.switch_to(*idx)),
+            [] => Err(format!(
+                "没有找到文档“{selector}”。当前打开的文档：{}",
+                self.open_docs_summary()
+            )),
+            many => Err(format!(
+                "“{selector}”匹配到多个打开的文档：{}。请使用完整文件名、路径或文档 id。",
+                many.iter()
+                    .map(|&i| format!("{}（#{}）", self.docs[i].title, self.docs[i].uid))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )),
+        }
+    }
+
+    fn auto_select_document_for_prompt(
+        &mut self,
+        prompt: &str,
+    ) -> Result<Option<OpenDocumentInfo>, String> {
+        if self.docs.is_empty() || self.docs.len() == 1 {
+            return Ok(None);
+        }
+        let prompt_lc = prompt.to_lowercase();
+        // 写入目标关键词：出现在文档名前方时，优先把它当作要写入的目标文档，
+        // 以区分「把 A 的内容复制到 B」里的来源 A 与目标 B。
+        const TARGET_HINTS: &[&str] = &[
+            "写到",
+            "写入",
+            "写进",
+            "插入到",
+            "插入",
+            "追加到",
+            "追加",
+            "放到",
+            "放进",
+            "保存到",
+            "存到",
+            "加到",
+            "更新到",
+            "更新",
+            "修改",
+            "编辑",
+            "移到",
+        ];
+        let mut mentioned: Vec<(usize, bool)> = Vec::new();
+        for (idx, doc) in self.docs.iter().enumerate() {
+            let keys: Vec<String> = Self::doc_keys(doc)
+                .into_iter()
+                .filter(|k| k.chars().count() >= 2)
+                .collect();
+            let mut positions = Vec::new();
+            for key in &keys {
+                for (pos, _) in prompt_lc.match_indices(key) {
+                    positions.push(pos);
+                }
+            }
+            if positions.is_empty() {
+                continue;
+            }
+            let mut has_target_hint = false;
+            for pos in positions {
+                let start = prompt_lc[..pos]
+                    .char_indices()
+                    .rev()
+                    .take(12)
+                    .last()
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                let prefix = &prompt_lc[start..pos];
+                if TARGET_HINTS.iter().any(|h| prefix.contains(h)) {
+                    has_target_hint = true;
+                    break;
+                }
+            }
+            mentioned.push((idx, has_target_hint));
+        }
+        if mentioned.is_empty() {
+            return Ok(None);
+        }
+        let hinted: Vec<usize> = mentioned
+            .iter()
+            .filter(|(_, hint)| *hint)
+            .map(|(i, _)| *i)
+            .collect();
+        let candidates: Vec<usize> = if !hinted.is_empty() {
+            hinted
+        } else {
+            mentioned.iter().map(|(i, _)| *i).collect()
+        };
+        match candidates.as_slice() {
+            [idx] => {
+                let idx = *idx;
+                let same = self.current == Some(idx);
+                let info = self.switch_to(idx);
+                if same { Ok(None) } else { Ok(Some(info)) }
+            }
+            many => Err(format!(
+                "你的指令可能指向多个打开的文档：{}。请先在输入卡上方「写入目标」中选择目标，或在指令里写出更完整的文件名后再发送。",
+                many.iter()
+                    .map(|&i| format!("{}（#{}）", self.docs[i].title, self.docs[i].uid))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )),
+        }
+    }
+
+    fn editor_context(&mut self) -> EditorContext {
+        self.with_current(EditorContext::default, |host| host.editor_context())
+    }
+
+    fn host_capabilities(&mut self) -> HostCapabilities {
+        HostCapabilities::markd(true)
+    }
+
+    fn propose_change_set(&mut self, change: &ChangeSet) -> Result<ChangePreview, String> {
+        let current_id = self.current_uid();
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| {
+                let mut preview = host.propose_change_set(change)?;
+                preview.target_document = current_id;
+                Ok(preview)
+            },
+        )
+    }
+
+    fn apply_change_set(&mut self, change: &ChangeSet) -> Result<ChangeResult, String> {
+        let current_id = self.current_uid();
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| {
+                let mut result = host.apply_change_set(change)?;
+                result.document_id = current_id;
+                Ok(result)
+            },
+        )
+    }
+
+    fn plan_write_target(
+        &mut self,
+        target: WriteTarget,
+        content: &str,
+    ) -> Result<Option<(usize, usize, String)>, String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.plan_write_target(target, content),
+        )
+    }
+
+    fn write_markdown(&mut self, target: WriteTarget, content: &str) -> Result<(), String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.write_markdown(target, content),
+        )
+    }
+
+    fn document_snapshot(&mut self) -> DocumentSnapshot {
+        self.with_current(DocumentSnapshot::default, |host| host.document_snapshot())
+    }
+
+    fn apply_source_edit(
+        &mut self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) -> Result<(), String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.apply_source_edit(start, end, replacement),
+        )
+    }
+
+    fn supports_stream_edit(&self) -> bool {
+        self.current.is_some_and(|i| i < self.docs.len())
+    }
+
+    fn begin_stream_edit(&mut self) -> Result<(), String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.begin_stream_edit(),
+        )
+    }
+
+    fn stream_replace(
+        &mut self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) -> Result<(), String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.stream_replace(start, end, replacement),
+        )
+    }
+
+    fn commit_stream_edit(&mut self) -> Result<(), String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.commit_stream_edit(),
+        )
+    }
+
+    fn rollback_stream_edit(&mut self) -> Result<(), String> {
+        self.with_current(
+            || Err("当前没有打开的 Markdown 文档".to_string()),
+            |host| host.rollback_stream_edit(),
+        )
+    }
+
+    fn highlight_written_range(&mut self, start: usize, end: usize) {
+        self.with_current(|| (), |host| host.highlight_written_range(start, end))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +1611,7 @@ mod tests {
             stats,
             fallback_dir: std::env::temp_dir(),
             wrote_current: false,
+            backup: None,
         }
     }
 
@@ -709,5 +1863,458 @@ mod tests {
             editor.ai_write_highlight.is_none(),
             "回滚后不应保留完成高亮"
         );
+    }
+
+
+    fn make_change(base: u64, ops: Vec<ChangeOp>) -> ChangeSet {
+        ChangeSet {
+            base_revision: Some(base),
+            ops,
+            intent: Some("P0 测试变更".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn snapshot_exposes_revision_block_ranges_and_hashes() {
+        let original = "# 第一章\n\n第一段\n\n## 小节\n\n第二段";
+        let mut doc = Document::new(original, Some(PathBuf::from("/tmp/markd-p0-snapshot.md")));
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            let snap = host.document_snapshot();
+            assert_eq!(snap.revision, doc.rev);
+            assert!(snap.has_document);
+            assert!(!snap.source_hash.is_empty());
+            assert_eq!(snap.block_count, doc.blocks.len());
+            assert_eq!(snap.blocks.len(), doc.blocks.len());
+            assert_eq!(snap.source_hash, fnv_hex(&doc.source()));
+            let source_chars: Vec<char> = original.chars().collect();
+            let mut seen_ids = std::collections::HashSet::new();
+            for (i, b) in snap.blocks.iter().enumerate() {
+                assert_eq!(b.block, i);
+                assert!(seen_ids.insert(b.id.clone()), "块 id 应唯一");
+                assert!(!b.source_hash.is_empty());
+                assert_eq!(b.char_end - b.char_start, b.source.chars().count());
+                let sliced: String = source_chars[b.char_start..b.char_end].iter().collect();
+                assert_eq!(sliced, b.source, "块 #{i} 字符区间应精确对应源码");
+                assert_eq!(b.source_hash, fnv_hex(&b.source));
+            }
+            assert_eq!(snap.blocks[0].kind, "heading");
+            assert!(snap.blocks.iter().any(|b| b.kind == "heading" && b.preview.contains("小节")));
+        }
+    }
+
+    #[test]
+    fn changeset_replaces_only_target_chapter_and_undoes_in_one_step() {
+        let original = "# 第一章\n\n第一章正文\n\n# 第二章\n\n## 代码实现\n\n```rust\nfn old() {}\n```\n\n# 第三章\n\n第三章正文";
+        let mut doc = Document::new(original, Some(PathBuf::from("/tmp/markd-p0-change.md")));
+        doc.record();
+        let depth = doc.undo_depth();
+        let code_idx = doc
+            .blocks
+            .iter()
+            .position(|b| b.source().contains("```rust"))
+            .expect("应找到 rust 代码块");
+        let base = doc.rev;
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        let new_code = "```python\nprint('new')\n```";
+        let expected = original.replace("```rust\nfn old() {}\n```", new_code);
+        let result = {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            let change = make_change(
+                base,
+                vec![ChangeOp::ReplaceBlocks {
+                    start: code_idx,
+                    end: code_idx,
+                    content: new_code.to_string(),
+                }],
+            );
+            host.apply_change_set(&change).expect("变更集应应用成功")
+        };
+        assert!(result.ok);
+        assert!(result.revision > base);
+        assert_eq!(result.previous_revision, base);
+        assert_eq!(result.op_count, 1);
+        assert_eq!(doc.rev, result.revision);
+        assert_eq!(doc.source(), expected, "只应替换目标代码块");
+        assert!(doc.source().contains("第一章正文"));
+        assert!(doc.source().contains("第三章正文"));
+        assert_eq!(doc.undo_depth(), depth + 1, "一次变更集只占一步撤销");
+        assert!(doc.undo(), "应能一步撤销");
+        assert_eq!(doc.source(), original, "撤销后与写入前完全一致");
+        assert!(doc.redo());
+        assert_eq!(doc.source(), expected);
+    }
+
+    #[test]
+    fn changeset_propose_is_side_effect_free_and_stale_apply_is_409() {
+        let mut doc = Document::new("第一段\n\n第二段", Some(PathBuf::from("/tmp/markd-p0-propose.md")));
+        doc.record();
+        let original = doc.source();
+        let base = doc.rev;
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        let change = make_change(
+            base,
+            vec![ChangeOp::ReplaceBlocks {
+                start: 0,
+                end: 0,
+                content: "新第一段".to_string(),
+            }],
+        );
+        let mut proposed_change = change.clone();
+        proposed_change.mode = ChangeMode::Propose;
+        let preview = {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            host.propose_change_set(&proposed_change).expect("提案应成功")
+        };
+        assert!(preview.proposal_id.starts_with("prop-"), "{}", preview.proposal_id);
+        assert_eq!(preview.mode, "propose");
+        assert_eq!(preview.base_revision, base);
+        assert_eq!(preview.current_revision, base);
+        assert_eq!(preview.changes.len(), 1);
+        assert!(!preview.risky);
+        assert_eq!(doc.source(), original, "propose 不应修改文档");
+        assert_eq!(doc.rev, base, "propose 不应修改 revision");
+
+        // 用户先修改文档：旧提案基于的 revision 过期，应用必须报冲突且不覆盖。
+        let edited_idx = doc
+            .blocks
+            .iter()
+            .position(|b| b.source().contains("第二段"))
+            .unwrap();
+        doc.edit_block(edited_idx, "用户改过的第二段");
+        let user_source = doc.source();
+        let user_rev = doc.rev;
+        {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            let err = host.apply_change_set(&change).unwrap_err();
+            assert!(err.contains("409 Conflict"), "{err}");
+            assert!(err.contains(&format!("{base}")), "{err}");
+            assert!(err.contains(&format!("{user_rev}")), "{err}");
+            assert!(err.contains("当前块摘要"), "{err}");
+        }
+        assert_eq!(doc.source(), user_source, "冲突时不得覆盖用户修改");
+        assert_eq!(doc.rev, user_rev);
+    }
+
+    #[test]
+    fn changeset_validates_ranges_unicode_overlap_and_ops() {
+        let mut doc = Document::new("你好世界\n\n第二段", Some(PathBuf::from("/tmp/markd-p0-ops.md")));
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+
+        // 块内字符下标（非字节）替换中文。
+        let base = host.doc.rev;
+        let change = make_change(
+            base,
+            vec![ChangeOp::ReplaceRange {
+                block: 0,
+                start: 1,
+                end: 3,
+                text: "AI".to_string(),
+            }],
+        );
+        host.apply_change_set(&change).unwrap();
+        assert_eq!(host.doc.source(), "你AI界\n\n第二段");
+
+        // 非法区间、非法 YAML、暂未支持的 insert_asset 都返回可读错误且不改文档。
+        let snapshot = host.doc.source();
+        let base = host.doc.rev;
+        for (op, needle) in [
+            (
+                ChangeOp::ReplaceRange {
+                    block: 0,
+                    start: 0,
+                    end: 999,
+                    text: "x".to_string(),
+                },
+                "非法",
+            ),
+            (
+                ChangeOp::ReplaceRange {
+                    block: 99,
+                    start: 0,
+                    end: 0,
+                    text: "x".to_string(),
+                },
+                "不存在",
+            ),
+            (
+                ChangeOp::SetFrontmatter {
+                    content: "just text".to_string(),
+                },
+                "顶层必须是键值映射",
+            ),
+            (
+                ChangeOp::SetFrontmatter {
+                    content: "title: ok\n---\nbad: x".to_string(),
+                },
+                "不能是 --- 分隔线",
+            ),
+            (
+                ChangeOp::InsertAsset {
+                    block: None,
+                    path: "img/a.png".to_string(),
+                    alt: Some("图".to_string()),
+                },
+                "P0 暂未接入",
+            ),
+        ] {
+            let err = host.apply_change_set(&make_change(base, vec![op])).unwrap_err();
+            assert!(err.contains(needle), "错误信息应包含 {needle}：{err}");
+            assert_eq!(host.doc.source(), snapshot, "失败操作不应修改文档");
+        }
+        let err = host
+            .apply_change_set(&make_change(
+                base,
+                vec![
+                    ChangeOp::ReplaceRange {
+                        block: 0,
+                        start: 0,
+                        end: 1,
+                        text: "a".to_string(),
+                    },
+                    ChangeOp::ReplaceRange {
+                        block: 0,
+                        start: 0,
+                        end: 1,
+                        text: "b".to_string(),
+                    },
+                ],
+            ))
+            .unwrap_err();
+        assert!(err.contains("重叠"), "{err}");
+        assert_eq!(host.doc.source(), snapshot);
+    }
+
+    #[test]
+    fn changeset_insert_delete_and_frontmatter_ops_work() {
+        let mut doc = Document::new("第一段\n\n第二段", Some(PathBuf::from("/tmp/markd-p0-more.md")));
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+
+        let base = host.doc.rev;
+        host.apply_change_set(&make_change(
+            base,
+            vec![ChangeOp::InsertBlockAfter {
+                block: 0,
+                content: "新增段".to_string(),
+            }],
+        ))
+        .unwrap();
+        assert_eq!(host.doc.source(), "第一段\n\n新增段\n\n第二段");
+        let inserted_idx = host
+            .doc
+            .blocks
+            .iter()
+            .position(|b| b.source() == "新增段")
+            .expect("应找到刚插入的块");
+        let base = host.doc.rev;
+        host.apply_change_set(&make_change(
+            base,
+            vec![ChangeOp::DeleteBlocks {
+                start: inserted_idx,
+                end: inserted_idx,
+            }],
+        ))
+        .unwrap();
+        assert_eq!(host.doc.source(), "第一段\n\n第二段");
+
+        let base = host.doc.rev;
+        host.apply_change_set(&make_change(
+            base,
+            vec![ChangeOp::InsertBlockBefore {
+                block: 0,
+                content: "前言".to_string(),
+            }],
+        ))
+        .unwrap();
+        assert_eq!(host.doc.source(), "前言\n\n第一段\n\n第二段");
+
+        let base = host.doc.rev;
+        host.apply_change_set(&make_change(
+            base,
+            vec![ChangeOp::SetFrontmatter {
+                content: "title: 测试\ntags:\n  - p0".to_string(),
+            }],
+        ))
+        .unwrap();
+        assert!(
+            host.doc.source().starts_with("---\ntitle: 测试\ntags:\n  - p0\n---"),
+            "{}",
+            host.doc.source()
+        );
+        assert!(matches!(host.doc.blocks.first(), Some(Block::FrontMatter { .. })));
+    }
+
+    #[test]
+    fn changeset_records_backup_snapshot_before_write() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-p0-backup-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.md");
+        let original = "# 原标题\n\n旧正文";
+        let mut doc = Document::new(original, Some(path.clone()));
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        let mut backup = BackupUi::disabled_for_tests();
+        backup
+            .enable_with_root(&dir.join("backup-store"))
+            .expect("临时版本库应可创建");
+        let base = doc.rev;
+        {
+            let mut host = MarkdHost {
+                doc: &mut doc,
+                editor: &mut editor,
+                outline: &mut outline,
+                stats: &mut stats,
+                fallback_dir: dir.clone(),
+                wrote_current: false,
+                backup: Some(&mut backup),
+            };
+            host.apply_change_set(&make_change(
+                base,
+                vec![ChangeOp::ReplaceBlocks {
+                    start: 0,
+                    end: 0,
+                    content: "# 新标题".to_string(),
+                }],
+            ))
+            .unwrap();
+        }
+        assert!(doc.source().starts_with("# 新标题"));
+        backup.open_for_doc(&doc);
+        let versions = backup.version_numbers_for_test();
+        assert!(!versions.is_empty(), "写入前应记录备份版本");
+        let found_original = versions
+            .iter()
+            .any(|v| backup.select_for_test(*v).as_deref() == Some(original));
+        assert!(found_original, "备份里应能读回写入前原文，版本：{versions:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_document_changeset_targets_selected_document_and_reports_revision() {
+        let dir = std::env::temp_dir().join(format!("markd-p0-multidoc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path_a = dir.join("alpha.md");
+        let path_b = dir.join("beta.md");
+        let mk = |uid: u64, title: &str, path: &PathBuf, src: &str| MarkdAiDocument {
+            uid,
+            title: title.to_string(),
+            doc: Document::new(src, Some(path.clone())),
+            editor: EditorState::default(),
+            outline: Vec::new(),
+            stats: Stats::default(),
+            last_active: false,
+        };
+        let mut docs = vec![
+            mk(1, "Alpha 笔记", &path_a, "# Alpha\n\nA 正文"),
+            mk(2, "Beta 笔记", &path_b, "# Beta\n\nB 正文"),
+        ];
+        let mut override_uid = None;
+        {
+            let mut host = MarkdAiHost {
+                docs: &mut docs,
+                current: Some(0),
+                selected_override: &mut override_uid,
+                fallback_dir: dir.clone(),
+                wrote_current: false,
+                wrote_title: None,
+                backup: None,
+            };
+            let caps = host.host_capabilities();
+            assert_eq!(caps.protocol_version, 2);
+            assert!(caps.features.multi_document);
+            assert!(caps.features.changesets);
+            let alpha_rev = host.docs[0].doc.rev;
+            let alpha_src = host.docs[0].doc.source();
+            let info = host.select_document("beta.md").unwrap();
+            assert_eq!(info.id, 2);
+            let beta_rev = info.revision;
+            let change = make_change(
+                beta_rev,
+                vec![ChangeOp::ReplaceBlocks {
+                    start: 0,
+                    end: 0,
+                    content: "# Beta 新".to_string(),
+                }],
+            );
+            let preview = host.propose_change_set(&change).unwrap();
+            assert_eq!(preview.target_document, Some(2));
+            let result = host.apply_change_set(&change).unwrap();
+            assert_eq!(result.document_id, Some(2));
+            assert!(result.revision > beta_rev);
+            let opened = host.open_documents();
+            assert_eq!(opened[0].revision, alpha_rev);
+            assert_eq!(opened[1].revision, result.revision);
+            // 拿 Alpha 的旧 revision 去改 Beta 必须报冲突。
+            let err = host
+                .apply_change_set(&make_change(
+                    alpha_rev,
+                    vec![ChangeOp::ReplaceBlocks {
+                        start: 0,
+                        end: 0,
+                        content: "误写".to_string(),
+                    }],
+                ))
+                .unwrap_err();
+            assert!(err.contains("409 Conflict"), "{err}");
+            assert_eq!(host.docs[0].doc.source(), alpha_src);
+        }
+        assert!(docs[0].doc.source().contains("A 正文"));
+        assert!(docs[1].doc.source().starts_with("# Beta 新"));
+        assert_eq!(override_uid, Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_context_reports_current_chapter_selection_and_revision() {
+        let mut doc = Document::new(
+            "# 第一章\n\n第一章正文\n\n# 第二章\n\n第二章代码实现",
+            Some(PathBuf::from("/tmp/markd-p0-context.md")),
+        );
+        doc.record();
+        let second_idx = doc
+            .blocks
+            .iter()
+            .position(|b| b.source().contains("第二章代码实现"))
+            .unwrap();
+        let mut editor = EditorState::default();
+        editor.active = second_idx;
+        editor.sel = Some((0, 3));
+        let mut outline = Vec::new();
+        let mut stats = Stats::default();
+        {
+            let mut host = host_for(&mut doc, &mut editor, &mut outline, &mut stats);
+            let env = host.agent_context();
+            let target = env.target_document.as_ref().expect("应构造当前文档信封");
+            assert_eq!(target.revision, doc.rev);
+            assert_eq!(target.block_count, doc.blocks.len());
+            assert_eq!(target.focus.heading.as_deref(), Some("H1 第二章"));
+            let sel = target.focus.selection.as_ref().expect("应带选区");
+            assert_eq!(sel.block, second_idx);
+            assert_eq!(sel.text, "第二章");
+            assert_eq!(env.context_options, vec!["current_document", "selection"]);
+            assert!(target.excerpt.contains("第二章代码实现"));
+            assert!(target.outline.iter().any(|h| h.contains("第二章")));
+        }
     }
 }

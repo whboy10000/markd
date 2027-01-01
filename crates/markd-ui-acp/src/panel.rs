@@ -6,10 +6,14 @@
 use crate::bridge::{self, BridgeReply, BridgeRequest, EditorBridgeServer};
 use crate::edit::{
     EditRequest, InsertAfterItem, ResolvedBatchEdit, ResolvedEdit, TypedBox, change_notice,
-    diff_preview, parse_insert_after_many, parse_tool_request, request_section_label, resolve_diff,
-    resolve_edit, resolve_insert_after_many, section_label, split_markdown_boxes,
+    diff_preview, parse_change_set, parse_insert_after_many, parse_tool_request,
+    request_section_label, resolve_diff, resolve_edit, resolve_insert_after_many, section_label,
+    split_markdown_boxes,
 };
-use crate::host::{EditorContext, HostAccess, WriteTarget};
+use crate::host::{
+    AgentContextEnvelope, ChangeMode, ChangeSet, EditorContext, HostAccess, OpenDocumentInfo,
+    WriteTarget, revision_conflict_error,
+};
 use egui::{Color32, RichText, Stroke};
 use markd_acp::{
     AcpConfig, AcpEvent, AcpHandle, AcpRuntime, AcpUpdate, AgentConfig, AuthMethodInfo,
@@ -18,6 +22,7 @@ use markd_acp::{
     TranscriptWriter, default_config_path, default_sessions_dir,
 };
 use markd_core_theme::theme::Theme;
+use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
@@ -98,6 +103,10 @@ enum PendingAction {
     FileRewrite {
         path: PathBuf,
         content: String,
+    },
+    ChangeSet {
+        change: ChangeSet,
+        target_document_id: Option<u64>,
     },
 }
 
@@ -608,13 +617,7 @@ impl AcpPanel {
         self.config
             .agents
             .iter()
-            .filter(|a| {
-                a.enabled
-                    && installed
-                        .get(a.command.trim())
-                        .copied()
-                        .unwrap_or(false)
-            })
+            .filter(|a| a.enabled && installed.get(a.command.trim()).copied().unwrap_or(false))
             .cloned()
             .collect()
     }
@@ -625,12 +628,7 @@ impl AcpPanel {
         installed: &std::collections::BTreeMap<String, bool>,
     ) -> bool {
         self.config.agents.iter().any(|a| {
-            a.id == id
-                && a.enabled
-                && installed
-                    .get(a.command.trim())
-                    .copied()
-                    .unwrap_or(false)
+            a.id == id && a.enabled && installed.get(a.command.trim()).copied().unwrap_or(false)
         })
     }
 
@@ -653,11 +651,7 @@ impl AcpPanel {
                     .agents
                     .iter()
                     .find(|a| {
-                        a.enabled
-                            && installed
-                                .get(a.command.trim())
-                                .copied()
-                                .unwrap_or(false)
+                        a.enabled && installed.get(a.command.trim()).copied().unwrap_or(false)
                     })
                     .map(|a| a.id.clone())
             })
@@ -707,6 +701,149 @@ impl AcpPanel {
         }
     }
 
+    /// 写入/读取工具的可选 `document` 参数：先把当前写入目标切到指定文档。
+    fn prepare_tool_document(
+        &mut self,
+        arguments: &Value,
+        host: &mut dyn HostAccess,
+    ) -> Result<(), String> {
+        let Some(selector) = tool_document(arguments)? else {
+            return Ok(());
+        };
+        if self.has_streaming_work() || self.is_write_busy() {
+            return Err("已有写入正在进行，请等待当前写入完成后再切换文档。".to_string());
+        }
+        host.select_document(&selector).map(|_| ())
+    }
+
+    /// 旧写入工具的可选 `base_revision` 守卫：传了就做冲突检测，不传保持旧行为。
+    fn check_optional_base_revision(
+        &self,
+        arguments: &Value,
+        host: &mut dyn HostAccess,
+    ) -> Result<(), String> {
+        let Some(value) = arguments.get("base_revision") else {
+            return Ok(());
+        };
+        if value.is_null() {
+            return Ok(());
+        }
+        let base = match value {
+            Value::Number(n) => n
+                .as_u64()
+                .ok_or_else(|| "base_revision 必须是非负整数".to_string())?,
+            Value::String(s) => s
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "base_revision 必须是非负整数".to_string())?,
+            _ => return Err("base_revision 必须是非负整数".to_string()),
+        };
+        let snapshot = host.document_snapshot();
+        if base != snapshot.revision {
+            return Err(revision_conflict_error(base, snapshot.revision, &snapshot));
+        }
+        Ok(())
+    }
+
+    /// 写入成功响应：桥接（MCP）返回结构化 JSON（含最新 revision），其余来源保持原样。
+    fn respond_write_ok(
+        &self,
+        origin: WriteOrigin,
+        message: String,
+        host: &mut dyn HostAccess,
+    ) {
+        if matches!(&origin, WriteOrigin::Bridge(_)) {
+            let snapshot = host.document_snapshot();
+            let document_id = host.current_document_id();
+            let payload = serde_json::json!({
+                "ok": true,
+                "message": message,
+                "revision": snapshot.revision,
+                "document_id": document_id,
+                "source_hash": snapshot.source_hash,
+            });
+            self.respond_origin(origin, Ok(payload.to_string()));
+        } else {
+            self.respond_origin(origin, Ok(message));
+        }
+    }
+
+    fn respond_change_result(
+        &self,
+        origin: WriteOrigin,
+        result: Result<crate::host::ChangeResult, String>,
+    ) {
+        match result {
+            Ok(result) => {
+                let text = serde_json::to_string(&result).unwrap_or(result.message);
+                self.respond_origin(origin, Ok(text));
+            }
+            Err(err) => self.respond_origin(origin, Err(err)),
+        }
+    }
+
+    /// `markd_apply_changeset` 的统一执行入口：propose 只出预览；apply 对高风险先确认。
+    fn apply_changeset_request(
+        &mut self,
+        change: ChangeSet,
+        origin: WriteOrigin,
+        host: &mut dyn HostAccess,
+    ) {
+        if self.is_write_busy() {
+            self.respond_origin(
+                origin,
+                Err("已有写入正在进行，请等待当前写入完成后再提交变更集".to_string()),
+            );
+            return;
+        }
+        match change.mode {
+            ChangeMode::Propose => match host.propose_change_set(&change) {
+                Ok(preview) => {
+                    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".to_string());
+                    self.respond_origin(origin, Ok(text));
+                }
+                Err(err) => {
+                    self.notice = Some(format!("变更集提案失败：{err}"));
+                    self.respond_origin(origin, Err(err));
+                }
+            },
+            ChangeMode::Apply => match host.propose_change_set(&change) {
+                Ok(preview) if preview.risky => {
+                    let summary = preview.summary.clone();
+                    let target_document_id = host.current_document_id();
+                    self.pending_editor_write = Some(PendingEditorWrite {
+                        action: PendingAction::ChangeSet {
+                            change,
+                            target_document_id,
+                        },
+                        origin,
+                        title: "确认应用 Agent 变更集？".to_string(),
+                        preview: format!(
+                            "{}（删除 {} 字，新增 {} 字）",
+                            summary, preview.deleted_chars, preview.added_chars
+                        ),
+                        hint: "确认后将按变更集修改当前文档；原内容可通过撤销（Ctrl/Cmd+Z）恢复，写入前会记录备份快照。"
+                            .to_string(),
+                        confirm_label: "确认应用".to_string(),
+                    });
+                    self.notice = Some("Agent 请求大量修改或删除，请在下方确认".to_string());
+                }
+                Ok(_) => {
+                    let result = host.apply_change_set(&change);
+                    match &result {
+                        Ok(r) => self.notice = Some(r.message.clone()),
+                        Err(err) => self.notice = Some(format!("变更集应用失败：{err}")),
+                    }
+                    self.respond_change_result(origin, result);
+                }
+                Err(err) => {
+                    self.notice = Some(format!("变更集校验失败：{err}"));
+                    self.respond_origin(origin, Err(err));
+                }
+            },
+        }
+    }
+
     fn handle_bridge_request(&mut self, request: BridgeRequest, host: &mut dyn HostAccess) {
         let BridgeRequest {
             name,
@@ -715,136 +852,354 @@ impl AcpPanel {
         } = request;
         match name.as_str() {
             "markd_append_markdown" => match tool_content(&arguments) {
-                Ok(content) => self.start_editor_write(
-                    WriteTarget::Append,
-                    content,
-                    host,
-                    WriteOrigin::Bridge(reply),
-                ),
+                Ok(content) => match self
+                    .prepare_tool_document(&arguments, host)
+                    .and_then(|()| self.check_optional_base_revision(&arguments, host))
+                {
+                    Ok(()) => self.start_editor_write(
+                        WriteTarget::Append,
+                        content,
+                        host,
+                        WriteOrigin::Bridge(reply),
+                    ),
+                    Err(err) => reply.send(Err(err)),
+                },
                 Err(err) => reply.send(Err(err)),
             },
             "markd_insert_markdown" => match tool_content(&arguments) {
-                Ok(content) => self.start_editor_write(
-                    WriteTarget::Cursor,
-                    content,
-                    host,
-                    WriteOrigin::Bridge(reply),
-                ),
+                Ok(content) => match self
+                    .prepare_tool_document(&arguments, host)
+                    .and_then(|()| self.check_optional_base_revision(&arguments, host))
+                {
+                    Ok(()) => self.start_editor_write(
+                        WriteTarget::Cursor,
+                        content,
+                        host,
+                        WriteOrigin::Bridge(reply),
+                    ),
+                    Err(err) => reply.send(Err(err)),
+                },
                 Err(err) => reply.send(Err(err)),
             },
             "markd_replace_selection" => match tool_content(&arguments) {
-                Ok(content) => self.start_editor_write(
-                    WriteTarget::Selection,
-                    content,
-                    host,
-                    WriteOrigin::Bridge(reply),
-                ),
+                Ok(content) => match self
+                    .prepare_tool_document(&arguments, host)
+                    .and_then(|()| self.check_optional_base_revision(&arguments, host))
+                {
+                    Ok(()) => self.start_editor_write(
+                        WriteTarget::Selection,
+                        content,
+                        host,
+                        WriteOrigin::Bridge(reply),
+                    ),
+                    Err(err) => reply.send(Err(err)),
+                },
                 Err(err) => reply.send(Err(err)),
             },
             "markd_replace_document" => match tool_content(&arguments) {
-                Ok(content) => self.start_editor_write(
-                    WriteTarget::ReplaceAll,
-                    content,
-                    host,
-                    WriteOrigin::Bridge(reply),
-                ),
+                Ok(content) => match self
+                    .prepare_tool_document(&arguments, host)
+                    .and_then(|()| self.check_optional_base_revision(&arguments, host))
+                {
+                    Ok(()) => self.start_editor_write(
+                        WriteTarget::ReplaceAll,
+                        content,
+                        host,
+                        WriteOrigin::Bridge(reply),
+                    ),
+                    Err(err) => reply.send(Err(err)),
+                },
                 Err(err) => reply.send(Err(err)),
             },
             "markd_edit_document" => match parse_tool_request(&arguments) {
-                Ok(request) => {
-                    self.start_editor_edit(request, host, WriteOrigin::Bridge(reply));
-                }
+                Ok(request) => match self
+                    .prepare_tool_document(&arguments, host)
+                    .and_then(|()| self.check_optional_base_revision(&arguments, host))
+                {
+                    Ok(()) => {
+                        self.start_editor_edit(request, host, WriteOrigin::Bridge(reply));
+                    }
+                    Err(err) => reply.send(Err(err)),
+                },
                 Err(err) => reply.send(Err(err)),
             },
             "markd_insert_after_many" => match parse_insert_after_many(&arguments) {
-                Ok(items) => {
-                    self.start_editor_batch_insert(items, host, WriteOrigin::Bridge(reply));
-                }
+                Ok(items) => match self
+                    .prepare_tool_document(&arguments, host)
+                    .and_then(|()| self.check_optional_base_revision(&arguments, host))
+                {
+                    Ok(()) => {
+                        self.start_editor_batch_insert(items, host, WriteOrigin::Bridge(reply));
+                    }
+                    Err(err) => reply.send(Err(err)),
+                },
                 Err(err) => reply.send(Err(err)),
             },
-            "markd_get_document" => {
-                let ctx = host.editor_context();
-                let snapshot = host.document_snapshot();
-                let outline: Vec<serde_json::Value> = snapshot
-                    .outline
-                    .iter()
-                    .map(|h| {
-                        serde_json::json!({
-                            "level": h.level,
-                            "title": h.title,
-                            "line": h.line,
-                            "char_offset": h.char_offset,
-                            "block": h.block,
-                        })
-                    })
-                    .collect();
-                let selection = snapshot.selection.as_ref().map(|sel| {
-                    serde_json::json!({
-                        "block": sel.block,
-                        "start": sel.start,
-                        "end": sel.end,
-                        "text": sel.text,
-                    })
-                });
-                let structure = serde_json::json!({
-                    "outline": outline,
-                    "cursor": {
-                        "active_block": snapshot.active_block,
-                        "line": snapshot.cursor_line,
-                        "col": snapshot.cursor_col,
-                    },
-                    "selection": selection,
-                    "total_lines": snapshot.total_lines,
-                    "total_chars": snapshot.total_chars,
-                    "block_count": snapshot.block_count,
-                });
-                let text = match ctx.saved_path {
-                    Some(path) => match host.read_file(&path) {
-                        Ok(source) => {
-                            let total = source.chars().count();
-                            let limit = 60_000usize;
-                            let (content, truncated) = if total > limit {
-                                (source.chars().take(limit).collect::<String>(), true)
-                            } else {
-                                (source, false)
-                            };
+            "markd_get_document" => match self.prepare_tool_document(&arguments, host) {
+                Err(err) => reply.send(Err(err)),
+                Ok(()) => {
+                    let ctx = host.editor_context();
+                    let snapshot = host.document_snapshot();
+                    let outline: Vec<serde_json::Value> = snapshot
+                        .outline
+                        .iter()
+                        .map(|h| {
                             serde_json::json!({
+                                "level": h.level,
+                                "title": h.title,
+                                "line": h.line,
+                                "char_offset": h.char_offset,
+                                "block": h.block,
+                            })
+                        })
+                        .collect();
+                    let selection = snapshot.selection.as_ref().map(|sel| {
+                        serde_json::json!({
+                            "block": sel.block,
+                            "start": sel.start,
+                            "end": sel.end,
+                            "text": sel.text,
+                        })
+                    });
+                    let blocks: Vec<Value> = snapshot
+                        .blocks
+                        .iter()
+                        .map(|b| {
+                            serde_json::json!({
+                                "block": b.block,
+                                "id": b.id,
+                                "kind": b.kind,
+                                "lang": b.lang,
+                                "char_start": b.char_start,
+                                "char_end": b.char_end,
+                                "source_hash": b.source_hash,
+                                "preview": b.preview,
+                            })
+                        })
+                        .collect();
+                    let structure = serde_json::json!({
+                        "revision": snapshot.revision,
+                        "source_hash": snapshot.source_hash,
+                        "dirty": snapshot.dirty,
+                        "outline": outline,
+                        "blocks": blocks,
+                        "cursor": {
+                            "active_block": snapshot.active_block,
+                            "char_offset": snapshot.cursor.char_offset,
+                            "line": snapshot.cursor_line,
+                            "col": snapshot.cursor_col,
+                        },
+                        "selection": selection,
+                        "total_lines": snapshot.total_lines,
+                        "total_chars": snapshot.total_chars,
+                        "block_count": snapshot.block_count,
+                    });
+                    let text = match ctx.saved_path {
+                        Some(path) => match host.read_file(&path) {
+                            Ok(source) => {
+                                let total = source.chars().count();
+                                let limit = 60_000usize;
+                                let (content, truncated) = if total > limit {
+                                    (source.chars().take(limit).collect::<String>(), true)
+                                } else {
+                                    (source, false)
+                                };
+                                serde_json::json!({
+                                    "saved": true,
+                                    "path": path.display().to_string(),
+                                    "length_chars": total,
+                                    "truncated": truncated,
+                                    "content": content,
+                                    "revision": structure["revision"],
+                                    "source_hash": structure["source_hash"],
+                                    "dirty": structure["dirty"],
+                                    "outline": structure["outline"],
+                                    "blocks": structure["blocks"],
+                                    "cursor": structure["cursor"],
+                                    "selection": structure["selection"],
+                                    "total_lines": structure["total_lines"],
+                                    "total_chars": structure["total_chars"],
+                                    "block_count": structure["block_count"],
+                                })
+                                .to_string()
+                            }
+                            Err(err) => serde_json::json!({
                                 "saved": true,
                                 "path": path.display().to_string(),
-                                "length_chars": total,
-                                "truncated": truncated,
-                                "content": content,
+                                "error": err,
+                                "revision": structure["revision"],
+                                "source_hash": structure["source_hash"],
                                 "outline": structure["outline"],
+                                "blocks": structure["blocks"],
                                 "cursor": structure["cursor"],
                                 "selection": structure["selection"],
-                                "total_lines": structure["total_lines"],
-                                "total_chars": structure["total_chars"],
-                                "block_count": structure["block_count"],
                             })
-                            .to_string()
-                        }
-                        Err(err) => serde_json::json!({
-                            "saved": true,
-                            "path": path.display().to_string(),
-                            "error": err,
-                            "outline": structure["outline"],
+                            .to_string(),
+                        },
+                        None => serde_json::json!({
+                            "saved": false,
+                            "content": "",
+                            "message": "当前文档尚未保存，请提示用户先保存文档再写入",
+                            "revision": structure["revision"],
+                            "source_hash": structure["source_hash"],
+                            "dirty": structure["dirty"],
+                            "outline": [],
+                            "blocks": structure["blocks"],
                             "cursor": structure["cursor"],
                             "selection": structure["selection"],
                         })
                         .to_string(),
-                    },
-                    None => serde_json::json!({
-                        "saved": false,
-                        "content": "",
-                        "message": "当前文档尚未保存，请提示用户先保存文档再写入",
-                        "outline": [],
-                        "cursor": structure["cursor"],
-                        "selection": structure["selection"],
+                    };
+                    reply.send(Ok(text));
+                }
+            },
+            "markd_list_documents" => {
+                let docs = host.open_documents();
+                let current = host.current_document_id();
+                let list: Vec<Value> = docs
+                    .iter()
+                    .map(|d| {
+                        serde_json::json!({
+                            "id": d.id,
+                            "title": d.title,
+                            "path": d.path.as_ref().map(|p| p.display().to_string()),
+                            "dirty": d.dirty,
+                            "revision": d.revision,
+                            "current": Some(d.id) == current,
+                        })
                     })
-                    .to_string(),
+                    .collect();
+                reply.send(Ok(serde_json::json!({
+                    "documents": list,
+                    "current_document_id": current,
+                })
+                .to_string()));
+            }
+            "markd_select_document" => {
+                let selector = arguments
+                    .get("document")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(selector) = selector else {
+                    reply.send(Err(
+                        "缺少 document 参数：请传入文档 id、标题、文件名或路径".to_string()
+                    ));
+                    return;
                 };
+                if self.has_streaming_work() || self.is_write_busy() {
+                    reply.send(Err(
+                        "已有写入正在进行，请等待当前写入完成后再切换文档。".to_string()
+                    ));
+                    return;
+                }
+                match host.select_document(selector) {
+                    Ok(info) => reply.send(Ok(serde_json::json!({
+                        "selected": {
+                            "id": info.id,
+                            "title": info.title,
+                            "path": info.path.as_ref().map(|p| p.display().to_string()),
+                            "dirty": info.dirty,
+                            "revision": info.revision,
+                        },
+                        "message": format!("已切换当前写入目标为：{}", info.display_label()),
+                    })
+                    .to_string())),
+                    Err(err) => reply.send(Err(err)),
+                }
+            }
+            "markd_get_host_capabilities" => {
+                let caps = host.host_capabilities();
+                let text = serde_json::to_string(&caps)
+                    .unwrap_or_else(|err| format!("{{\"error\":\"序列化能力信息失败：{err}\"}}"));
                 reply.send(Ok(text));
             }
+            "markd_get_blocks" => match self.prepare_tool_document(&arguments, host) {
+                Err(err) => reply.send(Err(err)),
+                Ok(()) => {
+                    let snapshot = host.document_snapshot();
+                    let start = arguments
+                        .get("start")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let end = match arguments.get("end").and_then(Value::as_u64) {
+                        Some(v) => v as usize,
+                        None => snapshot.blocks.len().saturating_sub(1),
+                    };
+                    if !snapshot.blocks.is_empty() && start > end {
+                        reply.send(Err(format!(
+                            "块范围非法：start={start} 不能大于 end={end}"
+                        )));
+                        return;
+                    }
+                    let blocks: Vec<Value> = snapshot
+                        .blocks
+                        .iter()
+                        .filter(|b| b.block >= start && b.block <= end)
+                        .filter_map(|b| serde_json::to_value(b).ok())
+                        .collect();
+                    let current_id = host.current_document_id();
+                    reply.send(Ok(serde_json::json!({
+                        "document_id": current_id,
+                        "revision": snapshot.revision,
+                        "source_hash": snapshot.source_hash,
+                        "total_blocks": snapshot.block_count,
+                        "blocks": blocks,
+                    })
+                    .to_string()));
+                }
+            },
+            "markd_get_selection" => match self.prepare_tool_document(&arguments, host) {
+                Err(err) => reply.send(Err(err)),
+                Ok(()) => {
+                    let snapshot = host.document_snapshot();
+                    let selection_block = snapshot.selection.as_ref().and_then(|sel| {
+                        snapshot
+                            .blocks
+                            .iter()
+                            .find(|b| b.block == sel.block)
+                            .and_then(|b| serde_json::to_value(b).ok())
+                    });
+                    let current_id = host.current_document_id();
+                    reply.send(Ok(serde_json::json!({
+                        "document_id": current_id,
+                        "revision": snapshot.revision,
+                        "source_hash": snapshot.source_hash,
+                        "has_selection": snapshot.selection.is_some(),
+                        "selection": snapshot.selection,
+                        "selection_block": selection_block,
+                        "cursor": snapshot.cursor,
+                        "active_block": snapshot.active_block,
+                        "total_chars": snapshot.total_chars,
+                    })
+                    .to_string()));
+                }
+            },
+            "markd_apply_changeset" => match parse_change_set(&arguments) {
+                Err(err) => reply.send(Err(err)),
+                Ok(change) => {
+                    let doc_selector = match tool_document(&arguments) {
+                        Ok(sel) => sel.or_else(|| change.target_selector()),
+                        Err(err) => {
+                            reply.send(Err(err));
+                            return;
+                        }
+                    };
+                    if let Some(selector) = doc_selector {
+                        if self.has_streaming_work() || self.is_write_busy() {
+                            reply.send(Err(
+                                "已有写入正在进行，请等待当前写入完成后再切换文档。".to_string(),
+                            ));
+                            return;
+                        }
+                        if let Err(err) = host.select_document(&selector) {
+                            reply.send(Err(err));
+                            return;
+                        }
+                    }
+                    self.apply_changeset_request(change, WriteOrigin::Bridge(reply), host);
+                }
+            },
             other => reply.send(Err(format!("未知的 Markd 工具：{other}"))),
         }
     }
@@ -1360,7 +1715,7 @@ impl AcpPanel {
                 }
                 let msg = stream.success_message;
                 self.notice = Some(msg.clone());
-                self.respond_origin(stream.origin, Ok(msg));
+                self.respond_write_ok(stream.origin, msg, host);
             }
             Err(err) => {
                 let _ = host.rollback_stream_edit();
@@ -1402,18 +1757,16 @@ impl AcpPanel {
             }
         };
         let Some((start, end, replacement)) = plan else {
-            let result = host.write_markdown(target, &content);
-            let response = match result {
+            match host.write_markdown(target, &content) {
                 Ok(()) => {
                     self.notice = Some(msg.clone());
-                    Ok(msg)
+                    self.respond_write_ok(origin, msg, host);
                 }
                 Err(err) => {
                     self.notice = Some(format!("写入失败：{err}"));
-                    Err(err)
+                    self.respond_origin(origin, Err(err));
                 }
-            };
-            self.respond_origin(origin, response);
+            }
             return;
         };
         let source = match host.read_file(&path) {
@@ -1436,18 +1789,16 @@ impl AcpPanel {
             return;
         }
         // 宿主不支持流式或规模过大时，沿用原来的直接写入语义。
-        let result = host.write_markdown(target, &content);
-        let response = match result {
+        match host.write_markdown(target, &content) {
             Ok(()) => {
                 self.notice = Some(msg.clone());
-                Ok(msg)
+                self.respond_write_ok(origin, msg, host);
             }
             Err(err) => {
                 self.notice = Some(format!("写入失败：{err}"));
-                Err(err)
+                self.respond_origin(origin, Err(err));
             }
-        };
-        self.respond_origin(origin, response);
+        }
     }
 
     /// 所有「写入编辑器」的入口都汇聚到这里：检查保存状态/选区，覆盖整篇先挂起确认，
@@ -1563,7 +1914,7 @@ impl AcpPanel {
         match host.commit_stream_edit() {
             Ok(()) => {
                 self.notice = Some(msg.clone());
-                self.respond_origin(origin, Ok(msg));
+                self.respond_write_ok(origin, msg, host);
             }
             Err(err) => {
                 let _ = host.rollback_stream_edit();
@@ -1676,18 +2027,16 @@ impl AcpPanel {
             );
             return;
         }
-        let result = host.apply_source_edit(resolved.start, resolved.end, &resolved.replacement);
-        let response = match result {
+        match host.apply_source_edit(resolved.start, resolved.end, &resolved.replacement) {
             Ok(()) => {
                 self.notice = Some(msg.clone());
-                Ok(msg)
+                self.respond_write_ok(origin, msg, host);
             }
             Err(err) => {
                 self.notice = Some(format!("编辑失败：{err}"));
-                Err(err)
+                self.respond_origin(origin, Err(err));
             }
-        };
-        self.respond_origin(origin, response);
+        }
     }
 
     /// 确认卡片点击「确认」后执行之前挂起的风险动作。
@@ -1750,21 +2099,16 @@ impl AcpPanel {
                     );
                     return;
                 }
-                let response = match host.apply_source_edit(
-                    resolved.start,
-                    resolved.end,
-                    &resolved.replacement,
-                ) {
+                match host.apply_source_edit(resolved.start, resolved.end, &resolved.replacement) {
                     Ok(()) => {
                         self.notice = Some(msg.clone());
-                        Ok(msg)
+                        self.respond_write_ok(origin, msg, host);
                     }
                     Err(err) => {
                         self.notice = Some(format!("编辑失败：{err}"));
-                        Err(err)
+                        self.respond_origin(origin, Err(err));
                     }
-                };
-                self.respond_origin(origin, response);
+                }
             }
             PendingAction::FileRewrite { path, content } => {
                 let ctx = host.editor_context();
@@ -1800,32 +2144,54 @@ impl AcpPanel {
                             return;
                         }
                     }
-                    let response = match host.write_markdown(WriteTarget::ReplaceAll, &content) {
+                    match host.write_markdown(WriteTarget::ReplaceAll, &content) {
                         Ok(()) => {
                             self.notice = Some(msg.clone());
-                            Ok(msg)
+                            self.respond_write_ok(origin, msg, host);
                         }
                         Err(err) => {
                             self.notice = Some(format!("写入失败：{err}"));
-                            Err(err)
+                            self.respond_origin(origin, Err(err));
                         }
-                    };
-                    self.respond_origin(origin, response);
+                    }
                     return;
                 }
-                let response = match host.write_file(&path, &content) {
+                match host.write_file(&path, &content) {
                     Ok(()) => {
                         let msg =
                             format!("已修改当前文档，共 1 处（{} 字）", content.chars().count());
                         self.notice = Some(msg.clone());
-                        Ok(msg)
+                        self.respond_write_ok(origin, msg, host);
                     }
                     Err(err) => {
                         self.notice = Some(format!("写入失败：{err}"));
-                        Err(err)
+                        self.respond_origin(origin, Err(err));
                     }
-                };
-                self.respond_origin(origin, response);
+                }
+            }
+            PendingAction::ChangeSet {
+                change,
+                target_document_id,
+            } => {
+                let current_id = host.current_document_id();
+                if target_document_id.is_some() && target_document_id != current_id {
+                    let err = format!(
+                        "目标文档已切换（原文档 id {}，当前写入目标 {}），请重新提交变更集",
+                        target_document_id.unwrap_or(0),
+                        current_id
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "无".to_string())
+                    );
+                    self.notice = Some(format!("变更集未应用：{err}"));
+                    self.respond_origin(origin, Err(err));
+                    return;
+                }
+                let result = host.apply_change_set(&change);
+                match &result {
+                    Ok(r) => self.notice = Some(r.message.clone()),
+                    Err(err) => self.notice = Some(format!("变更集应用失败：{err}")),
+                }
+                self.respond_change_result(origin, result);
             }
         }
     }
@@ -2602,6 +2968,12 @@ impl AcpPanel {
             self.notice = Some("正在回复中，请等待完成或点击停止".to_string());
             return false;
         }
+        if !self.has_streaming_work() && !self.is_write_busy() {
+            if let Err(err) = host.auto_select_document_for_prompt(text) {
+                self.notice = Some(err);
+                return false;
+            }
+        }
         self.send_text(text.to_string(), host);
         true
     }
@@ -2657,6 +3029,14 @@ impl AcpPanel {
             self.notice = Some("尚未连接 Agent：请先连接并等待会话创建".to_string());
             return;
         };
+        // 多文档：先根据用户本轮指令里的文件名/标题自动确定写入目标；
+        // 命中多个无法区分的目标时不猜测、不发送，直接提示用户先选择「写入目标」。
+        if !self.has_streaming_work() && !self.is_write_busy() {
+            if let Err(err) = host.auto_select_document_for_prompt(&text) {
+                self.notice = Some(err);
+                return;
+            }
+        }
         let session_id = self.sessions[idx].id.clone();
         let mut context_files = Vec::new();
         if self.attach_current {
@@ -2664,8 +3044,8 @@ impl AcpPanel {
                 context_files.push(path);
             }
         }
-        let editor_ctx = host.editor_context();
-        let wire_text = format!("{text}{}", editor_context_suffix(&editor_ctx));
+        let envelope = host.agent_context();
+        let wire_text = format!("{text}{}", editor_context_suffix(&envelope));
         {
             let session = &mut self.sessions[idx];
             session.items.push(Item::User(text.clone()));
@@ -2954,24 +3334,14 @@ impl AcpPanel {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
             if !self.embedded_header {
-                let (logo_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(26.0, 26.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(
-                    logo_rect,
-                    egui::CornerRadius::same(8),
-                    pal.accent_soft,
-                );
+                let (logo_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(logo_rect, egui::CornerRadius::same(8), pal.accent_soft);
                 paint_sparkle(ui.painter(), logo_rect.center(), 7.0, pal.accent);
                 ui.add(
-                    egui::Label::new(
-                        RichText::new("AI 助手")
-                            .strong()
-                            .size(15.0)
-                            .color(pal.ink),
-                    )
-                    .selectable(false),
+                    egui::Label::new(RichText::new("AI 助手").strong().size(15.0).color(pal.ink))
+                        .selectable(false),
                 );
             }
             let (label, color, bg) = match self.conn {
@@ -2987,10 +3357,8 @@ impl AcpPanel {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let (dot, _) = ui.allocate_exact_size(
-                            egui::vec2(6.0, 6.0),
-                            egui::Sense::hover(),
-                        );
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                         ui.painter().circle_filled(dot.center(), 2.5, color);
                         ui.add(
                             egui::Label::new(RichText::new(label).size(10.0).color(color))
@@ -3054,10 +3422,8 @@ impl AcpPanel {
                 let show_actions_inline = !compact;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let (badge_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(32.0, 32.0),
-                        egui::Sense::hover(),
-                    );
+                    let (badge_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
                     if let Some(agent) = &selected_agent {
                         paint_agent_badge(ui, badge_rect, agent);
                     } else {
@@ -3098,9 +3464,7 @@ impl AcpPanel {
                                 ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
                                 let selected_text = selected
                                     .as_deref()
-                                    .and_then(|id| {
-                                        enabled_agents.iter().find(|a| a.id == id)
-                                    })
+                                    .and_then(|id| enabled_agents.iter().find(|a| a.id == id))
                                     .map(|a| a.name.clone())
                                     .unwrap_or_else(|| "未选择".to_string());
                                 egui::ComboBox::from_id_salt("acp_agent_combo")
@@ -3123,7 +3487,9 @@ impl AcpPanel {
                             });
                         });
                         let sub = match self.conn {
-                            ConnectionState::Disconnected => "选择智能体后连接，开启对话".to_string(),
+                            ConnectionState::Disconnected => {
+                                "选择智能体后连接，开启对话".to_string()
+                            }
                             ConnectionState::Connecting | ConnectionState::Initializing => {
                                 if self.conn_message.is_empty() {
                                     "正在启动智能体…".to_string()
@@ -3247,9 +3613,11 @@ impl AcpPanel {
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("登录方式：{names}（未登录时请先在终端运行 opencode auth login）"))
-                        .size(10.5)
-                        .color(pal.muted),
+                    RichText::new(format!(
+                        "登录方式：{names}（未登录时请先在终端运行 opencode auth login）"
+                    ))
+                    .size(10.5)
+                    .color(pal.muted),
                 )
                 .wrap_mode(egui::TextWrapMode::Wrap),
             );
@@ -3366,8 +3734,8 @@ impl AcpPanel {
             .current
             .and_then(|idx| self.sessions.get(idx))
             .filter(|s| self.selected_agent_id.as_deref() == Some(s.agent_id.as_str()));
-        let model_option = active_session_for_input
-            .and_then(|s| find_model_option(&s.config_options).cloned());
+        let model_option =
+            active_session_for_input.and_then(|s| find_model_option(&s.config_options).cloned());
         let mode_option = active_session_for_input.and_then(|s| {
             s.config_options
                 .iter()
@@ -3466,10 +3834,8 @@ impl AcpPanel {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     let attached = self.attach_current && context_file.is_some();
-                    let (plus_rect, plus_resp) = ui.allocate_exact_size(
-                        egui::vec2(26.0, 26.0),
-                        egui::Sense::click(),
-                    );
+                    let (plus_rect, plus_resp) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
                     if attached {
                         ui.painter().rect_filled(
                             plus_rect,
@@ -3531,9 +3897,12 @@ impl AcpPanel {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        let chip_text_max =
-                            (ui.available_width() - 28.0 - 5.0 - 62.0 - if busy { 20.0 } else { 0.0 })
-                                .clamp(40.0, 128.0);
+                        let chip_text_max = (ui.available_width()
+                            - 28.0
+                            - 5.0
+                            - 62.0
+                            - if busy { 20.0 } else { 0.0 })
+                        .clamp(40.0, 128.0);
                         let can_send = busy || !input.trim().is_empty();
                         let send_fill = if busy {
                             pal.danger
@@ -3835,9 +4204,7 @@ impl AcpPanel {
                                 ui.vertical_centered(|ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new("智能体")
-                                                .size(9.5)
-                                                .color(pal.faint),
+                                            RichText::new("智能体").size(9.5).color(pal.faint),
                                         )
                                         .selectable(false),
                                     );
@@ -3850,12 +4217,8 @@ impl AcpPanel {
                                         for agent in &agents {
                                             let is_selected = selected_agent_id.as_deref()
                                                 == Some(agent.id.as_str());
-                                            let resp = agent_rail_button(
-                                                ui,
-                                                &pal,
-                                                agent,
-                                                is_selected,
-                                            );
+                                            let resp =
+                                                agent_rail_button(ui, &pal, agent, is_selected);
                                             if resp.clicked() && !is_selected {
                                                 pick_agent = Some(agent.id.clone());
                                                 search.clear();
@@ -3869,11 +4232,8 @@ impl AcpPanel {
                                 egui::vec2(1.0, list_h + 24.0),
                                 egui::Sense::hover(),
                             );
-                            ui.painter().rect_filled(
-                                sep_rect,
-                                egui::CornerRadius::ZERO,
-                                pal.line,
-                            );
+                            ui.painter()
+                                .rect_filled(sep_rect, egui::CornerRadius::ZERO, pal.line);
                             ui.add_space(8.0);
                             let list_w = ui.available_width().max(120.0);
                             ui.vertical(|ui| {
@@ -3897,8 +4257,7 @@ impl AcpPanel {
                                     );
                                     let loading = matches!(
                                         self.conn,
-                                        ConnectionState::Connecting
-                                            | ConnectionState::Initializing
+                                        ConnectionState::Connecting | ConnectionState::Initializing
                                     ) || (self.conn == ConnectionState::Ready
                                         && self.creating_session);
                                     if !all_options.is_empty() {
@@ -3918,18 +4277,12 @@ impl AcpPanel {
                                     }
                                     if active_session.is_some() {
                                         ui.with_layout(
-                                            egui::Layout::right_to_left(
-                                                egui::Align::Center,
-                                            ),
+                                            egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 egui::Frame::new()
                                                     .fill(pal.success_soft)
-                                                    .corner_radius(
-                                                        egui::CornerRadius::same(8),
-                                                    )
-                                                    .inner_margin(
-                                                        egui::Margin::symmetric(5, 2),
-                                                    )
+                                                    .corner_radius(egui::CornerRadius::same(8))
+                                                    .inner_margin(egui::Margin::symmetric(5, 2))
                                                     .show(ui, |ui| {
                                                         ui.add(
                                                             egui::Label::new(
@@ -3992,8 +4345,7 @@ impl AcpPanel {
                                                 });
                                             } else {
                                                 for item in filtered {
-                                                    let selected =
-                                                        item.value == selected_value;
+                                                    let selected = item.value == selected_value;
                                                     let resp = model_row(
                                                         ui,
                                                         &pal,
@@ -4005,15 +4357,12 @@ impl AcpPanel {
                                                         .description
                                                         .clone()
                                                         .filter(|d| !d.trim().is_empty())
-                                                        .unwrap_or_else(|| {
-                                                            item.value.clone()
-                                                        });
+                                                        .unwrap_or_else(|| item.value.clone());
                                                     if resp.on_hover_text(tip).clicked() {
                                                         if selected {
                                                             close = true;
                                                         } else {
-                                                            pick_model =
-                                                                Some(item.value.clone());
+                                                            pick_model = Some(item.value.clone());
                                                             close = true;
                                                         }
                                                     }
@@ -4025,7 +4374,8 @@ impl AcpPanel {
                                                 self.conn,
                                                 ConnectionState::Connecting
                                                     | ConnectionState::Initializing
-                                            ) || (self.conn == ConnectionState::Ready
+                                            ) || (self.conn
+                                                == ConnectionState::Ready
                                                 && self.creating_session);
                                             ui.add_space(22.0);
                                             ui.vertical_centered(|ui| {
@@ -4035,9 +4385,7 @@ impl AcpPanel {
                                                     let name = selected_agent
                                                         .as_ref()
                                                         .map(|a| a.name.clone())
-                                                        .unwrap_or_else(|| {
-                                                            "智能体".to_string()
-                                                        });
+                                                        .unwrap_or_else(|| "智能体".to_string());
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(format!(
@@ -4059,15 +4407,12 @@ impl AcpPanel {
                                                         )
                                                         .selectable(false),
                                                     );
-                                                } else if self.conn
-                                                    == ConnectionState::Disconnected
+                                                } else if self.conn == ConnectionState::Disconnected
                                                 {
                                                     let name = selected_agent
                                                         .as_ref()
                                                         .map(|a| a.name.clone())
-                                                        .unwrap_or_else(|| {
-                                                            "该智能体".to_string()
-                                                        });
+                                                        .unwrap_or_else(|| "该智能体".to_string());
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(format!(
@@ -4521,10 +4866,7 @@ fn paint_sparkle(painter: &egui::Painter, center: egui::Pos2, radius: f32, color
     }
 }
 
-fn agent_icon_texture(
-    ctx: &egui::Context,
-    agent: &AgentConfig,
-) -> Option<egui::TextureHandle> {
+fn agent_icon_texture(ctx: &egui::Context, agent: &AgentConfig) -> Option<egui::TextureHandle> {
     let svg = markd_acp::registry::icon_svg_for_agent(agent)?;
     #[allow(deprecated)]
     let cache_id = egui::Id::new("markd_acp_agent_icon_cache_v1");
@@ -4575,8 +4917,11 @@ fn paint_agent_badge(ui: &egui::Ui, rect: egui::Rect, agent: &AgentConfig) {
     }
     let side = rect.width().min(rect.height()) * 0.86;
     let r = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
-    ui.painter()
-        .rect_filled(r, egui::CornerRadius::same(7), agent_initial_fill(&agent.name));
+    ui.painter().rect_filled(
+        r,
+        egui::CornerRadius::same(7),
+        agent_initial_fill(&agent.name),
+    );
     let ch = agent
         .name
         .chars()
@@ -4635,11 +4980,17 @@ fn ghost_icon_button(
         }
         PanelIcon::Close => {
             ui.painter().line_segment(
-                [egui::pos2(c.x - 4.2, c.y - 4.2), egui::pos2(c.x + 4.2, c.y + 4.2)],
+                [
+                    egui::pos2(c.x - 4.2, c.y - 4.2),
+                    egui::pos2(c.x + 4.2, c.y + 4.2),
+                ],
                 stroke,
             );
             ui.painter().line_segment(
-                [egui::pos2(c.x + 4.2, c.y - 4.2), egui::pos2(c.x - 4.2, c.y + 4.2)],
+                [
+                    egui::pos2(c.x + 4.2, c.y - 4.2),
+                    egui::pos2(c.x - 4.2, c.y + 4.2),
+                ],
                 stroke,
             );
         }
@@ -4778,7 +5129,11 @@ fn model_row(
         color,
     );
     if selected {
-        paint_check_mark(ui.painter(), egui::pos2(rect.right() - 15.0, rect.center().y), color);
+        paint_check_mark(
+            ui.painter(),
+            egui::pos2(rect.right() - 15.0, rect.center().y),
+            color,
+        );
     }
     resp
 }
@@ -4812,8 +5167,12 @@ fn model_chip_button(
     } else {
         pal.line
     };
-    ui.painter()
-        .rect_stroke(rect, radius, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
     let c = rect.center();
     paint_sparkle(
         ui.painter(),
@@ -5190,6 +5549,22 @@ fn tool_content(arguments: &serde_json::Value) -> Result<String, String> {
     Ok(content.to_string())
 }
 
+/// 可选 `document` 参数：目标文档的 id / 标题 / 文件名 / 路径。
+fn tool_document(arguments: &serde_json::Value) -> Result<Option<String>, String> {
+    match arguments.get("document") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Err("document 参数不能为空".to_string())
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err("document 参数必须是字符串".to_string()),
+    }
+}
+
 fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     if a == b {
         return true;
@@ -5202,32 +5577,101 @@ fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 /// 给 Agent 每轮追加的系统上下文：说明当前文档路径与写入工具，保证任意 ACP Agent
 /// 都能按统一口径写入编辑器（默认追加、覆盖需确认、未保存先提示保存）。
-fn editor_context_suffix(ctx: &EditorContext) -> String {
+fn editor_context_suffix(envelope: &AgentContextEnvelope) -> String {
     let mut out = String::from("\n\n---\n[Markd 编辑器写入能力（系统附加说明，不必向用户复述）]\n");
-    match &ctx.saved_path {
-        Some(path) => {
-            out.push_str(&format!("当前文档已保存：{}\n", path.display()));
+    match envelope.target_document.as_ref() {
+        Some(doc) => {
+            match &doc.path {
+                Some(path) => {
+                    out.push_str(&format!("当前写入目标已保存：{path}\n"));
+                }
+                None => {
+                    out.push_str("当前写入目标尚未保存（没有文件路径）。\n");
+                }
+            }
+            let has_selection = doc.focus.selection.is_some();
+            if has_selection {
+                out.push_str(&format!(
+                    "当前有选中的文字（块 #{}, 字符 {}..{}）。\n",
+                    doc.focus
+                        .selection
+                        .as_ref()
+                        .map(|s| s.block)
+                        .unwrap_or(0),
+                    doc.focus.selection.as_ref().map(|s| s.start).unwrap_or(0),
+                    doc.focus.selection.as_ref().map(|s| s.end).unwrap_or(0),
+                ));
+            } else {
+                out.push_str("当前没有选中文字。\n");
+            }
+            out.push_str(&format!(
+                "当前写入目标：{}（id {}，revision {}，{} 字，{} 块）；当前聚焦：{}\n",
+                doc.title,
+                doc.id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "无".to_string()),
+                doc.revision,
+                doc.total_chars,
+                doc.block_count,
+                doc.focus.heading.as_deref().unwrap_or("正文开头"),
+            ));
+            if doc.excerpt_truncated {
+                out.push_str(
+                    "注意：随附的上下文信封只包含大纲与聚焦章节片段（excerpt_truncated=true），需要其他章节时请调用 markd_get_document 或 markd_get_blocks 按块读取，不要猜测未提供的正文。\n",
+                );
+            }
         }
         None => {
-            out.push_str("当前文档尚未保存（没有文件路径）。\n");
+            out.push_str("当前没有可写入的 Markdown 文档（未保存的新文档请先保存）。\n");
         }
     }
-    if ctx.has_selection {
-        out.push_str("当前有选中的文字。\n");
-    } else {
-        out.push_str("当前没有选中文字。\n");
+    let open_docs = &envelope.open_documents;
+    let current_doc_id = envelope.target_document.as_ref().and_then(|d| d.id);
+    if open_docs.len() > 1 {
+        out.push_str(&format!("Markd 当前打开了 {} 篇文档：\n", open_docs.len()));
+        for d in open_docs {
+            let target = if Some(d.id) == current_doc_id {
+                " ← 当前写入目标"
+            } else {
+                ""
+            };
+            let path = d.path.as_deref().unwrap_or("未保存");
+            let dirty = if d.dirty { "，有未保存修改" } else { "" };
+            out.push_str(&format!(
+                "- [id {}] {}（{}{}，revision {}）{}\n",
+                d.id, d.title, path, dirty, d.revision, target
+            ));
+        }
+        out.push_str(
+            "写入/读取工具默认作用于「当前写入目标」。用户明确提到另一篇文档时，可在工具参数里传 document（标题/文件名/路径/id），或调用 markd_list_documents / markd_select_document 查看并切换目标；无法判断用户指哪篇时先询问，不要猜测。\n",
+        );
+    } else if let Some(d) = open_docs.first() {
+        out.push_str(&format!(
+            "当前打开的文档：{}（id {}，{}，revision {}）\n",
+            d.title,
+            d.id,
+            d.path.as_deref().unwrap_or("未保存"),
+            d.revision
+        ));
     }
     out.push_str(
         "当用户要求你写文章、生成内容或写入文档时，请直接把 Markdown 写入 Markd 编辑器，而不是只在对话里回复全文。\n\
-写入前可先调用 markd_get_document 读取当前文档内容与结构（outline 标题大纲、cursor 光标、selection 选区）。\n\
-• 修改某节/某段/某句：优先用 markd_edit_document 做局部修改，操作有 replace_text（替换 old_string 为 new_string，可用 occurrence 指定第几处，省略时必须唯一匹配）、insert_after / insert_before（在 anchor 前后插入 content）、insert_at_heading_end（在指定 heading 章节末尾追加 content）。找不到或不唯一时会报错，请重新读取文档，不要猜测。\n\
-• 整篇生成/续写：markd_append_markdown（默认追加到文末）、markd_insert_markdown（插入到光标所在块之后）、markd_replace_selection（替换选中文字）、markd_replace_document（覆盖整篇，会弹窗确认，仅在用户明确要求覆盖全文时使用）。\n\
-• 如果使用文件读写工具（fs.readTextFile/fs.writeTextFile）操作当前文档：普通追加或局部小改动会直接应用且可撤销；整篇重写、清空或大量删除会弹窗请用户确认。\n\
+文档原生协议（v2）使用方式：\n\
+• 能力协商：可调用 markd_get_host_capabilities 查看协议版本与可用工具（protocol_version=2 表示支持 ChangeSet / revision / 块摘要 / 提案）。\n\
+• 先读后写：用 markd_get_document 读取当前文档（含 revision、source_hash、outline、cursor、selection、blocks 摘要）；用 markd_get_blocks（start/end 为块下标，含两端）读取指定块全文；用 markd_get_selection 读取当前选区/光标/所在块。块定位使用 (revision, block, source_hash)。\n\
+• 结构化修改：优先用 markd_apply_changeset 提交 ChangeSet。必须带上 base_revision（来自信封 target_document.revision、上次写入返回的 revision 或 read 工具）；ops 支持 replace_range（block/start/end/text，均为块源码内字符下标，end 不含）、insert_block_after / insert_block_before（block/content）、replace_blocks / delete_blocks（start/end 为块下标含两端）、set_frontmatter（content 为 YAML 正文）；mode 为 apply（默认）或 propose（只返回 proposal_id 与差异摘要，不改文档）。例如把某块替换成 Python 代码块：op=replace_blocks，start=k，end=k，content 填完整的 Python 代码围栏内容。\n\
+• 选区改写：若当前有选区，优先只改动 focus.selection 所在块与区间；可用 replace_range 精确替换该区间，不要改到其他章节。\n\
+• 冲突处理：工具返回 409 Conflict（base_revision 过期）时不要覆盖用户修改，必须重新调用 markd_get_document / markd_get_blocks 读取最新内容与 revision 后再重提。\n\
+• 撤销与备份：一次 markd_apply_changeset（或一次旧写入工具/批量插入）作为一个事务，只需一次 Cmd/Ctrl+Z 即可完整撤销；高风险删除/大量修改会弹窗确认。\n\
+• 旧工具兼容：markd_append_markdown / markd_insert_markdown / markd_replace_selection / markd_replace_document / markd_edit_document / markd_insert_after_many 仍可用，也支持可选 base_revision；写入成功会返回最新 revision。局部修改也可继续用 markd_edit_document 的 replace_text / insert_after / insert_before / insert_at_heading_end。\n\
 • 翻译任务：如果用户只说要“翻译”文档/段落，但没有说明是覆盖原文还是保留原文，先用一句话确认：“要覆盖原文，还是保留英文并在每段下方加中文译文（中英双语）？”不要自行猜测。\n\
   - 覆盖原文：用 markd_edit_document（replace_text）或 markd_replace_selection 把英文替换成中文，一次定位一段；整篇覆盖需用户明确要求。\n\
   - 中英双语：用 markd_insert_after_many 一次性传入所有段落的 {\"anchor\":\"英文原段落\",\"content\":\"对应中文译文\"}；content 只写译文，不要自己加前导空行（工具会自动用空行分隔），同一段不要重复传或重复调用，否则会产生重复译文。anchor 需能在文档中唯一匹配；长文档可分批调用，但已插入译文的段落不要再次放进 items。\n\
-写入完成后只需简短说明改了哪里，不要复述全文。若当前文档尚未保存，不要写入，要提示用户先保存文档（Ctrl/Cmd+S）。\n---\n",
+写入完成后只需简短说明改了哪里（可附新 revision），不要复述全文。若当前文档尚未保存，不要写入，要提示用户先保存文档（Ctrl/Cmd+S）。\n",
     );
+    out.push_str("\n[AgentContextEnvelope]\n```json\n");
+    out.push_str(&serde_json::to_string(envelope).unwrap_or_else(|_| "{}".to_string()));
+    out.push_str("\n```\n---\n");
     out
 }
 
@@ -5689,8 +6133,7 @@ mod tests {
         use crate::host::FsHost;
         use markd_core_theme::theme::{Theme, ThemeKind};
 
-        let dir =
-            std::env::temp_dir().join(format!("markd-ui-acp-picker-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("markd-ui-acp-picker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
@@ -5770,7 +6213,9 @@ mod tests {
         panel.selected_agent_id = Some("codebuddy".into());
         let texts = run(&mut panel);
         assert!(
-            texts.iter().any(|t| t.contains("尚未加载 CodeBuddy 的模型")),
+            texts
+                .iter()
+                .any(|t| t.contains("尚未加载 CodeBuddy 的模型")),
             "未缓存模型的智能体应提示先连接加载：{texts:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -5810,10 +6255,8 @@ mod tests {
         use crate::host::FsHost;
         use markd_core_theme::theme::{Theme, ThemeKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ui-acp-uninstalled-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-uninstalled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
@@ -5863,7 +6306,9 @@ mod tests {
             "已卸载的智能体不应出现在对话窗口与模型选择器：{texts:?}"
         );
         assert!(
-            !texts.iter().any(|t| t.contains("尚未加载 Qoder CLI 的模型")),
+            !texts
+                .iter()
+                .any(|t| t.contains("尚未加载 Qoder CLI 的模型")),
             "模型选择器不应再为已卸载的智能体提示加载模型：{texts:?}"
         );
 
@@ -6004,15 +6449,51 @@ mod tests {
                 end: 0,
                 text: String::new(),
             });
+            let blocks: Vec<crate::host::BlockInfo> = self
+                .source
+                .split('\n')
+                .enumerate()
+                .map(|(i, line)| {
+                    let kind = if line.starts_with('#') {
+                        "heading"
+                    } else if line.trim().is_empty() {
+                        "blank"
+                    } else {
+                        "paragraph"
+                    };
+                    crate::host::BlockInfo {
+                        block: i,
+                        id: format!("blk-test-{i}"),
+                        kind: kind.to_string(),
+                        lang: None,
+                        char_start: 0,
+                        char_end: line.chars().count(),
+                        source_hash: format!("{:016x}", line.len() as u64),
+                        preview: line.chars().take(120).collect(),
+                        source: line.to_string(),
+                    }
+                })
+                .collect();
             DocumentSnapshot {
                 outline,
                 active_block: 0,
                 cursor_line: 1,
                 cursor_col: 1,
+                cursor: crate::host::CursorInfo {
+                    block: 0,
+                    char_offset: 0,
+                    line: 1,
+                    col: 1,
+                },
                 selection,
                 total_lines: self.source.lines().count().max(1),
                 total_chars: self.source.chars().count(),
                 block_count: self.source.lines().count().max(1),
+                revision: 0,
+                source_hash: format!("{:016x}", self.source.len() as u64),
+                dirty: false,
+                has_document: true,
+                blocks,
             }
         }
         fn plan_write_target(
@@ -6090,6 +6571,282 @@ mod tests {
             self.writes.push((target, content.to_string()));
             Ok(())
         }
+    }
+
+    /// 面板桥接层的 v2 协议测试宿主：记录 ChangeSet 调用并支持 revision 冲突/风险确认。
+    struct V2Host {
+        source: String,
+        revision: u64,
+        current_id: Option<u64>,
+        docs: Vec<OpenDocumentInfo>,
+        selection: Option<crate::host::SelectionInfo>,
+        risky: bool,
+        proposed: Vec<ChangeSet>,
+        applied: Vec<ChangeSet>,
+        writes: Vec<(WriteTarget, String)>,
+    }
+
+    impl V2Host {
+        fn new(source: &str) -> Self {
+            Self {
+                source: source.to_string(),
+                revision: 5,
+                current_id: Some(12),
+                docs: vec![OpenDocumentInfo {
+                    id: 12,
+                    title: "冒泡排序".into(),
+                    path: Some(PathBuf::from("/work/bubble.md")),
+                    dirty: true,
+                    revision: 5,
+                }],
+                selection: Some(crate::host::SelectionInfo {
+                    block: 0,
+                    start: 0,
+                    end: 2,
+                    text: "# ".into(),
+                }),
+                risky: false,
+                proposed: Vec::new(),
+                applied: Vec::new(),
+                writes: Vec::new(),
+            }
+        }
+
+        fn check_base(&self, change: &ChangeSet) -> Result<(), String> {
+            let snapshot = self.snapshot();
+            match change.base_revision {
+                Some(base) if base == self.revision => Ok(()),
+                Some(base) => Err(revision_conflict_error(base, self.revision, &snapshot)),
+                None => {
+                    let snap = self.snapshot();
+                    Err(revision_conflict_error(0, self.revision, &snap))
+                }
+            }
+        }
+
+        fn snapshot(&self) -> DocumentSnapshot {
+            let blocks: Vec<crate::host::BlockInfo> = self
+                .source
+                .split('\n')
+                .enumerate()
+                .map(|(i, line)| crate::host::BlockInfo {
+                    block: i,
+                    id: format!("blk-{i}"),
+                    kind: if line.starts_with('#') {
+                        "heading".into()
+                    } else {
+                        "paragraph".into()
+                    },
+                    lang: None,
+                    char_start: 0,
+                    char_end: line.chars().count(),
+                    source_hash: format!("{:016x}", line.len() as u64),
+                    preview: line.chars().take(120).collect(),
+                    source: line.to_string(),
+                })
+                .collect();
+            DocumentSnapshot {
+                active_block: 0,
+                cursor: crate::host::CursorInfo {
+                    block: 0,
+                    char_offset: 2,
+                    line: 1,
+                    col: 3,
+                },
+                selection: self.selection.clone(),
+                total_lines: self.source.lines().count().max(1),
+                total_chars: self.source.chars().count(),
+                block_count: blocks.len(),
+                revision: self.revision,
+                source_hash: format!("{:016x}", self.source.len() as u64),
+                dirty: true,
+                has_document: true,
+                blocks,
+                ..Default::default()
+            }
+        }
+    }
+
+    impl HostAccess for V2Host {
+        fn read_file(&mut self, _path: &std::path::Path) -> Result<String, String> {
+            Ok(self.source.clone())
+        }
+        fn write_file(&mut self, _path: &std::path::Path, content: &str) -> Result<(), String> {
+            self.source = content.to_string();
+            self.revision += 1;
+            self.writes
+                .push((WriteTarget::ReplaceAll, content.to_string()));
+            Ok(())
+        }
+        fn default_cwd(&mut self) -> PathBuf {
+            PathBuf::from("/work")
+        }
+        fn current_context_file(&mut self) -> Option<PathBuf> {
+            Some(PathBuf::from("/work/bubble.md"))
+        }
+        fn open_documents(&mut self) -> Vec<OpenDocumentInfo> {
+            let mut docs = self.docs.clone();
+            for d in &mut docs {
+                if Some(d.id) == self.current_id {
+                    d.revision = self.revision;
+                }
+            }
+            docs
+        }
+        fn current_document_id(&mut self) -> Option<u64> {
+            self.current_id
+        }
+        fn select_document(&mut self, selector: &str) -> Result<OpenDocumentInfo, String> {
+            let selector = selector.trim();
+            let id = selector.parse::<u64>().ok();
+            let found = self
+                .docs
+                .iter()
+                .find(|d| Some(d.id) == id || d.title == selector || d.path.as_ref().is_some_and(|p| p.ends_with(selector)))
+                .cloned()
+                .ok_or_else(|| format!("没有找到文档 {selector}"))?;
+            self.current_id = Some(found.id);
+            Ok(found)
+        }
+        fn editor_context(&mut self) -> EditorContext {
+            EditorContext {
+                saved_path: Some(PathBuf::from("/work/bubble.md")),
+                has_selection: self.selection.is_some(),
+            }
+        }
+        fn host_capabilities(&mut self) -> crate::host::HostCapabilities {
+            crate::host::HostCapabilities::markd(true)
+        }
+        fn document_snapshot(&mut self) -> DocumentSnapshot {
+            self.snapshot()
+        }
+        fn propose_change_set(
+            &mut self,
+            change: &ChangeSet,
+        ) -> Result<crate::host::ChangePreview, String> {
+            self.check_base(change)?;
+            if change.ops.is_empty() {
+                return Err("ops 不能为空".into());
+            }
+            self.proposed.push(change.clone());
+            let changes = change
+                .ops
+                .iter()
+                .enumerate()
+                .map(|(i, op)| crate::host::ChangeSummary {
+                    index: i,
+                    op: op.name().to_string(),
+                    target: "test".into(),
+                    deleted_chars: 1,
+                    added_chars: 1,
+                    summary: format!("执行 {}", op.name()),
+                })
+                .collect::<Vec<_>>();
+            Ok(crate::host::ChangePreview {
+                proposal_id: format!("prop-{}-test", self.revision),
+                mode: match change.mode {
+                    ChangeMode::Apply => "apply".into(),
+                    ChangeMode::Propose => "propose".into(),
+                },
+                base_revision: change.base_revision.unwrap_or(0),
+                current_revision: self.revision,
+                target_document: self.current_id,
+                intent: change.intent.clone(),
+                summary: changes
+                    .iter()
+                    .map(|c| c.summary.clone())
+                    .collect::<Vec<_>>()
+                    .join("；"),
+                changes,
+                deleted_chars: change.ops.len(),
+                added_chars: change.ops.len(),
+                risky: self.risky,
+            })
+        }
+        fn apply_change_set(
+            &mut self,
+            change: &ChangeSet,
+        ) -> Result<crate::host::ChangeResult, String> {
+            self.check_base(change)?;
+            let previous_revision = self.revision;
+            self.revision += 1;
+            self.source.push_str("\n应用");
+            self.applied.push(change.clone());
+            Ok(crate::host::ChangeResult {
+                ok: true,
+                revision: self.revision,
+                previous_revision,
+                document_id: self.current_id,
+                source_hash: format!("{:016x}", self.source.len() as u64),
+                op_count: change.ops.len(),
+                deleted_chars: 0,
+                added_chars: 0,
+                message: format!(
+                    "已应用变更集，文档 revision {} → {}",
+                    previous_revision, self.revision
+                ),
+            })
+        }
+        fn plan_write_target(
+            &mut self,
+            target: WriteTarget,
+            content: &str,
+        ) -> Result<Option<(usize, usize, String)>, String> {
+            let content = content.trim_end();
+            if content.trim().is_empty() {
+                return Err("写入内容为空".into());
+            }
+            match target {
+                WriteTarget::Append => {
+                    let mut insert = String::new();
+                    if !self.source.is_empty() {
+                        insert.push_str("\n\n");
+                    }
+                    insert.push_str(content);
+                    insert.push('\n');
+                    Ok(Some((self.source.len(), self.source.len(), insert)))
+                }
+                _ => Ok(None),
+            }
+        }
+        fn write_markdown(&mut self, target: WriteTarget, content: &str) -> Result<(), String> {
+            let content = content.trim_end().to_string();
+            if content.trim().is_empty() {
+                return Err("写入内容为空".into());
+            }
+            match target {
+                WriteTarget::Append => {
+                    if !self.source.is_empty() {
+                        self.source.push_str("\n\n");
+                    }
+                    self.source.push_str(&content);
+                    self.source.push('\n');
+                }
+                _ => self.source = content.clone(),
+            }
+            self.revision += 1;
+            self.writes.push((target, content));
+            Ok(())
+        }
+    }
+
+    fn bridge_call_now(
+        panel: &mut AcpPanel,
+        host: &mut dyn HostAccess,
+        name: &str,
+        arguments: Value,
+    ) -> Result<String, String> {
+        let (reply, rx) = BridgeReply::test_pair();
+        panel.handle_bridge_request(
+            BridgeRequest {
+                name: name.to_string(),
+                arguments,
+                reply,
+            },
+            host,
+        );
+        rx.try_recv()
+            .expect("该调用应同步回复") 
     }
 
     fn panel_with_assistant_reply(reply: &str) -> (AcpPanel, PathBuf) {
@@ -6305,6 +7062,97 @@ mod tests {
         );
         let response = replace_call.join().unwrap();
         assert!(response.is_ok(), "确认后应回复工具调用：{response:?}");
+        let _ = std::fs::remove_dir_all(&panel_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多文档工具：bridge 能列出文档；宿主不支持切换时 select / 带 document 的写入应报错且不落盘。
+    #[test]
+    fn bridge_multi_document_tools_list_and_reject_unsupported_select() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-ui-acp-bridge-multidoc-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let registry = dir.join("bridge.json");
+        let server = EditorBridgeServer::start(registry.clone()).unwrap();
+        let (mut panel, panel_dir) = panel_with_assistant_reply("");
+        panel.bridge_server = Some(server);
+        let ctx = egui::Context::default();
+        let mut host = MemoryHost::saved(panel_dir.join("note.md"), "原文");
+
+        let list_call = {
+            let reg = registry.clone();
+            std::thread::spawn(move || {
+                crate::bridge::call_via_registry(
+                    &reg,
+                    "markd_list_documents",
+                    &serde_json::json!({}),
+                )
+            })
+        };
+        let mut list_out = None;
+        for _ in 0..300 {
+            panel.poll(&ctx, &mut host);
+            if list_call.is_finished() {
+                list_out = Some(list_call.join().unwrap());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let list_text = list_out.expect("应回复 markd_list_documents").unwrap();
+        assert!(list_text.contains("\"documents\""), "{list_text}");
+
+        let select_call = {
+            let reg = registry.clone();
+            std::thread::spawn(move || {
+                crate::bridge::call_via_registry(
+                    &reg,
+                    "markd_select_document",
+                    &serde_json::json!({ "document": "note.md" }),
+                )
+            })
+        };
+        let mut select_out = None;
+        for _ in 0..300 {
+            panel.poll(&ctx, &mut host);
+            if select_call.is_finished() {
+                select_out = Some(select_call.join().unwrap());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let select_err = select_out
+            .expect("应回复 markd_select_document")
+            .expect_err("宿主不支持切换文档时应报错");
+        assert!(select_err.contains("不支持切换"), "{select_err}");
+        assert!(host.writes.is_empty());
+
+        let append_call = {
+            let reg = registry.clone();
+            std::thread::spawn(move || {
+                crate::bridge::call_via_registry(
+                    &reg,
+                    "markd_append_markdown",
+                    &serde_json::json!({ "content": "# 新内容", "document": "note.md" }),
+                )
+            })
+        };
+        let mut append_out = None;
+        for _ in 0..300 {
+            panel.poll(&ctx, &mut host);
+            if append_call.is_finished() {
+                append_out = Some(append_call.join().unwrap());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let append_err = append_out
+            .expect("应回复 markd_append_markdown")
+            .expect_err("document 选择失败时不应写入");
+        assert!(append_err.contains("不支持切换"), "{append_err}");
+        assert!(host.writes.is_empty(), "带无效 document 参数时不应调用写入");
         let _ = std::fs::remove_dir_all(&panel_dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7668,6 +8516,165 @@ mod tests {
         assert!(!panel.is_streaming());
         assert_eq!(host.source, "# 标题\n\n旧内容。\n\n新增段落。");
         assert_eq!(host.stream_commits, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bridge_v2_tools_capabilities_blocks_selection_and_changeset_flow() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-ui-acp-v2-bridge-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = AcpPanel::with_paths(dir.join("config.json"), dir.join("sessions"));
+        let mut host = V2Host::new("# 标题\n\n正文内容");
+
+        let caps = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_get_host_capabilities",
+            serde_json::json!({}),
+        )
+        .unwrap();
+        let caps_json: Value = serde_json::from_str(&caps).unwrap();
+        assert_eq!(caps_json["protocol_version"], 2);
+        assert_eq!(caps_json["features"]["multi_document"], true);
+        assert_eq!(caps_json["features"]["changesets"], true);
+
+        let blocks = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_get_blocks",
+            serde_json::json!({ "start": 0, "end": 0 }),
+        )
+        .unwrap();
+        let blocks_json: Value = serde_json::from_str(&blocks).unwrap();
+        assert_eq!(blocks_json["revision"], 5);
+        assert_eq!(blocks_json["blocks"].as_array().unwrap().len(), 1);
+        assert_eq!(blocks_json["blocks"][0]["source"], "# 标题");
+
+        let selection = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_get_selection",
+            serde_json::json!({}),
+        )
+        .unwrap();
+        let sel_json: Value = serde_json::from_str(&selection).unwrap();
+        assert_eq!(sel_json["has_selection"], true);
+        assert_eq!(sel_json["selection"]["text"], "# ");
+        assert_eq!(sel_json["cursor"]["char_offset"], 2);
+
+        // propose：只返回预览，不应用。
+        let propose = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 5,
+                "mode": "propose",
+                "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 2, "text": "##" }]
+            }),
+        )
+        .unwrap();
+        let propose_json: Value = serde_json::from_str(&propose).unwrap();
+        assert_eq!(propose_json["mode"], "propose");
+        assert!(propose_json["proposal_id"].as_str().unwrap().starts_with("prop-"));
+        assert!(host.applied.is_empty(), "propose 不应应用变更");
+
+        // 普通 apply：直接应用并返回新 revision。
+        let apply = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 5,
+                "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 2, "text": "##" }]
+            }),
+        )
+        .unwrap();
+        let apply_json: Value = serde_json::from_str(&apply).unwrap();
+        assert_eq!(apply_json["ok"], true);
+        assert_eq!(apply_json["revision"], 6);
+        assert_eq!(apply_json["document_id"], 12);
+        assert_eq!(host.applied.len(), 1);
+
+        // 旧工具带过期 base_revision 必须报 409 且不写入。
+        let stale = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_append_markdown",
+            serde_json::json!({ "content": "不应写入", "base_revision": 5 }),
+        )
+        .unwrap_err();
+        assert!(stale.contains("409 Conflict"), "{stale}");
+        assert!(host.writes.is_empty(), "冲突时旧工具不应写入");
+        assert!(!host.source.contains("不应写入"));
+
+        // 旧工具带正确 base_revision：写入成功并返回新 revision。
+        let appended = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_append_markdown",
+            serde_json::json!({ "content": "追加内容", "base_revision": 6 }),
+        )
+        .unwrap();
+        let appended_json: Value = serde_json::from_str(&appended).unwrap();
+        assert_eq!(appended_json["ok"], true);
+        assert_eq!(appended_json["revision"], 7);
+        assert_eq!(host.writes.len(), 1);
+
+        // 风险变更先挂起确认，确认前不应用，确认后只应用一次。
+        host.risky = true;
+        let (reply, rx) = BridgeReply::test_pair();
+        panel.handle_bridge_request(
+            BridgeRequest {
+                name: "markd_apply_changeset".into(),
+                arguments: serde_json::json!({
+                    "base_revision": 7,
+                    "ops": [{ "op": "delete_blocks", "start": 0, "end": 0 }]
+                }),
+                reply,
+            },
+            &mut host,
+        );
+        assert!(panel.pending_editor_write.is_some(), "风险变更应等待确认");
+        assert!(host.applied.len() == 1, "确认前不应再应用");
+        assert!(rx.try_recv().is_err(), "确认前不应回复工具调用");
+        panel.apply_action(UiAction::ConfirmEditorWrite(true), &mut host);
+        let confirmed = rx.try_recv().expect("确认后应回复").unwrap();
+        let confirmed_json: Value = serde_json::from_str(&confirmed).unwrap();
+        assert_eq!(confirmed_json["revision"], 8);
+        assert_eq!(host.applied.len(), 2);
+
+        // 冲突：拿旧 revision 提交变更集返回 409，且不覆盖。
+        let conflict = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 7,
+                "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 2, "text": "x" }]
+            }),
+        )
+        .unwrap_err();
+        assert!(conflict.contains("409 Conflict"), "{conflict}");
+        assert_eq!(host.applied.len(), 2);
+
+        // 面板发送上下文后缀包含 revision/块数/信封 JSON。
+        let env = host.agent_context();
+        let suffix = editor_context_suffix(&env);
+        assert!(suffix.contains("revision 8"), "{suffix}");
+        assert!(suffix.contains("protocol_version=2"), "{suffix}");
+        assert!(suffix.contains("[AgentContextEnvelope]"), "{suffix}");
+        let json_start = suffix.find("[AgentContextEnvelope]\n```json\n").unwrap();
+        let json_text = &suffix[json_start + "[AgentContextEnvelope]\n```json\n".len()..];
+        let json_end = json_text.find("\n```").unwrap();
+        let env_json: Value = serde_json::from_str(&json_text[..json_end]).unwrap();
+        assert_eq!(env_json["target_document"]["revision"], 8);
+        assert_eq!(env_json["target_document"]["title"], "冒泡排序");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

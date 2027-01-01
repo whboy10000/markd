@@ -854,6 +854,7 @@ impl MarkdApp {
             stats: &mut self.stats_cache,
             fallback_dir,
             wrote_current: false,
+            backup: None,
         };
         self.acp
             .cancel_streaming(&mut host, "切换或关闭文档，写入已取消，当前文档已恢复");
@@ -882,16 +883,25 @@ impl MarkdApp {
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        // 流式写入作用在 MarkdAI 绑定的目标文档上：它可能暂存在别的标签页，
+        // 也可能在切回文档后成了当前活动文档，取出目标状态再回滚。
+        let (target_uid, mut target_state, target_was_active) = self.take_markd_ai_target_state();
+        let has_target = target_uid.is_some();
         let mut host = acp::MarkdHost {
-            doc: &mut self.doc,
-            editor: &mut self.editor,
-            outline: &mut self.outline,
-            stats: &mut self.stats_cache,
+            doc: &mut target_state.doc,
+            editor: &mut target_state.editor,
+            outline: &mut target_state.outline,
+            stats: &mut target_state.stats,
             fallback_dir,
             wrote_current: false,
+            backup: None,
         };
         self.markd_ai_acp
             .cancel_streaming(&mut host, "离开 MarkdAI 页面，写入已取消，当前文档已恢复");
+        drop(host);
+        if has_target {
+            self.put_markd_ai_target_state(target_uid, target_state, target_was_active);
+        }
         self.status = "已取消 MarkdAI 写入并恢复文档".to_string();
     }
 
@@ -923,6 +933,7 @@ impl MarkdApp {
                 stats: &mut self.stats_cache,
                 fallback_dir,
                 wrote_current: false,
+                backup: Some(&mut self.backup),
             };
             let outcome = self.acp.show(
                 ui,

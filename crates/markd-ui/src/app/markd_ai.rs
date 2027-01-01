@@ -99,8 +99,7 @@ pub(super) fn new_markd_ai_panel() -> markd_ui_acp::AcpPanel {
 impl MarkdApp {
     /// 打开 MarkdAI 模型配置弹窗：从磁盘加载已保存设置与 API Key 作为草稿。
     fn open_markd_ai_settings(&mut self) {
-        self.markd_ai_settings_draft =
-            Some((MarkdAiSettings::load(), markd_ai::load_api_key()));
+        self.markd_ai_settings_draft = Some((MarkdAiSettings::load(), markd_ai::load_api_key()));
         self.markd_ai_settings_error = None;
     }
 
@@ -290,6 +289,102 @@ impl MarkdApp {
         }
     }
 
+    /// MarkdAI 页绑定的目标文档标签 uid：
+    /// 1. 用户/智能体显式选定的目标（`markd_ai_target_uid`）；
+    /// 2. 否则跟随最近一次活动的文档标签；
+    /// 3. 目标已被关闭时退回最后一个文档标签，没有文档标签时返回 None。
+    pub(super) fn markd_ai_target_tab_uid(&self) -> Option<u64> {
+        let is_doc_tab = |uid: u64| {
+            self.tabs
+                .iter()
+                .any(|t| t.uid == uid && t.kind == TabKind::Document)
+        };
+        if let Some(uid) = self.markd_ai_target_uid
+            && is_doc_tab(uid)
+        {
+            return Some(uid);
+        }
+        if let Some(uid) = self.last_doc_tab_uid
+            && is_doc_tab(uid)
+        {
+            return Some(uid);
+        }
+        self.tabs
+            .iter()
+            .rev()
+            .find(|t| t.kind == TabKind::Document)
+            .map(|t| t.uid)
+    }
+
+    /// 取出 MarkdAI 目标文档的完整状态，供构建 [`acp::MarkdHost`]。
+    ///
+    /// 目标文档可能正暂存在它的标签页里（MarkdAI 页活跃时），也可能是当前
+    /// 活动文档（离开 MarkdAI 页后取消流式写入时）；两种来源统一取成独立的
+    /// `TabState`，用 `put_markd_ai_target_state` 写回。没有目标文档时返回一份
+    /// 空占位状态（`doc.path == None`，写入仍会给出「尚未保存」提示）。
+    pub(super) fn take_markd_ai_target_state(&mut self) -> (Option<u64>, TabState, bool) {
+        let Some(uid) = self.markd_ai_target_tab_uid() else {
+            return (None, Self::empty_markd_ai_target_state(), false);
+        };
+        let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.uid == uid && t.kind == TabKind::Document)
+        else {
+            return (None, Self::empty_markd_ai_target_state(), false);
+        };
+        // 目标标签正是当前活动文档：状态还在 self.doc / editor / outline / stats 字段里。
+        if idx == self.active && self.tabs[idx].state.is_none() {
+            let state = TabState {
+                doc: std::mem::replace(&mut self.doc, Document::new("", None)),
+                editor: std::mem::take(&mut self.editor),
+                outline: std::mem::take(&mut self.outline),
+                stats: std::mem::take(&mut self.stats_cache),
+            };
+            return (Some(uid), state, true);
+        }
+        if let Some(state) = self.tabs[idx].state.take() {
+            return (Some(uid), state, false);
+        }
+        (None, Self::empty_markd_ai_target_state(), false)
+    }
+
+    /// 把 `take_markd_ai_target_state` 取出的状态写回原处（标签页暂存槽或活动字段）。
+    pub(super) fn put_markd_ai_target_state(
+        &mut self,
+        uid: Option<u64>,
+        state: TabState,
+        was_active: bool,
+    ) {
+        let Some(uid) = uid else {
+            return;
+        };
+        if was_active {
+            self.doc = state.doc;
+            self.editor = state.editor;
+            self.outline = state.outline;
+            self.stats_cache = state.stats;
+            return;
+        }
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.uid == uid && t.kind == TabKind::Document)
+        {
+            tab.path = state.doc.path.clone();
+            tab.state = Some(state);
+        }
+    }
+
+    fn empty_markd_ai_target_state() -> TabState {
+        TabState {
+            doc: Document::new("", None),
+            editor: EditorState::default(),
+            outline: Vec::new(),
+            stats: Default::default(),
+        }
+    }
+
     /// MarkdAI 页：WorkBuddy 风格整页（左侧会话栏 + 主区顶栏 + 聊天气泡 + 输入卡），
     /// 复用内置 `markd-agent` 的 ACP 会话与时间线。
     pub(super) fn markd_ai_view(
@@ -319,13 +414,59 @@ impl MarkdApp {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let mut host = acp::MarkdHost {
-            doc: &mut self.doc,
-            editor: &mut self.editor,
-            outline: &mut self.outline,
-            stats: &mut self.stats_cache,
+        // MarkdAI 页没有挂在当前活动标签上的文档（此时 self.doc 是空占位）。
+        // 把全部打开的文档标签状态取出来交给多文档宿主：智能体既可以操作当前
+        // 写入目标，也可以在多个文档之间按标题/文件名/路径智能选择目标。
+        let target_uid = self.markd_ai_target_tab_uid();
+        let mut docs: Vec<acp::MarkdAiDocument> = Vec::new();
+        let mut detached_active_uid: Option<u64> = None;
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].kind != TabKind::Document {
+                continue;
+            }
+            let uid = self.tabs[i].uid;
+            let title = self.tab_display_label(i);
+            let last_active = self.last_doc_tab_uid == Some(uid);
+            let state = if i == self.active && self.tabs[i].state.is_none() {
+                detached_active_uid = Some(uid);
+                Some(TabState {
+                    doc: std::mem::replace(&mut self.doc, Document::new("", None)),
+                    editor: std::mem::take(&mut self.editor),
+                    outline: std::mem::take(&mut self.outline),
+                    stats: std::mem::take(&mut self.stats_cache),
+                })
+            } else {
+                self.tabs[i].state.take()
+            };
+            if let Some(st) = state {
+                docs.push(acp::MarkdAiDocument {
+                    uid,
+                    title,
+                    doc: st.doc,
+                    editor: st.editor,
+                    outline: st.outline,
+                    stats: st.stats,
+                    last_active,
+                });
+            }
+        }
+        let current = target_uid
+            .and_then(|uid| docs.iter().position(|d| d.uid == uid))
+            .or_else(|| {
+                docs.iter()
+                    .position(|d| d.last_active)
+                    .or_else(|| (!docs.is_empty()).then(|| docs.len() - 1))
+            });
+        let initial_target_title = current.and_then(|i| docs.get(i)).map(|d| d.title.clone());
+        let mut selected_override = self.markd_ai_target_uid;
+        let mut host = acp::MarkdAiHost {
+            docs: &mut docs,
+            current,
+            selected_override: &mut selected_override,
             fallback_dir,
             wrote_current: false,
+            wrote_title: None,
+            backup: Some(&mut self.backup),
         };
 
         // 首次进入页面：写默认配置并自动连接内置 markd-agent；保存配置后重连。
@@ -358,8 +499,51 @@ impl MarkdApp {
                 ));
             },
         );
-        if host.wrote_current {
-            self.status = "MarkdAI 已更新当前文档".to_string();
+        let wrote_current = host.wrote_current;
+        let wrote_title = host.wrote_title.clone();
+        drop(host);
+        self.markd_ai_target_uid = selected_override;
+        for d in docs {
+            let acp::MarkdAiDocument {
+                uid,
+                title: _,
+                doc,
+                editor,
+                outline,
+                stats,
+                last_active: _,
+            } = d;
+            if detached_active_uid == Some(uid) {
+                self.doc = doc;
+                self.editor = editor;
+                self.outline = outline;
+                self.stats_cache = stats;
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.uid == uid && t.kind == TabKind::Document)
+                {
+                    tab.path = self.doc.path.clone();
+                }
+            } else if let Some(tab) = self
+                .tabs
+                .iter_mut()
+                .find(|t| t.uid == uid && t.kind == TabKind::Document)
+            {
+                tab.path = doc.path.clone();
+                tab.state = Some(TabState {
+                    doc,
+                    editor,
+                    outline,
+                    stats,
+                });
+            }
+        }
+        if wrote_current {
+            let label = wrote_title
+                .or(initial_target_title)
+                .unwrap_or_else(|| "当前文档".to_string());
+            self.status = format!("MarkdAI 已更新 {label}");
         }
 
         if outcome.as_ref().is_some_and(|o| o.open_settings) {

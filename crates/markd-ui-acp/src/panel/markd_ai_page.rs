@@ -16,8 +16,8 @@
 
 use super::*;
 use egui::{
-    pos2, vec2, Align2, CornerRadius, FontId, Layout, Margin, Order, Pos2, Rect,
-    Sense, Stroke, StrokeKind, UiBuilder,
+    Align2, CornerRadius, FontId, Layout, Margin, Order, Pos2, Rect, Sense, Stroke, StrokeKind,
+    UiBuilder, pos2, vec2,
 };
 
 const WB_PAGE_STATE_ID: &str = "markd_ai_wb_page_state";
@@ -479,7 +479,11 @@ fn paint_wb_icon(painter: &egui::Painter, rect: Rect, icon: WbIcon, color: Color
         }
         WbIcon::Stop => {
             let r = Rect::from_center_size(p(12.0, 12.0), vec2(8.0 * k, 8.0 * k));
-            painter.rect_filled(r, CornerRadius::same((1.5 * k).round().max(1.0) as u8), color);
+            painter.rect_filled(
+                r,
+                CornerRadius::same((1.5 * k).round().max(1.0) as u8),
+                color,
+            );
         }
     }
 }
@@ -494,6 +498,7 @@ enum WbMenu {
     Skill,
     Permission,
     Mode,
+    Document,
 }
 
 #[derive(Clone)]
@@ -567,7 +572,10 @@ fn session_time_label(session: &SessionView) -> String {
 }
 
 fn inset_x(rect: Rect, left: f32, right: f32) -> Rect {
-    Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(rect.right() - right, rect.bottom()))
+    Rect::from_min_max(
+        pos2(rect.left() + left, rect.top()),
+        pos2(rect.right() - right, rect.bottom()),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -636,11 +644,19 @@ fn wb_text_button(
     let (fg, bg) = match kind {
         WbBtnKind::Normal => (
             wb.text_btn_text,
-            if hovered { Some(wb.text_btn_hover) } else { None },
+            if hovered {
+                Some(wb.text_btn_hover)
+            } else {
+                None
+            },
         ),
         WbBtnKind::Danger => (
             wb.danger,
-            if hovered { Some(wb.text_btn_hover) } else { None },
+            if hovered {
+                Some(wb.text_btn_hover)
+            } else {
+                None
+            },
         ),
         WbBtnKind::Active { bg, fg, hover_bg } => (fg, Some(if hovered { hover_bg } else { bg })),
     };
@@ -759,72 +775,69 @@ fn wb_menu_popup(
     );
     let y = (anchor.top() - 6.0 - menu_h).max(screen.top() + 8.0);
     let mut clicked = None;
-    let area = egui::Area::new(egui::Id::new((
-        "markd_ai_wb_menu",
-        id_salt.to_string(),
-    )))
-    .order(Order::Foreground)
-    .fade_in(false)
-    .fixed_pos(pos2(x, y))
-    .show(ctx, |ui| {
-        egui::Frame::new()
-            .fill(wb.menu_bg)
-            .stroke(Stroke::new(1.0, wb.menu_border))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(5))
-            .shadow(egui::Shadow {
-                offset: [0, 8],
-                blur: 28,
-                spread: 0,
-                color: if wb.menu_bg == Color32::WHITE {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 30)
-                } else {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 120)
-                },
-            })
-            .show(ui, |ui| {
-                ui.set_width(menu_w - 10.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for (i, item) in items.iter().enumerate() {
-                    let (r, resp) =
-                        ui.allocate_exact_size(vec2(menu_w - 10.0, item_h), Sense::click());
-                    let is_sel = selected == Some(i);
-                    if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(r, CornerRadius::same(6), wb.menu_hover);
-                    }
-                    let fg = wb.menu_text;
-                    if is_sel {
-                        ui.painter().text(
-                            pos2(r.left() + 9.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            item,
-                            font.clone(),
-                            fg,
-                        );
-                        ui.painter().text(
-                            pos2(r.right() - 9.0, r.center().y),
-                            Align2::RIGHT_CENTER,
-                            "✓",
-                            FontId::proportional(11.0),
-                            wb.text_sub,
-                        );
+    let area = egui::Area::new(egui::Id::new(("markd_ai_wb_menu", id_salt.to_string())))
+        .order(Order::Foreground)
+        .fade_in(false)
+        .fixed_pos(pos2(x, y))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(wb.menu_bg)
+                .stroke(Stroke::new(1.0, wb.menu_border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(5))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 28,
+                    spread: 0,
+                    color: if wb.menu_bg == Color32::WHITE {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 30)
                     } else {
-                        ui.painter().text(
-                            pos2(r.left() + 9.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            item,
-                            font.clone(),
-                            fg,
-                        );
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+                    },
+                })
+                .show(ui, |ui| {
+                    ui.set_width(menu_w - 10.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (i, item) in items.iter().enumerate() {
+                        let (r, resp) =
+                            ui.allocate_exact_size(vec2(menu_w - 10.0, item_h), Sense::click());
+                        let is_sel = selected == Some(i);
+                        if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(6), wb.menu_hover);
+                        }
+                        let fg = wb.menu_text;
+                        if is_sel {
+                            ui.painter().text(
+                                pos2(r.left() + 9.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                item,
+                                font.clone(),
+                                fg,
+                            );
+                            ui.painter().text(
+                                pos2(r.right() - 9.0, r.center().y),
+                                Align2::RIGHT_CENTER,
+                                "✓",
+                                FontId::proportional(11.0),
+                                wb.text_sub,
+                            );
+                        } else {
+                            ui.painter().text(
+                                pos2(r.left() + 9.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                item,
+                                font.clone(),
+                                fg,
+                            );
+                        }
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
                     }
-                    if resp.clicked() {
-                        clicked = Some(i);
-                    }
-                }
-            });
-    });
+                });
+        });
     (clicked, area.response.rect)
 }
 
@@ -897,7 +910,16 @@ impl AcpPanel {
 
         if sidebar_w > 0.0 {
             let sb_rect = Rect::from_min_size(avail.min, vec2(sidebar_w, avail.height()));
-            self.wb_sidebar(ui, ctx, &wb, &mut state, &mut actions, focus, sb_rect, sidebar_w);
+            self.wb_sidebar(
+                ui,
+                ctx,
+                &wb,
+                &mut state,
+                &mut actions,
+                focus,
+                sb_rect,
+                sidebar_w,
+            );
         }
 
         let main_rect = Rect::from_min_max(pos2(avail.left() + sidebar_w, avail.top()), avail.max);
@@ -933,22 +955,27 @@ impl AcpPanel {
                 self.notice = Some("正在回复中，请等待完成或点击停止".to_string());
             } else if !text.is_empty() {
                 if self.current.is_some() {
-                    input.clear();
-                    outcome.sent = Some(text.clone());
-                    self.send_text(text, host);
-                    if let Some(idx) = self.current {
-                        if let Some(s) = self.sessions.get(idx) {
-                            if let Some(pos) =
-                                s.items.iter().rposition(|it| matches!(it, Item::User(_)))
-                            {
-                                state.float_up = Some((idx, pos, now));
+                    // 多文档时先判定指令是否明确指向某篇文档；有歧义就保留输入，不发送。
+                    if let Err(err) = host.auto_select_document_for_prompt(&text) {
+                        self.notice = Some(err.clone());
+                        state.toast(ctx, err);
+                    } else {
+                        input.clear();
+                        outcome.sent = Some(text.clone());
+                        self.send_text(text, host);
+                        if let Some(idx) = self.current {
+                            if let Some(s) = self.sessions.get(idx) {
+                                if let Some(pos) =
+                                    s.items.iter().rposition(|it| matches!(it, Item::User(_)))
+                                {
+                                    state.float_up = Some((idx, pos, now));
+                                }
                             }
                         }
                     }
                 } else {
-                    self.notice = Some(
-                        "尚未连接 Agent：请先点击「连接 MarkdAI」并等待会话创建".to_string(),
-                    );
+                    self.notice =
+                        Some("尚未连接 Agent：请先点击「连接 MarkdAI」并等待会话创建".to_string());
                 }
             }
         }
@@ -1013,13 +1040,13 @@ impl AcpPanel {
                 );
 
                 // ---- 顶部 52px：品牌 + 侧栏工具（原型中左侧是红绿灯，这里换成 MarkdAI 标识）----
-                let (top_row, _) =
-                    ui.allocate_exact_size(vec2(sidebar_w, 52.0), Sense::hover());
+                let (top_row, _) = ui.allocate_exact_size(vec2(sidebar_w, 52.0), Sense::hover());
                 let logo = Rect::from_center_size(
                     pos2(top_row.left() + 18.0 + 11.0, top_row.center().y),
                     vec2(22.0, 22.0),
                 );
-                ui.painter().rect_filled(logo, CornerRadius::same(6), wb.logo_bg);
+                ui.painter()
+                    .rect_filled(logo, CornerRadius::same(6), wb.logo_bg);
                 paint_sparkle(
                     ui.painter(),
                     logo.center() + vec2(-1.2, -0.8),
@@ -1033,9 +1060,7 @@ impl AcpPanel {
                     Color32::from_rgba_unmultiplied(255, 255, 255, 235),
                 );
                 let (dot_color, dot_tip) = match self.conn {
-                    ConnectionState::Disconnected => {
-                        (Color32::from_rgb(170, 170, 176), "未连接")
-                    }
+                    ConnectionState::Disconnected => (Color32::from_rgb(170, 170, 176), "未连接"),
                     ConnectionState::Connecting | ConnectionState::Initializing => {
                         (wb.accent, "连接中")
                     }
@@ -1081,14 +1106,8 @@ impl AcpPanel {
                         if wb_icon_button(ui, wb, WbIcon::Filter, false, "筛选").clicked() {
                             state.toast(ctx, "暂无筛选条件");
                         }
-                        if wb_icon_button(
-                            ui,
-                            wb,
-                            WbIcon::Search,
-                            state.search_open,
-                            "搜索会话",
-                        )
-                        .clicked()
+                        if wb_icon_button(ui, wb, WbIcon::Search, state.search_open, "搜索会话")
+                            .clicked()
                         {
                             state.search_open = !state.search_open;
                             if state.search_open {
@@ -1097,7 +1116,8 @@ impl AcpPanel {
                                 state.search_query.clear();
                             }
                         }
-                        if wb_icon_button(ui, wb, WbIcon::Sidebar, false, "收起侧边栏").clicked() {
+                        if wb_icon_button(ui, wb, WbIcon::Sidebar, false, "收起侧边栏").clicked()
+                        {
                             collapse_wanted = true;
                         }
                     },
@@ -1113,8 +1133,7 @@ impl AcpPanel {
                     ("发现", WbIcon::Grid),
                 ];
                 for (label, icon) in nav {
-                    let (row, resp) =
-                        ui.allocate_exact_size(vec2(sidebar_w, 34.0), Sense::click());
+                    let (row, resp) = ui.allocate_exact_size(vec2(sidebar_w, 34.0), Sense::click());
                     let item = inset_x(row, 10.0, 10.0).shrink2(vec2(0.0, 1.0));
                     if resp.hovered() {
                         ui.painter()
@@ -1142,7 +1161,9 @@ impl AcpPanel {
                             let current_empty = self
                                 .current
                                 .and_then(|i| self.sessions.get(i))
-                                .is_some_and(|s| s.items.is_empty() && s.title.starts_with("会话 "));
+                                .is_some_and(|s| {
+                                    s.items.is_empty() && s.title.starts_with("会话 ")
+                                });
                             if current_empty {
                                 *focus = true;
                                 state.toast(ctx, "已就绪，直接输入开始对话");
@@ -1168,15 +1189,14 @@ impl AcpPanel {
                         // 搜索框
                         if state.search_open {
                             ui.add_space(4.0);
-                            let (row, _) = ui.allocate_exact_size(
-                                vec2(sidebar_w, 30.0),
-                                Sense::hover(),
-                            );
+                            let (row, _) =
+                                ui.allocate_exact_size(vec2(sidebar_w, 30.0), Sense::hover());
                             let field = inset_x(row, 8.0, 8.0);
                             #[allow(deprecated)]
                             let search_id = egui::Id::unique("markd_ai_session_search");
                             let focused = ui.memory(|m| m.has_focus(search_id));
-                            ui.painter().rect_filled(field, CornerRadius::same(7), wb.input_bg);
+                            ui.painter()
+                                .rect_filled(field, CornerRadius::same(7), wb.input_bg);
                             ui.painter().rect_stroke(
                                 field,
                                 CornerRadius::same(7),
@@ -1234,10 +1254,8 @@ impl AcpPanel {
 
                         if !self.sessions.is_empty() {
                             ui.add_space(8.0);
-                            let (lab_row, _) = ui.allocate_exact_size(
-                                vec2(sidebar_w, 24.0),
-                                Sense::hover(),
-                            );
+                            let (lab_row, _) =
+                                ui.allocate_exact_size(vec2(sidebar_w, 24.0), Sense::hover());
                             ui.painter().text(
                                 pos2(lab_row.left() + 10.0 + 8.0, lab_row.center().y),
                                 Align2::LEFT_CENTER,
@@ -1363,7 +1381,6 @@ impl AcpPanel {
         outcome: &mut ShowOutcome,
         now: f64,
     ) -> WbMainResult {
-        let _ = host;
         let mut res = WbMainResult {
             enter_send: false,
             send_clicked: false,
@@ -1385,8 +1402,8 @@ impl AcpPanel {
             .current
             .and_then(|idx| self.sessions.get(idx))
             .filter(|s| self.selected_agent_id.as_deref() == Some(s.agent_id.as_str()));
-        let model_option = active_session_for_input
-            .and_then(|s| find_model_option(&s.config_options).cloned());
+        let model_option =
+            active_session_for_input.and_then(|s| find_model_option(&s.config_options).cloned());
         let mode_option = active_session_for_input.and_then(|s| {
             s.config_options
                 .iter()
@@ -1440,6 +1457,8 @@ impl AcpPanel {
         };
         let context_file = host.current_context_file();
         let editor_ctx = host.editor_context();
+        let open_docs = host.open_documents();
+        let current_doc_id = host.current_document_id();
 
         // 当前会话标题（侧栏同名规则）
         let current_title = self
@@ -1520,16 +1539,9 @@ impl AcpPanel {
                         if wb_icon_button(ui, wb, WbIcon::Search, false, "搜索").clicked() {
                             open_search = true;
                         }
-                        if wb_text_button(
-                            ui,
-                            wb,
-                            "模型配置",
-                            None,
-                            false,
-                            WbBtnKind::Normal,
-                        )
-                        .on_hover_text("服务商 / 协议 / 模型 / API Key / 联网搜索")
-                        .clicked()
+                        if wb_text_button(ui, wb, "模型配置", None, false, WbBtnKind::Normal)
+                            .on_hover_text("服务商 / 协议 / 模型 / API Key / 联网搜索")
+                            .clicked()
                         {
                             outcome.open_settings = true;
                         }
@@ -1552,12 +1564,9 @@ impl AcpPanel {
                 let col_composer = 820.0_f32.min((main_w - 52.0).max(220.0));
                 let text_w = (col_composer - 16.0 - 14.0 - 2.0).max(80.0);
                 let ta_font = FontId::proportional(13.5);
-                let galley = ui.painter().layout(
-                    input.clone(),
-                    ta_font.clone(),
-                    wb.textarea_text,
-                    text_w,
-                );
+                let galley =
+                    ui.painter()
+                        .layout(input.clone(), ta_font.clone(), wb.textarea_text, text_w);
                 let row_h = galley
                     .rows
                     .first()
@@ -1566,14 +1575,17 @@ impl AcpPanel {
                     .max(14.0);
                 let lines = galley.rows.len().max(1);
                 let textarea_h = ((lines as f32) * row_h + 6.0).clamp(44.0, 150.0);
-                let composer_h = textarea_h + 66.0;
+                let composer_h = textarea_h + 66.0 + 32.0;
                 let footnote_h = 14.0;
                 let footer_h = 8.0 + composer_h + 8.0 + footnote_h + 10.0 + 4.0;
 
                 // ---- 聊天滚动区 ----
                 let chat_rect = Rect::from_min_max(
                     pos2(main_rect.left(), main_rect.top() + 52.0),
-                    pos2(main_rect.right(), (main_rect.bottom() - footer_h).max(main_rect.top() + 52.0)),
+                    pos2(
+                        main_rect.right(),
+                        (main_rect.bottom() - footer_h).max(main_rect.top() + 52.0),
+                    ),
                 );
                 ui.scope_builder(
                     UiBuilder::new()
@@ -1640,6 +1652,7 @@ impl AcpPanel {
                                 self.wb_composer(
                                     ui,
                                     ctx,
+                                    host,
                                     wb,
                                     pal,
                                     state,
@@ -1647,6 +1660,8 @@ impl AcpPanel {
                                     input,
                                     focus,
                                     &input_id,
+                                    &open_docs,
+                                    current_doc_id,
                                     textarea_h,
                                     lines,
                                     busy,
@@ -1710,11 +1725,7 @@ impl AcpPanel {
                 ConnectionState::Disconnected => {
                     ui.add_space(60.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("MarkdAI 尚未连接")
-                                .size(14.0)
-                                .color(wb.text),
-                        );
+                        ui.label(RichText::new("MarkdAI 尚未连接").size(14.0).color(wb.text));
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("连接内置智能体后即可开始对话。")
@@ -1812,9 +1823,7 @@ impl AcpPanel {
                                     ui.set_max_width((col_w * 0.78 - 32.0).max(80.0));
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(text)
-                                                .size(13.5)
-                                                .color(wb.bubble_text),
+                                            RichText::new(text).size(13.5).color(wb.bubble_text),
                                         )
                                         .selectable(true)
                                         .wrap_mode(egui::TextWrapMode::Wrap),
@@ -1835,11 +1844,9 @@ impl AcpPanel {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(text).size(13.5).color(wb.text),
-                                )
-                                .selectable(true)
-                                .wrap_mode(egui::TextWrapMode::Wrap),
+                                egui::Label::new(RichText::new(text).size(13.5).color(wb.text))
+                                    .selectable(true)
+                                    .wrap_mode(egui::TextWrapMode::Wrap),
                             );
                         });
                     if !session_busy && Some(i) == last_assistant {
@@ -1899,6 +1906,7 @@ impl AcpPanel {
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
+        host: &mut dyn HostAccess,
         wb: &WbPal,
         pal: &AcpPalette,
         state: &mut WbPageState,
@@ -1906,6 +1914,8 @@ impl AcpPanel {
         input: &mut String,
         focus: &mut bool,
         input_id: &egui::Id,
+        open_docs: &[OpenDocumentInfo],
+        current_doc_id: Option<u64>,
         textarea_h: f32,
         lines: usize,
         busy: bool,
@@ -1952,6 +1962,73 @@ impl AcpPanel {
                 ui.visuals_mut().weak_text_color = Some(wb.placeholder);
                 // 文本选区配色沿用主题 accent
                 ui.visuals_mut().selection.bg_fill = pal.accent.gamma_multiply(0.35);
+                let mut document_rect = Rect::NOTHING;
+                if !open_docs.is_empty() {
+                    let current = open_docs
+                        .iter()
+                        .find(|d| Some(d.id) == current_doc_id)
+                        .or_else(|| open_docs.first());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("写入目标").size(11.5).color(wb.placeholder));
+                        if let Some(cur) = current {
+                            let full = cur.display_label();
+                            let mut shown: String = full.chars().take(34).collect();
+                            if full.chars().count() > 34 {
+                                shown.push('…');
+                            }
+                            let font = FontId::proportional(11.5);
+                            let text_w = ui
+                                .painter()
+                                .layout_no_wrap(shown.clone(), font.clone(), wb.text_sub)
+                                .size()
+                                .x;
+                            let w = (text_w + 28.0).min((ui.available_width() + 40.0).max(90.0));
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+                            document_rect = rect;
+                            let hovered =
+                                resp.hovered() || state.menu_open == Some(WbMenu::Document);
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(6),
+                                if hovered {
+                                    wb.menu_hover
+                                } else {
+                                    wb.text_btn_hover.gamma_multiply(0.55)
+                                },
+                            );
+                            ui.painter().text(
+                                pos2(rect.left() + 9.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                shown,
+                                font,
+                                wb.text_sub,
+                            );
+                            paint_wb_icon(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    pos2(rect.right() - 11.0, rect.center().y + 0.5),
+                                    vec2(10.0, 10.0),
+                                ),
+                                WbIcon::Chevron,
+                                wb.text_sub.gamma_multiply(0.75),
+                                1.5,
+                            );
+                            if resp
+                                .on_hover_text("选择 MarkdAI 要写入/读取的文档")
+                                .clicked()
+                            {
+                                state.menu_open = if state.menu_open == Some(WbMenu::Document) {
+                                    None
+                                } else {
+                                    Some(WbMenu::Document)
+                                };
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 let rows = lines.clamp(2, 7);
                 let ta_resp = ui.add_sized(
                     vec2(ui.available_width(), textarea_h),
@@ -1994,17 +2071,11 @@ impl AcpPanel {
                             ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                         let hovered = plus_resp.hovered();
                         if attached {
-                            ui.painter().circle_filled(
-                                plus_rect.center(),
-                                13.0,
-                                wb.research_bg,
-                            );
+                            ui.painter()
+                                .circle_filled(plus_rect.center(), 13.0, wb.research_bg);
                         } else if hovered {
-                            ui.painter().circle_filled(
-                                plus_rect.center(),
-                                13.0,
-                                wb.text_btn_hover,
-                            );
+                            ui.painter()
+                                .circle_filled(plus_rect.center(), 13.0, wb.text_btn_hover);
                         }
                         let plus_stroke = if attached {
                             wb.research_fg
@@ -2050,8 +2121,14 @@ impl AcpPanel {
                             }
                         }
 
-                        let plugin_btn =
-                            wb_text_button(ui, wb, "插件", Some(WbIcon::Plugin), true, WbBtnKind::Normal);
+                        let plugin_btn = wb_text_button(
+                            ui,
+                            wb,
+                            "插件",
+                            Some(WbIcon::Plugin),
+                            true,
+                            WbBtnKind::Normal,
+                        );
                         plugin_rect = plugin_btn.rect;
                         if plugin_btn.clicked() {
                             state.menu_open = if state.menu_open == Some(WbMenu::Plugin) {
@@ -2060,8 +2137,14 @@ impl AcpPanel {
                                 Some(WbMenu::Plugin)
                             };
                         }
-                        let skill_btn =
-                            wb_text_button(ui, wb, "技能", Some(WbIcon::Skill), true, WbBtnKind::Normal);
+                        let skill_btn = wb_text_button(
+                            ui,
+                            wb,
+                            "技能",
+                            Some(WbIcon::Skill),
+                            true,
+                            WbBtnKind::Normal,
+                        );
                         skill_rect = skill_btn.rect;
                         if skill_btn.clicked() {
                             state.menu_open = if state.menu_open == Some(WbMenu::Skill) {
@@ -2140,14 +2223,7 @@ impl AcpPanel {
                         } else {
                             WbBtnKind::Normal
                         };
-                        let perm_btn = wb_text_button(
-                            ui,
-                            wb,
-                            perm_label,
-                            None,
-                            true,
-                            perm_kind,
-                        );
+                        let perm_btn = wb_text_button(ui, wb, perm_label, None, true, perm_kind);
                         perm_rect = perm_btn.rect;
                         if perm_btn.clicked() {
                             state.menu_open = if state.menu_open == Some(WbMenu::Permission) {
@@ -2198,7 +2274,11 @@ impl AcpPanel {
                         paint_wb_icon(
                             ui.painter(),
                             Rect::from_center_size(send_rect.center(), vec2(15.0, 15.0)),
-                            if busy { WbIcon::Stop } else { WbIcon::SendArrow },
+                            if busy {
+                                WbIcon::Stop
+                            } else {
+                                WbIcon::SendArrow
+                            },
                             send_fg,
                             1.65,
                         );
@@ -2226,14 +2306,8 @@ impl AcpPanel {
                             state.toast(ctx, "语音输入（模拟）");
                         }
                         // 模式（标准 ▾）
-                        let mode_btn = wb_text_button(
-                            ui,
-                            wb,
-                            mode_label,
-                            None,
-                            true,
-                            WbBtnKind::Normal,
-                        );
+                        let mode_btn =
+                            wb_text_button(ui, wb, mode_label, None, true, WbBtnKind::Normal);
                         mode_rect = mode_btn.rect;
                         if mode_btn.clicked() {
                             if mode_option.is_some() {
@@ -2247,13 +2321,8 @@ impl AcpPanel {
                             }
                         }
                         // 模型选择（沿用旧弹层）
-                        let (chip_resp, chip_rect) = wb_model_chip(
-                            ui,
-                            wb,
-                            model_label,
-                            self.model_picker_open,
-                            128.0,
-                        );
+                        let (chip_resp, chip_rect) =
+                            wb_model_chip(ui, wb, model_label, self.model_picker_open, 128.0);
                         *model_chip_anchor = Some(chip_rect);
                         if chip_resp.on_hover_text("选择智能体与模型").clicked() {
                             self.model_picker_open = !self.model_picker_open;
@@ -2293,8 +2362,7 @@ impl AcpPanel {
                     Some(WbMenu::Skill) => {
                         let anchor = skill_rect;
                         if anchor.is_positive() {
-                            let items: Vec<String> =
-                                SKILLS.iter().map(|s| s.to_string()).collect();
+                            let items: Vec<String> = SKILLS.iter().map(|s| s.to_string()).collect();
                             let (picked, mr) = wb_menu_popup(
                                 ctx,
                                 wb,
@@ -2354,9 +2422,7 @@ impl AcpPanel {
                             if let SessionConfigKindInfo::Select { options, .. } = &opt.kind {
                                 let items: Vec<String> =
                                     options.iter().map(|o| o.name.clone()).collect();
-                                let cur = options
-                                    .iter()
-                                    .position(|o| o.name == mode_label);
+                                let cur = options.iter().position(|o| o.name == mode_label);
                                 let anchor = if mode_rect.is_positive() {
                                     mode_rect
                                 } else {
@@ -2365,16 +2431,8 @@ impl AcpPanel {
                                         vec2(10.0, 10.0),
                                     )
                                 };
-                                let (picked, mr) = wb_menu_popup(
-                                    ctx,
-                                    wb,
-                                    ui,
-                                    "mode",
-                                    anchor,
-                                    &items,
-                                    cur,
-                                    120.0,
-                                );
+                                let (picked, mr) =
+                                    wb_menu_popup(ctx, wb, ui, "mode", anchor, &items, cur, 120.0);
                                 open_menu_rect = Some(mr);
                                 if let Some(i) = picked {
                                     if let (Some(session_id), Some(chosen)) =
@@ -2394,6 +2452,36 @@ impl AcpPanel {
                             }
                         }
                     }
+                    Some(WbMenu::Document) => {
+                        let anchor = document_rect;
+                        if anchor.is_positive() {
+                            let items: Vec<String> =
+                                open_docs.iter().map(|d| d.display_label()).collect();
+                            let selected =
+                                open_docs.iter().position(|d| Some(d.id) == current_doc_id);
+                            let (picked, mr) = wb_menu_popup(
+                                ctx, wb, ui, "document", anchor, &items, selected, 220.0,
+                            );
+                            open_menu_rect = Some(mr);
+                            if let Some(i) = picked {
+                                if let Some(doc) = open_docs.get(i) {
+                                    if self.has_streaming_work() || self.is_write_busy() {
+                                        state
+                                            .toast(ctx, "已有写入正在进行，请等待完成后再切换文档");
+                                    } else {
+                                        match host.select_document(&doc.id.to_string()) {
+                                            Ok(info) => state.toast(
+                                                ctx,
+                                                format!("已切换写入目标：{}", info.display_label()),
+                                            ),
+                                            Err(err) => state.toast(ctx, err),
+                                        }
+                                    }
+                                }
+                                state.menu_open = None;
+                            }
+                        }
+                    }
                     None => {}
                 }
                 if state.menu_open.is_some() {
@@ -2402,9 +2490,10 @@ impl AcpPanel {
                             let pos = ctx
                                 .input(|i| i.pointer.interact_pos())
                                 .unwrap_or(Pos2::ZERO);
-                            let on_trigger = [plugin_rect, skill_rect, perm_rect, mode_rect]
-                                .iter()
-                                .any(|r| r.contains(pos));
+                            let on_trigger =
+                                [plugin_rect, skill_rect, perm_rect, mode_rect, document_rect]
+                                    .iter()
+                                    .any(|r| r.contains(pos));
                             if !mr.contains(pos) && !on_trigger {
                                 state.menu_open = None;
                             }
@@ -2450,9 +2539,7 @@ fn paint_wb_toast(ui: &egui::Ui, wb: &WbPal, main_rect: Rect, text: &str) {
         shown.push('…');
     }
     let max_w = (main_rect.width() - 120.0).clamp(220.0, 560.0);
-    let galley = ui
-        .painter()
-        .layout(shown, font, wb.toast_fg, max_w);
+    let galley = ui.painter().layout(shown, font, wb.toast_fg, max_w);
     let w = galley.size().x + 28.0;
     let h = 32.0_f32.max(galley.size().y + 16.0);
     let center = pos2(main_rect.center().x, main_rect.bottom() - 26.0 - h * 0.5);
@@ -2517,14 +2604,7 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(root, |ui| {
-                        let _ = panel.show_markd_ai_page(
-                            ui,
-                            &ctx,
-                            host,
-                            input,
-                            focus,
-                            &theme,
-                        );
+                        let _ = panel.show_markd_ai_page(ui, &ctx, host, input, focus, &theme);
                     });
             });
             out.textures_delta.clear();
@@ -2537,10 +2617,8 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ui-acp-wb-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("markd-ui-acp-wb-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -2578,7 +2656,8 @@ mod tests {
     fn workbuddy_page_renders_chrome_and_composer() {
         let dir = temp_dir("chrome");
         let panel_dir = temp_dir("chrome-panel");
-        let mut panel = AcpPanel::with_paths(panel_dir.join("config.json"), panel_dir.join("sessions"));
+        let mut panel =
+            AcpPanel::with_paths(panel_dir.join("config.json"), panel_dir.join("sessions"));
         let mut host = FsHost::new(dir.clone());
         let mut input = String::new();
         let mut focus = false;
@@ -2619,7 +2698,8 @@ mod tests {
     fn workbuddy_page_renders_bubbles_and_menus() {
         let dir = temp_dir("chat");
         let panel_dir = temp_dir("chat-panel");
-        let mut panel = AcpPanel::with_paths(panel_dir.join("config.json"), panel_dir.join("sessions"));
+        let mut panel =
+            AcpPanel::with_paths(panel_dir.join("config.json"), panel_dir.join("sessions"));
         panel.conn = ConnectionState::Ready;
         let agent_id = panel.selected_agent_id.clone().unwrap_or_default();
         panel.sessions.push(session_with(
@@ -2641,14 +2721,18 @@ mod tests {
         let all = texts.join("\n");
         assert!(all.contains("帮我把这段改成表格"), "{all}");
         assert!(all.contains("好的，已改成表格。"), "{all}");
-        assert!(all.contains("Kimi K3.2 Flash"), "模型 chip 应显示短模型名：\n{all}");
+        assert!(
+            all.contains("Kimi K3.2 Flash"),
+            "模型 chip 应显示短模型名：\n{all}"
+        );
         // 会话标题沿用原名（非空会话不显示「新建任务」）
         assert!(all.contains("会话 1"), "{all}");
 
         // 打开插件菜单：出现在按钮上方
         let mut state = WbPageState::default();
         state.menu_open = Some(WbMenu::Plugin);
-        h.ctx.data_mut(|d| d.insert_temp(egui::Id::new(WB_PAGE_STATE_ID), state));
+        h.ctx
+            .data_mut(|d| d.insert_temp(egui::Id::new(WB_PAGE_STATE_ID), state));
         h.frame(&mut panel, &mut host, &mut input, &mut focus);
         let texts = h.frame(&mut panel, &mut host, &mut input, &mut focus);
         let all = texts.join("\n");
@@ -2659,7 +2743,8 @@ mod tests {
         // 权限菜单
         let mut state = WbPageState::default();
         state.menu_open = Some(WbMenu::Permission);
-        h.ctx.data_mut(|d| d.insert_temp(egui::Id::new(WB_PAGE_STATE_ID), state));
+        h.ctx
+            .data_mut(|d| d.insert_temp(egui::Id::new(WB_PAGE_STATE_ID), state));
         h.frame(&mut panel, &mut host, &mut input, &mut focus);
         let texts = h.frame(&mut panel, &mut host, &mut input, &mut focus);
         let all = texts.join("\n");

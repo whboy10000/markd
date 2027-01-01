@@ -11,6 +11,10 @@ pub mod host;
 mod panel;
 
 pub use host::{
-    DocumentSnapshot, EditorContext, FsHost, HeadingInfo, HostAccess, SelectionInfo, WriteTarget,
+    AgentContextEnvelope, AgentFocus, AgentOpenDocument, AgentTargetDocument,
+    AgentWorkspaceContext, BlockInfo, ChangeMode, ChangeOp, ChangePreview, ChangeResult,
+    ChangeSet, ChangeSummary, CursorInfo, DocumentSnapshot, EditorContext, FsHost, HeadingInfo,
+    HostAccess, HostCapabilities, HostFeatures, OpenDocumentInfo, SelectionInfo, WriteTarget,
+    HOST_PROTOCOL_VERSION, revision_conflict_error,
 };
 pub use panel::{AcpPanel, ShowOutcome};

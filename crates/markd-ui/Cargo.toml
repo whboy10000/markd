@@ -13,6 +13,7 @@ rfd.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 epaint.workspace = true
 arboard.workspace = true
 image.workspace = true

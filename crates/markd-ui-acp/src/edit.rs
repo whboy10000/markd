@@ -49,6 +49,151 @@ pub struct ResolvedEdit {
     pub risky: bool,
 }
 
+/// 解析 `markd_apply_changeset` 的 JSON 参数为 [`ChangeSet`]。
+///
+/// 这里手工逐字段校验并给出可读错误，避免把 serde 的岗位式报错直接抛给 Agent。
+pub fn parse_change_set(arguments: &serde_json::Value) -> Result<crate::host::ChangeSet, String> {
+    use crate::host::{ChangeOp, ChangeSet, ChangeMode};
+    use serde_json::Value;
+
+    let obj = arguments
+        .as_object()
+        .ok_or_else(|| "参数必须是 JSON 对象".to_string())?;
+    let base_revision = match obj.get("base_revision") {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| "base_revision 必须是非负整数".to_string())?,
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "base_revision 必须是非负整数".to_string())?,
+        Some(_) => return Err("base_revision 必须是非负整数".to_string()),
+        None => {
+            return Err(
+                "缺少 base_revision 参数：请先调用 markd_get_document 或 markd_get_selection 获取文档当前 revision"
+                    .to_string(),
+            )
+        }
+    };
+    let mode = match obj.get("mode").and_then(Value::as_str) {
+        None | Some("apply") => ChangeMode::Apply,
+        Some("propose") => ChangeMode::Propose,
+        Some(other) => {
+            return Err(format!(
+                "不支持的 mode：{other}；只能是 apply 或 propose"
+            ))
+        }
+    };
+    let intent = obj
+        .get("intent")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let target_document = obj.get("target_document").cloned().filter(|v| !v.is_null());
+    let ops_arr = obj
+        .get("ops")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "缺少 ops 参数：必须是变更操作数组".to_string())?;
+    if ops_arr.is_empty() {
+        return Err("ops 不能为空：至少需要一个变更操作".to_string());
+    }
+
+    let req_u64 = |item: &Value, idx: usize, op: &str, key: &str| -> Result<usize, String> {
+        let v = item
+            .get(key)
+            .ok_or_else(|| format!("ops[{idx}]（{op}）缺少 {key} 参数"))?;
+        let n = match v {
+            Value::Number(n) => n
+                .as_u64()
+                .ok_or_else(|| format!("ops[{idx}]（{op}）的 {key} 必须是非负整数"))?,
+            Value::String(s) => s
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| format!("ops[{idx}]（{op}）的 {key} 必须是非负整数"))?,
+            _ => return Err(format!("ops[{idx}]（{op}）的 {key} 必须是非负整数")),
+        };
+        usize::try_from(n).map_err(|_| format!("ops[{idx}]（{op}）的 {key} 超出范围"))
+    };
+    let req_str = |item: &Value, idx: usize, op: &str, key: &str| -> Result<String, String> {
+        item.get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("ops[{idx}]（{op}）缺少字符串参数 {key}"))
+    };
+    let opt_u64 = |item: &Value, idx: usize, op: &str, key: &str| -> Result<Option<usize>, String> {
+        match item.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(n)) => n
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .map(Some)
+                .ok_or_else(|| format!("ops[{idx}]（{op}）的 {key} 必须是非负整数")),
+            Some(_) => Err(format!("ops[{idx}]（{op}）的 {key} 必须是非负整数")),
+        }
+    };
+
+    let mut ops = Vec::with_capacity(ops_arr.len());
+    for (idx, item) in ops_arr.iter().enumerate() {
+        if !item.is_object() {
+            return Err(format!("ops[{idx}] 必须是 JSON 对象"));
+        }
+        let op_name = item
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("ops[{idx}] 缺少 op 参数"))?;
+        let op = match op_name {
+            "replace_range" => ChangeOp::ReplaceRange {
+                block: req_u64(item, idx, op_name, "block")?,
+                start: req_u64(item, idx, op_name, "start")?,
+                end: req_u64(item, idx, op_name, "end")?,
+                text: req_str(item, idx, op_name, "text")?,
+            },
+            "insert_block_after" => ChangeOp::InsertBlockAfter {
+                block: req_u64(item, idx, op_name, "block")?,
+                content: req_str(item, idx, op_name, "content")?,
+            },
+            "insert_block_before" => ChangeOp::InsertBlockBefore {
+                block: req_u64(item, idx, op_name, "block")?,
+                content: req_str(item, idx, op_name, "content")?,
+            },
+            "replace_blocks" => ChangeOp::ReplaceBlocks {
+                start: req_u64(item, idx, op_name, "start")?,
+                end: req_u64(item, idx, op_name, "end")?,
+                content: req_str(item, idx, op_name, "content")?,
+            },
+            "delete_blocks" => ChangeOp::DeleteBlocks {
+                start: req_u64(item, idx, op_name, "start")?,
+                end: req_u64(item, idx, op_name, "end")?,
+            },
+            "set_frontmatter" => ChangeOp::SetFrontmatter {
+                content: req_str(item, idx, op_name, "content")?,
+            },
+            "insert_asset" => ChangeOp::InsertAsset {
+                block: opt_u64(item, idx, op_name, "block")?,
+                path: req_str(item, idx, op_name, "path")?,
+                alt: item
+                    .get("alt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            other => {
+                return Err(format!(
+                    "ops[{idx}] 使用不支持的变更操作：{other}；支持 replace_range / insert_block_after / insert_block_before / replace_blocks / delete_blocks / set_frontmatter / insert_asset"
+                ))
+            }
+        };
+        ops.push(op);
+    }
+
+    Ok(ChangeSet {
+        base_revision: Some(base_revision),
+        target_document,
+        intent,
+        mode,
+        ops,
+    })
+}
+
 /// 一条 Markdown 标题的行首字节偏移、级别、标题文本。
 fn parse_headings(source: &str) -> Vec<(usize, u8, String)> {
     let mut out = Vec::new();
@@ -1369,5 +1514,43 @@ mod tests {
         let mid = table.render(1);
         assert!(mid.contains("| A |  |"), "应按格逐字填文字: {mid:?}");
         assert_eq!(table.render(table.total_chars()), table_text);
+    }
+
+    #[test]
+    fn parse_change_set_accepts_all_p0_ops_and_validates_errors() {
+        let parsed = parse_change_set(&serde_json::json!({
+            "base_revision": "7",
+            "target_document": 12,
+            "intent": " 改第二章代码 ",
+            "mode": "propose",
+            "ops": [
+                { "op": "replace_range", "block": 1, "start": 0, "end": 2, "text": "新" },
+                { "op": "insert_block_after", "block": 1, "content": "```python\nprint(1)\n```" },
+                { "op": "insert_block_before", "block": 0, "content": "# 前言" },
+                { "op": "replace_blocks", "start": 2, "end": 3, "content": "新块" },
+                { "op": "delete_blocks", "start": 4, "end": 4 },
+                { "op": "set_frontmatter", "content": "title: demo" },
+                { "op": "insert_asset", "path": "img/a.png", "alt": "图" }
+            ]
+        }))
+        .expect("合法变更集应解析成功");
+        assert_eq!(parsed.base_revision, Some(7));
+        assert_eq!(parsed.intent.as_deref(), Some("改第二章代码"));
+        assert_eq!(parsed.target_selector().as_deref(), Some("12"));
+        assert_eq!(parsed.mode, crate::host::ChangeMode::Propose);
+        assert_eq!(parsed.ops.len(), 7);
+
+        for (bad, needle) in [
+            (serde_json::json!({ "ops": [] }), "base_revision"),
+            (serde_json::json!({ "base_revision": -1, "ops": [] }), "base_revision"),
+            (serde_json::json!({ "base_revision": 1, "ops": [] }), "ops"),
+            (serde_json::json!({ "base_revision": 1, "mode": "dryrun", "ops": [] }), "mode"),
+            (serde_json::json!({ "base_revision": 1, "ops": [{ "op": "unknown" }] }), "不支持"),
+            (serde_json::json!({ "base_revision": 1, "ops": [{ "op": "replace_range", "block": 0, "start": 0 }] }), "end"),
+            (serde_json::json!({ "base_revision": 1, "ops": [{ "op": "replace_blocks", "start": 0, "end": 1 }] }), "content"),
+        ] {
+            let err = parse_change_set(&bad).unwrap_err();
+            assert!(err.contains(needle), "错误信息应包含 {needle}：{err}");
+        }
     }
 }

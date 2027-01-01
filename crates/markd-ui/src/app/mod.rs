@@ -25,9 +25,9 @@ mod acp;
 mod actions;
 mod block_plus;
 mod bookmark;
+mod cloud;
 mod code_guess;
 mod code_image;
-mod cloud;
 mod completion;
 mod context;
 mod dialogs;
@@ -46,8 +46,8 @@ mod home_upload;
 mod image_tools;
 mod inline_code_popup;
 mod jump_buttons;
-mod lifecycle;
 mod license;
+mod lifecycle;
 mod list_picker;
 mod margin_popup;
 mod markd_ai;
@@ -1280,6 +1280,13 @@ pub struct MarkdApp {
     markd_ai_reconnect: bool,
     /// 首次进入 MarkdAI 页已经初始化并自动连接过。
     markd_ai_started: bool,
+    /// 最近一次处于活动状态的文档标签 uid。
+    /// MarkdAI 页没有自己的文档，读写智能体工具都绑定到该标签对应的文档上。
+    last_doc_tab_uid: Option<u64>,
+    /// MarkdAI 当前显式选定的写入目标文档标签 uid。
+    /// `None` 表示自动跟随「最近活动的文档标签」；用户在输入卡选择或智能体调用
+    /// 文档切换工具时会写入这里，切换回文档标签再进入 MarkdAI 时复位。
+    markd_ai_target_uid: Option<u64>,
     /// 后台静默连接默认智能体的文章上下文自动补全服务。
     completion: completion::CompletionService,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
