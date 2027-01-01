@@ -22,6 +22,48 @@ pub enum PaletteMode {
     Files,
 }
 
+/// 命令面板里的 AI 快捷动作（真实打开 MarkdAI 并把指令填入输入框）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteAiAction {
+    OpenAssistant,
+    SummarizeDocument,
+    ProofreadDocument,
+    ContinueWriting,
+    PolishSelection,
+    ExplainSelection,
+}
+
+impl PaletteAiAction {
+    pub fn all() -> [Self; 6] {
+        [
+            Self::OpenAssistant,
+            Self::SummarizeDocument,
+            Self::ProofreadDocument,
+            Self::ContinueWriting,
+            Self::PolishSelection,
+            Self::ExplainSelection,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAssistant => "AI：打开 MarkdAI 助手",
+            Self::SummarizeDocument => "AI：总结当前文档",
+            Self::ProofreadDocument => "AI：检查全文写作问题",
+            Self::ContinueWriting => "AI：续写当前段落",
+            Self::PolishSelection => "AI：润色选中内容",
+            Self::ExplainSelection => "AI：解释选中内容",
+        }
+    }
+}
+
+/// 命令面板返回的选中项：普通命令或 AI 快捷动作。
+#[derive(Clone, Debug, PartialEq)]
+pub enum PalettePick {
+    Command(Command),
+    Ai(PaletteAiAction),
+}
+
 pub struct Palette {
     pub open: bool,
     pub query: String,
@@ -51,11 +93,12 @@ impl Palette {
         self.cursor = 0;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, files: &[PathBuf]) -> Option<Command> {
+    pub fn show(&mut self, ctx: &egui::Context, files: &[PathBuf]) -> Option<PalettePick> {
         if !self.open {
             return None;
         }
-        let mut result: Option<Command> = None;
+        let mut command_pick: Option<Command> = None;
+        let mut ai_pick: Option<PaletteAiAction> = None;
         let mut close = false;
         egui::Window::new("命令面板")
             .open(&mut self.open)
@@ -65,7 +108,7 @@ impl Palette {
             .show(ctx, |ui| {
                 ui.set_min_width(440.0);
                 let out = egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("输入命令或文件名，↑↓ 选择，Enter 执行…")
+                    .hint_text("输入命令、AI 动作或文件名，↑↓ 选择，Enter 执行…")
                     .desired_width(f32::INFINITY)
                     .show(ui);
                 if out.response.changed() {
@@ -82,17 +125,23 @@ impl Palette {
                             .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
-                            result = Some(Command::OpenFileDialog);
+                            command_pick = Some(Command::OpenFileDialog);
                             close = true;
                         }
                     });
                 }
 
                 let q = self.query.trim().to_lowercase();
-                let mut items: Vec<(String, Command)> = match self.mode {
-                    PaletteMode::Commands => {
-                        Command::all().into_iter().map(|c| (c.label(), c)).collect()
-                    }
+                let mut items: Vec<(String, PalettePick)> = match self.mode {
+                    PaletteMode::Commands => Command::all()
+                        .into_iter()
+                        .map(|c| (c.label(), PalettePick::Command(c)))
+                        .chain(
+                            PaletteAiAction::all()
+                                .into_iter()
+                                .map(|a| (a.label().to_string(), PalettePick::Ai(a))),
+                        )
+                        .collect(),
                     PaletteMode::Files => files
                         .iter()
                         .map(|p| {
@@ -101,7 +150,7 @@ impl Palette {
                                     .unwrap_or_default()
                                     .to_string_lossy()
                                     .to_string(),
-                                Command::OpenFile(p.clone()),
+                                PalettePick::Command(Command::OpenFile(p.clone())),
                             )
                         })
                         .collect(),
@@ -126,7 +175,10 @@ impl Palette {
                 }
                 self.cursor = self.cursor.min(items.len() - 1);
                 if enter {
-                    result = Some(items[self.cursor].1.clone());
+                    match &items[self.cursor].1 {
+                        PalettePick::Command(c) => command_pick = Some(c.clone()),
+                        PalettePick::Ai(a) => ai_pick = Some(*a),
+                    }
                     close = true;
                 }
                 egui::ScrollArea::vertical()
@@ -135,7 +187,10 @@ impl Palette {
                         for (i, (name, cmd)) in items.iter().enumerate() {
                             let r = ui.selectable_label(i == self.cursor, name);
                             if r.clicked() {
-                                result = Some(cmd.clone());
+                                match cmd {
+                                    PalettePick::Command(c) => command_pick = Some(c.clone()),
+                                    PalettePick::Ai(a) => ai_pick = Some(*a),
+                                }
                                 close = true;
                             }
                         }
@@ -144,7 +199,9 @@ impl Palette {
         if close {
             self.open = false;
         }
-        result
+        command_pick
+            .map(PalettePick::Command)
+            .or(ai_pick.map(PalettePick::Ai))
     }
 }
 

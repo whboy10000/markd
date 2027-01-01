@@ -1587,6 +1587,7 @@ impl eframe::App for MarkdApp {
             }
         }
         self.selection_bar_overlay(&ctx, central_rect, show_home || show_markd_ai);
+        self.inline_proposal_overlay(&ctx, central_rect, show_home || show_markd_ai);
         self.inline_code_popup_overlay(&ctx);
         self.show_toast(&ctx);
         self.workspace_context_menu(&ctx);

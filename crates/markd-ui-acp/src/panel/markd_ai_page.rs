@@ -1192,6 +1192,86 @@ impl AcpPanel {
                             state.toast(ctx, format!("已触发工作流：{}", wf.name));
                         }
                     }
+                    // 最近运行记录：状态、目标文档、时间；有对应会话时可点击跳回。
+                    let recent: Vec<_> = self
+                        .workflow_history
+                        .iter()
+                        .rev()
+                        .take(5)
+                        .cloned()
+                        .collect();
+                    if !recent.is_empty() {
+                        let (lab_row, _) =
+                            ui.allocate_exact_size(vec2(sidebar_w, 22.0), Sense::hover());
+                        ui.painter().text(
+                            pos2(lab_row.left() + 18.0, lab_row.center().y),
+                            Align2::LEFT_CENTER,
+                            "最近运行",
+                            FontId::proportional(10.5),
+                            wb.section_label,
+                        );
+                        for rec in recent {
+                            let (row, resp) =
+                                ui.allocate_exact_size(vec2(sidebar_w, 38.0), Sense::click());
+                            let item = inset_x(row, 10.0, 10.0);
+                            if resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(item, CornerRadius::same(7), wb.hover);
+                            }
+                            let status_text = match rec.status.as_str() {
+                                "running" => "运行中",
+                                "completed" => "已完成",
+                                _ => "已停止",
+                            };
+                            let status_color = match rec.status.as_str() {
+                                "running" => Color32::from_rgb(217, 119, 6),
+                                "completed" => Color32::from_rgb(22, 163, 74),
+                                _ => wb.text_mute,
+                            };
+                            ui.painter().text(
+                                pos2(item.left() + 8.0, item.top() + 11.0),
+                                Align2::LEFT_CENTER,
+                                truncate_to_px(
+                                    &format!("{} · {}", rec.workflow_name, rec.document_title),
+                                    (sidebar_w - 84.0).max(60.0),
+                                    11.5,
+                                ),
+                                FontId::proportional(11.5),
+                                wb.rec_text,
+                            );
+                            ui.painter().text(
+                                pos2(item.left() + 8.0, item.top() + 26.0),
+                                Align2::LEFT_CENTER,
+                                truncate_to_px(
+                                    &format!(
+                                        "{} · {}",
+                                        status_text,
+                                        short_run_time(&rec.started_at)
+                                    ),
+                                    (sidebar_w - 62.0).max(60.0),
+                                    10.0,
+                                ),
+                                FontId::proportional(10.0),
+                                status_color,
+                            );
+                            ui.painter().circle_filled(
+                                pos2(item.right() - 10.0, item.center().y),
+                                3.0,
+                                status_color,
+                            );
+                            let tip = format!(
+                                "{}\n目标文档：{}\n状态：{}\n{}",
+                                rec.workflow_name, rec.document_title, status_text, rec.summary
+                            );
+                            if resp.on_hover_text(tip).clicked() {
+                                if let Some(sid) = rec.session_id.clone() {
+                                    actions.push(UiAction::OpenWorkflowRunSession(sid));
+                                } else {
+                                    state.toast(ctx, rec.summary.clone());
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // ---- 「最近」会话列表 ----
@@ -1880,6 +1960,13 @@ impl AcpPanel {
                     });
                 }
                 Item::Assistant(text) => {
+                    if Some(i) == last_assistant {
+                        let session_id = self.sessions[idx].id.clone();
+                        let citations = self.memory_citations_for_session(&session_id).to_vec();
+                        if !citations.is_empty() {
+                            render_memory_citations(ui, wb, &citations, actions);
+                        }
+                    }
                     ui.add_space(2.0);
                     egui::Frame::new()
                         .inner_margin(Margin {
@@ -2802,6 +2889,64 @@ fn paint_wb_toast(ui: &egui::Ui, wb: &WbPal, main_rect: Rect, text: &str) {
     );
 }
 
+/// 内联差异行：`-` 红底、`+` 绿底、上下文灰字，最多展示 24 行。
+fn render_proposal_diff_lines(
+    ui: &mut egui::Ui,
+    wb: &WbPal,
+    lines: &[crate::panel::ProposalDiffLine],
+) {
+    const MAX_VISIBLE: usize = 24;
+    egui::Frame::new()
+        .fill(if wb.main_bg.r() < 90 {
+            Color32::from_rgb(24, 26, 34)
+        } else {
+            Color32::from_rgb(248, 249, 252)
+        })
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for line in lines.iter().take(MAX_VISIBLE) {
+                let (prefix, color, fill) = match line.kind {
+                    crate::panel::ProposalDiffKind::Removed => (
+                        "- ",
+                        Color32::from_rgb(190, 58, 58),
+                        Some(Color32::from_rgba_unmultiplied(220, 70, 70, 22)),
+                    ),
+                    crate::panel::ProposalDiffKind::Added => (
+                        "+ ",
+                        Color32::from_rgb(32, 132, 82),
+                        Some(Color32::from_rgba_unmultiplied(40, 160, 90, 22)),
+                    ),
+                    crate::panel::ProposalDiffKind::Context => ("  ", wb.text_sub, None),
+                };
+                let text = format!("{prefix}{}", line.text);
+                let mut frame = egui::Frame::new();
+                if let Some(fill) = fill {
+                    frame = frame.fill(fill);
+                }
+                frame
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(4, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(truncate_to_px(&text, 560.0, 11.0))
+                                .size(11.0)
+                                .monospace()
+                                .color(color),
+                        );
+                    });
+            }
+            if lines.len() > MAX_VISIBLE {
+                ui.label(
+                    RichText::new(format!("… 另有 {} 行差异", lines.len() - MAX_VISIBLE))
+                        .size(10.5)
+                        .color(wb.text_sub),
+                );
+            }
+        });
+}
+
 /// P1：内联变更提案卡片（待确认 → 已应用 → 可撤销 / 已拒绝 / 已失效）。
 fn render_proposal_card(
     ui: &mut egui::Ui,
@@ -2857,6 +3002,18 @@ fn render_proposal_card(
                         .size(11.0)
                         .color(wb.text_sub),
                 );
+            }
+            if !p.diff.is_empty() {
+                egui::CollapsingHeader::new(
+                    RichText::new(format!("查看差异（{} 行）", p.diff.len()))
+                        .size(11.5)
+                        .color(wb.text_sub),
+                )
+                .id_salt(("proposal-diff", p.id.as_str()))
+                .default_open(matches!(p.status, ProposalStatus::Pending))
+                .show(ui, |ui| {
+                    render_proposal_diff_lines(ui, wb, &p.diff);
+                });
             }
             if let Some(err) = &p.error {
                 ui.label(
@@ -3198,4 +3355,77 @@ mod tests {
         );
         assert!(!all.contains("网页开发"), "不应再出现静态假技能:\n{all}");
     }
+}
+
+/// 把「YYYY-MM-DD HH:MM:SS」压成「MM-DD HH:MM」，解析失败时原样返回。
+fn short_run_time(started_at: &str) -> String {
+    started_at
+        .split_once(' ')
+        .and_then(|(date, time)| {
+            let md = date.rsplit_once('-')?.1;
+            let hm = time.get(0..5).unwrap_or(time);
+            let month = date.split('-').nth(1)?;
+            Some(format!("{month}-{md} {hm}"))
+        })
+        .unwrap_or_else(|| started_at.to_string())
+}
+
+/// 本轮注入 Prompt 的记忆引用（可折叠，支持逐条删除）。
+fn render_memory_citations(
+    ui: &mut egui::Ui,
+    wb: &WbPal,
+    citations: &[crate::capabilities::MemoryEntry],
+    actions: &mut Vec<UiAction>,
+) {
+    ui.add_space(2.0);
+    egui::CollapsingHeader::new(
+        RichText::new(format!("使用了 {} 条记忆", citations.len()))
+            .size(11.0)
+            .color(wb.text_sub),
+    )
+    .id_salt("markd_ai_memory_citations")
+    .default_open(false)
+    .show(ui, |ui| {
+        ui.set_max_width(ui.available_width());
+        for entry in citations {
+            let scope = match entry.scope {
+                crate::capabilities::MemoryScope::Document => "本文档",
+                crate::capabilities::MemoryScope::Workspace => "工作区",
+                crate::capabilities::MemoryScope::Global => "全局",
+            };
+            egui::Frame::new()
+                .fill(wb.bubble_bg)
+                .stroke(Stroke::new(1.0, wb.bubble_border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(scope).size(10.5).color(wb.text_mute));
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            let del = egui::Button::new(
+                                RichText::new("删除").size(10.5).color(wb.text_sub),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE);
+                            if ui
+                                .add(del)
+                                .on_hover_text("从显式记忆中删除，后续提问不再携带")
+                                .clicked()
+                            {
+                                actions.push(UiAction::RemoveMemory(entry.id.clone()));
+                            }
+                        });
+                    });
+                    let shown =
+                        truncate_to_px(&entry.text, (ui.available_width() - 8.0).max(60.0), 11.5);
+                    ui.add(
+                        egui::Label::new(RichText::new(shown).size(11.5).color(wb.rec_text))
+                            .selectable(true)
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                });
+            ui.add_space(4.0);
+        }
+    });
 }

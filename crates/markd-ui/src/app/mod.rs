@@ -1278,6 +1278,8 @@ pub struct MarkdApp {
     markd_ai_settings_draft: Option<(markd_acp::markd_ai::MarkdAiSettings, String)>,
     /// 保存配置失败时的提示。
     markd_ai_settings_error: Option<String>,
+    markd_ai_mcp_probe: Option<std::sync::mpsc::Receiver<markd_acp::mcp_probe::McpProbeResult>>,
+    markd_ai_mcp_probe_notice: Option<(bool, String)>,
     /// 下一帧用最新配置重连 MarkdAI。
     markd_ai_reconnect: bool,
     /// 首次进入 MarkdAI 页已经初始化并自动连接过。
@@ -1315,7 +1317,7 @@ pub struct MarkdApp {
     /// 文件树右键菜单：显示位置 + 目标路径。
     ctx_menu: Option<(PathBuf, egui::Pos2)>,
     /// 大纲右键菜单的显示位置（展开 / 折叠所有小节）。
-    outline_ctx_menu: Option<egui::Pos2>,
+    outline_ctx_menu: Option<(egui::Pos2, Option<usize>)>,
     /// 图片右键菜单：目标图片（块号 / 序号 / URL）+ 显示位置；与通用编辑区菜单互斥。
     image_ctx_menu: Option<ImageMenuTarget>,
     /// 图片图注编辑弹窗：目标图片 + 图注输入缓冲 + 是否首次聚焦。

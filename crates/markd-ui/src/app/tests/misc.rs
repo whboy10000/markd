@@ -483,3 +483,139 @@ fn ai_panel_sends_on_enter_and_button() {
     assert_eq!(app.ai_input, "第一行\n第二行", "Shift+Enter 应插入换行");
     assert_eq!(app.ai_last_sent, "问题二", "换行不能被当成发送");
 }
+
+#[test]
+fn palette_ai_actions_open_markd_ai_with_workspace_prompt() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("# 标题\n\n第一段正文。", None);
+    app.editor = EditorState::default();
+    app.editor.active = 0;
+    app.execute_palette_ai(
+        markd_ui_features::features::PaletteAiAction::SummarizeDocument,
+        &ctx,
+    );
+    assert!(
+        app.tabs.iter().any(|t| t.kind == TabKind::MarkdAi),
+        "命令面板 AI 动作应打开 MarkdAI 标签页"
+    );
+    assert!(
+        app.markd_ai_input.contains("总结当前文档"),
+        "输入框应预填总结指令：{}",
+        app.markd_ai_input
+    );
+    assert!(app.markd_ai_focus);
+
+    // 选区上下文会带入润色 / 解释指令。
+    let prompt = crate::app::markd_ai::palette_ai_prompt(
+        markd_ui_features::features::PaletteAiAction::PolishSelection,
+        "这是需要润色的原句",
+    );
+    assert!(prompt.contains("> 这是需要润色的原句"), "{prompt}");
+    let explain = crate::app::markd_ai::palette_ai_prompt(
+        markd_ui_features::features::PaletteAiAction::ExplainSelection,
+        "复杂概念",
+    );
+    assert!(
+        explain.contains("解释") && explain.contains("> 复杂概念"),
+        "{explain}"
+    );
+}
+
+#[test]
+fn palette_continue_uses_copilot_ghost_or_falls_back_to_markd_ai() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("第一段内容", None);
+    app.editor = EditorState::default();
+    app.editor.active = 0;
+    // 测试默认禁用续写通道：回退到 MarkdAI 对话并预填续写指令。
+    app.execute_palette_ai(
+        markd_ui_features::features::PaletteAiAction::ContinueWriting,
+        &ctx,
+    );
+    assert!(
+        app.tabs.iter().any(|t| t.kind == TabKind::MarkdAi),
+        "无续写通道时应回退打开 MarkdAI"
+    );
+    assert!(
+        app.markd_ai_input.contains("续写"),
+        "{}",
+        app.markd_ai_input
+    );
+
+    // 配好 MarkdAI 兜底后：命令面板「续写」直接进入写作副驾驶，不切走文档。
+    let mut app = test_app();
+    app.home = false;
+    app.tabs.clear();
+    app.active = 0;
+    app.doc = Document::new("第一段内容", None);
+    app.editor = EditorState::default();
+    app.editor.active = 0;
+    let buf = crate::editor::active_block_buffer(&app.doc.blocks[0], &app.editor, 0);
+    app.editor.last_cursor = buf.chars().count();
+    let mut svc = completion::CompletionService::with_config_path(
+        std::env::temp_dir().join(format!("markd-copilot-test-{}.json", std::process::id())),
+    );
+    svc.set_markd_ai_api_fallback(Some(completion::CompletionApiConfig {
+        base_url: "https://example.invalid/v1".into(),
+        api_key: "sk-test".into(),
+        model: "markd-ai-model".into(),
+    }));
+    app.completion = svc;
+    app.execute_palette_ai(
+        markd_ui_features::features::PaletteAiAction::ContinueWriting,
+        &ctx,
+    );
+    assert!(
+        !app.tabs.iter().any(|t| t.kind == TabKind::MarkdAi),
+        "有续写通道时应在当前文档内联续写，不应切到 MarkdAI"
+    );
+    assert!(app.status.contains("写作副驾驶"), "{}", app.status);
+    assert_eq!(app.editor.caret_req, Some((0, buf.chars().count())));
+}
+
+#[test]
+fn outline_ai_continue_and_polish_include_only_the_section() {
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new(
+        "# 第一节\n\n内容甲。\n\n## 子节\n\n内容乙。\n\n# 第二节\n\n内容丙。",
+        None,
+    );
+    app.outline = app.doc.outline();
+    let first = app.outline[0].block;
+    app.execute_outline_ai(Some(first), markd_ai::OutlineAiAction::ContinueSection);
+    assert!(
+        app.tabs.iter().any(|t| t.kind == TabKind::MarkdAi),
+        "大纲 AI 动作应打开 MarkdAI"
+    );
+    let prompt = app.markd_ai_input.clone();
+    assert!(
+        prompt.contains("第一节") && prompt.contains("内容甲") && prompt.contains("内容乙"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("内容丙"),
+        "续写第一节不应带入下一节内容：{prompt}"
+    );
+
+    // 背景右键（没有具体标题块）时，只允许总结全文。
+    let mut app = test_app();
+    app.home = false;
+    app.tabs.clear();
+    app.active = 0;
+    app.doc = Document::new("# 甲\n\n正文", None);
+    app.outline = app.doc.outline();
+    app.execute_outline_ai(None, markd_ai::OutlineAiAction::ContinueSection);
+    assert!(app.tabs.is_empty(), "没有标题块时不应打开对话");
+    assert!(app.status.contains("右键"), "{}", app.status);
+    app.execute_outline_ai(None, markd_ai::OutlineAiAction::SummarizeDocument);
+    assert!(
+        app.markd_ai_input.contains("总结当前文档"),
+        "{}",
+        app.markd_ai_input
+    );
+}

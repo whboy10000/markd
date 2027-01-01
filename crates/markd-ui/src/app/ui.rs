@@ -2432,10 +2432,17 @@ impl MarkdApp {
                                             let ctx2 = ui.ctx().clone();
                                             if self.ensure_feature(&ctx2, "ai.assistant", "AI 助手")
                                             {
-                                                self.ai_panel_open = true;
-                                                self.ai_focus = true;
-                                                self.status =
-                                                    format!("{label}：已打开右侧 AI 助手面板");
+                                                // 「AI 续写」优先走写作副驾驶（内联幽灵续写）；
+                                                // 未配置续写通道或当前块不可续写时回退到右侧 AI 面板。
+                                                let handled = label == "AI 续写"
+                                                    && self.trigger_copilot_continue(&ctx2);
+                                                if !handled {
+                                                    self.ai_panel_open = true;
+                                                    self.ai_focus = true;
+                                                    self.status = format!(
+                                                        "{label}：已打开右侧 AI 助手面板"
+                                                    );
+                                                }
                                             }
                                             upper_clicked = true;
                                         }
@@ -2752,12 +2759,12 @@ impl MarkdApp {
                     self.ctx_menu = Some((p, pos));
                     ui.ctx().request_repaint();
                 }
-                SideAction::OutlineContext => {
+                SideAction::OutlineContext(block) => {
                     let pos = ui
                         .ctx()
                         .input(|i| i.pointer.interact_pos())
                         .unwrap_or(egui::Pos2::ZERO);
-                    self.outline_ctx_menu = Some(pos);
+                    self.outline_ctx_menu = Some((pos, block));
                     self.ctx_menu = None;
                     self.image_ctx_menu = None;
                     self.bookmark_ctx_menu = None;

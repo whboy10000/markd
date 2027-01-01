@@ -7,6 +7,7 @@
 use super::*;
 use egui::{Align2, Color32, Pos2, Rect};
 use markd_acp::markd_ai::{self, MarkdAiSettings};
+use markd_ui_acp::HostAccess as _;
 
 /// 品牌图标渐变配色（沿用主界面 / 工具条的靛蓝 → 紫）。
 fn brand_gradient(dark: bool) -> (Color32, Color32) {
@@ -101,6 +102,8 @@ impl MarkdApp {
     fn open_markd_ai_settings(&mut self) {
         self.markd_ai_settings_draft = Some((MarkdAiSettings::load(), markd_ai::load_api_key()));
         self.markd_ai_settings_error = None;
+        self.markd_ai_mcp_probe = None;
+        self.markd_ai_mcp_probe_notice = None;
     }
 
     /// MarkdAI 能力中心弹窗：模型与连接 / 写作与审阅 / 技能 / 终端与 Shell / MCP /
@@ -115,6 +118,20 @@ impl MarkdApp {
         let mut open = true;
         let mut save_clicked = false;
         let mut cancel_clicked = false;
+        if let Some(rx) = &self.markd_ai_mcp_probe {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.markd_ai_mcp_probe_notice = Some((res.ok, res.message));
+                    self.markd_ai_mcp_probe = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.markd_ai_mcp_probe = None;
+                }
+            }
+        }
 
         egui::Window::new("MarkdAI 能力中心")
             .collapsible(false)
@@ -126,7 +143,6 @@ impl MarkdApp {
             .show(ctx, |ui| {
                 ui.set_width(760.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let mut test_notice: Option<String> = None;
                 egui::ScrollArea::vertical()
                     .max_height(500.0)
                     .auto_shrink([false, false])
@@ -414,30 +430,30 @@ impl MarkdApp {
                                             ui.checkbox(&mut server.readonly, "只读");
                                             if ui.button("测试连接").clicked() {
                                                 if server.name.trim().is_empty() {
-                                                    test_notice = Some("MCP 连接器名称不能为空".into());
-                                                } else if !server.url.trim().is_empty() {
-                                                    if server.url.starts_with("http://")
-                                                        || server.url.starts_with("https://")
-                                                    {
-                                                        test_notice = Some(format!(
-                                                            "配置校验通过：将以 HTTP 连接 {}",
-                                                            server.url.trim()
-                                                        ));
-                                                    } else {
-                                                        test_notice = Some(
-                                                            "HTTP URL 需以 http:// 或 https:// 开头".into(),
-                                                        );
-                                                    }
-                                                } else if !server.command.trim().is_empty() {
-                                                    test_notice = Some(format!(
-                                                        "配置校验通过：将启动命令 {} {}",
-                                                        server.command.trim(),
-                                                        server.args.join(" ")
+                                                    self.markd_ai_mcp_probe_notice = Some((
+                                                        false,
+                                                        "MCP 连接器名称不能为空".into(),
                                                     ));
                                                 } else {
-                                                    test_notice = Some(
-                                                        "请填写 stdio 启动命令或 HTTP URL".into(),
-                                                    );
+                                                    let probe = server.clone();
+                                                    let (tx, rx) = std::sync::mpsc::channel();
+                                                    let ctx2 = ctx.clone();
+                                                    std::thread::spawn(move || {
+                                                        let res =
+                                                            markd_acp::mcp_probe::probe_mcp_server(
+                                                                &probe,
+                                                            );
+                                                        let _ = tx.send(res);
+                                                        ctx2.request_repaint();
+                                                    });
+                                                    self.markd_ai_mcp_probe = Some(rx);
+                                                    self.markd_ai_mcp_probe_notice = Some((
+                                                        true,
+                                                        format!(
+                                                            "正在连接 {} …",
+                                                            server.name.trim()
+                                                        ),
+                                                    ));
                                                 }
                                             }
                                             if ui.button("删除").clicked() {
@@ -525,11 +541,18 @@ impl MarkdApp {
                                     },
                                 );
                             }
-                            if let Some(notice) = &test_notice {
+                            if self.markd_ai_mcp_probe.is_some()
+                                && self.markd_ai_mcp_probe_notice.is_none()
+                            {
+                                ui.label("正在连接…");
+                            }
+                            if let Some((ok, notice)) = &self.markd_ai_mcp_probe_notice {
                                 ui.label(
-                                    egui::RichText::new(notice)
-                                        .size(11.5)
-                                        .color(Color32::from_rgb(37, 99, 235)),
+                                    egui::RichText::new(notice).size(11.5).color(if *ok {
+                                        Color32::from_rgb(34, 150, 94)
+                                    } else {
+                                        Color32::from_rgb(200, 60, 60)
+                                    }),
                                 );
                             }
                         });
@@ -624,6 +647,38 @@ impl MarkdApp {
                             for wf in markd_ui_acp::capabilities::builtin_workflows() {
                                 ui.label(format!("· {} — {}", wf.name, wf.description));
                             }
+                            if !draft.workflows.history.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new("最近运行记录（保留最近 20 条）：")
+                                        .size(11.5)
+                                        .color(label_color),
+                                );
+                                for rec in draft.workflows.history.iter().rev().take(8) {
+                                    let status = match rec.status.as_str() {
+                                        "running" => "运行中",
+                                        "completed" => "已完成",
+                                        _ => "已停止",
+                                    };
+                                    let proposals = if rec.proposal_ids.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {} 个提案", rec.proposal_ids.len())
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "· [{}] {} → {} · {}{} — {}",
+                                            status,
+                                            rec.workflow_name,
+                                            rec.document_title,
+                                            rec.started_at,
+                                            proposals,
+                                            rec.summary
+                                        ))
+                                        .size(12.0),
+                                    );
+                                }
+                            }
                         });
 
                         // ================= 权限与隐私 =================
@@ -681,6 +736,14 @@ impl MarkdApp {
             if draft.model.trim().is_empty() {
                 errors.push("模型名不能为空".to_string());
             }
+            // 工作流运行记录由面板实时落盘，保存设置时不要把对话框打开后新增的记录覆盖掉。
+            let disk = MarkdAiSettings::load();
+            if disk.workflows.history.len() >= draft.workflows.history.len()
+                && disk.workflows.history != draft.workflows.history
+            {
+                draft.workflows.history = disk.workflows.history;
+                draft.workflows.last_run = disk.workflows.last_run;
+            }
             if let Err(e) = draft.save_files() {
                 errors.push(e);
             }
@@ -725,6 +788,9 @@ impl MarkdApp {
                     });
                 self.markd_ai_acp
                     .set_memory_prefs(draft.memory.enabled, draft.memory.max_entries);
+                self.markd_ai_acp
+                    .set_workflow_history(draft.workflows.history.clone());
+                self.sync_copilot_from_markd_ai();
             } else {
                 self.markd_ai_settings_error = Some(errors.join("；"));
                 self.markd_ai_settings_draft = Some((draft, key));
@@ -903,6 +969,9 @@ impl MarkdApp {
                     .or_else(|| (!docs.is_empty()).then(|| docs.len() - 1))
             });
         let initial_target_title = current.and_then(|i| docs.get(i)).map(|d| d.title.clone());
+        if !cfg!(test) && !self.markd_ai_started {
+            self.sync_copilot_from_markd_ai();
+        }
         let workspace_root = fallback_dir.clone();
         let mut selected_override = self.markd_ai_target_uid;
         let mut host = acp::MarkdAiHost {
@@ -932,19 +1001,37 @@ impl MarkdApp {
         if let Some(prompt) = self.markd_ai_auto_prompt.clone() {
             if self.markd_ai_acp.current_session_id().is_some() {
                 self.markd_ai_auto_prompt = None;
+                let run_session = self.markd_ai_acp.current_session_id().map(str::to_string);
+                let run_doc_title = host
+                    .current_document()
+                    .map(|d| d.title)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "当前文档".to_string());
                 match self.markd_ai_acp.submit_prompt(&mut host, prompt) {
                     Ok(()) => {
                         self.markd_ai_input.clear();
                         if !cfg!(test) {
                             let mut s = MarkdAiSettings::load();
-                            s.workflows.last_run = Some(format!(
-                                "发布前检查 · {}",
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs())
-                                    .unwrap_or(0)
-                            ));
+                            let started_at =
+                                chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                            let record = markd_ai::WorkflowRunRecord {
+                                id: format!("wf-{}-auto", chrono::Local::now().timestamp_millis()),
+                                workflow_id: "prepublish".to_string(),
+                                workflow_name: "发布前检查".to_string(),
+                                document_title: run_doc_title,
+                                document_path: host
+                                    .editor_context()
+                                    .saved_path
+                                    .map(|p| p.to_string_lossy().into_owned()),
+                                session_id: run_session,
+                                started_at,
+                                status: "running".to_string(),
+                                summary: "导出前自动提交，等待本轮完成".to_string(),
+                                proposal_ids: Vec::new(),
+                            };
+                            markd_ai::push_workflow_run(&mut s, record.clone());
                             let _ = s.save_files();
+                            self.markd_ai_acp.set_workflow_history(s.workflows.history);
                         }
                     }
                     Err(err) => {
@@ -975,6 +1062,8 @@ impl MarkdApp {
             });
         self.markd_ai_acp
             .set_memory_prefs(ai_settings.memory.enabled, ai_settings.memory.max_entries);
+        self.markd_ai_acp
+            .set_workflow_history(ai_settings.workflows.history.clone());
 
         let show_theme = theme.clone();
         let mut outcome = None;
@@ -1080,5 +1169,228 @@ impl MarkdApp {
         }
         self.markd_ai_settings_window(ctx);
         None
+    }
+}
+
+/// 大纲右键菜单里的 AI 动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutlineAiAction {
+    SummarizeDocument,
+    ContinueSection,
+    PolishSection,
+}
+
+impl MarkdApp {
+    /// 打开 MarkdAI 并把一条指令预填到输入框（命令面板 / 大纲 AI 入口共用）。
+    pub(super) fn launch_markd_ai_prompt(&mut self, prompt: String) {
+        if !prompt.trim().is_empty() {
+            self.markd_ai_input = prompt;
+        }
+        self.markd_ai_focus = true;
+        self.open_markd_ai_tab();
+    }
+
+    /// 命令面板的 AI 快捷动作：续写优先走内联写作副驾驶，其余构造指令并打开 MarkdAI。
+    pub(super) fn execute_palette_ai(
+        &mut self,
+        action: crate::features::PaletteAiAction,
+        ctx: &egui::Context,
+    ) {
+        use crate::features::PaletteAiAction as A;
+        if matches!(action, A::OpenAssistant) {
+            self.launch_markd_ai_prompt(String::new());
+            self.status = "已打开 MarkdAI 助手".to_string();
+            return;
+        }
+        if matches!(action, A::ContinueWriting) && self.trigger_copilot_continue(ctx) {
+            return;
+        }
+        let selection = self.current_ai_context_text().unwrap_or_default();
+        let prompt = palette_ai_prompt(action, &selection);
+        self.launch_markd_ai_prompt(prompt);
+        self.status = format!("已将「{}」指令填入 MarkdAI", action.label());
+    }
+
+    /// 写作副驾驶：在当前段落末尾发起一次内联续写（幽灵文字，Tab 接受 / Esc 取消）。
+    /// 没有可用续写通道、光标不在可续写段落、或文档只读时返回 false，由调用方回退到 MarkdAI 对话。
+    pub(super) fn trigger_copilot_continue(&mut self, ctx: &egui::Context) -> bool {
+        if self.home || self.profile_page_active() || self.markd_ai_page_active() {
+            return false;
+        }
+        if self.editor.read_only || !self.completion.has_continuation_channel() {
+            return false;
+        }
+        let Some(block) = self.doc.blocks.get(self.editor.active) else {
+            return false;
+        };
+        let buffer = editor::active_block_buffer(block, &self.editor, self.editor.active);
+        if buffer.trim().is_empty() {
+            self.status = "写作副驾驶：请先在要续写的段落里写一点内容".to_string();
+            return false;
+        }
+        let len = buffer.chars().count();
+        // 手动续写统一从当前块末尾接续：把选区收拢并把光标放到末尾。
+        self.editor.sel = None;
+        self.editor.cross_sel = None;
+        self.editor.table_sel = None;
+        self.editor.last_cursor = len;
+        self.editor.caret_req = Some((self.editor.active, len));
+        self.editor.focus_req = Some(self.editor.active);
+        if !self
+            .completion
+            .request_manual_continue(ctx, &self.doc, &mut self.editor)
+        {
+            return false;
+        }
+        self.status = "写作副驾驶正在续写当前段落…（Tab 接受 / Esc 取消）".to_string();
+        true
+    }
+
+    /// 把 MarkdAI 设置里的模型配置（OpenAI 兼容协议 + 已保存的 API Key）同步为续写兜底。
+    pub(super) fn sync_copilot_from_markd_ai(&mut self) {
+        let settings = MarkdAiSettings::load();
+        let protocol = settings.protocol.trim();
+        let cfg = if protocol.is_empty() || protocol == "openai-chat" {
+            let key = markd_ai::load_api_key();
+            if settings.base_url.trim().is_empty()
+                || settings.model.trim().is_empty()
+                || key.trim().is_empty()
+            {
+                None
+            } else {
+                Some(completion::CompletionApiConfig {
+                    base_url: settings.base_url.trim().to_string(),
+                    api_key: key.trim().to_string(),
+                    model: settings.model.trim().to_string(),
+                })
+            }
+        } else {
+            None
+        };
+        self.completion.set_markd_ai_api_fallback(cfg);
+    }
+
+    /// 当前可用于 AI 指令的上下文：优先 Markdown 选区，其次光标所在块，再次整篇文档前段。
+    fn current_ai_context_text(&self) -> Option<String> {
+        if self.home || self.markd_ai_page_active() {
+            return None;
+        }
+        let selected = editor::copy_selection_markdown(&self.doc, &self.editor)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !selected.is_empty() {
+            return Some(selected);
+        }
+        if let Some(block) = self.doc.blocks.get(self.editor.active) {
+            let src = block.source().trim();
+            if !src.is_empty() {
+                return Some(src.to_string());
+            }
+        }
+        let doc = self.doc.source();
+        let doc = doc.trim();
+        (!doc.is_empty()).then(|| doc.to_string())
+    }
+
+    /// 大纲右键菜单的 AI 动作：总结全文或针对某个标题所在小节续写 / 润色。
+    pub(super) fn execute_outline_ai(&mut self, block: Option<usize>, action: OutlineAiAction) {
+        let prompt = match action {
+            OutlineAiAction::SummarizeDocument => {
+                palette_ai_prompt(crate::features::PaletteAiAction::SummarizeDocument, "")
+            }
+            OutlineAiAction::ContinueSection | OutlineAiAction::PolishSection => {
+                let Some(block) = block else {
+                    self.status = "请右键具体的标题行来使用小节 AI 动作".to_string();
+                    return;
+                };
+                let Some((title, section)) = self.outline_section_markdown(block) else {
+                    self.status = "未找到对应的小节".to_string();
+                    return;
+                };
+                let quoted = quote_for_ai_prompt(&section, 3000);
+                if action == OutlineAiAction::ContinueSection {
+                    format!(
+                        "请续写当前文档中小节「{title}」的内容，从该小节末尾自然接续，保持原有风格、术语与 Markdown 结构；使用 propose 模式生成变更提案，不要改动该小节之外的内容。\n\n小节当前内容：\n\n{quoted}\n\n"
+                    )
+                } else {
+                    format!(
+                        "请润色当前文档中小节「{title}」的正文，改进表达与逻辑但不改变原意；使用 propose 模式生成变更提案，只修改这一小节。\n\n小节当前内容：\n\n{quoted}\n\n"
+                    )
+                }
+            }
+        };
+        self.launch_markd_ai_prompt(prompt);
+        self.status = "已将大纲 AI 指令填入 MarkdAI".to_string();
+    }
+
+    /// 取某个标题块对应小节的 Markdown（到下一个同级或更高级标题为止）。
+    fn outline_section_markdown(&self, block: usize) -> Option<(String, String)> {
+        let item = self.outline.iter().find(|it| it.block == block)?;
+        let end = self
+            .outline
+            .iter()
+            .filter(|it| it.block > block && it.level <= item.level)
+            .map(|it| it.block)
+            .min()
+            .unwrap_or(self.doc.blocks.len());
+        let mut parts = Vec::new();
+        for b in block..end.min(self.doc.blocks.len()) {
+            if let Some(blk) = self.doc.blocks.get(b) {
+                parts.push(blk.source());
+            }
+        }
+        Some((item.title.clone(), parts.join("\n\n")))
+    }
+}
+
+/// 把一段文本转成 Markdown 引用并截断到上限字数（超出补「已截断」提示）。
+fn quote_for_ai_prompt(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    let body: String = text.chars().take(max_chars).collect();
+    text_to_quote(&body, total > max_chars)
+}
+
+fn text_to_quote(body: &str, truncated: bool) -> String {
+    let mut out = body
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if truncated {
+        out.push_str("\n> …（已截断）");
+    }
+    out
+}
+
+/// 命令面板 AI 动作的指令文本（纯函数，便于单测）。
+pub(super) fn palette_ai_prompt(action: crate::features::PaletteAiAction, context: &str) -> String {
+    use crate::features::PaletteAiAction as A;
+    let quoted = quote_for_ai_prompt(context, 2000);
+    match action {
+        A::OpenAssistant => String::new(),
+        A::SummarizeDocument => {
+            "请总结当前文档的核心要点，按 3–6 条列出；如果要写入文档，请使用 propose 模式在文末追加摘要。".to_string()
+        }
+        A::ProofreadDocument => {
+            "请检查当前文档的错别字、语病、标点与表达问题，先列出发现的问题，再用 propose 模式给出修正后的变更提案。".to_string()
+        }
+        A::ContinueWriting => {
+            "请续写当前文档中光标所在段落，从光标位置自然接下去，保持原有风格与 Markdown 结构；使用 propose 模式生成变更提案，不要改动无关段落。".to_string()
+        }
+        A::PolishSelection => {
+            if context.trim().is_empty() {
+                "请润色当前文档中光标所在的段落，改进表达与逻辑但不改变原意；需要写回文档时使用 propose 模式生成变更提案。".to_string()
+            } else {
+                format!("以下是用户选中或光标所在的内容：\n\n{quoted}\n\n请润色这段内容，改进表达与逻辑但不改变原意；需要写回文档时使用 propose 模式生成变更提案。\n\n")
+            }
+        }
+        A::ExplainSelection => {
+            if context.trim().is_empty() {
+                "请解释当前文档中光标所在段落的内容，说明含义、关键概念及其在文档中的作用，不要直接改写原文。".to_string()
+            } else {
+                format!("请解释下面这段选中的内容，说明含义、关键概念及其在文档中的作用，不要直接改写原文：\n\n{quoted}\n\n")
+            }
+        }
     }
 }

@@ -16,8 +16,9 @@ pub enum SideAction {
     Jump(usize),
     /// 右键某行：请求显示上下文菜单（同时把侧栏切回文件列表页签）。
     Context(PathBuf),
-    /// 右键大纲面板：请求显示「展开 / 折叠所有小节」菜单。
-    OutlineContext,
+    /// 右键大纲面板 / 标题行：请求显示「展开 / 折叠 / AI 辅助」菜单；
+    /// `Some(block)` 表示右键落在某个标题行上（AI 可针对该小节续写 / 润色）。
+    OutlineContext(Option<usize>),
 }
 
 pub fn file_tree(
@@ -1720,7 +1721,7 @@ pub fn outline_panel_ex(
                                 caret_clicked = true;
                             }
                             if fr.secondary_clicked() {
-                                actions.push(SideAction::OutlineContext);
+                                actions.push(SideAction::OutlineContext(None));
                             }
                         }
                     }
@@ -1753,7 +1754,7 @@ pub fn outline_panel_ex(
                             actions.push(SideAction::Jump(item.block));
                         }
                         if secondary {
-                            actions.push(SideAction::OutlineContext);
+                            actions.push(SideAction::OutlineContext(Some(item.block)));
                         }
                         let row_id = sr.id;
                         let row_hovered = sr.hovered() && drag.is_none();
@@ -1981,7 +1982,7 @@ pub fn outline_panel_ex(
                 }
             });
         if bg_resp.secondary_clicked() {
-            actions.push(SideAction::OutlineContext);
+            actions.push(SideAction::OutlineContext(None));
         }
     }
     ctx.data_mut(|d| d.insert_temp(drag_id, drag));

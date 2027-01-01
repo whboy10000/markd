@@ -30,8 +30,11 @@ impl MarkdApp {
         } else {
             Vec::new()
         };
-        if let Some(cmd) = self.palette.show(ctx, &files) {
-            self.execute(cmd, ctx);
+        if let Some(pick) = self.palette.show(ctx, &files) {
+            match pick {
+                crate::features::PalettePick::Command(cmd) => self.execute(cmd, ctx),
+                crate::features::PalettePick::Ai(action) => self.execute_palette_ai(action, ctx),
+            }
         }
         if let Some((path, line)) = self.search.show(ctx, self.root.as_deref()) {
             self.open_file(path);

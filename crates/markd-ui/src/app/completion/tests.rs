@@ -1324,3 +1324,56 @@ fn accept_ghost_roundtrips_all_new_block_kinds() {
         );
     }
 }
+
+#[test]
+fn markd_ai_api_fallback_enables_manual_continuation_without_auto_complete() {
+    let mut svc = CompletionService::with_config_path(temp_config_path("fallback"));
+    assert!(!svc.prefs.auto_complete);
+    assert!(!svc.has_continuation_channel());
+    svc.set_markd_ai_api_fallback(Some(CompletionApiConfig {
+        base_url: "https://example.invalid/v1".into(),
+        api_key: "sk-test".into(),
+        model: "markd-ai-model".into(),
+    }));
+    assert!(svc.has_continuation_channel());
+    assert!(!svc.api_ready(), "自动补全关闭时不算自动 API 就绪");
+    assert_eq!(
+        svc.api_config(),
+        Some((
+            "https://example.invalid/v1".into(),
+            "sk-test".into(),
+            "markd-ai-model".into()
+        ))
+    );
+    // 续写页显式配置的云端 API 优先于 MarkdAI 兜底。
+    svc.prefs.cloud_api_enabled = true;
+    svc.prefs.cloud_api_base_url = "https://explicit.invalid/v1".into();
+    svc.prefs.cloud_api_key = "sk-explicit".into();
+    svc.prefs.cloud_api_model = "completion-model".into();
+    assert_eq!(
+        svc.api_config(),
+        Some((
+            "https://explicit.invalid/v1".into(),
+            "sk-explicit".into(),
+            "completion-model".into()
+        ))
+    );
+
+    let doc = Document::new("第一段内容", None);
+    let mut st = EditorState::default();
+    st.active = 0;
+    let buf = editor::active_block_buffer(&doc.blocks[0], &st, 0);
+    st.last_cursor = buf.chars().count();
+    let ctx = egui::Context::default();
+    assert!(
+        svc.request_manual_continue(&ctx, &doc, &mut st),
+        "配置了 MarkdAI 兜底后应能手动触发续写"
+    );
+    assert!(svc.manual_pending);
+    assert!(svc.dirty_since.is_some());
+
+    // 未配置任何通道时手动触发失败，由调用方回退到 MarkdAI 对话。
+    let mut empty = CompletionService::with_config_path(temp_config_path("fallback-empty"));
+    assert!(!empty.request_manual_continue(&ctx, &doc, &mut st));
+    assert!(!empty.manual_pending);
+}

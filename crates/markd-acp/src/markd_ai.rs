@@ -163,12 +163,36 @@ pub struct McpSettings {
     pub servers: Vec<McpServerSettings>,
 }
 
-/// 文档工作流设置。
+/// 一次文档工作流的运行记录。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkflowRunRecord {
+    pub id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub document_title: String,
+    #[serde(default)]
+    pub document_path: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// 提交时间（本地时间字符串 `YYYY-MM-DD HH:MM:SS`）。
+    pub started_at: String,
+    /// running / completed / failed。
+    pub status: String,
+    pub summary: String,
+    /// 本次运行期间生成的提案 id，可在历史记录里重新定位。
+    #[serde(default)]
+    pub proposal_ids: Vec<String>,
+}
+
+/// 文档工作流设置与最近运行记录。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WorkflowSettings {
     pub run_before_export: bool,
     pub last_run: Option<String>,
+    #[serde(default)]
+    pub history: Vec<WorkflowRunRecord>,
 }
 
 impl Default for WorkflowSettings {
@@ -176,8 +200,72 @@ impl Default for WorkflowSettings {
         Self {
             run_before_export: false,
             last_run: None,
+            history: Vec::new(),
         }
     }
+}
+
+/// 最多保留最近多少次工作流运行记录。
+pub const WORKFLOW_HISTORY_LIMIT: usize = 20;
+
+/// 追加一条工作流运行记录并同步 `last_run` 摘要（保留最近 20 条）。
+pub fn push_workflow_run(settings: &mut MarkdAiSettings, record: WorkflowRunRecord) {
+    let summary = format!(
+        "{} · {} · {}",
+        record.workflow_name, record.document_title, record.started_at
+    );
+    settings.workflows.last_run = Some(summary);
+    settings.workflows.history.push(record);
+    if settings.workflows.history.len() > WORKFLOW_HISTORY_LIMIT {
+        let cut = settings.workflows.history.len() - WORKFLOW_HISTORY_LIMIT;
+        settings.workflows.history.drain(0..cut);
+    }
+}
+
+/// 把工作流运行记录写入用户配置（仅生产路径调用；测试使用隔离目录辅助函数）。
+pub fn record_workflow_run(record: WorkflowRunRecord) -> Result<(), String> {
+    let mut settings = MarkdAiSettings::load();
+    push_workflow_run(&mut settings, record);
+    settings.save_files()
+}
+
+pub fn record_workflow_run_to(
+    dir: &std::path::Path,
+    record: WorkflowRunRecord,
+) -> Result<(), String> {
+    let mut settings = load_settings_from(dir);
+    push_workflow_run(&mut settings, record);
+    save_settings_files_to(dir, &settings)
+}
+
+/// 更新一次工作流运行记录的状态 / 摘要 / 关联提案（仅改动传入的字段）。
+pub fn update_workflow_run_to(
+    dir: &std::path::Path,
+    run_id: &str,
+    status: Option<&str>,
+    summary: Option<&str>,
+    proposal_ids: Option<&[String]>,
+) -> Result<bool, String> {
+    let mut settings = load_settings_from(dir);
+    let Some(rec) = settings
+        .workflows
+        .history
+        .iter_mut()
+        .find(|r| r.id == run_id)
+    else {
+        return Ok(false);
+    };
+    if let Some(status) = status {
+        rec.status = status.to_string();
+    }
+    if let Some(summary) = summary {
+        rec.summary = summary.to_string();
+    }
+    if let Some(ids) = proposal_ids {
+        rec.proposal_ids = ids.to_vec();
+    }
+    save_settings_files_to(dir, &settings)?;
+    Ok(true)
 }
 
 impl Default for MarkdAiSettings {
@@ -360,24 +448,145 @@ fn key_store_file() -> PathBuf {
     home_dir().join("api_key.json")
 }
 
+/// MCP 凭据（连接器的敏感环境变量）加密存储文件。
+pub fn mcp_credentials_file() -> PathBuf {
+    home_dir().join("mcp_credentials.json")
+}
+
+fn is_secret_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "KEY",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "AUTH",
+        "CREDENTIAL",
+        "COOKIE",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+/// 把 MCP 连接器里敏感的 env 值从设置结构中拆出（key 形如 `server::ENV`）。
+fn split_mcp_credentials(
+    settings: &MarkdAiSettings,
+) -> (MarkdAiSettings, std::collections::BTreeMap<String, String>) {
+    let mut clean = settings.clone();
+    let mut creds = std::collections::BTreeMap::new();
+    for server in &mut clean.mcp.servers {
+        let name = server.name.trim().to_string();
+        let mut moved = Vec::new();
+        for (k, v) in &server.env {
+            if is_secret_env_key(k) {
+                creds.insert(format!("{name}::{k}"), v.clone());
+                moved.push(k.clone());
+            }
+        }
+        for k in moved {
+            server.env.remove(&k);
+        }
+    }
+    (clean, creds)
+}
+
+fn merge_mcp_credentials(
+    settings: &mut MarkdAiSettings,
+    creds: &std::collections::BTreeMap<String, String>,
+) {
+    for server in &mut settings.mcp.servers {
+        let name = server.name.trim().to_string();
+        for (env_key, value) in creds {
+            if let Some((server_name, key)) = env_key.split_once("::")
+                && server_name == name
+            {
+                server
+                    .env
+                    .entry(key.to_string())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+    }
+}
+
+fn load_mcp_credentials_at(path: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    markd_auth::RememberStore::secure(path)
+        .load()
+        .filter(|login| login.identifier == "mcp-credentials")
+        .and_then(|login| serde_json::from_str(&login.password).ok())
+        .unwrap_or_default()
+}
+
+fn save_mcp_credentials_at(
+    path: &std::path::Path,
+    creds: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let store = markd_auth::RememberStore::secure(path);
+    if creds.is_empty() {
+        store.clear();
+        return Ok(());
+    }
+    let payload = serde_json::to_string(creds).map_err(|e| e.to_string())?;
+    store.save(&markd_auth::RememberedLogin {
+        identifier: "mcp-credentials".to_string(),
+        password: payload,
+    })
+}
+
+#[cfg(unix)]
+fn write_private(path: &std::path::Path, content: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, content).map_err(|e| format!("写入文件失败：{e}"))?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &std::path::Path, content: &str) -> Result<(), String> {
+    std::fs::write(path, content).map_err(|e| format!("写入文件失败：{e}"))
+}
+
+/// 从指定目录加载设置（供 `home_dir()` 与隔离测试共用）。
+pub fn load_settings_from(dir: &std::path::Path) -> MarkdAiSettings {
+    let mut settings = std::fs::read_to_string(dir.join("markd_ai_settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<MarkdAiSettings>(&text).ok())
+        .unwrap_or_default();
+    let creds = load_mcp_credentials_at(&dir.join("mcp_credentials.json"));
+    merge_mcp_credentials(&mut settings, &creds);
+    settings
+}
+
+/// 写入设置到指定目录：settings JSON 不含敏感 env，敏感值单独加密保存；
+/// 生成的 `config.toml` 供 agent 启动 MCP 使用，文件权限收紧为 0600。
+pub fn save_settings_files_to(
+    dir: &std::path::Path,
+    settings: &MarkdAiSettings,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
+    let (mut clean, creds) = split_mcp_credentials(settings);
+    let json = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
+    write_private(&dir.join("markd_ai_settings.json"), &json)
+        .map_err(|e| format!("写入设置失败：{e}"))?;
+    save_mcp_credentials_at(&dir.join("mcp_credentials.json"), &creds)?;
+    // 生成 agent 配置时需要把解密后的 env 值填回去，agent 才能启动 MCP 子进程。
+    merge_mcp_credentials(&mut clean, &creds);
+    write_private(&dir.join("config.toml"), &clean.render_config_toml())
+        .map_err(|e| format!("写入 agent 配置失败：{e}"))?;
+    Ok(())
+}
+
 impl MarkdAiSettings {
-    /// 从 `markd_ai_settings.json` 读取；不存在/损坏时回退默认（Kimi 预设）。
+    /// 从 `markd_ai_settings.json` 读取（并合并加密保存的 MCP 凭据）；
+    /// 不存在/损坏时回退默认（Kimi 预设）。
     pub fn load() -> Self {
-        std::fs::read_to_string(settings_json_path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        load_settings_from(&home_dir())
     }
 
-    /// 写入 settings JSON + 生成 agent 的 `config.toml`（不含明文 Key）。
+    /// 写入 settings JSON + 加密凭据 + 生成 agent 的 `config.toml`（不含 provider Key）。
     pub fn save_files(&self) -> Result<(), String> {
-        let dir = home_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{e}"))?;
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(settings_json_path(), json).map_err(|e| format!("写入设置失败：{e}"))?;
-        std::fs::write(config_toml_path(), self.render_config_toml())
-            .map_err(|e| format!("写入 agent 配置失败：{e}"))?;
-        Ok(())
+        save_settings_files_to(&home_dir(), self)
     }
 
     /// 生成 `markd-agent` 使用的 `config.toml`。
@@ -617,6 +826,120 @@ mod tests {
                     .contains("supports_backend_search = false")
             );
         }
+    }
+
+    #[test]
+    fn workflow_history_appends_limits_and_persists() {
+        let dir =
+            std::env::temp_dir().join(format!("markd-ai-workflow-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..(WORKFLOW_HISTORY_LIMIT + 3) {
+            record_workflow_run_to(
+                &dir,
+                WorkflowRunRecord {
+                    id: format!("run-{i}"),
+                    workflow_id: "prepublish".into(),
+                    workflow_name: "发布前检查".into(),
+                    document_title: format!("文档 {i}"),
+                    document_path: Some(format!("/work/doc-{i}.md")),
+                    session_id: Some("s1".into()),
+                    started_at: "2027-01-02 10:00:00".into(),
+                    status: "running".into(),
+                    summary: "已提交".into(),
+                    proposal_ids: vec![format!("p-{i}")],
+                },
+            )
+            .unwrap();
+        }
+        let loaded = load_settings_from(&dir);
+        assert_eq!(loaded.workflows.history.len(), WORKFLOW_HISTORY_LIMIT);
+        let last = loaded.workflows.history.last().unwrap();
+        assert_eq!(last.id, format!("run-{}", WORKFLOW_HISTORY_LIMIT + 2));
+        assert_eq!(last.document_title, "文档 22");
+        assert_eq!(last.proposal_ids, vec!["p-22".to_string()]);
+        assert!(
+            loaded
+                .workflows
+                .last_run
+                .as_deref()
+                .unwrap_or("")
+                .contains("发布前检查"),
+            "{:?}",
+            loaded.workflows.last_run
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_secret_env_goes_to_encrypted_store_not_settings_json() {
+        let dir =
+            std::env::temp_dir().join(format!("markd-ai-mcp-credentials-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut settings = MarkdAiSettings::default();
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("TEAM_API_TOKEN".to_string(), "super-secret-token".into());
+        env.insert("LOG_LEVEL".to_string(), "info".into());
+        settings.mcp.servers.push(McpServerSettings {
+            name: "team-docs".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "mcp-docs".into()],
+            env,
+            url: String::new(),
+            enabled: true,
+            readonly: true,
+        });
+        save_settings_files_to(&dir, &settings).unwrap();
+
+        let settings_json = std::fs::read_to_string(dir.join("markd_ai_settings.json")).unwrap();
+        assert!(
+            !settings_json.contains("super-secret-token"),
+            "settings JSON 不应保存明文 token：{settings_json}"
+        );
+        assert!(
+            settings_json.contains("LOG_LEVEL"),
+            "非敏感 env 仍留在设置里"
+        );
+        let cred_path = if cfg!(target_os = "macos") {
+            dir.join("mcp_credentials.enc")
+        } else {
+            dir.join("mcp_credentials.json")
+        };
+        assert!(
+            cred_path.exists(),
+            "应写入独立凭据文件 {}",
+            cred_path.display()
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let bytes = std::fs::read(&cred_path).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&bytes).contains("super-secret-token"),
+                "macOS 凭据文件应加密存储"
+            );
+        }
+        let toml = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(
+            toml.contains("super-secret-token"),
+            "agent 配置需要可用的 env 值"
+        );
+        let loaded = load_settings_from(&dir);
+        let server = loaded
+            .mcp
+            .servers
+            .iter()
+            .find(|s| s.name == "team-docs")
+            .unwrap();
+        assert_eq!(
+            server.env.get("TEAM_API_TOKEN").map(String::as_str),
+            Some("super-secret-token")
+        );
+        assert_eq!(
+            server.env.get("LOG_LEVEL").map(String::as_str),
+            Some("info")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

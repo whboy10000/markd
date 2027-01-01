@@ -20,4 +20,7 @@ pub use host::{
     OpenDocumentInfo, RevealResult, SelectionInfo, WorkspaceInfo, WriteTarget,
     revision_conflict_error,
 };
-pub use panel::{AcpPanel, ShowOutcome};
+pub use panel::{
+    AcpPanel, ProposalDiffKind, ProposalDiffLine, ProposalItem, ProposalStatus, ShellEntry,
+    ShowOutcome, TaskOverview,
+};

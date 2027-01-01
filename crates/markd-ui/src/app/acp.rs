@@ -2184,6 +2184,223 @@ impl HostAccess for MarkdAiHost<'_> {
     }
 }
 
+impl crate::app::MarkdApp {
+    /// P1：文档标签页里的内联提案浮层。
+    ///
+    /// 当 MarkdAI 会话里有绑定到当前文档、仍待确认的提案时，在编辑区
+    /// 右下角显示一块紧凑的 `- / +` 差异卡；用户无需切回 MarkdAI 标签页
+    /// 即可应用 / 拒绝 / 定位。提案基础 revision 落后时立即置为过期。
+    pub(super) fn inline_proposal_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        editor_bounds: egui::Rect,
+        hidden: bool,
+    ) {
+        if hidden
+            || !editor_bounds.is_positive()
+            || self.config.source_mode
+            || self.config.reading_view
+        {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.kind != crate::app::TabKind::Document {
+            return;
+        }
+        let uid = tab.uid;
+        let Some(proposal) = self.markd_ai_acp.latest_pending_proposal_for_document(uid) else {
+            return;
+        };
+        if let Some(base) = proposal.change.base_revision
+            && base != self.doc.rev
+        {
+            self.markd_ai_acp.mark_proposal_stale(
+                &proposal.id,
+                format!(
+                    "文档已被修改（提案基于 r{base}，当前 r{}），此提案已过期，请让 Agent 重新生成",
+                    self.doc.rev
+                ),
+            );
+            return;
+        }
+
+        let theme = self.theme.clone();
+        let mut action: Option<&'static str> = None;
+        let width = editor_bounds.width().clamp(260.0, 460.0);
+        let area = egui::Area::new(egui::Id::unique("markd_inline_proposal_overlay"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(egui::pos2(
+                editor_bounds.right() - 16.0,
+                editor_bounds.bottom() - 12.0,
+            ))
+            .interactable(true);
+        area.show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme.panel)
+                .stroke(egui::Stroke::new(1.0, theme.accent.gamma_multiply(0.55)))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("✦ AI 建议修改")
+                                .size(11.5)
+                                .strong()
+                                .color(theme.accent),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("· {}", proposal.title))
+                                .size(11.5)
+                                .color(theme.text),
+                        );
+                    });
+                    if !proposal.preview.summary.trim().is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}（-{} / +{} 字）",
+                                proposal.preview.summary,
+                                proposal.preview.deleted_chars,
+                                proposal.preview.added_chars
+                            ))
+                            .size(11.0)
+                            .color(theme.dim),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(theme.bg)
+                        .stroke(egui::Stroke::new(1.0, theme.border))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for line in proposal.diff.iter().take(8) {
+                                let (prefix, color) = match line.kind {
+                                    markd_ui_acp::ProposalDiffKind::Removed => {
+                                        ("- ", egui::Color32::from_rgb(196, 68, 68))
+                                    }
+                                    markd_ui_acp::ProposalDiffKind::Added => {
+                                        ("+ ", egui::Color32::from_rgb(40, 140, 90))
+                                    }
+                                    markd_ui_acp::ProposalDiffKind::Context => ("  ", theme.dim),
+                                };
+                                let text = format!("{prefix}{}", line.text);
+                                let text: String = text.chars().take(120).collect();
+                                ui.label(
+                                    egui::RichText::new(text)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(color),
+                                );
+                            }
+                            if proposal.diff.len() > 8 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "… 另有 {} 行差异",
+                                        proposal.diff.len() - 8
+                                    ))
+                                    .size(10.5)
+                                    .color(theme.dim),
+                                );
+                            }
+                            if proposal.diff.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("（无文本差异，将按变更集写入）")
+                                        .size(11.0)
+                                        .color(theme.dim),
+                                );
+                            }
+                        });
+                    if let Some(err) = &proposal.error {
+                        ui.label(
+                            egui::RichText::new(err)
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(210, 70, 70)),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("应用").size(12.0).color(theme.accent),
+                                )
+                                .fill(theme.accent.gamma_multiply(0.14)),
+                            )
+                            .clicked()
+                        {
+                            action = Some("accept");
+                        }
+                        if ui.button("定位").clicked() {
+                            action = Some("locate");
+                        }
+                        if ui.button("拒绝").clicked() {
+                            action = Some("reject");
+                        }
+                    });
+                });
+        });
+
+        // 浮层高度固定在底部上方，避免直接夹在底部边界外。
+        let fallback_dir = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        match action {
+            Some("accept") => {
+                let result = {
+                    let mut host = MarkdHost {
+                        doc: &mut self.doc,
+                        editor: &mut self.editor,
+                        outline: &mut self.outline,
+                        stats: &mut self.stats_cache,
+                        fallback_dir,
+                        wrote_current: false,
+                        backup: Some(&mut self.backup),
+                    };
+                    let res = self.markd_ai_acp.accept_proposal(&proposal.id, &mut host);
+                    (res, host.wrote_current)
+                };
+                match result {
+                    (Ok(()), wrote) => {
+                        if wrote {
+                            self.on_changed();
+                        }
+                        self.status = "已应用 AI 提案，可用撤销回退".to_string();
+                    }
+                    (Err(err), _) => self.status = format!("应用提案失败：{err}"),
+                }
+            }
+            Some("reject") => match self.markd_ai_acp.reject_proposal(&proposal.id) {
+                Ok(()) => self.status = "已拒绝 AI 提案".to_string(),
+                Err(err) => self.status = format!("拒绝提案失败：{err}"),
+            },
+            Some("locate") => {
+                let mut host = MarkdHost {
+                    doc: &mut self.doc,
+                    editor: &mut self.editor,
+                    outline: &mut self.outline,
+                    stats: &mut self.stats_cache,
+                    fallback_dir,
+                    wrote_current: false,
+                    backup: None,
+                };
+                if let Err(err) = self.markd_ai_acp.locate_proposal(&proposal.id, &mut host) {
+                    self.status = format!("定位失败：{err}");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -752,6 +752,18 @@ pub trait HostAccess {
         DocumentSnapshot::default()
     }
 
+    /// 查询任意已打开文档的当前 revision；文档已关闭 / 不存在时返回 `None`。
+    /// 提案卡片用它按「目标文档」而不是「当前文档」判断是否过期。
+    fn document_revision(&mut self, document_id: u64) -> Option<u64> {
+        if self.current_document_id() == Some(document_id) {
+            return Some(self.document_snapshot().revision);
+        }
+        self.open_documents()
+            .into_iter()
+            .find(|d| d.id == document_id)
+            .map(|d| d.revision)
+    }
+
     /// 对当前编辑器文档做一次局部源码替换（字节区间 `start..end`，`replacement` 为 UTF-8 文本）。
     /// 必须进入文档撤销栈，并刷新大纲/统计。
     fn apply_source_edit(

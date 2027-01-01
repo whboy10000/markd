@@ -412,6 +412,8 @@ impl MarkdApp {
             markd_ai_auto_prompt: None,
             markd_ai_settings_draft: None,
             markd_ai_settings_error: None,
+            markd_ai_mcp_probe: None,
+            markd_ai_mcp_probe_notice: None,
             markd_ai_reconnect: false,
             markd_ai_started: false,
             last_doc_tab_uid: None,
@@ -461,6 +463,10 @@ impl MarkdApp {
         app.formula_ocr.prewarm(&cc.egui_ctx);
         // 上次登录过账号的话，后台校验 / 刷新 token（不阻塞首帧）。
         app.account.restore(&cc.egui_ctx);
+        // 写作副驾驶：MarkdAI 已配置 OpenAI 兼容模型时作为内联续写的兜底通道。
+        if !cfg!(test) {
+            app.sync_copilot_from_markd_ai();
+        }
         // 按用户设置的「保存周期」清理过期本地备份版本。
         app.backup
             .prune_old_versions(app.config.backup_retention_days.clamp(7, 120) as u32);

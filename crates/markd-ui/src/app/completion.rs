@@ -358,6 +358,14 @@ impl ApiPending {
     }
 }
 
+/// MarkdAI 模型设置提供的直连续写兜底（OpenAI 兼容协议时才启用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompletionApiConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
 pub(crate) struct CompletionService {
     config_path: PathBuf,
     prefs: AcpConfig,
@@ -404,6 +412,10 @@ pub(crate) struct CompletionService {
     cache: HashMap<u64, String>,
     cache_order: VecDeque<u64>,
     stats: CompletionStats,
+    /// MarkdAI 设置里的模型直连配置（续写页未单独配置云端 API 时兜底）。
+    markd_ai_api: Option<CompletionApiConfig>,
+    /// 用户显式触发的一次续写（命令面板 / 工具条「AI 续写」），不受自动补全开关限制。
+    manual_pending: bool,
 }
 
 impl Default for CompletionService {
@@ -475,6 +487,8 @@ impl CompletionService {
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             stats: CompletionStats::default(),
+            markd_ai_api: None,
+            manual_pending: false,
         }
     }
 
@@ -525,12 +539,61 @@ impl CompletionService {
             && self.session_id.is_some()
     }
 
-    fn api_ready(&self) -> bool {
-        self.prefs.auto_complete
-            && self.prefs.cloud_api_enabled
+    /// 同步 MarkdAI 设置里的模型配置（仅在续写页未显式启用云端 API 时作为兜底）。
+    pub fn set_markd_ai_api_fallback(&mut self, cfg: Option<CompletionApiConfig>) {
+        self.markd_ai_api = cfg.filter(|c| {
+            !c.base_url.trim().is_empty()
+                && !c.api_key.trim().is_empty()
+                && !c.model.trim().is_empty()
+        });
+    }
+
+    /// 当前实际使用的直连云端 API 配置：续写页显式配置优先，其次 MarkdAI 模型设置。
+    fn api_config(&self) -> Option<(String, String, String)> {
+        if self.prefs.cloud_api_enabled
             && !self.prefs.cloud_api_base_url.trim().is_empty()
             && !self.prefs.cloud_api_key.trim().is_empty()
             && !self.prefs.cloud_api_model.trim().is_empty()
+        {
+            return Some((
+                self.prefs.cloud_api_base_url.clone(),
+                self.prefs.cloud_api_key.clone(),
+                self.prefs.cloud_api_model.clone(),
+            ));
+        }
+        self.markd_ai_api
+            .as_ref()
+            .map(|c| (c.base_url.clone(), c.api_key.clone(), c.model.clone()))
+    }
+
+    fn api_ready(&self) -> bool {
+        self.prefs.auto_complete && self.api_config().is_some()
+    }
+
+    /// 当前是否有任何可用于续写的通道（手动「AI 续写」前检查）。
+    pub fn has_continuation_channel(&self) -> bool {
+        self.api_config().is_some() || self.local_ready() || self.cloud_ready()
+    }
+
+    /// 用户显式发起一次写作副驾驶续写：不要求自动补全开关打开，也不等待停顿防抖。
+    /// 若当前没有任何可用通道返回 false，由调用方回退到 MarkdAI 对话。
+    pub fn request_manual_continue(
+        &mut self,
+        ctx: &egui::Context,
+        _doc: &Document,
+        editor: &mut EditorState,
+    ) -> bool {
+        if editor.read_only || self.ime_composing || !self.has_continuation_channel() {
+            return false;
+        }
+        let now = ctx.input(|i| i.time);
+        self.cancel_all_inflight(now);
+        self.clear_all_ghosts(editor);
+        self.manual_pending = true;
+        self.dirty_since = Some(now);
+        self.suppressed_sig = None;
+        ctx.request_repaint();
+        true
     }
 
     fn ghost_is_fast(&self) -> bool {
@@ -1631,10 +1694,12 @@ impl CompletionService {
         editor: &mut EditorState,
         active: bool,
     ) {
+        let manual = self.manual_pending;
+        let api_cfg = self.api_config();
         let cloud_ready = self.cloud_ready();
         let local_ready = self.local_ready();
-        let api_ready = self.api_ready();
-        if !cloud_ready && !local_ready && !api_ready {
+        let api_ready = self.prefs.auto_complete && api_cfg.is_some();
+        if !cloud_ready && !local_ready && !api_ready && !(manual && api_cfg.is_some()) {
             // 本地模型还在后台探测时保留脏标记，探测完成后自动触发一次。
             if self.prefs.auto_complete
                 && self.prefs.local_completion
@@ -1652,9 +1717,19 @@ impl CompletionService {
         let table_mode = !formula_mode
             && matches!(doc.blocks.get(editor.active), Some(Block::Table { .. }))
             && editor.table_keyboard_focus;
-        if !active || !self.prefs.auto_complete || self.ime_composing {
+        if !active || (!self.prefs.auto_complete && !manual) || self.ime_composing {
+            self.manual_pending = false;
             self.dirty_since = None;
             return;
+        }
+        if manual && !self.prefs.auto_complete {
+            // 手动触发：跳过「已聚焦且无选区」的自动补全限制之外仍要求没有只读/选区，
+            // 否则幽灵文字不会显示。
+            if editor.sel.is_some() || editor.cross_sel.is_some() || editor.table_sel.is_some() {
+                self.manual_pending = false;
+                self.dirty_since = None;
+                return;
+            }
         }
         if let Some(snap) = self.formula_snapshot.as_ref() {
             if !snap.focused || snap.has_selection {
@@ -1679,12 +1754,12 @@ impl CompletionService {
             self.dirty_since = None;
             return;
         }
-        if self.suppressed_sig == self.last_sig {
+        if !manual && self.suppressed_sig == self.last_sig {
             self.dirty_since = None;
             return;
         }
         let delay = self.effective_debounce();
-        if now - dirty_at < delay {
+        if !manual && now - dirty_at < delay {
             ctx.request_repaint_after(Duration::from_secs_f64((dirty_at + delay - now).max(0.015)));
             return;
         }
@@ -1705,6 +1780,7 @@ impl CompletionService {
             })
         };
         let Some((prompt, kind, prefix, anchor)) = built else {
+            self.manual_pending = false;
             self.dirty_since = None;
             return;
         };
@@ -1718,7 +1794,9 @@ impl CompletionService {
             && now >= cloud_allowed
             && self.session_id.is_some();
         let can_local = local_ready && self.local_request.is_none() && now >= local_allowed;
-        let can_api = api_ready && self.api_request.is_none() && now >= api_allowed;
+        let can_api = (api_ready || (manual && api_cfg.is_some()))
+            && self.api_request.is_none()
+            && now >= api_allowed;
         if !can_cloud && !can_local && !can_api {
             let mut next: Option<f64> = None;
             if cloud_ready && self.request.is_none() && !self.busy_session && now < cloud_allowed {
@@ -1727,7 +1805,7 @@ impl CompletionService {
             if local_ready && self.local_request.is_none() && now < local_allowed {
                 next = Some(next.map_or(local_allowed, |n| n.min(local_allowed)));
             }
-            if api_ready && self.api_request.is_none() && now < api_allowed {
+            if (api_ready || manual) && self.api_request.is_none() && now < api_allowed {
                 next = Some(next.map_or(api_allowed, |n| n.min(api_allowed)));
             }
             if let Some(t) = next {
@@ -1778,11 +1856,15 @@ impl CompletionService {
             ctx.request_repaint_after(Duration::from_millis(20));
         }
         if can_api {
+            let Some((api_base, api_key, api_model)) = api_cfg.clone() else {
+                self.manual_pending = false;
+                return;
+            };
             let cancel = Arc::new(AtomicBool::new(false));
             let rx = cloud_completion::spawn_chat_completion(
-                self.prefs.cloud_api_base_url.clone(),
-                self.prefs.cloud_api_key.clone(),
-                self.prefs.cloud_api_model.clone(),
+                api_base,
+                api_key,
+                api_model,
                 prompt.clone(),
                 cancel.clone(),
             );
@@ -1830,6 +1912,9 @@ impl CompletionService {
             self.dirty_since = None;
             self.stats.requests += 1;
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        if can_local || can_api || can_cloud {
+            self.manual_pending = false;
         }
     }
 

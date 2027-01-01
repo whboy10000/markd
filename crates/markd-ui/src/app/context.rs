@@ -660,7 +660,7 @@ impl MarkdApp {
             self.outline_ctx_menu = None;
             return;
         }
-        let Some(pos) = self.outline_ctx_menu else {
+        let Some((pos, section_block)) = self.outline_ctx_menu else {
             return;
         };
         let theme = self.theme.clone();
@@ -690,6 +690,9 @@ impl MarkdApp {
             CollapseAll,
             FoldLevel(u8),
             OpenLevel(u8),
+            AiSummary,
+            AiContinue,
+            AiPolish,
         }
         let mut chosen: Option<Choice> = None;
         let palette = editor_menu_palette(&theme);
@@ -864,6 +867,26 @@ impl MarkdApp {
                         ) {
                             chosen = Some(Choice::OpenLevel(1));
                         }
+                        menu_separator(ui, &theme);
+                        if row(ui, OutlineRowGlyph::Ai, "AI 总结当前文档", true) {
+                            chosen = Some(Choice::AiSummary);
+                        }
+                        if row(
+                            ui,
+                            OutlineRowGlyph::Ai,
+                            "AI 续写此小节",
+                            section_block.is_some(),
+                        ) {
+                            chosen = Some(Choice::AiContinue);
+                        }
+                        if row(
+                            ui,
+                            OutlineRowGlyph::Ai,
+                            "AI 润色此小节",
+                            section_block.is_some(),
+                        ) {
+                            chosen = Some(Choice::AiPolish);
+                        }
                     });
             });
         let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
@@ -887,6 +910,21 @@ impl MarkdApp {
             }
             Some(Choice::OpenLevel(level)) => {
                 outline_open_level(&self.outline, &mut self.outline_folded, level);
+            }
+            Some(Choice::AiSummary) => {
+                self.execute_outline_ai(None, super::markd_ai::OutlineAiAction::SummarizeDocument);
+            }
+            Some(Choice::AiContinue) => {
+                self.execute_outline_ai(
+                    section_block,
+                    super::markd_ai::OutlineAiAction::ContinueSection,
+                );
+            }
+            Some(Choice::AiPolish) => {
+                self.execute_outline_ai(
+                    section_block,
+                    super::markd_ai::OutlineAiAction::PolishSection,
+                );
             }
             None => {}
         }
@@ -3204,6 +3242,7 @@ enum OutlineRowGlyph {
     CollapseAll,
     Fold(u8),
     Open(u8),
+    Ai,
 }
 
 /// 大纲右键菜单行图标：全展开 / 全折叠用双箭头，分级操作用 H1 / H2 圆角徽标。
@@ -3224,6 +3263,23 @@ fn paint_outline_menu_row_glyph(
                 let tail_y = c.y + (dy - 2.2) * dir;
                 painter.line_segment([egui::pos2(c.x - 4.8, tail_y), egui::pos2(c.x, tip_y)], s);
                 painter.line_segment([egui::pos2(c.x, tip_y), egui::pos2(c.x + 4.8, tail_y)], s);
+            }
+        }
+        OutlineRowGlyph::Ai => {
+            // 四角星：与工具条 / 选区条同一套 AI 符号语言。
+            let s = egui::Stroke::new(1.45, color);
+            let r = 6.0;
+            let c = rect.center();
+            painter.line_segment([egui::pos2(c.x - r, c.y), egui::pos2(c.x + r, c.y)], s);
+            painter.line_segment([egui::pos2(c.x, c.y - r), egui::pos2(c.x, c.y + r)], s);
+            for (dx, dy) in [(-3.4_f32, -3.4_f32), (3.4, -3.4), (-3.4, 3.4), (3.4, 3.4)] {
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dx * 0.55, c.y + dy * 0.55),
+                        egui::pos2(c.x + dx * 0.95, c.y + dy * 0.95),
+                    ],
+                    s,
+                );
             }
         }
         OutlineRowGlyph::Fold(level) | OutlineRowGlyph::Open(level) => {

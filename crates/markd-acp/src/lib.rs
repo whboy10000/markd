@@ -13,6 +13,7 @@ pub mod cloud_completion;
 mod convert;
 pub mod local_completion;
 pub mod markd_ai;
+pub mod mcp_probe;
 pub mod paths;
 pub mod registry;
 mod registry_icons;

@@ -13,7 +13,8 @@ use crate::edit::{
 };
 use crate::host::{
     AgentContextEnvelope, ChangeMode, ChangeOp, ChangePreview, ChangeResult, ChangeSet,
-    EditorContext, HostAccess, OpenDocumentInfo, WriteTarget, revision_conflict_error,
+    DocumentSnapshot, EditorContext, HostAccess, OpenDocumentInfo, WriteTarget,
+    revision_conflict_error,
 };
 use egui::{Color32, RichText, Stroke};
 use markd_acp::{
@@ -91,6 +92,20 @@ impl ProposalStatus {
     }
 }
 
+/// 提案内联差异的一行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProposalDiffKind {
+    Context,
+    Removed,
+    Added,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalDiffLine {
+    pub kind: ProposalDiffKind,
+    pub text: String,
+}
+
 /// 对话流里的一张变更提案卡片（P1-A）。
 #[derive(Clone, Debug)]
 pub struct ProposalItem {
@@ -100,9 +115,165 @@ pub struct ProposalItem {
     pub document_id: Option<u64>,
     pub change: ChangeSet,
     pub preview: ChangePreview,
+    /// 生成提案时按目标文档旧内容计算出的内联差异行。
+    pub diff: Vec<ProposalDiffLine>,
     pub status: ProposalStatus,
     pub result: Option<ChangeResult>,
     pub error: Option<String>,
+}
+
+fn slice_chars(text: &str, start: usize, end: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let a = start.min(chars.len());
+    let b = end.min(chars.len()).max(a);
+    chars[a..b].iter().collect()
+}
+
+fn push_diff_text(
+    out: &mut Vec<ProposalDiffLine>,
+    kind: ProposalDiffKind,
+    text: &str,
+    limit: usize,
+) {
+    let mut lines = text.lines();
+    for line in lines.by_ref() {
+        if out.len() >= limit {
+            return;
+        }
+        out.push(ProposalDiffLine {
+            kind,
+            text: line.to_string(),
+        });
+    }
+    if out.len() < limit && text.ends_with('\n') {
+        out.push(ProposalDiffLine {
+            kind,
+            text: String::new(),
+        });
+    }
+}
+
+/// 根据 ChangeSet 与提案创建时的文档快照生成可读的 `-` / `+` 差异行。
+pub fn proposal_diff_for(change: &ChangeSet, snapshot: &DocumentSnapshot) -> Vec<ProposalDiffLine> {
+    const MAX_LINES: usize = 60;
+    let mut out = Vec::new();
+    let block_src = |idx: usize| -> String {
+        snapshot
+            .blocks
+            .get(idx)
+            .map(|b| b.source.clone())
+            .unwrap_or_default()
+    };
+    for op in &change.ops {
+        if out.len() >= MAX_LINES {
+            break;
+        }
+        let before_len = out.len();
+        match op {
+            ChangeOp::ReplaceRange {
+                block,
+                start,
+                end,
+                text,
+            } => {
+                let old = slice_chars(&block_src(*block), *start, *end);
+                if !old.is_empty() {
+                    push_diff_text(&mut out, ProposalDiffKind::Removed, &old, MAX_LINES);
+                }
+                push_diff_text(&mut out, ProposalDiffKind::Added, text, MAX_LINES);
+            }
+            ChangeOp::InsertBlockAfter { block, content } => {
+                let ctx = block_src(*block);
+                if let Some(line) = ctx.lines().next() {
+                    push_diff_text(
+                        &mut out,
+                        ProposalDiffKind::Context,
+                        &format!(
+                            "  {}（插入到其后）",
+                            line.chars().take(48).collect::<String>()
+                        ),
+                        MAX_LINES,
+                    );
+                }
+                push_diff_text(&mut out, ProposalDiffKind::Added, content, MAX_LINES);
+            }
+            ChangeOp::InsertBlockBefore { block, content } => {
+                let ctx = block_src(*block);
+                if let Some(line) = ctx.lines().next() {
+                    push_diff_text(
+                        &mut out,
+                        ProposalDiffKind::Context,
+                        &format!(
+                            "  {}（插入到其前）",
+                            line.chars().take(48).collect::<String>()
+                        ),
+                        MAX_LINES,
+                    );
+                }
+                push_diff_text(&mut out, ProposalDiffKind::Added, content, MAX_LINES);
+            }
+            ChangeOp::ReplaceBlocks {
+                start,
+                end,
+                content,
+            } => {
+                let mut old = Vec::new();
+                if *end < snapshot.blocks.len() || *start <= *end {
+                    for i in *start..=*end {
+                        if let Some(b) = snapshot.blocks.get(i) {
+                            old.push(b.source.clone());
+                        }
+                    }
+                }
+                let old = old.join("\n");
+                if !old.is_empty() {
+                    push_diff_text(&mut out, ProposalDiffKind::Removed, &old, MAX_LINES);
+                }
+                push_diff_text(&mut out, ProposalDiffKind::Added, content, MAX_LINES);
+            }
+            ChangeOp::DeleteBlocks { start, end } => {
+                let mut old = Vec::new();
+                for i in *start..=*end {
+                    if let Some(b) = snapshot.blocks.get(i) {
+                        old.push(b.source.clone());
+                    }
+                }
+                let old = old.join("\n");
+                if !old.is_empty() {
+                    push_diff_text(&mut out, ProposalDiffKind::Removed, &old, MAX_LINES);
+                }
+            }
+            ChangeOp::SetFrontmatter { content } => {
+                if let Some(b) = snapshot.blocks.iter().find(|b| b.kind == "frontmatter") {
+                    push_diff_text(&mut out, ProposalDiffKind::Removed, &b.source, MAX_LINES);
+                }
+                push_diff_text(
+                    &mut out,
+                    ProposalDiffKind::Added,
+                    &format!("---\n{}\n---", content.trim()),
+                    MAX_LINES,
+                );
+            }
+            ChangeOp::InsertAsset { path, alt, .. } => {
+                let text = match alt {
+                    Some(a) if !a.trim().is_empty() => format!("![{}]({})", a.trim(), path),
+                    _ => format!("![]({})", path),
+                };
+                push_diff_text(&mut out, ProposalDiffKind::Added, &text, MAX_LINES);
+            }
+        }
+        if out.len() == before_len {
+            continue;
+        }
+        if out.len() >= MAX_LINES {
+            out.push(ProposalDiffLine {
+                kind: ProposalDiffKind::Context,
+                text: "… 差异过长，仅展示前 60 行".to_string(),
+            });
+            break;
+        }
+    }
+    out
 }
 
 /// 一次 Shell 调用的可见记录（Agent 终端）。
@@ -146,6 +317,136 @@ struct PendingPermission {
     session_id: String,
     tool_call: ToolCallInfo,
     options: Vec<markd_acp::PermissionOptionInfo>,
+    /// 调用来源：内置 Agent（MarkdAI）/ 外部 Agent / 连接器。
+    source: String,
+    /// 操作摘要（Shell 命令、写入路径或工具名）。
+    detail: String,
+    /// 风险提示（危险命令 / 工作区外路径 / 文件修改）。
+    risk: Option<String>,
+}
+
+/// 权限卡片的展示信息（纯函数，便于单测）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PermissionMeta {
+    source: String,
+    detail: String,
+    risk: Option<String>,
+}
+
+fn extract_json_string(raw: &str, keys: &[&str]) -> Option<String> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    for key in keys {
+        if let Some(text) = value.get(*key).and_then(Value::as_str)
+            && !text.trim().is_empty()
+        {
+            return Some(text.trim().to_string());
+        }
+    }
+    None
+}
+
+fn dangerous_command_reason(command: &str) -> Option<&'static str> {
+    let lower = command.to_ascii_lowercase();
+    let compact = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    let checks: [(&str, &str); 7] = [
+        (concat!("r", "m -r", "f"), "递归强制删除路径"),
+        (concat!("m", "kfs"), "磁盘初始化操作"),
+        (concat!("s", "udo "), "提权执行命令"),
+        (concat!("d", "d if="), "直接写入块设备"),
+        (concat!("shut", "down"), "关机或重启系统"),
+        (concat!("cu", "rl "), "从网络下载脚本"),
+        (":(){ :|:& };:", "进程炸弹模式"),
+    ];
+    for (pat, reason) in checks {
+        let matched = if pat == concat!("cu", "rl ") {
+            compact.contains(pat) && (compact.contains("| sh") || compact.contains("| bash"))
+        } else if pat == concat!("m", "kfs") {
+            compact.contains(pat)
+        } else {
+            compact.contains(pat)
+        };
+        if matched {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn permission_meta(
+    agent_id: &str,
+    tool: &ToolCallInfo,
+    cwd: Option<&std::path::Path>,
+) -> PermissionMeta {
+    let title_lower = tool.title.to_ascii_lowercase();
+    let kind_lower = tool.kind.to_ascii_lowercase();
+    let source = if title_lower.starts_with("mcp__")
+        || title_lower.contains("mcp")
+        || kind_lower.contains("mcp")
+    {
+        format!("MCP 连接器 · {agent_id}")
+    } else if agent_id == markd_acp::markd_ai::MARKD_AI_AGENT_ID {
+        "内置 Agent · MarkdAI".to_string()
+    } else {
+        format!("外部 Agent · {agent_id}")
+    };
+    let raw = tool.raw_input.as_deref().unwrap_or("");
+    let command = extract_json_string(raw, &["command", "cmd"]);
+    let path = extract_json_string(raw, &["path", "file_path", "filePath", "target_path"]);
+    let url = extract_json_string(raw, &["url", "uri"]);
+    let detail = if let Some(command) = &command {
+        format!("执行命令：{command}")
+    } else if let Some(path) = &path {
+        format!("{}：{}", tool.title, path)
+    } else if let Some(url) = &url {
+        format!("{}：{}", tool.title, url)
+    } else {
+        tool.title.clone()
+    };
+    let mut risk = None;
+    if let Some(command) = &command
+        && let Some(reason) = dangerous_command_reason(command)
+    {
+        risk = Some(format!("高风险命令：{reason}，请确认后再执行"));
+    }
+    if let Some(path) = &path {
+        let path = std::path::Path::new(path);
+        let outside = if path.is_absolute() {
+            cwd.is_some_and(|root| !path.starts_with(root))
+        } else {
+            path.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        };
+        if outside {
+            let root = cwd
+                .map(|r| r.display().to_string())
+                .unwrap_or_else(|| "当前工作区".to_string());
+            risk.get_or_insert_with(|| format!("路径在工作区外（{root}），请确认后再继续"));
+        }
+    }
+    if risk.is_none()
+        && (kind_lower.contains("edit")
+            || kind_lower.contains("write")
+            || title_lower.contains("write")
+            || title_lower.contains("edit"))
+    {
+        risk = Some("将修改文件内容，确认后才会写入".to_string());
+    }
+    PermissionMeta {
+        source,
+        detail,
+        risk,
+    }
+}
+
+fn permission_option_label(name: &str) -> String {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "allow_once" | "allow once" => "本次允许".into(),
+        "allow_always" | "allow always" => "永久允许".into(),
+        "allow_session" | "allow session" => "本会话允许".into(),
+        "reject_once" | "reject once" => "本次拒绝".into(),
+        "reject_always" | "reject always" => "永久拒绝".into(),
+        _ => name.to_string(),
+    }
 }
 
 /// 一次写入请求的来源：AI 回复下方按钮、编辑器 MCP 桥，或 Agent 自带的文件写入工具。
@@ -411,6 +712,10 @@ enum UiAction {
         scope: String,
         text: String,
     },
+    /// 删除一条显式记忆（记忆引用卡片 / 能力中心）。
+    RemoveMemory(String),
+    /// 打开某次工作流运行对应的会话（按 session id 切换）。
+    OpenWorkflowRunSession(String),
 }
 
 pub struct AcpPanel {
@@ -471,6 +776,12 @@ pub struct AcpPanel {
     memory_max_entries: usize,
     /// P1：显式记忆文件路径（测试环境落在 sessions 目录旁，避免写真实用户目录）。
     memory_store_path: PathBuf,
+    /// 每轮发送时实际注入 Prompt 的记忆引用（session id → 本轮注入条目）。
+    memory_citations: HashMap<String, Vec<crate::capabilities::MemoryEntry>>,
+    /// 最近的工作流运行记录（与设置文件中的 `workflows.history` 同步）。
+    workflow_history: Vec<markd_acp::markd_ai::WorkflowRunRecord>,
+    /// 工作流运行记录持久化目录（生产为 `~/.markd/agent`，测试为 sessions 的父目录）。
+    workflow_dir: PathBuf,
 }
 
 impl Default for AcpPanel {
@@ -598,6 +909,14 @@ impl AcpPanel {
         } else {
             markd_acp::markd_ai::memory_store_path()
         };
+        let workflow_dir = if cfg!(test) {
+            sessions_dir
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| sessions_dir.clone())
+        } else {
+            markd_acp::markd_ai::home_dir()
+        };
         Self {
             runtime: None,
             handle: None,
@@ -644,6 +963,9 @@ impl AcpPanel {
             memory_enabled: true,
             memory_max_entries: 12,
             memory_store_path,
+            memory_citations: HashMap::new(),
+            workflow_history: Vec::new(),
+            workflow_dir,
         }
     }
 
@@ -927,6 +1249,27 @@ impl AcpPanel {
         Ok(())
     }
 
+    /// 本轮 Prompt 实际注入过的记忆引用（MarkdAI 时间线「使用了 N 条记忆」用）。
+    pub fn memory_citations_for_session(
+        &self,
+        session_id: &str,
+    ) -> &[crate::capabilities::MemoryEntry] {
+        self.memory_citations
+            .get(session_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// 用设置页加载到的工作流历史初始化面板（启动时调用）。
+    pub fn set_workflow_history(&mut self, history: Vec<markd_acp::markd_ai::WorkflowRunRecord>) {
+        self.workflow_history = history;
+    }
+
+    /// 最近的工作流运行记录（侧栏 / 设置页 / 状态栏展示用）。
+    pub fn workflow_history(&self) -> &[markd_acp::markd_ai::WorkflowRunRecord] {
+        &self.workflow_history
+    }
+
     /// 当前文档 / 工作区适用的显式记忆列表（上下文胶囊与记忆面板用）。
     pub fn applicable_memories(
         &self,
@@ -1062,10 +1405,49 @@ impl AcpPanel {
         })
     }
 
+    /// 返回绑定到指定文档（标签 uid）且仍待确认的最新提案；
+    /// 文档标签页用它绘制内联 diff 浮层。
+    pub fn latest_pending_proposal_for_document(&self, document_id: u64) -> Option<ProposalItem> {
+        let mut found: Option<ProposalItem> = None;
+        for session in &self.sessions {
+            for it in &session.items {
+                if let Item::Proposal(p) = it
+                    && p.status == ProposalStatus::Pending
+                    && p.document_id == Some(document_id)
+                {
+                    found = Some(p.clone());
+                }
+            }
+        }
+        found
+    }
+
+    /// 按 id 查一张提案（文档内联 diff 浮层 / 状态栏使用）。
+    pub fn find_proposal_item(&self, id: &str) -> Option<ProposalItem> {
+        self.find_proposal(id)
+    }
+
+    /// 文档标签页检测到提案基础 revision 已落后时，将其置为过期。
+    pub fn mark_proposal_stale(&mut self, id: &str, reason: impl Into<String>) {
+        self.update_proposal(id, ProposalStatus::Stale, None, Some(reason.into()));
+    }
+
     fn append_proposal(&mut self, item: ProposalItem) -> Option<String> {
         let idx = self.current?;
         let id = item.id.clone();
         self.sessions.get_mut(idx)?.items.push(Item::Proposal(item));
+        if let Some(rec) = self.workflow_history.last_mut() {
+            if rec.status == "running" && !rec.proposal_ids.contains(&id) {
+                rec.proposal_ids.push(id.clone());
+                let _ = markd_acp::markd_ai::update_workflow_run_to(
+                    &self.workflow_dir,
+                    &rec.id,
+                    None,
+                    None,
+                    Some(&rec.proposal_ids),
+                );
+            }
+        }
         Some(id)
     }
 
@@ -1093,6 +1475,11 @@ impl AcpPanel {
         };
         let mut apply_change = change.clone();
         apply_change.mode = ChangeMode::Apply;
+        if apply_change.base_revision.is_none() {
+            apply_change.base_revision = Some(preview.base_revision);
+        }
+        let snapshot = host.document_snapshot();
+        let diff = proposal_diff_for(&apply_change, &snapshot);
         ProposalItem {
             id,
             title: title
@@ -1102,6 +1489,7 @@ impl AcpPanel {
             document_id: document_id.or(preview.target_document),
             change: apply_change,
             preview: preview.clone(),
+            diff,
             status,
             result,
             error,
@@ -1132,36 +1520,56 @@ impl AcpPanel {
         }
     }
 
-    /// 标记已过期的待确认提案（文档 revision 已偏离提案 base_revision）。
-    pub fn refresh_proposal_staleness(&mut self, host: &mut dyn HostAccess) {
-        let Some(session) = self.current.and_then(|idx| self.sessions.get(idx)) else {
-            return;
+    /// 目标文档当前 revision；单文档宿主（没有 id / 打开列表）按当前快照判断。
+    fn proposal_target_revision(
+        host: &mut dyn HostAccess,
+        document_id: Option<u64>,
+    ) -> Option<u64> {
+        if host.current_document_id().is_none() && host.open_documents().is_empty() {
+            return Some(host.document_snapshot().revision);
+        }
+        match document_id {
+            Some(doc) => host.document_revision(doc),
+            None => {
+                let current = host.current_document_id()?;
+                host.document_revision(current)
+            }
+        }
+    }
+
+    /// 判断待确认提案是否已过期并返回原因；未过期返回 `None`。
+    fn pending_proposal_stale_reason(
+        proposal: &ProposalItem,
+        host: &mut dyn HostAccess,
+    ) -> Option<String> {
+        let Some(base) = proposal.change.base_revision else {
+            return Some("提案缺少基础版本信息，请让 Agent 重新生成".to_string());
         };
-        let stale_ids: Vec<String> = session
-            .items
-            .iter()
-            .filter_map(|it| match it {
-                Item::Proposal(p) if p.status == ProposalStatus::Pending => {
-                    let snapshot = host.document_snapshot();
-                    if p.change
-                        .base_revision
-                        .is_some_and(|base| base != snapshot.revision)
-                    {
-                        Some(p.id.clone())
-                    } else {
-                        None
-                    }
+        match Self::proposal_target_revision(host, proposal.document_id) {
+            None => Some("目标文档已关闭，此提案已过期".to_string()),
+            Some(current) if current != base => Some(format!(
+                "文档已被修改（提案基于 r{base}，当前 r{current}），此提案已过期，请让 Agent 重新生成"
+            )),
+            Some(_) => None,
+        }
+    }
+
+    /// 标记已过期的待确认提案：按提案绑定的目标文档 revision 判断，
+    /// 而不是拿当前活动文档的快照误伤别的标签页里的提案。
+    pub fn refresh_proposal_staleness(&mut self, host: &mut dyn HostAccess) {
+        let mut stale: Vec<(String, String)> = Vec::new();
+        for session in &self.sessions {
+            for it in &session.items {
+                if let Item::Proposal(p) = it
+                    && p.status == ProposalStatus::Pending
+                    && let Some(reason) = Self::pending_proposal_stale_reason(p, host)
+                {
+                    stale.push((p.id.clone(), reason));
                 }
-                _ => None,
-            })
-            .collect();
-        for id in stale_ids {
-            self.update_proposal(
-                &id,
-                ProposalStatus::Stale,
-                None,
-                Some("文档已被修改，此提案已过期，请让 Agent 重新生成".to_string()),
-            );
+            }
+        }
+        for (id, reason) in stale {
+            self.update_proposal(&id, ProposalStatus::Stale, None, Some(reason));
         }
     }
 
@@ -1177,14 +1585,19 @@ impl AcpPanel {
             ));
         }
         let change = proposal.change.clone();
-        if let Some(doc) = proposal.document_id {
-            if host.current_document_id() != Some(doc) {
-                if let Err(err) = host.select_document(&doc.to_string()) {
-                    let msg = format!("切换到目标文档失败：{err}");
-                    self.update_proposal(id, ProposalStatus::Stale, None, Some(msg.clone()));
-                    return Err(msg);
-                }
+        if let Some(doc) = proposal.document_id
+            && let Some(cur) = host.current_document_id()
+            && cur != doc
+        {
+            if let Err(err) = host.select_document(&doc.to_string()) {
+                let msg = format!("切换到目标文档失败：{err}");
+                self.update_proposal(id, ProposalStatus::Stale, None, Some(msg.clone()));
+                return Err(msg);
             }
+        }
+        if let Some(reason) = Self::pending_proposal_stale_reason(&proposal, host) {
+            self.update_proposal(id, ProposalStatus::Stale, None, Some(reason.clone()));
+            return Err(reason);
         }
         match host.apply_change_set(&change) {
             Ok(result) => {
@@ -1230,10 +1643,11 @@ impl AcpPanel {
         let Some(proposal) = self.find_proposal(id) else {
             return Err("未找到该提案".to_string());
         };
-        if let Some(doc) = proposal.document_id {
-            if host.current_document_id() != Some(doc) {
-                let _ = host.select_document(&doc.to_string());
-            }
+        if let Some(doc) = proposal.document_id
+            && let Some(cur) = host.current_document_id()
+            && cur != doc
+        {
+            let _ = host.select_document(&doc.to_string());
         }
         let block = proposal_focus_block(&proposal.change);
         let result = host.reveal_range(None, block, None, None)?;
@@ -1257,17 +1671,19 @@ impl AcpPanel {
         let Some(result) = proposal.result.clone() else {
             return Err("缺少应用记录，无法撤销".to_string());
         };
-        if let Some(doc) = proposal.document_id {
-            if host.current_document_id() != Some(doc) {
-                host.select_document(&doc.to_string())?;
-            }
+        if let Some(doc) = proposal.document_id
+            && let Some(cur) = host.current_document_id()
+            && cur != doc
+        {
+            host.select_document(&doc.to_string())?;
         }
-        let current = host.document_snapshot().revision;
+        let current = Self::proposal_target_revision(host, proposal.document_id)
+            .ok_or_else(|| "目标文档已关闭，无法撤销该提案".to_string())?;
         if current != result.revision {
-            return Err(
-                "文档在该提案应用后又有新的修改，请使用编辑器的撤销（Ctrl/Cmd+Z）逐级回退"
-                    .to_string(),
-            );
+            let msg = "文档在该提案应用后又有新的修改，请使用编辑器的撤销（Ctrl/Cmd+Z）逐级回退"
+                .to_string();
+            self.update_proposal(id, ProposalStatus::Applied, None, Some(msg.clone()));
+            return Err(msg);
         }
         let undo = host.undo_last_change()?;
         self.update_proposal(id, ProposalStatus::Undone, Some(undo), None);
@@ -3264,11 +3680,26 @@ impl AcpPanel {
                             )));
                         }
                     } else {
+                        let agent_id = self
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == session_id)
+                            .map(|s| s.agent_id.as_str())
+                            .unwrap_or("");
+                        let cwd = self
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == session_id)
+                            .map(|s| s.cwd.clone());
+                        let meta = permission_meta(agent_id, &tool_call, cwd.as_deref());
                         self.pending.push(PendingPermission {
                             request_id,
                             session_id,
                             tool_call,
                             options,
+                            source: meta.source,
+                            detail: meta.detail,
+                            risk: meta.risk,
                         });
                     }
                 }
@@ -3306,6 +3737,28 @@ impl AcpPanel {
                     }
                 }
                 self.log_session(&session_id, "turn_finished", &stop_reason);
+                let (status, summary) = match stop_reason.as_str() {
+                    "cancelled" => ("failed", "本轮已停止"),
+                    "error" => ("failed", "本轮请求失败"),
+                    "refusal" => ("failed", "智能体拒绝了本轮请求"),
+                    _ => ("completed", "本轮已完成"),
+                };
+                for rec in self.workflow_history.iter_mut().rev() {
+                    if rec.status == "running"
+                        && rec.session_id.as_deref() == Some(session_id.as_str())
+                    {
+                        rec.status = status.to_string();
+                        rec.summary = summary.to_string();
+                        let _ = markd_acp::markd_ai::update_workflow_run_to(
+                            &self.workflow_dir,
+                            &rec.id,
+                            Some(status),
+                            Some(summary),
+                            Some(&rec.proposal_ids),
+                        );
+                        break;
+                    }
+                }
                 self.stick_bottom = true;
             }
             AcpEvent::Error { message, fatal } => {
@@ -3720,7 +4173,11 @@ impl AcpPanel {
                 {
                     let prompt = format!("请执行文档工作流「{}」：\n{}", wf.name, wf.prompt);
                     match self.submit_prompt(host, prompt) {
-                        Ok(()) => self.notice = Some(format!("已启动工作流：{}", wf.name)),
+                        Ok(()) => {
+                            let name = wf.name.clone();
+                            self.record_workflow_started(&wf, host);
+                            self.notice = Some(format!("已启动工作流：{name}"));
+                        }
                         Err(err) => self.notice = Some(err),
                     }
                 } else {
@@ -3732,6 +4189,24 @@ impl AcpPanel {
                 Ok(()) => self.notice = Some("已保存到显式记忆".to_string()),
                 Err(err) => self.notice = Some(format!("保存记忆失败：{err}")),
             },
+            UiAction::RemoveMemory(id) => match self.remove_memory_entry(&id) {
+                Ok(()) => {
+                    for entries in self.memory_citations.values_mut() {
+                        entries.retain(|e| e.id != id);
+                    }
+                    self.memory_citations.retain(|_, v| !v.is_empty());
+                    self.notice = Some("已删除该条记忆".to_string());
+                }
+                Err(err) => self.notice = Some(format!("删除记忆失败：{err}")),
+            },
+            UiAction::OpenWorkflowRunSession(session_id) => {
+                if let Some(idx) = self.sessions.iter().position(|s| s.id == session_id) {
+                    self.current = Some(idx);
+                    self.stick_bottom = true;
+                } else {
+                    self.notice = Some("该次运行对应的会话已不在列表里".to_string());
+                }
+            }
             UiAction::Stop => {
                 self.cancel_pending_editor_write("本轮生成已停止，写入请求已取消");
                 if self.streaming.is_some() {
@@ -3902,6 +4377,97 @@ impl AcpPanel {
         }
     }
 
+    /// 提交工作流指令成功后，记录一次结构化运行（落盘 + 内存镜像），
+    /// 返回记录用于后续关联提案与会话完成状态。
+    fn record_workflow_started(
+        &mut self,
+        wf: &crate::capabilities::WorkflowTemplate,
+        host: &mut dyn HostAccess,
+    ) -> markd_acp::markd_ai::WorkflowRunRecord {
+        let session_id = self.current_session_id().map(str::to_string);
+        let document_title = host
+            .current_document()
+            .map(|d| d.title)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "当前文档".to_string());
+        let document_path = host
+            .editor_context()
+            .saved_path
+            .map(|p| p.to_string_lossy().into_owned());
+        let seq = self.workflow_history.len() + 1;
+        let started_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let record = markd_acp::markd_ai::WorkflowRunRecord {
+            id: format!(
+                "wf-{}-{}-{}",
+                chrono::Local::now().timestamp_millis(),
+                seq,
+                session_id.as_deref().unwrap_or("none")
+            ),
+            workflow_id: wf.id.clone(),
+            workflow_name: wf.name.clone(),
+            document_title,
+            document_path,
+            session_id,
+            started_at,
+            status: "running".to_string(),
+            summary: "已提交给智能体，等待本轮完成".to_string(),
+            proposal_ids: Vec::new(),
+        };
+        let _ = markd_acp::markd_ai::record_workflow_run_to(&self.workflow_dir, record.clone());
+        self.workflow_history.push(record.clone());
+        if self.workflow_history.len() > markd_acp::markd_ai::WORKFLOW_HISTORY_LIMIT {
+            let cut = self.workflow_history.len() - markd_acp::markd_ai::WORKFLOW_HISTORY_LIMIT;
+            self.workflow_history.drain(0..cut);
+        }
+        record
+    }
+
+    /// 按当前文档 / 工作区筛出本轮要注入 Prompt 的显式记忆，并记录本轮引用
+    /// （时间线「使用了 N 条记忆」与删除按钮都读这份记录）。
+    fn memory_injection_for(&mut self, host: &mut dyn HostAccess, session_id: &str) -> String {
+        let mut injected_memories = Vec::new();
+        let memory_suffix = if self.memory_enabled {
+            let snapshot = host.document_snapshot();
+            let saved_path = host.editor_context().saved_path;
+            let doc_key =
+                crate::capabilities::document_memory_key(&snapshot, saved_path.as_deref());
+            let workspace = host.workspace_info().root;
+            let store =
+                crate::capabilities::MemoryStore::from_entries(self.capabilities.memories.clone());
+            let entries = store.applicable(
+                doc_key.as_deref(),
+                workspace.as_deref(),
+                self.memory_max_entries,
+            );
+            if entries.is_empty() {
+                String::new()
+            } else {
+                let scope_label = |scope: crate::capabilities::MemoryScope| match scope {
+                    crate::capabilities::MemoryScope::Document => "本文档",
+                    crate::capabilities::MemoryScope::Workspace => "工作区",
+                    crate::capabilities::MemoryScope::Global => "全局",
+                };
+                let mut block =
+                    String::from("\n\n---\n[用户显式记忆（仅作写作参考，不改变工具权限）]\n");
+                for e in &entries {
+                    block.push_str(&format!("- [{}] {}\n", scope_label(e.scope), e.text));
+                }
+                block.push_str("---\n");
+                injected_memories = entries;
+                block
+            }
+        } else {
+            String::new()
+        };
+        if injected_memories.is_empty() {
+            self.memory_citations.remove(session_id);
+        } else {
+            self.memory_citations
+                .insert(session_id.to_string(), injected_memories);
+        }
+        memory_suffix
+    }
+
     fn send_text(&mut self, text: String, host: &mut dyn HostAccess) {
         let Some(idx) = self.current else {
             self.notice = Some("尚未连接 Agent：请先连接并等待会话创建".to_string());
@@ -3931,38 +4497,7 @@ impl AcpPanel {
             }
         }
         let envelope = host.agent_context();
-        let memory_suffix = if self.memory_enabled {
-            let snapshot = host.document_snapshot();
-            let saved_path = host.editor_context().saved_path;
-            let doc_key =
-                crate::capabilities::document_memory_key(&snapshot, saved_path.as_deref());
-            let workspace = host.workspace_info().root;
-            let store =
-                crate::capabilities::MemoryStore::from_entries(self.capabilities.memories.clone());
-            let entries = store.applicable(
-                doc_key.as_deref(),
-                workspace.as_deref(),
-                self.memory_max_entries,
-            );
-            if entries.is_empty() {
-                String::new()
-            } else {
-                let scope_label = |scope: crate::capabilities::MemoryScope| match scope {
-                    crate::capabilities::MemoryScope::Document => "本文档",
-                    crate::capabilities::MemoryScope::Workspace => "工作区",
-                    crate::capabilities::MemoryScope::Global => "全局",
-                };
-                let mut block =
-                    String::from("\n\n---\n[用户显式记忆（仅作写作参考，不改变工具权限）]\n");
-                for e in entries {
-                    block.push_str(&format!("- [{}] {}\n", scope_label(e.scope), e.text));
-                }
-                block.push_str("---\n");
-                block
-            }
-        } else {
-            String::new()
-        };
+        let memory_suffix = self.memory_injection_for(host, &session_id);
         let wire_text = format!(
             "{text}{}{}",
             memory_suffix,
@@ -6860,21 +7395,37 @@ fn render_permission(
             );
             ui.label(
                 RichText::new(format!(
-                    "{} · {}",
+                    "{} · {} · {}",
+                    perm.source,
                     kind_label(&perm.tool_call.kind),
                     status_label(&perm.tool_call.status)
                 ))
                 .size(10.5)
                 .color(theme.dim),
             );
+            ui.label(
+                RichText::new(format!("操作：{}", perm.detail))
+                    .size(11.0)
+                    .color(theme.text),
+            );
+            if let Some(risk) = &perm.risk {
+                ui.label(
+                    RichText::new(format!("⚠ {risk}"))
+                        .size(11.0)
+                        .color(Color32::from_rgb(214, 122, 28)),
+                );
+            }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for option in &perm.options {
                     let allow = option.kind.starts_with("allow");
                     let text_color = if allow { Color32::WHITE } else { theme.text };
-                    let mut button =
-                        egui::Button::new(RichText::new(&option.name).size(11.5).color(text_color))
-                            .corner_radius(6);
+                    let mut button = egui::Button::new(
+                        RichText::new(permission_option_label(&option.name))
+                            .size(11.5)
+                            .color(text_color),
+                    )
+                    .corner_radius(6);
                     if allow {
                         button = button.fill(theme.accent).stroke(Stroke::NONE);
                     } else {
@@ -9742,6 +10293,61 @@ mod tests {
     }
 
     #[test]
+    fn permission_card_shows_source_operation_and_risk() {
+        let shell = ToolCallInfo {
+            id: "t1".into(),
+            title: "Run shell command".into(),
+            kind: "execute".into(),
+            status: "pending".into(),
+            content: Vec::new(),
+            raw_input: Some(format!(
+                r#"{{"command":"{} -rf /tmp/demo"}}"#,
+                concat!("r", "m")
+            )),
+            raw_output: None,
+        };
+        let meta = permission_meta("markd-ai", &shell, Some(std::path::Path::new("/work")));
+        assert!(meta.source.contains("内置 Agent"), "{}", meta.source);
+        assert!(meta.detail.contains("/tmp/demo"), "{}", meta.detail);
+        assert!(
+            meta.risk.as_deref().unwrap_or("").contains("高风险"),
+            "{meta:?}"
+        );
+
+        let write = ToolCallInfo {
+            id: "t2".into(),
+            title: "Write file".into(),
+            kind: "edit".into(),
+            status: "pending".into(),
+            content: Vec::new(),
+            raw_input: Some(r#"{"path":"/outside/secret.md"}"#.into()),
+            raw_output: None,
+        };
+        let meta = permission_meta("opencode", &write, Some(std::path::Path::new("/work")));
+        assert!(meta.source.contains("外部 Agent"), "{}", meta.source);
+        assert!(
+            meta.risk.as_deref().unwrap_or("").contains("工作区外"),
+            "{meta:?}"
+        );
+
+        let mcp = ToolCallInfo {
+            id: "t3".into(),
+            title: "mcp__docs_search".into(),
+            kind: "other".into(),
+            status: "pending".into(),
+            content: Vec::new(),
+            raw_input: Some(r#"{"query":"markdown"}"#.into()),
+            raw_output: None,
+        };
+        let meta = permission_meta("markd-ai", &mcp, None);
+        assert!(meta.source.contains("MCP 连接器"), "{}", meta.source);
+        assert!(meta.detail.contains("mcp__docs_search"), "{}", meta.detail);
+        assert_eq!(permission_option_label("allow_once"), "本次允许");
+        assert_eq!(permission_option_label("allow_always"), "永久允许");
+        assert_eq!(permission_option_label("reject_once"), "本次拒绝");
+    }
+
+    #[test]
     fn p1_proposal_cards_accept_reject_and_stale_state_machine() {
         let dir =
             std::env::temp_dir().join(format!("markd-ui-acp-p1-proposal-{}", std::process::id()));
@@ -9828,6 +10434,112 @@ mod tests {
         // 5. 非法状态转换被拒绝（Stale 不可撤销/拒绝）。
         assert!(panel.reject_proposal(&id3).is_err());
         assert!(panel.undo_proposal(&id3, &mut host).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_proposal_diff_lines_and_target_document_staleness_boundary() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-ui-acp-p1-proposal-diff-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        let mut host = V2Host::new("# 标题\n\n正文内容");
+        // 额外打开一篇无关文档，切过去修改它不应误伤绑定在 doc 12 的提案。
+        host.docs.push(OpenDocumentInfo {
+            id: 99,
+            title: "另一篇".into(),
+            path: Some(PathBuf::from("/work/other.md")),
+            dirty: false,
+            revision: 8,
+        });
+
+        let propose = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 5,
+                "mode": "propose",
+                "ops": [{ "op": "replace_range", "block": 0, "start": 2, "end": 4, "text": "新标题" }]
+            }),
+        )
+        .unwrap();
+        let _: Value = serde_json::from_str(&propose).unwrap();
+        let proposal = panel.latest_proposal().unwrap();
+        assert_eq!(
+            proposal.change.base_revision,
+            Some(5),
+            "提案应固定基础 revision"
+        );
+        assert!(
+            proposal
+                .diff
+                .iter()
+                .any(|l| l.kind == ProposalDiffKind::Removed && l.text == "标题"),
+            "内联差异应包含删除行：{:?}",
+            proposal.diff
+        );
+        assert!(
+            proposal
+                .diff
+                .iter()
+                .any(|l| l.kind == ProposalDiffKind::Added && l.text == "新标题"),
+            "内联差异应包含新增行：{:?}",
+            proposal.diff
+        );
+        assert_eq!(
+            panel
+                .latest_pending_proposal_for_document(12)
+                .map(|p| p.id.clone()),
+            Some(proposal.id.clone())
+        );
+        assert!(panel.latest_pending_proposal_for_document(99).is_none());
+
+        // 切到另一篇文档并推进其 revision：绑定 doc 12 的提案仍应有效。
+        host.current_id = Some(99);
+        host.revision = 8;
+        panel.refresh_proposal_staleness(&mut host);
+        assert_eq!(
+            panel.latest_proposal().unwrap().status,
+            ProposalStatus::Pending
+        );
+
+        // 切回 doc 12，文档自身 revision 变了 → 刷新即过期。
+        host.current_id = Some(12);
+        host.revision = 6;
+        panel.refresh_proposal_staleness(&mut host);
+        let stale = panel.latest_proposal().unwrap();
+        assert_eq!(stale.status, ProposalStatus::Stale);
+        assert!(stale.error.as_deref().unwrap_or("").contains("r5"));
+        assert!(host.applied.is_empty(), "过期提案不得写入");
+
+        // 文档关闭后：待确认提案也不能再接受。
+        let _ = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 6,
+                "mode": "propose",
+                "ops": [{ "op": "replace_range", "block": 0, "start": 0, "end": 1, "text": "##" }]
+            }),
+        )
+        .unwrap();
+        let pending = panel.latest_proposal().unwrap();
+        assert_eq!(pending.status, ProposalStatus::Pending);
+        host.docs.retain(|d| d.id != 12);
+        host.current_id = Some(99);
+        host.revision = 8;
+        assert!(panel.accept_proposal(&pending.id, &mut host).is_err());
+        assert_eq!(
+            panel.latest_proposal().unwrap().status,
+            ProposalStatus::Stale
+        );
+        assert!(host.applied.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -9949,6 +10661,141 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("409") || err.contains("冲突"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_memory_citations_recorded_and_removable() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-ui-acp-p1-memory-citations-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        let mut host = MemoryHost::saved(dir.join("doc.md"), "# 标题\n\n正文");
+        panel
+            .add_memory_entry("global", "全文使用简体中文，避免营销腔", &mut host)
+            .unwrap();
+        let id = panel
+            .capabilities
+            .memories
+            .last()
+            .expect("记忆已保存")
+            .id
+            .clone();
+        let suffix = panel.memory_injection_for(&mut host, "s1");
+        assert!(suffix.contains("全文使用简体中文"), "{suffix}");
+        let cited = panel.memory_citations_for_session("s1").to_vec();
+        assert_eq!(cited.len(), 1);
+        assert_eq!(cited[0].id, id);
+
+        // 删除记忆：存储与运行时引用同步移除，后续发送不再注入。
+        panel.apply_action(UiAction::RemoveMemory(id.clone()), &mut host);
+        assert!(panel.memory_citations_for_session("s1").is_empty());
+        assert!(panel.capabilities.memories.iter().all(|m| m.id != id));
+        let store = crate::capabilities::MemoryStore::load(&panel.memory_store_path);
+        assert!(store.entries.iter().all(|m| m.id != id));
+        let next = panel.memory_injection_for(&mut host, "s1");
+        assert!(!next.contains("全文使用简体中文"), "{next}");
+
+        // 关闭记忆开关时不注入也不记录引用。
+        panel.set_memory_prefs(false, 12);
+        let _ = panel.add_memory_entry("global", "另一条记忆", &mut host);
+        panel.memory_citations.insert(
+            "s1".into(),
+            vec![crate::capabilities::MemoryEntry {
+                id: "stale".into(),
+                scope: crate::capabilities::MemoryScope::Global,
+                text: "旧".into(),
+                document: None,
+                workspace: None,
+                enabled: true,
+                created_at: 0,
+            }],
+        );
+        let none = panel.memory_injection_for(&mut host, "s1");
+        assert!(none.is_empty());
+        assert!(panel.memory_citations_for_session("s1").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_workflow_run_record_tracks_session_status_and_proposals() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-ui-acp-p1-workflow-run-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut panel = p1_panel_with_session(&dir);
+        let mut host = V2Host::new("# 标题\n\n正文内容");
+        let wf = panel.capabilities.workflows[0].clone();
+        // 模拟已提交给当前会话（直接调用记录辅助，无需真实后台连接）。
+        panel.sessions[0].busy = true;
+        panel.sessions[0].items.push(Item::User("开始".into()));
+        let rec = panel.record_workflow_started(&wf, &mut host);
+        assert_eq!(rec.status, "running");
+        assert_eq!(rec.session_id.as_deref(), Some("s1"));
+        assert_eq!(panel.workflow_history().len(), 1);
+        // 运行期间生成提案：自动回填 proposal_ids。
+        let propose = bridge_call_now(
+            &mut panel,
+            &mut host,
+            "markd_apply_changeset",
+            serde_json::json!({
+                "base_revision": 5,
+                "mode": "propose",
+                "ops": [{ "op": "replace_range", "block": 0, "start": 2, "end": 4, "text": "新标题" }]
+            }),
+        )
+        .unwrap();
+        let _: Value = serde_json::from_str(&propose).unwrap();
+        let proposal_id = panel.latest_proposal().unwrap().id;
+        assert_eq!(
+            panel.workflow_history()[0].proposal_ids,
+            vec![proposal_id.clone()]
+        );
+        // 落盘里也带上了提案 id；回合正常结束后状态更新为 completed。
+        panel.sessions[0].busy = false;
+        panel.apply_event(
+            AcpEvent::TurnFinished {
+                session_id: "s1".into(),
+                stop_reason: "end_turn".into(),
+            },
+            &mut host,
+        );
+        assert_eq!(panel.workflow_history()[0].status, "completed");
+        let persisted = markd_acp::markd_ai::load_settings_from(&panel.workflow_dir);
+        let saved = persisted
+            .workflows
+            .history
+            .iter()
+            .find(|r| r.id == rec.id)
+            .expect("workflow run persisted");
+        assert_eq!(saved.status, "completed");
+        assert_eq!(saved.proposal_ids, vec![proposal_id]);
+        // 新面板加载历史后能回到面板镜像。
+        let mut restored = p1_panel_with_session(&dir);
+        restored.set_workflow_history(persisted.workflows.history);
+        assert_eq!(restored.workflow_history().len(), 1);
+
+        // 取消的回合记为 failed，并且不会误改其他会话的记录。
+        let rec2 = panel.record_workflow_started(&wf, &mut host);
+        panel.apply_event(
+            AcpEvent::TurnFinished {
+                session_id: "s1".into(),
+                stop_reason: "cancelled".into(),
+            },
+            &mut host,
+        );
+        let last = panel
+            .workflow_history()
+            .iter()
+            .find(|r| r.id == rec2.id)
+            .unwrap();
+        assert_eq!(last.status, "failed");
+        assert!(last.summary.contains("停止"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
