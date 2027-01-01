@@ -1141,6 +1141,11 @@ fn devbox_genuine_reexec_applies_enforcement() {
     if skip_if_enforcement_unavailable() {
         return;
     }
+    // devbox 只对已存在的 /data 施加写入拒绝；无 /data 的环境（如 CI runner）没有需要重执行强制的规则。
+    if !Path::new("/data").exists() {
+        eprintln!("skipping: /data absent, devbox needs no bwrap re-exec");
+        return;
+    }
     let (home, grok, workspace, _ch, _cg, _cw) = fixture_homes("devbox-genuine");
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = Command::new(exe);
