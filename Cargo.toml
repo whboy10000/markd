@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2026.12.31"
+version = "2027.1.1"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 
