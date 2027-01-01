@@ -2177,8 +2177,17 @@ fn cleanup_queue_dir(queue_dir: &Path, max_age: Duration, stats: Option<&UploadQ
         Err(_) => return 0,
     };
     let all_names: HashSet<std::ffi::OsString> = entries.iter().map(|e| e.file_name()).collect();
-    let mut cleaned = 0u64;
-    let mut cleaned_bytes = 0u64;
+
+    // 两阶段：先基于完整目录快照算出每个条目的年龄（读取 sidecar 必须发生在任何删除之前，
+    // 否则文件夹枚举顺序若先删 sidecar，后续 temp 就读不到 enqueued_at 而退回 mtime 而漏删）。
+    struct SweepEntry {
+        path: PathBuf,
+        name: std::ffi::OsString,
+        is_dir: bool,
+        len: u64,
+    }
+    let mut scratch_dirs: Vec<PathBuf> = Vec::new();
+    let mut sweep: Vec<SweepEntry> = Vec::new();
     for entry in &entries {
         let Ok(metadata) = entry.metadata() else {
             continue;
@@ -2187,9 +2196,7 @@ fn cleanup_queue_dir(queue_dir: &Path, max_age: Duration, stats: Option<&UploadQ
         let name = entry.file_name();
         let is_scratch_root = metadata.is_dir() && name == "scratch";
         if is_scratch_root {
-            let (sub_cleaned, sub_bytes) = cleanup_scratch_subdirs(&path, max_age);
-            cleaned += sub_cleaned;
-            cleaned_bytes += sub_bytes;
+            scratch_dirs.push(path);
             continue;
         }
         let age = pair_age(&path, &name, &all_names).unwrap_or_else(|| {
@@ -2202,17 +2209,33 @@ fn cleanup_queue_dir(queue_dir: &Path, max_age: Duration, stats: Option<&UploadQ
         if age <= max_age {
             continue;
         }
-        if metadata.is_dir() {
-            let size = dir_size(&path).unwrap_or(0);
-            if std::fs::remove_dir_all(&path).is_ok() {
+        sweep.push(SweepEntry {
+            path,
+            name,
+            is_dir: metadata.is_dir(),
+            len: metadata.len(),
+        });
+    }
+
+    let mut cleaned = 0u64;
+    let mut cleaned_bytes = 0u64;
+    for scratch_dir in &scratch_dirs {
+        let (sub_cleaned, sub_bytes) = cleanup_scratch_subdirs(scratch_dir, max_age);
+        cleaned += sub_cleaned;
+        cleaned_bytes += sub_bytes;
+    }
+    for entry in sweep {
+        if entry.is_dir {
+            let size = dir_size(&entry.path).unwrap_or(0);
+            if std::fs::remove_dir_all(&entry.path).is_ok() {
                 cleaned += 1;
                 cleaned_bytes += size;
             }
-        } else if std::fs::remove_file(&path).is_ok() {
+        } else if std::fs::remove_file(&entry.path).is_ok() {
             cleaned += 1;
-            cleaned_bytes += metadata.len();
+            cleaned_bytes += entry.len;
             if let Some(stats) = stats
-                && is_mismatched_queue_file(&name, &all_names)
+                && is_mismatched_queue_file(&entry.name, &all_names)
             {
                 stats
                     .cleanup_orphan_mismatched
