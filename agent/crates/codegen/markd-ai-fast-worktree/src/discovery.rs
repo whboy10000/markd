@@ -660,6 +660,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Grove NFS backend; nfs_off stub returns no identities"]
     fn rebuild_nfs_under_managed_roots_is_not_labeled_linked() {
         let tmp = tempfile::TempDir::new().unwrap();
         let grok_home = tmp.path().join("grok");
@@ -732,6 +733,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Grove NFS backend; nfs_off stub returns no identities"]
     fn rebuild_registers_nfs_from_backing_marker() {
         let tmp = tempfile::TempDir::new().unwrap();
         let grok_home = tmp.path().join("grok");
@@ -891,6 +893,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Grove NFS backend; nfs_off stub returns no identities"]
     fn rebuild_scans_xdg_grove_without_grove_data_dir() {
         let mut fx = crate::db::GrokHomeFixture::new();
         let grove = fx.isolate_xdg_grove_data();

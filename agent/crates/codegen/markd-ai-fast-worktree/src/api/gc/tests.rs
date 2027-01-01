@@ -393,6 +393,7 @@ fn effective_max_age_precedence() {
 }
 
 #[test]
+#[ignore = "requires Grove NFS backend; nfs_off stub has no pin sweep"]
 fn run_pass_prunes_orphan_grove_pins_after_grace() {
     markd_ai_test_utils::require_git!();
     use markd_ai_test_utils::git::{git_commit_all, init_git_repo};
