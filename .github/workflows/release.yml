@@ -154,9 +154,9 @@ jobs:
             echo "tag=latest" >> "$GITHUB_OUTPUT"
             echo "rolling=true" >> "$GITHUB_OUTPUT"
           fi
-      # 标签版与滚动 latest 都按「新功能 / Bug 修复 / 其他改进」分类生成发布说明：
-      # 标签版对比上一版本标签；滚动版对比「上一个版本标签 → 当前 master」，
-      # 让 latest 页也能一眼看到最近更新了什么，而不是只有安装包说明。
+      # 标签版与滚动 latest 都按变更类型分类生成发布说明，并列出每条提交的
+      # 短哈希与提交正文详情：标签版对比上一版本标签；滚动版对比「上一个版本标签 → 当前 HEAD」，
+      # 若 HEAD 停在最新版本标签上，则回退到再上一个标签，避免 latest 只显示空的 compare 链接。
       - name: Generate release notes
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -165,71 +165,11 @@ jobs:
           set -euo pipefail
           # 取全量 tag 才能和上一版做对比
           git fetch --tags --force --quiet
-          # 只认版本号形式的标签（2026.11.17.1）；CI 还会创建滚动标签
-          # latest，它会被 v:refname 排到最前，误当成"上一版"导致对比区间为空。
           if [ "$ROLLING" = "true" ]; then
-            # 滚动 latest：上一版本标签 → 当前 master，带完整 Compare 链接。
-            PREV=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+' | head -n 1 || true)
-            if [ -n "$PREV" ]; then
-              RANGE="${PREV}..HEAD"
-              COMPARE="**完整变更**：[${PREV}...${GITHUB_SHA:0:7}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA})"
-            else
-              RANGE=""
-              COMPARE=""
-            fi
+            python3 ./scripts/generate-release-notes.py --rolling --output notes.md
           else
-            PREV=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+' | grep -vxF "$TAG" | head -n 1 || true)
-            if [ -n "$PREV" ]; then
-              RANGE="${PREV}..${TAG}"
-              COMPARE="**完整变更**：[${PREV}...${TAG}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG})"
-            else
-              RANGE="$TAG"
-              COMPARE=""
-            fi
+            python3 ./scripts/generate-release-notes.py --tag "$TAG" --output notes.md
           fi
-
-          FEAT=$(mktemp); FIX=$(mktemp); OTHER=$(mktemp)
-          log_subjects() {
-            if [ -n "$RANGE" ]; then
-              git log "$RANGE" --pretty=format:'%s%n' --no-merges
-            else
-              # 仓库还没有任何版本标签时，滚动版至少展示最近 20 条提交。
-              git log -n 20 HEAD --pretty=format:'%s%n' --no-merges
-            fi
-          }
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            case "$line" in
-              *新增*|*添加*|*支持*|*加入*|*实现*|*增强*|*工具条*|*工具栏*|*菜单*|*feat*|*feature*) echo "- $line" >> "$FEAT" ;;
-              *修复*|*修正*|*解决*|*fix*|*bug*) echo "- $line" >> "$FIX" ;;
-              *) echo "- $line" >> "$OTHER" ;;
-            esac
-          # 结尾补 %n：git log --pretty=format 不带末尾换行，while read 会漏掉
-          # 最后一条提交（通常是区间里最早的那条）。
-          done < <(log_subjects)
-
-          {
-            echo "## 本次更新"
-            echo
-            if [ -s "$FEAT" ]; then
-              echo "### ✨ 新功能"
-              cat "$FEAT"
-              echo
-            fi
-            if [ -s "$FIX" ]; then
-              echo "### 🐛 Bug 修复"
-              cat "$FIX"
-              echo
-            fi
-            if [ -s "$OTHER" ]; then
-              echo "### 🔧 其他改进"
-              cat "$OTHER"
-              echo
-            fi
-            [ -n "$COMPARE" ] && echo "$COMPARE"
-          } > notes.md
-          cat notes.md
-
       - name: Publish rolling latest release
         if: steps.tag.outputs.rolling == 'true'
         env:
