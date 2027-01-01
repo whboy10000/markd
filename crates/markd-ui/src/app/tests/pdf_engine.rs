@@ -121,7 +121,7 @@ fn export_pdf_passes_configured_engine_absolute_path() {
     std::fs::write(
         &pandoc,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf '%%PDF-1.4\\n' > \"$out\"\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pandoc 3.14'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"{}\"\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-o\" ]; then shift; out=\"$1\"; break; fi\n  shift\ndone\nprintf '%%PDF-1.4\\n' > \"$out\"\n",
             args_log.display()
         ),
     )

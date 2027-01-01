@@ -272,7 +272,9 @@ pub(in crate::editor) fn apply_blank_click(
         // 空段落同一口径），否则 9px 的紧凑占位里画不下一整行光标：光标会溢出到
         // 上下两块之间，输入第一个字后空行变成普通段落、整块突然撑开，光标和下方
         // 内容一起跳一截。点亮即展开，光标落在正常段落行中心，落字时版式不变。
-        if matches!(doc.blocks.get(target), Some(Block::Blank { .. })) {
+        // 仅已有空行需要点亮即展开；文末点击新插入的空段落保持紧凑占位，
+        // 紧贴最后一块后面，既能把光标放进去，又不会把新行撑出视口。
+        if !inserted && matches!(doc.blocks.get(target), Some(Block::Blank { .. })) {
             state.enter_blanks.insert(target);
         }
         if inserted {
