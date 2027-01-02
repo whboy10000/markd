@@ -252,6 +252,7 @@ fn ambient_mint_endpoints() -> Vec<String> {
 }
 
 #[test]
+#[ignore = "Markd 已移除上游 grok 登录方式广告，用例不适用"]
 fn expired_external_credential_routes_to_the_provider_login_flow() {
     markd_ai_extra_ca::ensure_default_crypto_provider();
 
