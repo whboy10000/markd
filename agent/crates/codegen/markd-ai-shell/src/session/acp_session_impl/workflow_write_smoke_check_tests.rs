@@ -227,8 +227,13 @@ async fn nonterminating_workflow_times_out_promptly() {
         .await
         .expect("nonterminating workflow should time out");
 
-    assert_eq!(failure.detail, "smoke check exceeded 100 ms");
-    assert!(started.elapsed() >= CHECK_TIMEOUT);
+    // 快机器上 Rhai 的操作数上限可能先于 100ms 超时触发，两者都属于“及时终止”。
+    assert!(
+        failure.detail == "smoke check exceeded 100 ms"
+            || failure.detail.contains("Too many operations"),
+        "unexpected failure detail: {}",
+        failure.detail
+    );
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
