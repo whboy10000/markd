@@ -180,6 +180,20 @@ impl LocalDocRegistry {
         self.mapping(local_path).map(|e| &e.targets)
     }
 
+    /// 按云盘目标与 file_id 反查本地文档路径（用于云盘右键 AI 只作用于本地副本）。
+    pub fn local_path_for_file(&self, provider_id: &str, file_id: &str) -> Option<PathBuf> {
+        for (path, entry) in &self.entries {
+            if entry
+                .targets
+                .values()
+                .any(|t| t.provider_id == provider_id && t.file_id.as_deref() == Some(file_id))
+            {
+                return Some(PathBuf::from(path));
+            }
+        }
+        None
+    }
+
     pub fn has_entries(&self) -> bool {
         !self.entries.is_empty()
     }
@@ -685,7 +699,15 @@ mod tests {
         let mut reg = temp_registry(dir.path());
         reg.observe(&file);
         let hash = sha256_hex(b"v1");
-        reg.record_success(&file, "official", "旧目录", "报告.md", Some("f1".into()), &hash, 10);
+        reg.record_success(
+            &file,
+            "official",
+            "旧目录",
+            "报告.md",
+            Some("f1".into()),
+            &hash,
+            10,
+        );
         assert!(!reg.update_cloud_location("official", "other", "新目录", "报告.md"));
         assert!(reg.update_cloud_location("official", "f1", "项目/新目录", "报告-改名.md"));
 
@@ -743,5 +765,4 @@ mod tests {
         assert_eq!(jobs[0].parent, "");
         assert_eq!(jobs[0].file_id.as_deref(), Some("f-old"));
     }
-
 }

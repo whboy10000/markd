@@ -646,6 +646,7 @@ impl MarkdApp {
                 self.config.last_file = Some(path.to_string_lossy().to_string());
                 self.push_recent(&path);
                 self.refresh_tree();
+                self.update_workspace_index_after_save(&path);
                 // 折叠状态随文档路径一起落盘（覆盖「首次另存为」后才确定路径的情况）。
                 editor::save_folds(&path, &self.doc, &self.editor.folded);
                 // 云盘工作副本：保存后通知同步引擎（开启自动同步时立即上传）。
@@ -737,14 +738,34 @@ impl MarkdApp {
             &self.doc.title(),
             self.theme.kind.is_dark(),
         ) {
-            Ok(_) => self.status = "已导出 HTML".to_string(),
-            Err(e) => self.status = format!("导出失败: {}", e),
+            Ok(_) => {
+                self.status = "已导出 HTML".to_string();
+                self.markd_ai_acp.record_audit(
+                    &markd_acp::audit::event("export", "ok")
+                        .action("html")
+                        .target(
+                            self.doc
+                                .path
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default(),
+                        ),
+                );
+            }
+            Err(e) => {
+                self.status = format!("导出失败: {}", e);
+                self.markd_ai_acp.record_audit(
+                    &markd_acp::audit::event("export", "error")
+                        .action("html")
+                        .error(e.to_string()),
+                );
+            }
         }
         self.maybe_run_pre_export_workflow();
     }
 
-    /// P1：设置里开启「导出前运行文档检查工作流」时，导出后打开 MarkdAI 并自动提交
-    /// 「发布前检查」工作流（不阻塞导出产物生成）。
+    /// P1/P2-C：设置里开启「导出前运行文档检查工作流」时，复用发布前检查执行器
+    /// （本地离线检查 + 结果面板），不再跳转 MarkdAI 手动输入提示词。
     pub(super) fn maybe_run_pre_export_workflow(&mut self) {
         if cfg!(test) {
             return;
@@ -753,17 +774,7 @@ impl MarkdApp {
         if !settings.workflows.run_before_export {
             return;
         }
-        let Some(wf) = markd_ui_acp::capabilities::builtin_workflows()
-            .into_iter()
-            .find(|w| w.id == "prepublish")
-        else {
-            return;
-        };
-        let prompt = format!("请执行文档工作流「{}」：\n{}", wf.name, wf.prompt);
-        self.markd_ai_auto_prompt = Some(prompt.clone());
-        self.markd_ai_input = prompt;
-        self.markd_ai_focus = true;
-        self.open_markd_ai_tab();
+        self.open_export_precheck_for(crate::app::export_ai::ExportPrecheckKind::None);
     }
 
     /// 打开 Pandoc 导出弹窗。格式默认值来自设置页，目录与文件名来自当前文档；
@@ -897,6 +908,11 @@ impl MarkdApp {
             options,
         };
         self.pandoc.start(request, ctx);
+        let mut export_event = markd_acp::audit::event("export", "ok")
+            .action(format.id)
+            .target(target.display().to_string());
+        export_event.source = Some("pandoc".to_string());
+        self.markd_ai_acp.record_audit(&export_event);
         self.status = format!("正在用 Pandoc 导出 {}…", format.label);
     }
 
@@ -1031,6 +1047,12 @@ impl MarkdApp {
         let Some(engine) = engine else {
             self.pdf_browser_prompt = true;
             self.status = crate::pdf::MISSING_BROWSER_MESSAGE.to_string();
+            self.markd_ai_acp.record_audit(
+                &markd_acp::audit::event("export", "error")
+                    .action("pdf")
+                    .target(target.display().to_string())
+                    .error(crate::pdf::MISSING_BROWSER_MESSAGE),
+            );
             ctx.request_repaint();
             return;
         };
@@ -1049,6 +1071,11 @@ impl MarkdApp {
         };
         self.pdf_browser_prompt = false;
         self.pdf.start(request, ctx);
+        let mut export_event = markd_acp::audit::event("export", "ok")
+            .action("pdf")
+            .target(target.display().to_string());
+        export_event.source = Some("browser_print".to_string());
+        self.markd_ai_acp.record_audit(&export_event);
         self.status = "正在生成 PDF…".to_string();
         self.maybe_run_pre_export_workflow();
     }

@@ -2027,6 +2027,16 @@ impl AcpPanel {
                     render_proposal_card(ui, wb, theme, p, actions);
                     ui.add_space(4.0);
                 }
+                Item::WorkspaceProposal(group_id) => {
+                    if let Some(group) = self
+                        .workspace_groups()
+                        .iter()
+                        .find(|g| &g.group_id == group_id)
+                    {
+                        render_workspace_proposal_card(ui, wb, theme, group, actions);
+                    }
+                    ui.add_space(4.0);
+                }
                 other => {
                     render_item(ui, other, theme);
                 }
@@ -2217,6 +2227,22 @@ impl AcpPanel {
                 let mem_count = self.applicable_memory_count(host);
                 if mem_count > 0 {
                     chips.push(format!("记忆 {mem_count} 条"));
+                }
+                // P2-A：工作区索引开启时展示索引规模（缓存 2 秒，避免每帧查库）。
+                let ws_cache_key = egui::Id::new("markd-ai-workspace-index-info");
+                let ws_cached = ctx
+                    .data(|d| d.get_temp::<(f64, crate::host::WorkspaceIndexInfo)>(ws_cache_key));
+                let now_ts = ctx.input(|i| i.time);
+                let ws_info = match ws_cached {
+                    Some((ts, info)) if now_ts - ts < 2.0 => info,
+                    _ => {
+                        let info = host.workspace_index_info();
+                        ctx.data_mut(|d| d.insert_temp(ws_cache_key, (now_ts, info.clone())));
+                        info
+                    }
+                };
+                if ws_info.enabled {
+                    chips.push(format!("工作区 · 已索引 {} 篇", ws_info.indexed_documents));
                 }
                 if let Some(skill) = &active_skill {
                     chips.push(format!("技能：{}", skill.name));
@@ -3428,4 +3454,560 @@ fn render_memory_citations(
             ui.add_space(4.0);
         }
     });
+}
+
+/// P2-B：对话流中的跨文档提案组卡片（路径列表 / 每篇状态 / 跳转审阅窗口）。
+fn render_workspace_proposal_card(
+    ui: &mut egui::Ui,
+    wb: &WbPal,
+    theme: &Theme,
+    group: &WorkspaceProposalGroup,
+    actions: &mut Vec<UiAction>,
+) {
+    let pending = group
+        .items
+        .iter()
+        .filter(|it| it.status == WorkspaceItemStatus::Pending)
+        .count();
+    let conflict = group
+        .items
+        .iter()
+        .filter(|it| {
+            matches!(
+                it.status,
+                WorkspaceItemStatus::Conflict | WorkspaceItemStatus::Missing
+            )
+        })
+        .count();
+    egui::Frame::new()
+        .fill(wb.composer_bg)
+        .stroke(Stroke::new(1.0, wb.composer_border))
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("AI 建议修改 {} 篇文档", group.items.len()))
+                        .strong()
+                        .size(12.0)
+                        .color(wb.text),
+                );
+                let (label, color) = if group.undone {
+                    ("已全部撤销", wb.text_sub)
+                } else if pending == 0 && conflict == 0 {
+                    ("已处理", theme.accent)
+                } else if conflict > 0 {
+                    (
+                        &format!("{pending} 篇待确认 · {conflict} 篇冲突") as &str,
+                        egui::Color32::from_rgb(207, 116, 45),
+                    )
+                } else {
+                    (&format!("{pending} 篇待确认") as &str, theme.accent)
+                };
+                ui.label(RichText::new(label).size(10.5).color(color));
+            });
+            if !group.intent.trim().is_empty() {
+                ui.label(RichText::new(&group.intent).size(11.0).color(wb.text_sub));
+            }
+            for item in &group.items {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("• {}", item.path))
+                            .size(11.0)
+                            .color(wb.text),
+                    );
+                    ui.label(
+                        RichText::new(format!("+{} -{}", item.added_chars, item.deleted_chars))
+                            .size(10.5)
+                            .color(wb.text_sub),
+                    );
+                    ui.label(RichText::new(item.status.label()).size(10.5).color(
+                        match item.status {
+                            WorkspaceItemStatus::Pending => theme.accent,
+                            WorkspaceItemStatus::Conflict | WorkspaceItemStatus::Missing => {
+                                egui::Color32::from_rgb(207, 116, 45)
+                            }
+                            _ => wb.text_sub,
+                        },
+                    ));
+                });
+            }
+            if let Some(msg) = &group.message {
+                ui.label(RichText::new(msg).size(10.5).color(wb.text_sub));
+            }
+            ui.add_space(4.0);
+            let btn = egui::Button::new(RichText::new("审阅全部").size(11.0).color(Color32::WHITE))
+                .fill(theme.accent)
+                .stroke(Stroke::NONE)
+                .corner_radius(egui::CornerRadius::same(6));
+            if ui.add(btn).clicked() {
+                actions.push(UiAction::OpenWorkspaceReview(group.group_id.clone()));
+            }
+        });
+}
+
+enum WorkspaceReviewAction {
+    Select(String),
+    Toggle(String),
+    Accept(String),
+    Reject(String),
+    Regenerate(String),
+    Locate(String),
+    SelectAll,
+    AcceptSelected,
+    RejectAll,
+    UndoAll,
+    Close,
+}
+
+impl AcpPanel {
+    /// P2-B：跨文档提案审阅窗口（路径列表 / 单篇 diff / 勾选应用 / 逐篇接受拒绝 / 批量撤销）。
+    pub fn show_workspace_review_window(
+        &mut self,
+        ctx: &egui::Context,
+        host: &mut dyn HostAccess,
+        theme: &Theme,
+    ) {
+        if !self.workspace_review_open {
+            return;
+        }
+        self.refresh_workspace_proposal_staleness(host);
+        let Some(group) = self.active_workspace_group().cloned() else {
+            self.workspace_review_open = false;
+            return;
+        };
+        let pending_count = group
+            .items
+            .iter()
+            .filter(|it| it.status == WorkspaceItemStatus::Pending)
+            .count();
+        let applied_count = group
+            .items
+            .iter()
+            .filter(|it| it.status == WorkspaceItemStatus::Applied)
+            .count();
+        let selected_id = self
+            .workspace_review_selected
+            .clone()
+            .filter(|id| group.items.iter().any(|it| &it.id == id))
+            .or_else(|| group.items.first().map(|it| it.id.clone()));
+        let mut open = true;
+        let mut actions: Vec<WorkspaceReviewAction> = Vec::new();
+        let card_bg = theme.panel;
+        let border = theme.border;
+        let text_color = theme.text;
+        let dim = theme.dim;
+        let accent = theme.accent;
+        egui::Window::new("审阅跨文档提案")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(860.0)
+            .default_height(540.0)
+            .min_width(680.0)
+            .min_height(420.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("AI 建议修改 {} 篇文档", group.items.len()))
+                            .strong()
+                            .size(14.0)
+                            .color(text_color),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{pending_count} 篇待确认 · {applied_count} 篇已应用"
+                        ))
+                        .size(11.5)
+                        .color(dim),
+                    );
+                });
+                if !group.intent.trim().is_empty() {
+                    ui.label(RichText::new(&group.intent).size(12.0).color(dim));
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            pending_count > 0,
+                            egui::Button::new(RichText::new("全选可应用").size(11.5)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(WorkspaceReviewAction::SelectAll);
+                    }
+                    let apply_btn = egui::Button::new(
+                        RichText::new("应用所选").size(11.5).color(Color32::WHITE),
+                    )
+                    .fill(accent)
+                    .stroke(Stroke::NONE);
+                    if ui
+                        .add_enabled(pending_count > 0, apply_btn)
+                        .on_hover_text("只应用已勾选且无冲突的文档；逐篇提交，部分失败会逐篇报告")
+                        .clicked()
+                    {
+                        actions.push(WorkspaceReviewAction::AcceptSelected);
+                    }
+                    let reject_all = egui::Button::new(RichText::new("全部拒绝").size(11.5));
+                    if ui.add_enabled(pending_count > 0, reject_all).clicked() {
+                        actions.push(WorkspaceReviewAction::RejectAll);
+                    }
+                    let undo_btn = egui::Button::new(RichText::new("撤销全部").size(11.5));
+                    if ui
+                        .add_enabled(applied_count > 0, undo_btn)
+                        .on_hover_text("逆序撤销已应用文档；若某篇之后又被修改会跳过并报告")
+                        .clicked()
+                    {
+                        actions.push(WorkspaceReviewAction::UndoAll);
+                    }
+                    if ui.button(RichText::new("关闭").size(11.5)).clicked() {
+                        actions.push(WorkspaceReviewAction::Close);
+                    }
+                });
+                if let Some(msg) = &group.message {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(msg).size(11.0).color(dim));
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.horizontal_top(|ui| {
+                    // 左侧：路径列表 + 每篇状态 + 勾选。
+                    ui.allocate_ui_with_layout(
+                        vec2(300.0, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("workspace_review_list")
+                                .max_height(390.0)
+                                .show(ui, |ui| {
+                                    for item in &group.items {
+                                        let is_selected =
+                                            selected_id.as_deref() == Some(item.id.as_str());
+                                        egui::Frame::new()
+                                            .fill(if is_selected {
+                                                theme.bg
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if is_selected { accent } else { border },
+                                            ))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(7, 5))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut checked = item.selected;
+                                                    let resp = ui.add_enabled(
+                                                        item.status == WorkspaceItemStatus::Pending,
+                                                        egui::Checkbox::without_text(&mut checked),
+                                                    );
+                                                    if resp.changed() {
+                                                        actions.push(
+                                                            WorkspaceReviewAction::Toggle(
+                                                                item.id.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                    if ui
+                                                        .selectable_label(
+                                                            is_selected,
+                                                            RichText::new(&item.path)
+                                                                .size(11.5)
+                                                                .color(text_color),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        actions.push(
+                                                            WorkspaceReviewAction::Select(
+                                                                item.id.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                });
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "+{} -{} 字 · {}",
+                                                        item.added_chars,
+                                                        item.deleted_chars,
+                                                        item.status.label()
+                                                    ))
+                                                    .size(10.5)
+                                                    .color(match item.status {
+                                                        WorkspaceItemStatus::Conflict
+                                                        | WorkspaceItemStatus::Missing => {
+                                                            Color32::from_rgb(207, 116, 45)
+                                                        }
+                                                        _ => dim,
+                                                    }),
+                                                );
+                                                if let Some(err) = &item.error {
+                                                    ui.label(
+                                                        RichText::new(err)
+                                                            .size(10.0)
+                                                            .color(Color32::from_rgb(207, 116, 45)),
+                                                    );
+                                                }
+                                            });
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                        },
+                    );
+                    ui.separator();
+                    // 右侧：选中项详情 + diff + 逐篇动作。
+                    let selected_item = selected_id
+                        .as_deref()
+                        .and_then(|id| group.items.iter().find(|it| it.id == id))
+                        .or_else(|| group.items.first());
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            if let Some(item) = selected_item {
+                                ui.label(
+                                    RichText::new(&item.title)
+                                        .strong()
+                                        .size(13.0)
+                                        .color(text_color),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · 状态：{}",
+                                        item.path,
+                                        item.status.label()
+                                    ))
+                                    .size(11.0)
+                                    .color(dim),
+                                );
+                                if let Some(err) = &item.error {
+                                    ui.label(
+                                        RichText::new(err)
+                                            .size(11.0)
+                                            .color(Color32::from_rgb(207, 116, 45)),
+                                    );
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    let accept = egui::Button::new(
+                                        RichText::new("接受这一篇")
+                                            .size(11.0)
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(accent)
+                                    .stroke(Stroke::NONE);
+                                    if ui
+                                        .add_enabled(
+                                            item.status == WorkspaceItemStatus::Pending,
+                                            accept,
+                                        )
+                                        .clicked()
+                                    {
+                                        actions
+                                            .push(WorkspaceReviewAction::Accept(item.id.clone()));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            matches!(
+                                                item.status,
+                                                WorkspaceItemStatus::Pending
+                                                    | WorkspaceItemStatus::Conflict
+                                            ),
+                                            egui::Button::new(RichText::new("拒绝").size(11.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions
+                                            .push(WorkspaceReviewAction::Reject(item.id.clone()));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            matches!(
+                                                item.status,
+                                                WorkspaceItemStatus::Pending
+                                                    | WorkspaceItemStatus::Conflict
+                                                    | WorkspaceItemStatus::Missing
+                                            ),
+                                            egui::Button::new(
+                                                RichText::new("重新生成这一篇").size(11.0),
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(WorkspaceReviewAction::Regenerate(
+                                            item.id.clone(),
+                                        ));
+                                    }
+                                    if ui.button(RichText::new("定位").size(11.0)).clicked() {
+                                        actions
+                                            .push(WorkspaceReviewAction::Locate(item.id.clone()));
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                if item.added_chars > 0
+                                    || item.deleted_chars > 0
+                                    || !item.diff.is_empty()
+                                {
+                                    egui::Frame::new()
+                                        .fill(card_bg)
+                                        .stroke(Stroke::new(1.0, border))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::same(6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            egui::ScrollArea::both()
+                                                .id_salt("workspace_review_diff")
+                                                .max_height(340.0)
+                                                .show(ui, |ui| {
+                                                    for line in &item.diff {
+                                                        let (prefix, bg, fg) = match line.kind {
+                                                            ProposalDiffKind::Removed => (
+                                                                "-",
+                                                                Color32::from_rgba_unmultiplied(
+                                                                    220, 70, 70, 30,
+                                                                ),
+                                                                Color32::from_rgb(190, 60, 60),
+                                                            ),
+                                                            ProposalDiffKind::Added => (
+                                                                "+",
+                                                                Color32::from_rgba_unmultiplied(
+                                                                    46, 160, 98, 30,
+                                                                ),
+                                                                Color32::from_rgb(36, 140, 82),
+                                                            ),
+                                                            ProposalDiffKind::Context => {
+                                                                (" ", Color32::TRANSPARENT, dim)
+                                                            }
+                                                        };
+                                                        egui::Frame::new()
+                                                            .fill(bg)
+                                                            .inner_margin(Margin::symmetric(4, 1))
+                                                            .show(ui, |ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format!(
+                                                                            "{prefix} {}",
+                                                                            line.text
+                                                                        ))
+                                                                        .monospace()
+                                                                        .size(11.0)
+                                                                        .color(fg),
+                                                                    )
+                                                                    .selectable(true)
+                                                                    .wrap_mode(
+                                                                        egui::TextWrapMode::Extend,
+                                                                    ),
+                                                                );
+                                                            });
+                                                    }
+                                                });
+                                        });
+                                } else {
+                                    ui.label(
+                                        RichText::new("（该篇暂无可预览差异）")
+                                            .size(11.0)
+                                            .color(dim),
+                                    );
+                                }
+                            } else {
+                                ui.label(RichText::new("没有可审阅的文档").size(12.0).color(dim));
+                            }
+                        },
+                    );
+                });
+            });
+        if !open {
+            self.workspace_review_open = false;
+        }
+        for action in actions {
+            match action {
+                WorkspaceReviewAction::Select(id) => {
+                    self.workspace_review_selected = Some(id);
+                }
+                WorkspaceReviewAction::Toggle(id) => {
+                    let _ = self.toggle_workspace_item_selected(&id);
+                }
+                WorkspaceReviewAction::Accept(id) => {
+                    if let Err(err) = self.accept_workspace_item(&id, host) {
+                        self.notice = Some(format!("应用失败：{err}"));
+                    }
+                    self.workspace_review_selected = Some(id);
+                }
+                WorkspaceReviewAction::Reject(id) => {
+                    if let Err(err) = self.reject_workspace_item(&id) {
+                        self.notice = Some(err);
+                    }
+                }
+                WorkspaceReviewAction::Regenerate(id) => {
+                    if let Err(err) = self.request_workspace_item_regenerate(&id) {
+                        self.notice = Some(err);
+                    }
+                }
+                WorkspaceReviewAction::Locate(id) => {
+                    if let Err(err) = self.locate_workspace_item(&id, host) {
+                        self.notice = Some(format!("定位失败：{err}"));
+                    }
+                }
+                WorkspaceReviewAction::SelectAll => {
+                    if let Some(g) = self
+                        .workspace_groups
+                        .iter_mut()
+                        .find(|g| g.group_id == group.group_id)
+                    {
+                        for item in &mut g.items {
+                            if item.status == WorkspaceItemStatus::Pending {
+                                item.selected = true;
+                            }
+                        }
+                    }
+                }
+                WorkspaceReviewAction::AcceptSelected => {
+                    if let Err(err) = self.accept_selected_workspace_items(&group.group_id, host) {
+                        self.notice = Some(err);
+                    }
+                }
+                WorkspaceReviewAction::RejectAll => {
+                    let ids: Vec<String> = self
+                        .workspace_groups
+                        .iter()
+                        .find(|g| g.group_id == group.group_id)
+                        .map(|g| {
+                            g.items
+                                .iter()
+                                .filter(|it| {
+                                    matches!(
+                                        it.status,
+                                        WorkspaceItemStatus::Pending
+                                            | WorkspaceItemStatus::Conflict
+                                    )
+                                })
+                                .map(|it| it.id.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for id in ids {
+                        let _ = self.reject_workspace_item(&id);
+                    }
+                }
+                WorkspaceReviewAction::UndoAll => {
+                    if let Err(err) = self.undo_workspace_group(&group.group_id, host) {
+                        self.notice = Some(err);
+                    }
+                }
+                WorkspaceReviewAction::Close => {
+                    self.workspace_review_open = false;
+                }
+            }
+        }
+        // 选中项被移除或首次打开时回退到第一项。
+        if self.workspace_review_selected.as_deref().is_none_or(|id| {
+            self.active_workspace_group()
+                .is_some_and(|g| !g.items.iter().any(|it| it.id == id))
+        }) {
+            self.workspace_review_selected = self
+                .active_workspace_group()
+                .and_then(|g| g.items.first().map(|it| it.id.clone()));
+        }
+    }
 }

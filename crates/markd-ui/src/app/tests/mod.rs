@@ -27,6 +27,7 @@ mod harness;
 mod interaction;
 mod media;
 mod misc;
+mod p2;
 mod pandoc_export_dialog;
 mod pdf_engine;
 mod pdf_export_dialog;

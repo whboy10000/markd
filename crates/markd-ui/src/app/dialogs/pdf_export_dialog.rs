@@ -33,6 +33,9 @@ pub(crate) struct PdfExportDialog {
     custom_font: bool,
     #[serde(skip)]
     focused_hf: HeaderFooterField,
+    /// 发布前检查窗口点「继续导出」后，下一帧直接走确认导出流程。
+    #[serde(skip)]
+    pub(crate) confirm_on_next_frame: bool,
 }
 
 impl Default for PdfExportDialog {
@@ -49,6 +52,7 @@ impl Default for PdfExportDialog {
             persist: false,
             custom_font,
             focused_hf: HeaderFooterField::Footer,
+            confirm_on_next_frame: false,
         }
     }
 }
@@ -348,9 +352,10 @@ impl MarkdApp {
             bottom: 18,
         });
         let backdrop = self.pdf_modal_backdrop();
-        let mut confirm = false;
+        let mut confirm = std::mem::take(&mut self.pdf_export_dialog.confirm_on_next_frame);
         let mut cancel = false;
         let mut reset = false;
+        let mut ai_precheck = false;
         let mut browse = false;
         let mut pick_placeholder: Option<&'static str> = None;
         let screen = ctx.content_rect();
@@ -765,6 +770,13 @@ impl MarkdApp {
                     if ui.add(egui::Button::new("恢复默认")).clicked() {
                         reset = true;
                     }
+                    if ui
+                        .add(egui::Button::new("✦ AI 发布前检查"))
+                        .on_hover_text("先做本地检查，不耗 token；可通过 AI 提案修复后再导出")
+                        .clicked()
+                    {
+                        ai_precheck = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if themed_button(ui, ctx, &theme, dark, "开始导出", true) {
                             confirm = true;
@@ -808,6 +820,9 @@ impl MarkdApp {
                 self.pdf_export_dialog.target = path.to_string_lossy().to_string();
                 self.pdf_export_dialog.error.clear();
             }
+        }
+        if ai_precheck {
+            self.open_export_precheck_for(crate::app::export_ai::ExportPrecheckKind::Pdf);
         }
         if confirm {
             let target = self.pdf_export_dialog.target.trim().to_string();

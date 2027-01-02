@@ -13,4 +13,4 @@ pub mod store;
 
 pub use page::{CloudPageAction, cloud_page, tab_upload_dialog, team_space_page};
 pub use settings_panel::CloudSettingsPanel;
-pub use state::{CloudUiEvent, CloudUiState, OfficialAuth};
+pub use state::{CloudAiFileAction, CloudUiEvent, CloudUiState, OfficialAuth};

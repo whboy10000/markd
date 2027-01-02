@@ -289,6 +289,8 @@ pub(super) fn test_app() -> MarkdApp {
         embed_index_at: std::time::Instant::now(),
         acp: markd_ui_acp::AcpPanel::new(),
         markd_ai_acp: markd_ai::new_markd_ai_panel(),
+        workspace_search: Default::default(),
+        export_precheck: Default::default(),
         markd_ai_input: String::new(),
         markd_ai_focus: false,
         markd_ai_settings_draft: None,

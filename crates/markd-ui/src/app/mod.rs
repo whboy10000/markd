@@ -33,6 +33,7 @@ mod context;
 mod dialogs;
 mod document_loading;
 mod emoji_picker;
+mod export_ai;
 mod feedback;
 mod files;
 mod font_color_picker;
@@ -77,6 +78,7 @@ mod toolbar_tip;
 mod ui;
 mod update;
 mod util;
+mod workspace_index_ui;
 
 use self::{graph::*, menu::*, paint::*, util::*};
 pub(super) use dialogs::pandoc_dialog::{PandocExportDialog, engine_kind_from_choice};
@@ -1268,6 +1270,10 @@ pub struct MarkdApp {
     acp: markd_ui_acp::AcpPanel,
     /// MarkdAI 标签页内的自有智能体面板（仅连接内置 `markd-ai`）。
     markd_ai_acp: markd_ui_acp::AcpPanel,
+    /// P2-A 工作区本地检索浮层状态。
+    workspace_search: workspace_index_ui::WorkspaceSearchUi,
+    /// P2-C 导出前发布前检查面板状态。
+    export_precheck: export_ai::ExportPrecheckUi,
     /// MarkdAI 页输入草稿。
     markd_ai_input: String,
     /// MarkdAI 页输入框首次聚焦标记。

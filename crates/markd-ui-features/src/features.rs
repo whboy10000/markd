@@ -31,10 +31,12 @@ pub enum PaletteAiAction {
     ContinueWriting,
     PolishSelection,
     ExplainSelection,
+    WorkspaceSearch,
+    PublishCheck,
 }
 
 impl PaletteAiAction {
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 8] {
         [
             Self::OpenAssistant,
             Self::SummarizeDocument,
@@ -42,6 +44,8 @@ impl PaletteAiAction {
             Self::ContinueWriting,
             Self::PolishSelection,
             Self::ExplainSelection,
+            Self::WorkspaceSearch,
+            Self::PublishCheck,
         ]
     }
 
@@ -53,6 +57,8 @@ impl PaletteAiAction {
             Self::ContinueWriting => "AI：续写当前段落",
             Self::PolishSelection => "AI：润色选中内容",
             Self::ExplainSelection => "AI：解释选中内容",
+            Self::WorkspaceSearch => "AI：在工作区中查找相关笔记",
+            Self::PublishCheck => "AI：发布前检查",
         }
     }
 }

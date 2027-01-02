@@ -29,6 +29,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
+mod agent_terminal;
 mod keys;
 mod layout;
 mod paint;
@@ -37,6 +38,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+pub use self::agent_terminal::{AgentCommandStatus, AgentShellRecord, AgentTerminal};
 use self::keys::*;
 use self::layout::*;
 use self::paint::*;
@@ -120,6 +122,10 @@ pub struct Terminal {
     menu: MenuState,
     rename: Option<RenameState>,
     toast: Option<Toast>,
+    /// P2-C 只读 Agent 终端（展示 ACP Shell 工具事件）。
+    agent: AgentTerminal,
+    /// 顶栏当前是否切到 Agent 终端视图（false = 我的终端）。
+    show_agent: bool,
 }
 
 impl Terminal {
@@ -147,6 +153,8 @@ impl Terminal {
             menu: MenuState::default(),
             rename: None,
             toast: None,
+            agent: AgentTerminal::new(),
+            show_agent: false,
         }
     }
 
@@ -184,7 +192,31 @@ impl Terminal {
         self.open && !self.fills_editor() && matches!(self.dock, Dock::Right)
     }
 
+    /// 只读 Agent 终端模型（主应用把 ACP Shell 事件写入这里）。
+    pub fn agent_terminal_mut(&mut self) -> &mut AgentTerminal {
+        &mut self.agent
+    }
+
+    pub fn agent_terminal(&self) -> &AgentTerminal {
+        &self.agent
+    }
+
+    /// 切换到/离开只读 Agent 终端视图（只影响展示，不影响用户自己的 PTY 会话）。
+    pub fn show_agent_terminal(&mut self, on: bool) {
+        self.show_agent = on;
+        if on {
+            self.open = true;
+            self.collapsed = false;
+            self.agent.mark_seen();
+            self.focus_req = false;
+        }
+    }
+
     fn focus_active(&mut self) {
+        if self.show_agent {
+            self.focus_req = false;
+            return;
+        }
         self.focus_req = true;
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let idx = tab.active_pane.min(tab.panes.len().saturating_sub(1));
@@ -206,6 +238,9 @@ impl Terminal {
 
     pub fn has_focus(&self) -> bool {
         if !self.open || self.collapsed {
+            return false;
+        }
+        if self.show_agent {
             return false;
         }
         if self.find.open || self.rename.is_some() || self.menu.open {
@@ -690,7 +725,13 @@ impl Terminal {
 
         let menu_btn_rect = self.paint_topbar(ui, ctx, &pal, panel_rect, topbar_rect);
         if !self.collapsed {
-            self.paint_body(ui, ctx, &pal, body_rect);
+            if self.show_agent {
+                if self.agent.has_records() || self.show_agent {
+                    self.agent.paint_body(ui, body_rect, theme);
+                }
+            } else {
+                self.paint_body(ui, ctx, &pal, body_rect);
+            }
         }
         self.paint_findbar(ctx, &pal, panel_rect);
         self.paint_menu(ctx, &pal, panel_rect, menu_btn_rect);
@@ -724,15 +765,59 @@ impl Terminal {
         let (split_rect, sep_rect, max_rect, menu_rect, hide_rect, _) =
             Self::toolbar_rects(panel_rect);
         let editor_style = self.in_editor;
-        let strip_left = panel_rect.min.x + 4.0;
+        let mut strip_left = panel_rect.min.x + 4.0;
         let strip_right = split_rect.min.x - 8.0;
+        let mut agent_tab_clicked: Option<bool> = None;
+        if self.agent.has_records() {
+            let sw =
+                Rect::from_min_size(pos2(strip_left, topbar_rect.min.y + 3.0), vec2(150.0, 27.0));
+            agent_terminal::paint_agent_switch(
+                ui,
+                sw,
+                self.show_agent,
+                self.agent.unseen_count(),
+                self.agent.has_running(),
+                pal.text,
+                pal.dim,
+                pal.tab_active,
+            );
+            let left = Rect::from_min_size(sw.min, vec2(sw.width() / 2.0, sw.height()));
+            let right = Rect::from_min_size(
+                pos2(sw.min.x + sw.width() / 2.0, sw.min.y),
+                vec2(sw.width() / 2.0, sw.height()),
+            );
+            let lr = ui.interact(
+                left,
+                egui::Id::unique(("terminal_agent_switch", "mine")),
+                Sense::click(),
+            );
+            let rr = ui.interact(
+                right,
+                egui::Id::unique(("terminal_agent_switch", "agent")),
+                Sense::click(),
+            );
+            if lr.hovered() || rr.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if lr.clicked() {
+                agent_tab_clicked = Some(false);
+            }
+            if rr.clicked() {
+                agent_tab_clicked = Some(true);
+            }
+            strip_left += 156.0;
+        }
 
         // 右侧标签栏模式下，左上角显示「终端」lead。
         if matches!(self.tabs_pos, TabsPos::Right) {
             ui.painter().text(
-                pos2(panel_rect.min.x + 14.0, topbar_rect.center().y - 1.0),
+                pos2(strip_left + 6.0, topbar_rect.center().y - 1.0),
                 Align2::LEFT_CENTER,
-                "终端",
+                if self.show_agent {
+                    "Agent 终端"
+                } else {
+                    "终端"
+                },
                 FontId::new(12.0, FontFamily::Proportional),
                 Color32::from_rgb(114, 120, 132),
             );
@@ -776,6 +861,16 @@ impl Terminal {
             Sense::click(),
         );
 
+        if let Some(on) = agent_tab_clicked {
+            self.show_agent = on;
+            if on {
+                self.open = true;
+                self.collapsed = false;
+                self.agent.mark_seen();
+                self.focus_req = false;
+            }
+            ctx.request_repaint();
+        }
         let hover_hand = |ui: &egui::Ui, r: &egui::Response| {
             if r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -839,7 +934,7 @@ impl Terminal {
             "收起终端面板"
         });
 
-        if split_resp.clicked() {
+        if split_resp.clicked() && !self.show_agent {
             self.menu.open = false;
             self.menu.submenu_open = false;
             self.toggle_split(ctx);

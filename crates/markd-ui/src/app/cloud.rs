@@ -1,7 +1,7 @@
 //! Markd 云盘在 MarkdApp 里的宿主适配：登录态注入、事件轮询、页面跳转与命令。
 
 use super::*;
-use markd_ui_cloud::{CloudUiEvent, OfficialAuth};
+use markd_ui_cloud::{CloudAiFileAction, CloudUiEvent, OfficialAuth};
 
 fn cloud_device_name() -> String {
     std::env::var("HOSTNAME")
@@ -68,8 +68,7 @@ impl MarkdApp {
             ctx.request_repaint();
         }
         // 1.5) 首页「云功能设置」里切换了文档云同步 / 同步间隔：写回配置并持久化
-        if let Some((enabled, auto, interval_secs, sync_folder)) =
-            self.cloud.take_doc_sync_prefs()
+        if let Some((enabled, auto, interval_secs, sync_folder)) = self.cloud.take_doc_sync_prefs()
         {
             self.config.cloud_sync_enabled = enabled;
             self.config.cloud_auto_sync = auto;
@@ -98,6 +97,28 @@ impl MarkdApp {
         }
         for ev in events {
             match ev {
+                CloudUiEvent::AiFile {
+                    path,
+                    name,
+                    file_id,
+                    action,
+                } => {
+                    // 云盘右键 AI 只作用于本地已校验的副本：打开本地文档后再发指令。
+                    self.open_file(path.clone());
+                    let prompt = match action {
+                        CloudAiFileAction::Summarize => format!(
+                            "请总结本地文档《{name}》的核心要点，按 3–6 条列出，并说明文档结构；只做回答，不要修改文档或自动写回云盘。"
+                        ),
+                        CloudAiFileAction::OrganizeTitleAndTags => format!(
+                            "请整理本地文档《{name}》的标题与标签：优化标题层级与措辞，并在 Front Matter 中补充/规范 `tags` 字段（保留已有有效标签，使用简洁的短标签）。必须通过 markd_apply_changeset（mode=propose）提交变更提案，由用户接受并保存后走现有云同步；不要直接覆盖全文，不要直接上传或修改云端。"
+                        ),
+                    };
+                    self.launch_markd_ai_prompt(prompt);
+                    let event = markd_acp::audit::event("cloud", "ok")
+                        .action(action.action_key())
+                        .target(format!("{file_id} {name}"));
+                    self.markd_ai_acp.record_audit(&event);
+                }
                 CloudUiEvent::OpenRequested {
                     path, from_cache, ..
                 } => {

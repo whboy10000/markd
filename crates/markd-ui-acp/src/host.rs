@@ -31,6 +31,8 @@ pub const HOST_TOOL_NAMES: &[&str] = &[
     "markd_save_document",
     "markd_insert_component",
     "markd_get_workspace_info",
+    "markd_workspace_search",
+    "markd_apply_workspace_changeset",
     "markd_undo_last_change",
 ];
 
@@ -194,7 +196,53 @@ pub struct WorkspaceInfo {
     pub is_git: bool,
     pub git_branch: Option<String>,
     pub git_dirty: Option<bool>,
+    pub recent_files: Vec<WorkspaceRecentFile>,
+    pub index: WorkspaceIndexInfo,
     pub open_documents: Vec<OpenDocumentInfo>,
+}
+
+/// 工作区最近修改的 Markdown 文件摘要（`markd_get_workspace_info`）。
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct WorkspaceRecentFile {
+    pub path: String,
+    pub title: String,
+    pub updated_at: String,
+}
+
+/// 本地工作区索引状态（`markd_get_workspace_info`）。
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct WorkspaceIndexInfo {
+    pub supported: bool,
+    pub enabled: bool,
+    /// off / building / ready / stale / error
+    pub status: String,
+    pub indexed_documents: usize,
+    pub last_indexed_at: Option<String>,
+    pub size_bytes: u64,
+}
+
+/// 一条工作区检索命中（`markd_workspace_search`）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkspaceSearchHit {
+    pub path: String,
+    pub title: String,
+    pub heading: String,
+    pub line: usize,
+    pub char_start: usize,
+    pub snippet: String,
+    pub score: f64,
+    pub updated_at: String,
+}
+
+/// `markd_workspace_search` 的完整返回。
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct WorkspaceSearchResult {
+    pub ok: bool,
+    pub enabled: bool,
+    pub indexed_documents: usize,
+    pub last_indexed_at: Option<String>,
+    pub hits: Vec<WorkspaceSearchHit>,
+    pub truncated: bool,
 }
 
 /// 插入结构化组件的请求（`markd_insert_component`）。
@@ -224,6 +272,7 @@ pub struct HostFeatures {
     pub proposals: bool,
     pub block_read: bool,
     pub workspace_search: bool,
+    pub workspace_changesets: bool,
     pub terminal: bool,
     pub export: bool,
     pub cloud: bool,
@@ -261,6 +310,8 @@ impl HostCapabilities {
                 changesets: true,
                 proposals: true,
                 block_read: true,
+                workspace_search: true,
+                workspace_changesets: true,
                 terminal: true,
                 ..HostFeatures::default()
             },
@@ -355,6 +406,111 @@ impl ChangeSet {
             _ => None,
         })
     }
+}
+
+/// 工作区级提案中的单篇文档变更（P2-B）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DocumentChangeSet {
+    /// 打开文档用 selector（id/标题/文件名/路径）；未打开文档用工作区相对路径。
+    pub target_document: String,
+    /// 打开文档的基线 revision；磁盘未打开文档可省略。
+    #[serde(default)]
+    pub base_revision: Option<u64>,
+    /// 提案创建时的基线源码哈希（由宿主 propose 填充并用于应用前复核）。
+    #[serde(default)]
+    pub base_hash: Option<String>,
+    pub ops: Vec<ChangeOp>,
+}
+
+/// 一次工作区级请求（P2-B，跨文档强制只允许 propose）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceChangeSet {
+    #[serde(default)]
+    pub intent: String,
+    pub changes: Vec<DocumentChangeSet>,
+}
+
+/// 工作区提案里的单篇预览（附带旧/新源码仅供本地审阅窗口生成 diff，不序列化给模型）。
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspacePreviewItem {
+    pub proposal_id: String,
+    pub target_document: String,
+    pub document_id: Option<u64>,
+    pub title: String,
+    /// 工作区相对路径（使用 `/` 分隔）。
+    pub path: String,
+    /// 规范化后的绝对路径（磁盘文档应用/撤销用）。
+    pub resolved_path: Option<String>,
+    pub base_revision: u64,
+    pub base_hash: String,
+    pub added_chars: usize,
+    pub deleted_chars: usize,
+    pub preview: ChangePreview,
+    pub error: Option<String>,
+    #[serde(skip)]
+    pub old_source: String,
+    #[serde(skip)]
+    pub new_source: String,
+}
+
+/// 工作区提案摘要统计。
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct WorkspaceSummary {
+    pub documents: usize,
+    pub added: usize,
+    pub deleted: usize,
+    pub conflicts: usize,
+}
+
+/// `markd_apply_workspace_changeset` 在 propose 模式下的返回。
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspacePreview {
+    pub ok: bool,
+    pub group_id: String,
+    pub mode: String,
+    pub intent: String,
+    pub created_at: String,
+    pub items: Vec<WorkspacePreviewItem>,
+    pub summary: WorkspaceSummary,
+}
+
+/// 单篇工作区变更应用结果。
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceChangeItemResult {
+    pub target_document: String,
+    pub path: String,
+    pub document_id: Option<u64>,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub revision: u64,
+    pub source_hash: String,
+    pub added_chars: usize,
+    pub deleted_chars: usize,
+    pub result: Option<ChangeResult>,
+}
+
+/// 工作区变更批量应用结果（逐篇报告，部分失败不回滚已成功项）。
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceChangeResult {
+    pub ok: bool,
+    pub results: Vec<WorkspaceChangeItemResult>,
+    pub summary: WorkspaceSummary,
+}
+
+/// 批量撤销中被跳过的文档。
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct WorkspaceUndoSkip {
+    pub path: String,
+    pub reason: String,
+}
+
+/// 工作区提案组批量撤销结果。
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct WorkspaceUndoResult {
+    pub ok: bool,
+    pub restored: Vec<String>,
+    pub skipped: Vec<WorkspaceUndoSkip>,
+    pub message: String,
 }
 
 /// 单条变更的差异摘要。
@@ -853,6 +1009,60 @@ pub trait HostAccess {
             open_documents: self.open_documents(),
             ..WorkspaceInfo::default()
         }
+    }
+
+    /// 当前工作区索引状态（P2-A，供上下文条轻量展示，不扫描文件系统）。
+    fn workspace_index_info(&mut self) -> WorkspaceIndexInfo {
+        WorkspaceIndexInfo {
+            supported: true,
+            enabled: false,
+            status: "off".into(),
+            ..WorkspaceIndexInfo::default()
+        }
+    }
+
+    /// 检索本地工作区索引（P2-A）。索引未启用时必须返回可读错误，
+    /// 不得静默退化为全盘扫描。
+    fn workspace_search(
+        &mut self,
+        _query: &str,
+        _limit: usize,
+        _path_glob: Option<&str>,
+        _tag: Option<&str>,
+    ) -> Result<WorkspaceSearchResult, String> {
+        Err("WORKSPACE_INDEX_DISABLED: 当前宿主未启用或暂不支持本地工作区索引".to_string())
+    }
+
+    /// 预检工作区级多文档提案（P2-B）。默认宿主不支持，返回可读错误。
+    fn propose_workspace_change_set(
+        &mut self,
+        _change: &WorkspaceChangeSet,
+    ) -> Result<WorkspacePreview, String> {
+        Err(
+            "当前宿主不支持跨文档工作区提案，请升级 Markd 或改用单文档 markd_apply_changeset"
+                .into(),
+        )
+    }
+
+    /// 应用工作区级变更（由用户逐篇确认后调用；逐篇报告，不回滚已成功项）。
+    fn apply_workspace_change_set(
+        &mut self,
+        _change: &WorkspaceChangeSet,
+    ) -> Result<WorkspaceChangeResult, String> {
+        Err(
+            "当前宿主不支持跨文档工作区写入，请升级 Markd 或改用单文档 markd_apply_changeset"
+                .into(),
+        )
+    }
+
+    /// 接受工作区提案中的单篇（默认不支持）。
+    fn accept_proposal_item(&mut self, _proposal_id: &str) -> Result<ChangeResult, String> {
+        Err("当前宿主不支持按篇接受工作区提案".into())
+    }
+
+    /// 撤销整个工作区提案组（逆序校验，被改动的文档跳过并报告）。
+    fn undo_workspace_group(&mut self, _group_id: &str) -> Result<WorkspaceUndoResult, String> {
+        Err("当前宿主不支持批量撤销工作区提案".into())
     }
 
     /// 撤销最近一次 Agent 写入批次（P1 变更卡片「撤销本次修改」）。

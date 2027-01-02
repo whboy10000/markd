@@ -46,6 +46,8 @@ pub struct MarkdAiSettings {
     pub mcp: McpSettings,
     /// 文档工作流设置（P1）。
     pub workflows: WorkflowSettings,
+    /// 本地工作区索引设置（P2-A，默认关闭）。
+    pub workspace_index: WorkspaceIndexSettings,
 }
 
 /// 写作与审阅偏好。
@@ -161,6 +163,38 @@ impl Default for McpServerSettings {
 #[serde(default)]
 pub struct McpSettings {
     pub servers: Vec<McpServerSettings>,
+}
+
+/// 本地工作区索引设置（P2-A）。
+///
+/// 每个工作区单独启用，默认全部关闭；索引文件放在用户目录，不写工作区。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkspaceIndexSettings {
+    /// 已启用索引的工作区根目录（规范化后的路径字符串）。
+    pub enabled_roots: Vec<String>,
+    /// 用户排除的路径模式（gitignore 风格的 glob，例如 `私密/**`）。
+    pub excluded: Vec<String>,
+}
+
+impl WorkspaceIndexSettings {
+    fn normalized_root(root: &std::path::Path) -> String {
+        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        canonical.display().to_string()
+    }
+
+    pub fn is_enabled_for(&self, root: &std::path::Path) -> bool {
+        let root = Self::normalized_root(root);
+        self.enabled_roots.iter().any(|r| r == &root)
+    }
+
+    pub fn set_enabled_for(&mut self, root: &std::path::Path, enabled: bool) {
+        let root = Self::normalized_root(root);
+        self.enabled_roots.retain(|r| r != &root);
+        if enabled {
+            self.enabled_roots.push(root);
+        }
+    }
 }
 
 /// 一次文档工作流的运行记录。
@@ -285,6 +319,7 @@ impl Default for MarkdAiSettings {
             memory: MemorySettings::default(),
             mcp: McpSettings::default(),
             workflows: WorkflowSettings::default(),
+            workspace_index: WorkspaceIndexSettings::default(),
         }
     }
 }
@@ -313,6 +348,7 @@ pub fn provider_presets() -> Vec<(&'static str, &'static str, MarkdAiSettings)> 
         memory: MemorySettings::default(),
         mcp: McpSettings::default(),
         workflows: WorkflowSettings::default(),
+        workspace_index: WorkspaceIndexSettings::default(),
     };
     vec![
         (

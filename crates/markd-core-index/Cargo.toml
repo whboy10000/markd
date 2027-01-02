@@ -1,0 +1,18 @@
+[package]
+name = "markd-core-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 本地工作区 Markdown 索引与检索（SQLite FTS5，默认关闭，可清除）"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+ignore.workspace = true
+globset.workspace = true
+markd-core-ast.workspace = true
+
+[lints]
+workspace = true

@@ -435,6 +435,35 @@ pub struct Document {
     /// 全部块统计量的增量总和，`stats()` 直接 O(1) 返回，
     /// 不再每帧沿 24 万块求和（视图每帧都要取行号总数）。
     btotal: BlockStat,
+    /// 原始源码里未闭合代码围栏的起始行号（1-based；解析器会补齐合成闭合行，
+    /// 必须在解析前从原始文本记录，供发布前检查使用）。
+    unclosed_fence_line: Option<usize>,
+}
+
+/// 扫描原始 Markdown，返回未闭合围栏的起始行号（1-based）。
+fn scan_unclosed_fence_line(src: &str) -> Option<usize> {
+    let mut open: Option<(char, usize, usize)> = None;
+    for (idx, line) in src.split('\n').enumerate() {
+        let t = line.trim_start();
+        let mut fc = '\0';
+        let mut count = 0usize;
+        for ch in ['`', '~'] {
+            let needle = ch.to_string().repeat(3);
+            if t.starts_with(&needle) {
+                fc = ch;
+                count = t.chars().take_while(|c| *c == ch).count();
+                break;
+            }
+        }
+        if let Some((marker, n, _line_no)) = open {
+            if fc == marker && count >= n && t[count..].trim().is_empty() {
+                open = None;
+            }
+        } else if fc != '\0' {
+            open = Some((fc, count, idx + 1));
+        }
+    }
+    open.map(|(_, _, line)| line)
 }
 
 /// 一组里最多攒多少条编辑：超过就先闭合，避免「一次 Ctrl+Z 回放十万步」。
@@ -475,11 +504,13 @@ impl Document {
             changes: Vec::new(),
             bstats,
             btotal,
+            unclosed_fence_line: None,
         })
     }
 
     /// 打开文件专用入口：接管读到的字符串，大文档不再额外复制全文。
     pub fn open(text: String, path: Option<PathBuf>) -> Self {
+        let unclosed_fence_line = scan_unclosed_fence_line(&text);
         let blocks = ast::parse_auto_owned(text);
         let bstats = build_stats(&blocks);
         let btotal = sum_stats(&bstats);
@@ -496,6 +527,7 @@ impl Document {
             changes: Vec::new(),
             bstats,
             btotal,
+            unclosed_fence_line,
         }
     }
 
@@ -517,7 +549,13 @@ impl Document {
             changes: Vec::new(),
             bstats,
             btotal,
+            unclosed_fence_line: scan_unclosed_fence_line(text),
         }
+    }
+
+    /// 原始源码中未闭合代码围栏的起始行号（1-based）。
+    pub fn unclosed_fence_line(&self) -> Option<usize> {
+        self.unclosed_fence_line
     }
 
     /// 快开模式下块源码共享原文、行内树尚未构建；块真正进入视口时才补这一块。
@@ -718,6 +756,7 @@ impl Document {
         let old = self.srcs();
         let old_ids = self.block_ids.clone();
         self.blocks = ast::parse(s);
+        self.unclosed_fence_line = scan_unclosed_fence_line(s);
         let new = self.srcs();
         self.block_ids = map_region_ids(&old_ids, &old, &new);
         self.touch(Change::Rebuild);

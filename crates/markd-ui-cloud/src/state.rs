@@ -57,9 +57,34 @@ pub enum TabUploadState {
     },
 }
 
+/// 云盘右键 AI 动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudAiFileAction {
+    /// AI 总结：只在 MarkdAI 展示，不自动写回云端。
+    Summarize,
+    /// AI 整理标题与标签：走文档提案 → 接受保存 → 现有同步。
+    OrganizeTitleAndTags,
+}
+
+impl CloudAiFileAction {
+    pub fn action_key(self) -> &'static str {
+        match self {
+            CloudAiFileAction::Summarize => "ai_summary",
+            CloudAiFileAction::OrganizeTitleAndTags => "ai_organize",
+        }
+    }
+}
+
 /// 主应用需要响应的事件（`poll` 的返回值）。
 #[derive(Clone, Debug)]
 pub enum CloudUiEvent {
+    /// 云盘右键 AI：本地副本已校验与云端一致，主应用据此打开本地文档并发送 AI 指令。
+    AiFile {
+        path: PathBuf,
+        name: String,
+        file_id: String,
+        action: CloudAiFileAction,
+    },
     /// 秒开完成：把该本地工作副本路径交给主应用打开成标签页。
     OpenRequested {
         path: PathBuf,
@@ -238,7 +263,6 @@ pub struct ShareSpaceUi {
     pub invite_link: Option<String>,
     pub invite_token_input: String,
 }
-
 
 /// 一条传输 / 后台任务。
 #[derive(Clone, Debug)]
@@ -613,6 +637,8 @@ pub struct CloudUiState {
     local_sync_last_scan_ms: i64,
     /// 上一次看到的各链接同步时间，用来判断是否完成了新一轮同步。
     folder_seen_sync: HashMap<String, i64>,
+    /// 云盘右键 AI 待主应用消费的事件。
+    pending_cloud_ai: Vec<CloudUiEvent>,
     /// 标签页小云按钮的上传状态（按标签页 uid 索引）。
     pub tab_upload: HashMap<u64, TabUploadState>,
 
@@ -793,11 +819,10 @@ impl CloudUiState {
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
-        let recent: Vec<RecentEntry> =
-            std::fs::read_to_string(paths.root().join("recent.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
+        let recent: Vec<RecentEntry> = std::fs::read_to_string(paths.root().join("recent.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let mut me = Self {
             paths,
             device_id,
@@ -892,6 +917,7 @@ impl CloudUiState {
             pending_local_uploads: HashMap::new(),
             local_sync_last_scan_ms: 0,
             folder_seen_sync: HashMap::new(),
+            pending_cloud_ai: Vec::new(),
             tab_upload: HashMap::new(),
             cloud_scope: CloudScope::Files,
             filter_kind: 0,
@@ -1901,7 +1927,8 @@ impl CloudUiState {
     pub fn submit_share_create(&mut self) {
         let file_id = self.share_space.share_file_id.trim().to_string();
         if file_id.is_empty() {
-            self.share_space.error = Some("请先填写要分享的文件 ID（可从文件右键「分享」进入）".into());
+            self.share_space.error =
+                Some("请先填写要分享的文件 ID（可从文件右键「分享」进入）".into());
             return;
         }
         let mut req = serde_json::json!({
@@ -2280,7 +2307,9 @@ impl CloudUiState {
         }
         self.refresh_listing();
         // 每次刷新同时探测云目录状态：云端已经初始化过时恢复「就绪」，不再误报未初始化。
-        self.send(CloudRequest::InspectWorkspace { provider_id: pid.clone() });
+        self.send(CloudRequest::InspectWorkspace {
+            provider_id: pid.clone(),
+        });
         self.send(CloudRequest::ListAll {
             provider_id: pid.clone(),
         });
@@ -2784,10 +2813,7 @@ impl CloudUiState {
                 }),
             }
         } else {
-            self.last_notice = Some(format!(
-                "正在{verb} {} 项到{target_label}…",
-                items.len()
-            ));
+            self.last_notice = Some(format!("正在{verb} {} 项到{target_label}…", items.len()));
             self.send(CloudRequest::BatchOperate {
                 provider_id: pid.clone(),
                 op,
@@ -3014,9 +3040,8 @@ impl CloudUiState {
     }
 
     pub fn record_recent(&mut self, provider_id: &str, meta: &CloudFileMeta) {
-        self.recent.retain(|r| {
-            !(r.provider_id == provider_id && r.file_id == meta.file_id)
-        });
+        self.recent
+            .retain(|r| !(r.provider_id == provider_id && r.file_id == meta.file_id));
         self.recent.insert(
             0,
             RecentEntry {
@@ -3047,9 +3072,7 @@ impl CloudUiState {
             .get(self.active_id())
             .cloned()
             .unwrap_or_default();
-        ids.iter()
-            .filter_map(|id| self.meta_by_id(id))
-            .collect()
+        ids.iter().filter_map(|id| self.meta_by_id(id)).collect()
     }
 
     /// 最近访问视图用的元数据列表（当前云盘，按时间倒序）。
@@ -3254,11 +3277,13 @@ impl CloudUiState {
     }
 
     pub fn finish_transfer(&mut self, kind: &str, ok: bool, detail: Option<String>) {
-        if let Some(t) = self
-            .transfers
-            .iter_mut()
-            .find(|t| t.kind == kind && matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued))
-        {
+        if let Some(t) = self.transfers.iter_mut().find(|t| {
+            t.kind == kind
+                && matches!(
+                    t.state,
+                    TransferTaskState::Running | TransferTaskState::Queued
+                )
+        }) {
             t.state = if ok {
                 TransferTaskState::Done
             } else {
@@ -3272,13 +3297,17 @@ impl CloudUiState {
 
     pub fn clear_finished_transfers(&mut self) {
         self.transfers.retain(|t| {
-            matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued)
+            matches!(
+                t.state,
+                TransferTaskState::Running | TransferTaskState::Queued
+            )
         });
     }
 
     /// 同步到本地的进度更新（`Progress` 事件）。
     pub fn update_download_progress(&mut self, file_id: &str, downloaded: u64, total: Option<u64>) {
-        self.progress.insert(file_id.to_string(), (downloaded, total));
+        self.progress
+            .insert(file_id.to_string(), (downloaded, total));
     }
 
     // ── 冲突中心 ────────────────────────────────────────────────────
@@ -3466,12 +3495,68 @@ impl CloudUiState {
         self.file_id_for_path(path).map(|(_, f)| f)
     }
 
+    /// 云盘右键 AI：仅对本地已打开/已缓存的 Markdown 副本生效；先校验与云端一致，
+    /// 本地落后或冲突时提示先同步，不直接修改云端。返回事件并排队交给主应用。
+    pub fn request_ai_file_action(
+        &mut self,
+        file_id: &str,
+        name: &str,
+        action: CloudAiFileAction,
+    ) -> Option<CloudUiEvent> {
+        if !is_markdown_name(name) {
+            self.last_notice = Some("AI 功能仅支持 Markdown 文档".to_string());
+            return None;
+        }
+        let pid = self.active_id().to_string();
+        let meta = self
+            .files
+            .iter()
+            .chain(self.all_files.iter())
+            .find(|f| f.file_id == file_id)
+            .cloned();
+        let local = self
+            .local_docs
+            .local_path_for_file(&pid, file_id)
+            .filter(|p| p.exists())
+            .or_else(|| {
+                let p = self.paths.work_file(&pid, file_id, name);
+                p.exists().then_some(p)
+            });
+        let Some(path) = local else {
+            self.last_notice = Some(
+                "该文件还没有本地已打开或已缓存的副本：请先打开或同步到本地后再用 AI".to_string(),
+            );
+            return None;
+        };
+        if let Some(meta) = &meta {
+            let disk = std::fs::read(&path).ok();
+            let same = disk
+                .as_ref()
+                .map(|d| markd_core_cloud::paths::sha256_hex(d) == meta.hash)
+                .unwrap_or(false);
+            if !meta.hash.is_empty() && !same {
+                self.last_notice =
+                    Some("本地副本与云端版本不一致，请先同步后再使用 AI 整理".to_string());
+                return None;
+            }
+        }
+        let ev = CloudUiEvent::AiFile {
+            path,
+            name: name.to_string(),
+            file_id: file_id.to_string(),
+            action,
+        };
+        self.pending_cloud_ai.push(ev.clone());
+        self.last_notice = Some(format!("已为「{name}」准备 AI 指令…"));
+        Some(ev)
+    }
+
     // ── 事件 ──────────────────────────────────────────────────────────
 
     /// 每帧调用：消化后台事件、同步 providers.json，返回需要主应用响应的事件。
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<CloudUiEvent> {
         self.sync_providers_from_store();
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.pending_cloud_ai);
         let mut n = 0;
         loop {
             let ev = match self.handle.as_ref().and_then(|h| h.try_recv()) {
@@ -3588,7 +3673,10 @@ impl CloudUiState {
                     if let Some(t) = self.transfers.iter_mut().find(|t| {
                         t.kind == "下载"
                             && t.title.contains("下载")
-                            && matches!(t.state, TransferTaskState::Running | TransferTaskState::Queued)
+                            && matches!(
+                                t.state,
+                                TransferTaskState::Running | TransferTaskState::Queued
+                            )
                     }) {
                         t.progress = total.map(|tot| (downloaded, tot.max(downloaded)));
                     }
@@ -3597,7 +3685,11 @@ impl CloudUiState {
                     }
                 }
             }
-            CloudEvent::ApiResult { provider_id, op, data } => {
+            CloudEvent::ApiResult {
+                provider_id,
+                op,
+                data,
+            } => {
                 if provider_id == OFFICIAL_PROVIDER_ID || provider_id == self.active_id() {
                     let ui = &mut self.share_space;
                     match op.as_str() {
@@ -3669,8 +3761,14 @@ impl CloudUiState {
                             }
                             self.share_space_call("space_list", serde_json::json!({}));
                             if let Some(sid) = self.share_space.space_id.clone() {
-                                self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
-                                self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+                                self.share_space_call(
+                                    "space_members",
+                                    serde_json::json!({"space_id": sid}),
+                                );
+                                self.share_space_call(
+                                    "space_invite_list",
+                                    serde_json::json!({"space_id": sid}),
+                                );
                             }
                         }
                         "space_members" => {
@@ -3687,7 +3785,10 @@ impl CloudUiState {
                                 "成员已移除".into()
                             });
                             if let Some(sid) = ui.space_id.clone() {
-                                self.share_space_call("space_members", serde_json::json!({"space_id": sid}));
+                                self.share_space_call(
+                                    "space_members",
+                                    serde_json::json!({"space_id": sid}),
+                                );
                             }
                         }
                         "space_invite_list" => {
@@ -3712,13 +3813,19 @@ impl CloudUiState {
                                 ui.notice = Some("邀请链接已创建".into());
                             }
                             if let Some(sid) = ui.space_id.clone() {
-                                self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+                                self.share_space_call(
+                                    "space_invite_list",
+                                    serde_json::json!({"space_id": sid}),
+                                );
                             }
                         }
                         "space_invite_revoke" => {
                             ui.notice = Some("邀请已撤销".into());
                             if let Some(sid) = ui.space_id.clone() {
-                                self.share_space_call("space_invite_list", serde_json::json!({"space_id": sid}));
+                                self.share_space_call(
+                                    "space_invite_list",
+                                    serde_json::json!({"space_id": sid}),
+                                );
                             }
                         }
                         "space_invite_accept" => {
@@ -3738,7 +3845,11 @@ impl CloudUiState {
                     }
                 }
             }
-            CloudEvent::ApiError { provider_id, op, message } => {
+            CloudEvent::ApiError {
+                provider_id,
+                op,
+                message,
+            } => {
                 if provider_id == OFFICIAL_PROVIDER_ID || provider_id == self.active_id() {
                     let msg = friendly_cloud_error(&message);
                     self.share_space.loading = false;
@@ -3873,7 +3984,10 @@ impl CloudUiState {
                     self.finish_transfer(
                         "上传",
                         failed.is_empty(),
-                        Some(format!("上传 {uploaded}，跳过 {skipped}，失败 {}", failed.len())),
+                        Some(format!(
+                            "上传 {uploaded}，跳过 {skipped}，失败 {}",
+                            failed.len()
+                        )),
                     );
                     self.refresh();
                     let target = self
@@ -4204,10 +4318,7 @@ impl CloudUiState {
                         format!(
                             "{verb} {succeeded} 项，失败 {} 项：{}",
                             failed.len(),
-                            failed
-                                .first()
-                                .map(|(_, e)| e.clone())
-                                .unwrap_or_default()
+                            failed.first().map(|(_, e)| e.clone()).unwrap_or_default()
                         )
                     };
                     self.finish_transfer(kind, ok, Some(detail.clone()));
@@ -5296,12 +5407,17 @@ mod cloud_diff_tests {
         let (lines, added, removed) = line_diff("a\nb\nc", "a\nx\nc");
         assert_eq!(added, 1);
         assert_eq!(removed, 1);
-        assert_eq!(
-            lines.iter().filter(|l| l.kind == DiffKind::Same).count(),
-            2
+        assert_eq!(lines.iter().filter(|l| l.kind == DiffKind::Same).count(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == DiffKind::Added && l.text == "x")
         );
-        assert!(lines.iter().any(|l| l.kind == DiffKind::Added && l.text == "x"));
-        assert!(lines.iter().any(|l| l.kind == DiffKind::Removed && l.text == "b"));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == DiffKind::Removed && l.text == "b")
+        );
     }
 
     #[test]
@@ -5312,5 +5428,105 @@ mod cloud_diff_tests {
         assert_eq!(added, 900);
         assert_eq!(removed, 900);
         assert_eq!(lines.len(), 1800);
+    }
+}
+
+#[cfg(test)]
+mod p2c_cloud_ai_tests {
+    use super::*;
+    use markd_core_cloud::model::FileKind;
+
+    fn state_with_temp() -> (tempfile::TempDir, CloudUiState) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.cloud_active_provider = "p-test".into();
+        let paths = CloudPaths::new(dir.path().join("cloud"));
+        let state = CloudUiState::new_with_paths(&cfg, paths);
+        (dir, state)
+    }
+
+    fn meta(file_id: &str, name: &str, hash: &str) -> CloudFileMeta {
+        CloudFileMeta {
+            file_id: file_id.into(),
+            parent: String::new(),
+            name: name.into(),
+            size: 0,
+            hash: hash.into(),
+            rev: 1,
+            updated_at_ms: 0,
+            deleted: false,
+            kind: FileKind::File,
+        }
+    }
+
+    #[test]
+    fn request_ai_file_action_requires_markdown_local_copy_and_matching_hash() {
+        let (_dir, mut state) = state_with_temp();
+        // 非 Markdown 拒绝
+        assert!(
+            state
+                .request_ai_file_action("f1", "图.png", CloudAiFileAction::Summarize)
+                .is_none()
+        );
+        assert!(
+            state
+                .last_notice
+                .as_deref()
+                .unwrap()
+                .contains("仅支持 Markdown")
+        );
+
+        // 没有本地副本拒绝
+        state.files.push(meta("f1", "笔记.md", ""));
+        assert!(
+            state
+                .request_ai_file_action("f1", "笔记.md", CloudAiFileAction::OrganizeTitleAndTags)
+                .is_none()
+        );
+        assert!(
+            state
+                .last_notice
+                .as_deref()
+                .unwrap()
+                .contains("先打开或同步到本地")
+        );
+
+        // 哈希不一致（云端版本更新）拒绝并提示先同步
+        let path = state.paths.work_file("p-test", "f1", "笔记.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "本地旧版本").unwrap();
+        state.files[0].hash = "deadbeef".into();
+        assert!(
+            state
+                .request_ai_file_action("f1", "笔记.md", CloudAiFileAction::Summarize)
+                .is_none()
+        );
+        assert!(state.last_notice.as_deref().unwrap().contains("不一致"));
+
+        // 一致时返回事件并排队，poll 取走且不重复
+        let hash = markd_core_cloud::paths::sha256_hex("本地旧版本".as_bytes());
+        state.files[0].hash = hash;
+        let ev = state
+            .request_ai_file_action("f1", "笔记.md", CloudAiFileAction::OrganizeTitleAndTags)
+            .expect("校验一致应返回事件");
+        match &ev {
+            CloudUiEvent::AiFile {
+                path: p,
+                name,
+                file_id,
+                action,
+            } => {
+                assert_eq!(p, &path);
+                assert_eq!(name, "笔记.md");
+                assert_eq!(file_id, "f1");
+                assert_eq!(*action, CloudAiFileAction::OrganizeTitleAndTags);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        let ctx = egui::Context::default();
+        let out = state.poll(&ctx);
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0], CloudUiEvent::AiFile { .. }));
+        assert!(state.poll(&ctx).is_empty());
     }
 }

@@ -15,12 +15,14 @@ mod panel;
 pub use host::{
     AgentContextEnvelope, AgentFocus, AgentOpenDocument, AgentTargetDocument,
     AgentWorkspaceContext, BlockInfo, ChangeMode, ChangeOp, ChangePreview, ChangeResult, ChangeSet,
-    ChangeSummary, ComponentRequest, CursorInfo, DocumentSnapshot, EditorContext, FsHost,
-    HOST_PROTOCOL_VERSION, HeadingInfo, HostAccess, HostCapabilities, HostFeatures,
-    OpenDocumentInfo, RevealResult, SelectionInfo, WorkspaceInfo, WriteTarget,
-    revision_conflict_error,
+    ChangeSummary, ComponentRequest, CursorInfo, DocumentChangeSet, DocumentSnapshot,
+    EditorContext, FsHost, HOST_PROTOCOL_VERSION, HeadingInfo, HostAccess, HostCapabilities,
+    HostFeatures, OpenDocumentInfo, RevealResult, SelectionInfo, WorkspaceChangeItemResult,
+    WorkspaceChangeResult, WorkspaceChangeSet, WorkspaceIndexInfo, WorkspaceInfo, WorkspacePreview,
+    WorkspacePreviewItem, WorkspaceRecentFile, WorkspaceSearchHit, WorkspaceSearchResult,
+    WorkspaceSummary, WorkspaceUndoResult, WorkspaceUndoSkip, WriteTarget, revision_conflict_error,
 };
 pub use panel::{
-    AcpPanel, ProposalDiffKind, ProposalDiffLine, ProposalItem, ProposalStatus, ShellEntry,
-    ShowOutcome, TaskOverview,
+    AcpPanel, AgentShellEvent, ProposalDiffKind, ProposalDiffLine, ProposalItem, ProposalStatus,
+    ShellEntry, ShowOutcome, TaskOverview,
 };

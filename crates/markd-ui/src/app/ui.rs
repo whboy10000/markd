@@ -847,12 +847,16 @@ impl MarkdApp {
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let workspace_root = self.root.clone().unwrap_or_else(|| fallback_dir.clone());
+        let workspace_index = self.current_workspace_index(&workspace_root);
         let mut host = acp::MarkdHost {
             doc: &mut self.doc,
             editor: &mut self.editor,
             outline: &mut self.outline,
             stats: &mut self.stats_cache,
             fallback_dir,
+            workspace_root,
+            workspace_index,
             wrote_current: false,
             backup: None,
         };
@@ -887,12 +891,16 @@ impl MarkdApp {
         // 也可能在切回文档后成了当前活动文档，取出目标状态再回滚。
         let (target_uid, mut target_state, target_was_active) = self.take_markd_ai_target_state();
         let has_target = target_uid.is_some();
+        let workspace_root = self.root.clone().unwrap_or_else(|| fallback_dir.clone());
+        let workspace_index = self.current_workspace_index(&workspace_root);
         let mut host = acp::MarkdHost {
             doc: &mut target_state.doc,
             editor: &mut target_state.editor,
             outline: &mut target_state.outline,
             stats: &mut target_state.stats,
             fallback_dir,
+            workspace_root,
+            workspace_index,
             wrote_current: false,
             backup: None,
         };
@@ -926,12 +934,16 @@ impl MarkdApp {
             .unwrap_or_else(|| PathBuf::from("."));
         let (target_uid, mut target_state, target_was_active) = self.take_markd_ai_target_state();
         let has_target = target_uid.is_some();
+        let workspace_root = self.root.clone().unwrap_or_else(|| fallback_dir.clone());
+        let workspace_index = self.current_workspace_index(&workspace_root);
         let mut host = acp::MarkdHost {
             doc: &mut target_state.doc,
             editor: &mut target_state.editor,
             outline: &mut target_state.outline,
             stats: &mut target_state.stats,
             fallback_dir,
+            workspace_root,
+            workspace_index,
             wrote_current: false,
             backup: None,
         };
@@ -964,12 +976,16 @@ impl MarkdApp {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         let outcome = {
+            let workspace_root = self.root.clone().unwrap_or_else(|| fallback_dir.clone());
+            let workspace_index = self.current_workspace_index(&workspace_root);
             let mut host = acp::MarkdHost {
                 doc: &mut self.doc,
                 editor: &mut self.editor,
                 outline: &mut self.outline,
                 stats: &mut self.stats_cache,
                 fallback_dir,
+                workspace_root,
+                workspace_index,
                 wrote_current: false,
                 backup: Some(&mut self.backup),
             };
@@ -2885,6 +2901,25 @@ impl MarkdApp {
                     if ui.add(stop).on_hover_text("取消当前 AI 任务").clicked() {
                         self.cancel_markd_ai_task_from_statusbar();
                     }
+                }
+            }
+
+            // P2-B：跨文档提案待确认状态胶囊，点击打开审阅窗口（并切到 MarkdAI）。
+            let ws_pending = self.markd_ai_acp.pending_workspace_proposal_count();
+            if ws_pending > 0 {
+                status_vsep(ui, &pal);
+                let label = format!("AI 提案 · {ws_pending} 篇待确认");
+                let capsule =
+                    egui::Button::new(RichText::new(label).size(12.0).color(pal.tool_label))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE);
+                if ui
+                    .add(capsule)
+                    .on_hover_text("打开跨文档提案审阅窗口")
+                    .clicked()
+                {
+                    self.markd_ai_acp.open_workspace_review(None);
+                    self.open_markd_ai_tab();
                 }
             }
 

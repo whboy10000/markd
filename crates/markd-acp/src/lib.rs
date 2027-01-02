@@ -9,6 +9,7 @@
 //! UI 侧（`markd-ui-acp`）只通过 [`AcpRuntime`]、[`AcpHandle`] 与 [`types`] 交互。
 
 pub mod agent_test;
+pub mod audit;
 pub mod cloud_completion;
 mod convert;
 pub mod local_completion;

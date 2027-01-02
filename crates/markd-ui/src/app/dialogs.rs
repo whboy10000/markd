@@ -55,6 +55,7 @@ impl MarkdApp {
         self.pandoc_dialog_window(ctx);
         self.pandoc_install_dialog(ctx);
         self.pdf_export_dialog_window(ctx);
+        self.show_export_precheck_window(ctx);
         self.self_pdf_dialog_window(ctx);
         self.pdf_engine_install_dialog(ctx);
         self.table_insert_dialog(ctx);

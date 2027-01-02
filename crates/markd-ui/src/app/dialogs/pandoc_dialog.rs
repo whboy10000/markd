@@ -46,6 +46,9 @@ pub(crate) struct PandocExportDialog {
     /// 测试装配里关闭落盘，避免污染用户真实配置。
     #[serde(skip)]
     pub(crate) persist: bool,
+    /// 发布前检查窗口点「继续导出」后，下一帧直接走确认导出流程。
+    #[serde(skip)]
+    pub(crate) confirm_on_next_frame: bool,
 }
 
 impl Default for PandocExportDialog {
@@ -62,6 +65,7 @@ impl Default for PandocExportDialog {
             error: String::new(),
             skip_engine_install: false,
             persist: false,
+            confirm_on_next_frame: false,
         }
     }
 }
@@ -266,9 +270,10 @@ impl MarkdApp {
             None
         };
 
-        let mut confirm = false;
+        let mut confirm = std::mem::take(&mut self.pandoc_dialog.confirm_on_next_frame);
         let mut cancel = false;
         let mut reset = false;
+        let mut ai_precheck = false;
         let mut pick_dir = false;
         let mut install_auto = false;
         let mut open_manual = false;
@@ -722,6 +727,13 @@ impl MarkdApp {
                     if ui.add(egui::Button::new("恢复默认")).clicked() {
                         reset = true;
                     }
+                    if ui
+                        .add(egui::Button::new("✦ AI 发布前检查"))
+                        .on_hover_text("先做本地检查，不耗 token；可通过 AI 提案修复后再导出")
+                        .clicked()
+                    {
+                        ai_precheck = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if themed_button_with_id(ui, ctx, &theme, dark, DIALOG_ID, "导出", true) {
                             confirm = true;
@@ -794,6 +806,9 @@ impl MarkdApp {
             self.pandoc_dialog.dir = path.to_string_lossy().to_string();
             self.pandoc_dialog.error.clear();
         }
+        if ai_precheck {
+            self.open_export_precheck_for(crate::app::export_ai::ExportPrecheckKind::Pandoc);
+        }
         if confirm {
             let name = self.pandoc_dialog.name.trim().to_string();
             if name.is_empty() {
@@ -810,7 +825,8 @@ impl MarkdApp {
                     pending_options: Some(self.pandoc_dialog.options.clone()),
                     error: String::new(),
                 };
-                self.status = "Pandoc 导出需要先安装 Pandoc，请按引导安装或选择本地程序".to_string();
+                self.status =
+                    "Pandoc 导出需要先安装 Pandoc，请按引导安装或选择本地程序".to_string();
             } else if selected.id == "pdf"
                 && engine.is_none()
                 && !self.pandoc_dialog.skip_engine_install

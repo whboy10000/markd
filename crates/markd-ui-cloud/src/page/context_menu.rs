@@ -2,6 +2,7 @@
 
 use super::style::*;
 use super::*;
+use markd_core_cloud::model::is_markdown_name;
 
 #[derive(Clone, Copy)]
 pub(super) enum BlankMenuAction {
@@ -231,6 +232,8 @@ pub(super) enum ItemMenuAction {
     Favorite,
     ShortcutPin,
     ShortcutDesktop,
+    AiSummary,
+    AiOrganize,
     Delete,
 }
 
@@ -251,6 +254,7 @@ pub(super) enum CtxIcon {
     Add,
     Tag,
     Shortcut,
+    Ai,
     Delete,
 }
 
@@ -477,6 +481,19 @@ pub(super) fn paint_ctx_icon(ui: &Ui, rect: Rect, kind: CtxIcon, color: Color32)
             }
             p.circle_filled(c + vec2(s * 0.28, -s * 0.28), 1.5, color);
         }
+        CtxIcon::Ai => {
+            // 四角星闪光
+            p.line_segment([c + vec2(0.0, -s * 0.65), c + vec2(0.0, s * 0.65)], st);
+            p.line_segment([c + vec2(-s * 0.65, 0.0), c + vec2(s * 0.65, 0.0)], st);
+            p.line_segment(
+                [c + vec2(-s * 0.34, -s * 0.34), c + vec2(s * 0.34, s * 0.34)],
+                st,
+            );
+            p.line_segment(
+                [c + vec2(s * 0.34, -s * 0.34), c + vec2(-s * 0.34, s * 0.34)],
+                st,
+            );
+        }
         CtxIcon::Delete => {
             p.line_segment(
                 [
@@ -520,7 +537,13 @@ pub(super) fn item_context_menu(
     const PAD: f32 = 6.0;
     const ITEM_H: f32 = 30.0;
     const SEP_H: f32 = 9.0;
-    let (rows, seps) = if menu.is_dir { (8.0, 4.0) } else { (14.0, 6.0) };
+    let (rows, seps) = if menu.is_dir {
+        (8.0, 4.0)
+    } else if is_markdown_name(&menu.name) {
+        (16.0, 7.0)
+    } else {
+        (14.0, 6.0)
+    };
     let est_h = PAD * 2.0 + 54.0 + seps * SEP_H + rows * ITEM_H;
     let screen = ctx.viewport_rect();
     let pos = pos2(
@@ -712,6 +735,16 @@ pub(super) fn item_context_menu(
                         let r = draw_row(ui, CtxIcon::Preview, "预览", false, false);
                         if r.clicked() {
                             action = Some(ItemMenuAction::Preview);
+                        }
+                        if is_markdown_name(&menu.name) {
+                            let r = draw_row(ui, CtxIcon::Ai, "AI 总结（本地副本）", false, false);
+                            if r.clicked() {
+                                action = Some(ItemMenuAction::AiSummary);
+                            }
+                            let r = draw_row(ui, CtxIcon::Ai, "AI 整理标题与标签", false, false);
+                            if r.clicked() {
+                                action = Some(ItemMenuAction::AiOrganize);
+                            }
                         }
                         sep(ui);
                         let r = draw_row(ui, CtxIcon::Convert, "导出转换", true, false);

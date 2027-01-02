@@ -9063,6 +9063,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "markd-core-index"
+version = "2027.1.1"
+dependencies = [
+ "chrono",
+ "globset",
+ "ignore",
+ "markd-core-ast",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "markd-core-math"
 version = "2027.1.1"
 dependencies = [
@@ -9220,11 +9233,13 @@ dependencies = [
  "eframe",
  "egui",
  "epaint",
+ "git2",
  "image",
  "markd-acp",
  "markd-auth",
  "markd-core",
  "markd-core-font",
+ "markd-core-index",
  "markd-core-pdf",
  "markd-formula-ocr",
  "markd-license",

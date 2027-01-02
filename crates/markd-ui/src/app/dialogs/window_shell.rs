@@ -36,6 +36,7 @@ impl MarkdApp {
                 crate::features::PalettePick::Ai(action) => self.execute_palette_ai(action, ctx),
             }
         }
+        self.show_workspace_search_window(ctx);
         if let Some((path, line)) = self.search.show(ctx, self.root.as_deref()) {
             self.open_file(path);
             self.editor.active = line.min(self.doc.blocks.len().saturating_sub(1));

@@ -4,13 +4,392 @@ use crate::app::dialogs::backup::BackupUi;
 use crate::ast::Block;
 use crate::document::{OutlineItem, Stats};
 use crate::editor::EditorState;
+use markd_core_index::WorkspaceIndex;
 use markd_ui_acp::{
     BlockInfo, ChangeMode, ChangeOp, ChangePreview, ChangeResult, ChangeSet, ChangeSummary,
-    ComponentRequest, CursorInfo, DocumentSnapshot, EditorContext, HeadingInfo, HostAccess,
-    HostCapabilities, OpenDocumentInfo, RevealResult, SelectionInfo, WorkspaceInfo, WriteTarget,
-    revision_conflict_error,
+    ComponentRequest, CursorInfo, DocumentChangeSet, DocumentSnapshot, EditorContext, HeadingInfo,
+    HostAccess, HostCapabilities, OpenDocumentInfo, RevealResult, SelectionInfo,
+    WorkspaceChangeItemResult, WorkspaceChangeResult, WorkspaceChangeSet, WorkspaceIndexInfo,
+    WorkspaceInfo, WorkspacePreview, WorkspacePreviewItem, WorkspaceRecentFile, WorkspaceSearchHit,
+    WorkspaceSearchResult, WorkspaceSummary, WriteTarget, revision_conflict_error,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 构造工作区信息：根目录、Git 状态、最近修改的 Markdown 文件与索引状态。
+pub(super) fn build_workspace_info(
+    root: &Path,
+    open_documents: Vec<OpenDocumentInfo>,
+    workspace_index: Option<&WorkspaceIndex>,
+) -> WorkspaceInfo {
+    let root = root.to_path_buf();
+    let is_git = root.join(".git").exists()
+        || git2::Repository::discover(&root)
+            .map(|r| r.workdir().is_some())
+            .unwrap_or(false);
+    let (git_branch, git_dirty) = if is_git {
+        match git2::Repository::discover(&root) {
+            Ok(repo) => {
+                let branch = repo
+                    .head()
+                    .ok()
+                    .and_then(|h| h.shorthand().map(|s| s.to_string()))
+                    .or_else(|| {
+                        std::fs::read_to_string(root.join(".git").join("HEAD"))
+                            .ok()
+                            .and_then(|h| h.trim().strip_prefix("ref: ").map(|s| s.to_string()))
+                            .and_then(|r| r.rsplit('/').next().map(|s| s.to_string()))
+                    });
+                let dirty = repo
+                    .statuses(Some(
+                        git2::StatusOptions::new()
+                            .include_untracked(true)
+                            .recurse_untracked_dirs(true),
+                    ))
+                    .ok()
+                    .map(|s| !s.is_empty());
+                (branch, dirty)
+            }
+            Err(_) => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let index = match workspace_index {
+        None => WorkspaceIndexInfo {
+            supported: true,
+            enabled: false,
+            status: "off".into(),
+            ..WorkspaceIndexInfo::default()
+        },
+        Some(index) => match index.stats() {
+            Ok(stats) => WorkspaceIndexInfo {
+                supported: true,
+                enabled: true,
+                status: if index.exists() {
+                    "ready".into()
+                } else {
+                    "stale".into()
+                },
+                indexed_documents: stats.indexed_documents,
+                last_indexed_at: stats.last_indexed_at,
+                size_bytes: stats.size_bytes,
+            },
+            Err(_err) => WorkspaceIndexInfo {
+                supported: true,
+                enabled: true,
+                status: "error".into(),
+                ..WorkspaceIndexInfo::default()
+            },
+        },
+    };
+    WorkspaceInfo {
+        root: Some(root.display().to_string()),
+        name: root
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        is_git,
+        git_branch,
+        git_dirty,
+        recent_files: recent_markdown_files(&root, 10),
+        index,
+        open_documents,
+    }
+}
+
+/// 扫描工作区最近修改的 Markdown 文件（最多 `limit` 条），跳过隐藏目录与常见构建目录。
+pub(super) fn recent_markdown_files(root: &Path, limit: usize) -> Vec<WorkspaceRecentFile> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                if name.starts_with('.')
+                    || matches!(name.as_str(), "node_modules" | "vendor" | "target")
+                {
+                    continue;
+                }
+                walk(&path, depth + 1, out);
+            } else if ft.is_file() {
+                let lower = name.to_lowercase();
+                if lower.ends_with(".md") || lower.ends_with(".markdown") {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.len() <= markd_core_index::MAX_FILE_BYTES as u64 {
+                            out.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, 0, &mut found);
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(mtime, path)| {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let title = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| rel.clone());
+            let updated_at = chrono::DateTime::<chrono::Utc>::from(mtime).to_rfc3339();
+            WorkspaceRecentFile {
+                path: rel,
+                title,
+                updated_at,
+            }
+        })
+        .collect()
+}
+
+/// 把索引命中转换为宿主返回结构；摘要最多 500 字，总负载约 8 KB 时截断并标记。
+pub(super) fn build_workspace_search_result(
+    index: &WorkspaceIndex,
+    query: &str,
+    limit: usize,
+    path_glob: Option<&str>,
+    tag: Option<&str>,
+) -> Result<WorkspaceSearchResult, String> {
+    let stats = index.stats().unwrap_or_default();
+    let raw = index.search(query, limit, path_glob, tag)?;
+    let mut hits = Vec::new();
+    let mut bytes = 0usize;
+    let mut truncated = false;
+    for hit in raw {
+        let snippet: String = hit
+            .snippet
+            .chars()
+            .take(markd_core_index::MAX_SNIPPET_CHARS)
+            .collect();
+        let size = hit.path.len() + hit.title.len() + hit.heading.len() + snippet.len() + 128;
+        if !hits.is_empty() && bytes + size > 8 * 1024 {
+            truncated = true;
+            break;
+        }
+        bytes += size;
+        hits.push(WorkspaceSearchHit {
+            path: hit.path,
+            title: hit.title,
+            heading: hit.heading,
+            line: hit.line,
+            char_start: hit.char_start,
+            snippet,
+            score: hit.score,
+            updated_at: hit.updated_at,
+        });
+    }
+    Ok(WorkspaceSearchResult {
+        ok: true,
+        enabled: true,
+        indexed_documents: stats.indexed_documents,
+        last_indexed_at: stats.last_indexed_at,
+        hits,
+        truncated,
+    })
+}
+
+static WORKSPACE_PROPOSAL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 工作区多文档提案的最大文档数。
+pub(super) const WORKSPACE_MAX_DOCS: usize = 20;
+/// 工作区多文档提案的总字符上限（约 200 KB）。
+pub(super) const WORKSPACE_MAX_CHARS: usize = 200 * 1024;
+
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"))
+        .unwrap_or(false)
+}
+
+fn canonical_workspace_root(root: &Path) -> Result<PathBuf, String> {
+    root.canonicalize()
+        .map_err(|e| format!("工作区根目录不可用 {}：{e}", root.display()))
+}
+
+/// 把工作区内相对路径规范化为 `/` 分隔（用于展示与审计）。
+pub(super) fn workspace_relative_display(root: &Path, path: &Path) -> String {
+    let root_c = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let path_c = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    path_c
+        .strip_prefix(&root_c)
+        .or_else(|_| path.strip_prefix(root))
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// 校验并解析工作区内的 Markdown 目标路径：拒绝 `..`、符号链接逃逸、工作区外路径与非 Markdown。
+fn resolve_workspace_markdown_path(root: &Path, target: &str) -> Result<PathBuf, String> {
+    let root_c = canonical_workspace_root(root)?;
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("target_document 不能为空".to_string());
+    }
+    let raw = Path::new(target);
+    if raw
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("目标路径不得包含 ..：{target}"));
+    }
+    if !is_markdown_file(raw) {
+        return Err(format!(
+            "工作区提案只允许 Markdown 文档（.md / .markdown）：{target}"
+        ));
+    }
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        root_c.join(raw)
+    };
+    let resolved = if joined.exists() {
+        let canon = joined
+            .canonicalize()
+            .map_err(|e| format!("解析目标路径失败 {}：{e}", joined.display()))?;
+        if !canon.starts_with(&root_c) {
+            return Err(format!("目标路径越出工作区根目录：{target}"));
+        }
+        if !canon.is_file() {
+            return Err(format!("目标不是普通文件：{target}"));
+        }
+        canon
+    } else {
+        let parent = joined
+            .parent()
+            .ok_or_else(|| format!("目标路径非法：{target}"))?;
+        let file_name = joined
+            .file_name()
+            .ok_or_else(|| format!("目标路径非法：{target}"))?;
+        match parent.canonicalize() {
+            Ok(parent_c) => {
+                if !parent_c.starts_with(&root_c) {
+                    return Err(format!("目标路径越出工作区根目录：{target}"));
+                }
+                parent_c.join(file_name)
+            }
+            Err(_) => {
+                // 父目录不存在（文件尚未创建/已被删除）：仍做词法越界检查，
+                // 由单篇预览报告「文件不存在」，不拖累整批提案。
+                if !joined.starts_with(&root_c) {
+                    return Err(format!("目标路径越出工作区根目录：{target}"));
+                }
+                joined
+            }
+        }
+    };
+    Ok(resolved)
+}
+
+/// 对一份源码执行 ChangeOp（复用单文档 ChangeSet 的解析/校验逻辑，不写盘）。
+fn resolve_ops_on_source(
+    path: &Path,
+    source: &str,
+    ops: &[ChangeOp],
+) -> Result<ResolvedChange, String> {
+    let mut temp_doc = crate::document::Document::new(source, Some(path.to_path_buf()));
+    let mut editor = EditorState::default();
+    let mut outline = Vec::new();
+    let mut stats = Stats::default();
+    let fallback = path
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let base_rev = temp_doc.rev;
+    let mut host = MarkdHost {
+        doc: &mut temp_doc,
+        editor: &mut editor,
+        outline: &mut outline,
+        stats: &mut stats,
+        fallback_dir: fallback.clone(),
+        workspace_root: fallback,
+        workspace_index: None,
+        wrote_current: false,
+        backup: None,
+    };
+    let change = ChangeSet {
+        base_revision: Some(base_rev),
+        target_document: None,
+        intent: None,
+        mode: ChangeMode::Propose,
+        ops: ops.to_vec(),
+    };
+    host.resolve_change_set(&change)
+}
+
+fn new_workspace_group_id() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = WORKSPACE_PROPOSAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("wp-{millis}-{seq}")
+}
+
+/// 原子替换磁盘 Markdown 文件（同目录临时文件 + rename）。
+fn atomic_write_text(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("目标路径非法：{}", path.display()))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "doc.md".to_string());
+    let seq = WORKSPACE_PROPOSAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{name}.markd-acp-tmp-{}-{seq}",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, content)
+        .map_err(|e| format!("写入临时文件失败 {}：{e}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入失败 {}：{e}", path.display()));
+    }
+    Ok(())
+}
+
+fn make_workspace_item_result(
+    target_document: String,
+    path: String,
+    document_id: Option<u64>,
+    ok: bool,
+    error: Option<String>,
+    revision: u64,
+    source_hash: String,
+    added_chars: usize,
+    deleted_chars: usize,
+    result: Option<ChangeResult>,
+) -> WorkspaceChangeItemResult {
+    WorkspaceChangeItemResult {
+        target_document,
+        path,
+        document_id,
+        ok,
+        error,
+        revision,
+        source_hash,
+        added_chars,
+        deleted_chars,
+        result,
+    }
+}
 
 pub(super) struct MarkdHost<'a> {
     pub doc: &'a mut crate::document::Document,
@@ -18,6 +397,10 @@ pub(super) struct MarkdHost<'a> {
     pub outline: &'a mut Vec<OutlineItem>,
     pub stats: &'a mut Stats,
     pub fallback_dir: PathBuf,
+    /// 当前工作区根目录（工作区信息、最近文件与索引根）。
+    pub workspace_root: PathBuf,
+    /// 已启用时传入的本地工作区索引（P2-A）；未启用为 None。
+    pub workspace_index: Option<WorkspaceIndex>,
     pub wrote_current: bool,
     /// 可选的本地版本备份：Agent 写入前把原始内容记成快照。
     pub backup: Option<&'a mut BackupUi>,
@@ -1130,28 +1513,57 @@ impl MarkdHost<'_> {
         })
     }
 
-    fn workspace_info_impl(&mut self) -> WorkspaceInfo {
-        let root = self.default_cwd();
-        let is_git = root.join(".git").exists();
-        let git_branch = if is_git {
-            std::fs::read_to_string(root.join(".git").join("HEAD"))
-                .ok()
-                .and_then(|h| h.trim().strip_prefix("ref: ").map(|s| s.to_string()))
-                .and_then(|r| r.rsplit('/').next().map(|s| s.to_string()))
-        } else {
-            None
-        };
-        WorkspaceInfo {
-            root: Some(root.display().to_string()),
-            name: root
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            is_git,
-            git_branch,
-            git_dirty: None,
-            open_documents: self.open_documents(),
+    fn workspace_index_info_impl(&mut self) -> WorkspaceIndexInfo {
+        match self.workspace_index.as_ref() {
+            None => WorkspaceIndexInfo {
+                supported: true,
+                enabled: false,
+                status: "off".into(),
+                ..WorkspaceIndexInfo::default()
+            },
+            Some(index) => match index.stats() {
+                Ok(stats) => WorkspaceIndexInfo {
+                    supported: true,
+                    enabled: true,
+                    status: if index.exists() {
+                        "ready".into()
+                    } else {
+                        "stale".into()
+                    },
+                    indexed_documents: stats.indexed_documents,
+                    last_indexed_at: stats.last_indexed_at,
+                    size_bytes: stats.size_bytes,
+                },
+                Err(_) => WorkspaceIndexInfo {
+                    supported: true,
+                    enabled: true,
+                    status: "error".into(),
+                    ..WorkspaceIndexInfo::default()
+                },
+            },
         }
+    }
+
+    fn workspace_info_impl(&mut self) -> WorkspaceInfo {
+        let root = if self.workspace_root.as_os_str().is_empty() {
+            self.default_cwd()
+        } else {
+            self.workspace_root.clone()
+        };
+        build_workspace_info(&root, self.open_documents(), self.workspace_index.as_ref())
+    }
+
+    fn workspace_search_impl(
+        &mut self,
+        query: &str,
+        limit: usize,
+        path_glob: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<WorkspaceSearchResult, String> {
+        let Some(index) = self.workspace_index.as_ref() else {
+            return Err("WORKSPACE_INDEX_DISABLED: 本地工作区索引尚未启用。请让用户在「设置 → 智能体 → 工作区索引」或命令面板「AI：在工作区中查找相关笔记」中确认启用后重试；不要扫描整个磁盘。".to_string());
+        };
+        build_workspace_search_result(index, query, limit, path_glob, tag)
     }
 }
 
@@ -1554,8 +1966,22 @@ impl HostAccess for MarkdHost<'_> {
         self.insert_component_impl(request)
     }
 
+    fn workspace_index_info(&mut self) -> WorkspaceIndexInfo {
+        self.workspace_index_info_impl()
+    }
+
     fn workspace_info(&mut self) -> WorkspaceInfo {
         self.workspace_info_impl()
+    }
+
+    fn workspace_search(
+        &mut self,
+        query: &str,
+        limit: usize,
+        path_glob: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<WorkspaceSearchResult, String> {
+        self.workspace_search_impl(query, limit, path_glob, tag)
     }
 
     fn undo_last_change(&mut self) -> Result<ChangeResult, String> {
@@ -1587,6 +2013,10 @@ pub(super) struct MarkdAiHost<'a> {
     /// 持久化的显式目标（`MarkdApp::markd_ai_target_uid`）：用户或智能体切换目标后写回。
     pub selected_override: &'a mut Option<u64>,
     pub fallback_dir: PathBuf,
+    /// 当前工作区根目录（工作区信息、最近文件与索引根）。
+    pub workspace_root: PathBuf,
+    /// 已启用时传入的本地工作区索引（P2-A）；未启用为 None。
+    pub workspace_index: Option<WorkspaceIndex>,
     pub wrote_current: bool,
     pub wrote_title: Option<String>,
     /// 可选的本地版本备份：Agent 写入前记录目标文档原内容快照。
@@ -1652,6 +2082,609 @@ impl MarkdAiHost<'_> {
         self.info_of(idx)
     }
 
+    /// 解析工作区提案目标：优先匹配已打开文档，否则视作工作区内的磁盘 Markdown 相对路径。
+    fn resolve_workspace_target_index(&self, target: &str) -> Result<Option<usize>, String> {
+        let selector = target.trim();
+        if selector.is_empty() {
+            return Err("target_document 不能为空".to_string());
+        }
+        if let Ok(id) = selector.parse::<u64>() {
+            if let Some(idx) = self.docs.iter().position(|d| d.uid == id) {
+                return Ok(Some(idx));
+            }
+        }
+        let root = if self.workspace_root.as_os_str().is_empty() {
+            self.fallback_dir.clone()
+        } else {
+            self.workspace_root.clone()
+        };
+        // 先按路径尝试匹配已打开文档（工作区相对路径或绝对路径）。
+        if selector.contains('/')
+            || selector.contains('\\')
+            || selector.to_ascii_lowercase().ends_with(".md")
+            || selector.to_ascii_lowercase().ends_with(".markdown")
+        {
+            let candidate = {
+                let p = PathBuf::from(selector);
+                if p.is_absolute() { p } else { root.join(p) }
+            };
+            if let Some(idx) = self.docs.iter().position(|d| {
+                d.doc
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| same_path(p, &candidate))
+            }) {
+                return Ok(Some(idx));
+            }
+        }
+        let selector_lc = selector.to_lowercase();
+        let mut exact: Vec<usize> = self
+            .docs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| Self::doc_matches_exact(d, &selector_lc))
+            .map(|(i, _)| i)
+            .collect();
+        if exact.is_empty() {
+            exact = self
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| Self::doc_matches_partial(d, &selector_lc))
+                .map(|(i, _)| i)
+                .collect();
+        }
+        match exact.as_slice() {
+            [idx] => Ok(Some(*idx)),
+            [] => Ok(None),
+            many => Err(format!(
+                "“{selector}”匹配到多个打开的文档：{}。请使用完整文件名、路径或文档 id。",
+                many.iter()
+                    .map(|&i| format!("{}（#{}）", self.docs[i].title, self.docs[i].uid))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )),
+        }
+    }
+
+    /// 构造单篇工作区预览项（打开文档按 revision，未打开磁盘文档按源码哈希）。
+    fn preview_workspace_item(
+        &mut self,
+        change: &DocumentChangeSet,
+        group_id: &str,
+        item_idx: usize,
+        root: &Path,
+    ) -> Result<WorkspacePreviewItem, String> {
+        let doc_idx = self.resolve_workspace_target_index(&change.target_document)?;
+        if let Some(idx) = doc_idx {
+            let uid = self.docs[idx].uid;
+            let title = self.docs[idx].title.clone();
+            let doc_path = self.docs[idx].doc.path.clone();
+            let rel_path = doc_path
+                .as_ref()
+                .map(|p| workspace_relative_display(root, p))
+                .unwrap_or_else(|| change.target_document.clone());
+            let resolved_path = doc_path.as_ref().map(|p| p.display().to_string());
+            let old_source = self.docs[idx].doc.source();
+            let current_rev = self.docs[idx].doc.rev;
+            let base_rev = change.base_revision.unwrap_or(current_rev);
+            let base_hash = fnv_hex(&old_source);
+            let mut item = WorkspacePreviewItem {
+                proposal_id: format!("{group_id}-{item_idx}"),
+                target_document: change.target_document.clone(),
+                document_id: Some(uid),
+                title,
+                path: rel_path,
+                resolved_path,
+                base_revision: base_rev,
+                base_hash: base_hash.clone(),
+                added_chars: 0,
+                deleted_chars: 0,
+                preview: ChangePreview {
+                    proposal_id: format!("{group_id}-{item_idx}"),
+                    mode: "propose".into(),
+                    base_revision: base_rev,
+                    current_revision: current_rev,
+                    target_document: Some(uid),
+                    intent: None,
+                    summary: String::new(),
+                    changes: Vec::new(),
+                    deleted_chars: 0,
+                    added_chars: 0,
+                    risky: false,
+                },
+                error: None,
+                old_source: old_source.clone(),
+                new_source: old_source.clone(),
+            };
+            if change.ops.is_empty() {
+                item.error = Some("ops 不能为空".to_string());
+                return Ok(item);
+            }
+            if change.base_revision.is_none() {
+                item.error = Some("打开文档必须提供 base_revision".to_string());
+                return Ok(item);
+            }
+            if base_rev != current_rev {
+                item.error = Some(format!(
+                    "确认前文档已被修改：提案基于 r{base_rev}，当前 r{current_rev}"
+                ));
+                return Ok(item);
+            }
+            if let Some(hash) = &change.base_hash {
+                if hash != &base_hash {
+                    item.error = Some("确认前文档内容已被修改（源码哈希不一致）".into());
+                    return Ok(item);
+                }
+            }
+            let ops = change.ops.clone();
+            let outcome = self.with_slot(
+                idx,
+                || Err("目标文档不可用".to_string()),
+                |host| {
+                    let cs = ChangeSet {
+                        base_revision: Some(base_rev),
+                        target_document: None,
+                        intent: Some(format!("工作区提案：{}", change.target_document)),
+                        mode: ChangeMode::Propose,
+                        ops: ops.clone(),
+                    };
+                    let resolved = host.resolve_change_set(&cs)?;
+                    let mut preview = host.preview_for_change(&cs, &resolved);
+                    preview.target_document = Some(uid);
+                    preview.intent = Some(format!("工作区提案：{}", change.target_document));
+                    Ok((preview, resolved.new_source))
+                },
+            );
+            match outcome {
+                Ok((mut preview, new_source)) => {
+                    preview.proposal_id = item.proposal_id.clone();
+                    item.added_chars = preview.added_chars;
+                    item.deleted_chars = preview.deleted_chars;
+                    item.preview = preview;
+                    item.new_source = new_source;
+                }
+                Err(err) => {
+                    item.error = Some(err);
+                }
+            }
+            return Ok(item);
+        }
+        // 未打开的磁盘文档：必须是工作区根内 Markdown。
+        let path = resolve_workspace_markdown_path(root, &change.target_document)?;
+        let rel_path = workspace_relative_display(root, &path);
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| rel_path.clone());
+        let exists = path.is_file();
+        let old_source = if exists {
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("读取文档失败 {}：{e}", path.display()))?
+        } else {
+            String::new()
+        };
+        let base_hash = fnv_hex(&old_source);
+        let mut item = WorkspacePreviewItem {
+            proposal_id: format!("{group_id}-{item_idx}"),
+            target_document: change.target_document.clone(),
+            document_id: None,
+            title,
+            path: rel_path,
+            resolved_path: Some(path.display().to_string()),
+            base_revision: 0,
+            base_hash: base_hash.clone(),
+            added_chars: 0,
+            deleted_chars: 0,
+            preview: ChangePreview {
+                proposal_id: format!("{group_id}-{item_idx}"),
+                mode: "propose".into(),
+                base_revision: 0,
+                current_revision: 0,
+                target_document: None,
+                intent: None,
+                summary: String::new(),
+                changes: Vec::new(),
+                deleted_chars: 0,
+                added_chars: 0,
+                risky: false,
+            },
+            error: None,
+            old_source: old_source.clone(),
+            new_source: old_source.clone(),
+        };
+        if !exists {
+            item.error = Some(format!("文件不存在：{}", change.target_document));
+            return Ok(item);
+        }
+        if change.ops.is_empty() {
+            item.error = Some("ops 不能为空".to_string());
+            return Ok(item);
+        }
+        if let Some(hash) = &change.base_hash {
+            if hash != &base_hash {
+                item.error = Some("确认前文件已被修改（源码哈希不一致）".into());
+                return Ok(item);
+            }
+        }
+        match resolve_ops_on_source(&path, &old_source, &change.ops) {
+            Ok(resolved) => {
+                let op_count = change.ops.len();
+                let added = resolved.added_chars;
+                let deleted = resolved.deleted_chars;
+                let summary_parts: Vec<String> = resolved
+                    .summaries
+                    .iter()
+                    .map(|s| s.summary.clone())
+                    .collect();
+                let summary = if summary_parts.is_empty() {
+                    "无变更".to_string()
+                } else {
+                    summary_parts.join("；")
+                };
+                let preview = ChangePreview {
+                    proposal_id: item.proposal_id.clone(),
+                    mode: "propose".into(),
+                    base_revision: 0,
+                    current_revision: 0,
+                    target_document: None,
+                    intent: None,
+                    summary,
+                    changes: resolved.summaries.clone(),
+                    deleted_chars: deleted,
+                    added_chars: added,
+                    risky: resolved.risky && op_count > 0,
+                };
+                item.added_chars = added;
+                item.deleted_chars = deleted;
+                item.preview = preview;
+                item.new_source = resolved.new_source;
+            }
+            Err(err) => item.error = Some(err),
+        }
+        Ok(item)
+    }
+
+    fn propose_workspace_change_set_impl(
+        &mut self,
+        change: &WorkspaceChangeSet,
+    ) -> Result<WorkspacePreview, String> {
+        if change.changes.is_empty() {
+            return Err("changes 不能为空：至少需要一篇文档的变更".to_string());
+        }
+        if change.changes.len() > WORKSPACE_MAX_DOCS {
+            return Err(format!(
+                "单次工作区提案最多 {WORKSPACE_MAX_DOCS} 篇文档，当前 {} 篇，请拆分提交",
+                change.changes.len()
+            ));
+        }
+        let root = if self.workspace_root.as_os_str().is_empty() {
+            self.fallback_dir.clone()
+        } else {
+            self.workspace_root.clone()
+        };
+        let group_id = new_workspace_group_id();
+        let created_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let mut items = Vec::new();
+        let mut summary = WorkspaceSummary::default();
+        let mut total_chars = 0usize;
+        for (idx, doc_change) in change.changes.iter().enumerate() {
+            // 安全边界拒绝整批：路径必须工作区内 Markdown。
+            let target_idx = self.resolve_workspace_target_index(&doc_change.target_document)?;
+            if target_idx.is_none() {
+                let _ = resolve_workspace_markdown_path(&root, &doc_change.target_document)?;
+            }
+            let item = self.preview_workspace_item(doc_change, &group_id, idx, &root)?;
+            total_chars += item.old_source.chars().count() + item.new_source.chars().count();
+            if item.error.is_some() {
+                summary.conflicts += 1;
+            } else {
+                summary.added += item.added_chars;
+                summary.deleted += item.deleted_chars;
+            }
+            items.push(item);
+        }
+        if total_chars > WORKSPACE_MAX_CHARS {
+            return Err(format!(
+                "单次工作区提案总字符约 {} KB，超过 {} KB 上限，请拆分提交",
+                total_chars / 1024,
+                WORKSPACE_MAX_CHARS / 1024
+            ));
+        }
+        summary.documents = items.len();
+        Ok(WorkspacePreview {
+            ok: true,
+            group_id,
+            mode: "propose".into(),
+            intent: change.intent.clone(),
+            created_at,
+            items,
+            summary,
+        })
+    }
+
+    fn apply_workspace_change_set_impl(
+        &mut self,
+        change: &WorkspaceChangeSet,
+    ) -> Result<WorkspaceChangeResult, String> {
+        if change.changes.is_empty() {
+            return Err("changes 不能为空".to_string());
+        }
+        if change.changes.len() > WORKSPACE_MAX_DOCS {
+            return Err(format!("单次最多应用 {WORKSPACE_MAX_DOCS} 篇文档变更"));
+        }
+        let root = if self.workspace_root.as_os_str().is_empty() {
+            self.fallback_dir.clone()
+        } else {
+            self.workspace_root.clone()
+        };
+        let mut results = Vec::new();
+        for doc_change in &change.changes {
+            let target_idx = self.resolve_workspace_target_index(&doc_change.target_document)?;
+            if let Some(idx) = target_idx {
+                let uid = self.docs[idx].uid;
+                let doc_path = self.docs[idx].doc.path.clone();
+                let rel_path = doc_path
+                    .as_ref()
+                    .map(|p| workspace_relative_display(&root, p))
+                    .unwrap_or_else(|| doc_change.target_document.clone());
+                let current_rev = self.docs[idx].doc.rev;
+                let current_src = self.docs[idx].doc.source();
+                let current_hash = fnv_hex(&current_src);
+                let Some(base_rev) = doc_change.base_revision else {
+                    results.push(make_workspace_item_result(
+                        doc_change.target_document.clone(),
+                        rel_path,
+                        Some(uid),
+                        false,
+                        Some("打开文档必须提供 base_revision".into()),
+                        current_rev,
+                        current_hash,
+                        0,
+                        0,
+                        None,
+                    ));
+                    continue;
+                };
+                if base_rev != current_rev {
+                    results.push(make_workspace_item_result(
+                        doc_change.target_document.clone(),
+                        rel_path,
+                        Some(uid),
+                        false,
+                        Some(format!(
+                            "文档已被修改（提案基于 r{base_rev}，当前 r{current_rev}），请重新生成"
+                        )),
+                        current_rev,
+                        current_hash,
+                        0,
+                        0,
+                        None,
+                    ));
+                    continue;
+                }
+                if let Some(hash) = &doc_change.base_hash {
+                    if hash != &current_hash {
+                        results.push(make_workspace_item_result(
+                            doc_change.target_document.clone(),
+                            rel_path,
+                            Some(uid),
+                            false,
+                            Some("文档内容已被修改（源码哈希不一致），请重新生成".into()),
+                            current_rev,
+                            current_hash,
+                            0,
+                            0,
+                            None,
+                        ));
+                        continue;
+                    }
+                }
+                let ops = doc_change.ops.clone();
+                let intent = change.intent.clone();
+                let applied = self.with_slot(
+                    idx,
+                    || Err("目标文档不可用".to_string()),
+                    |host| {
+                        if host.doc.path.is_none() {
+                            return Err("目标文档尚未保存，无法应用跨文档提案".to_string());
+                        }
+                        let cs = ChangeSet {
+                            base_revision: Some(base_rev),
+                            target_document: None,
+                            intent: Some(intent),
+                            mode: ChangeMode::Apply,
+                            ops,
+                        };
+                        let result = host.apply_change_set(&cs)?;
+                        Ok((result, host.doc.rev, fnv_hex(&host.doc.source())))
+                    },
+                );
+                match applied {
+                    Ok((result, rev, hash)) => {
+                        results.push(make_workspace_item_result(
+                            doc_change.target_document.clone(),
+                            rel_path,
+                            Some(uid),
+                            true,
+                            None,
+                            rev,
+                            hash,
+                            result.added_chars,
+                            result.deleted_chars,
+                            Some(result),
+                        ));
+                    }
+                    Err(err) => {
+                        let current = self.docs[idx].doc.rev;
+                        let hash = fnv_hex(&self.docs[idx].doc.source());
+                        results.push(make_workspace_item_result(
+                            doc_change.target_document.clone(),
+                            rel_path,
+                            Some(uid),
+                            false,
+                            Some(err),
+                            current,
+                            hash,
+                            0,
+                            0,
+                            None,
+                        ));
+                    }
+                }
+                continue;
+            }
+            // 未打开磁盘文档：复核工作区安全与基线哈希后原子写入。
+            let path = match resolve_workspace_markdown_path(&root, &doc_change.target_document) {
+                Ok(p) => p,
+                Err(err) => {
+                    results.push(make_workspace_item_result(
+                        doc_change.target_document.clone(),
+                        doc_change.target_document.clone(),
+                        None,
+                        false,
+                        Some(err),
+                        0,
+                        String::new(),
+                        0,
+                        0,
+                        None,
+                    ));
+                    continue;
+                }
+            };
+            let rel_path = workspace_relative_display(&root, &path);
+            if !path.is_file() {
+                results.push(make_workspace_item_result(
+                    doc_change.target_document.clone(),
+                    rel_path,
+                    None,
+                    false,
+                    Some("文件不存在".into()),
+                    0,
+                    String::new(),
+                    0,
+                    0,
+                    None,
+                ));
+                continue;
+            }
+            let old_source = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    results.push(make_workspace_item_result(
+                        doc_change.target_document.clone(),
+                        rel_path,
+                        None,
+                        false,
+                        Some(format!("读取失败：{e}")),
+                        0,
+                        String::new(),
+                        0,
+                        0,
+                        None,
+                    ));
+                    continue;
+                }
+            };
+            let old_hash = fnv_hex(&old_source);
+            if let Some(base_hash) = &doc_change.base_hash {
+                if base_hash != &old_hash {
+                    results.push(make_workspace_item_result(
+                        doc_change.target_document.clone(),
+                        rel_path,
+                        None,
+                        false,
+                        Some("确认前文件已被修改（源码哈希不一致），请重新生成".into()),
+                        0,
+                        old_hash,
+                        0,
+                        0,
+                        None,
+                    ));
+                    continue;
+                }
+            }
+            let resolved = match resolve_ops_on_source(&path, &old_source, &doc_change.ops) {
+                Ok(r) => r,
+                Err(err) => {
+                    results.push(make_workspace_item_result(
+                        doc_change.target_document.clone(),
+                        rel_path,
+                        None,
+                        false,
+                        Some(err),
+                        0,
+                        old_hash,
+                        0,
+                        0,
+                        None,
+                    ));
+                    continue;
+                }
+            };
+            let new_hash = fnv_hex(&resolved.new_source);
+            let write_res = atomic_write_text(&path, &resolved.new_source);
+            if let Err(err) = write_res {
+                results.push(make_workspace_item_result(
+                    doc_change.target_document.clone(),
+                    rel_path,
+                    None,
+                    false,
+                    Some(err),
+                    0,
+                    old_hash,
+                    0,
+                    0,
+                    None,
+                ));
+                continue;
+            }
+            if let Some(backup) = self.backup.as_deref_mut() {
+                let _ = backup.record_saved(&path, &old_source);
+            }
+            let result = ChangeResult {
+                ok: true,
+                revision: 0,
+                previous_revision: 0,
+                document_id: None,
+                source_hash: new_hash.clone(),
+                op_count: doc_change.ops.len(),
+                deleted_chars: resolved.deleted_chars,
+                added_chars: resolved.added_chars,
+                message: format!("已写入磁盘文档 {}", rel_path),
+            };
+            results.push(make_workspace_item_result(
+                doc_change.target_document.clone(),
+                rel_path,
+                None,
+                true,
+                None,
+                0,
+                new_hash,
+                resolved.added_chars,
+                resolved.deleted_chars,
+                Some(result),
+            ));
+        }
+        let mut summary = WorkspaceSummary::default();
+        summary.documents = results.len();
+        for r in &results {
+            if r.ok {
+                summary.added += r.added_chars;
+                summary.deleted += r.deleted_chars;
+            } else {
+                summary.conflicts += 1;
+            }
+        }
+        let ok = results.iter().all(|r| r.ok);
+        Ok(WorkspaceChangeResult {
+            ok,
+            results,
+            summary,
+        })
+    }
+
     fn with_slot<R>(
         &mut self,
         idx: usize,
@@ -1662,6 +2695,12 @@ impl MarkdAiHost<'_> {
             return default();
         }
         let fallback_dir = self.fallback_dir.clone();
+        let workspace_root = if self.workspace_root.as_os_str().is_empty() {
+            fallback_dir.clone()
+        } else {
+            self.workspace_root.clone()
+        };
+        let workspace_index = self.workspace_index.clone();
         let backup = self.backup.as_deref_mut();
         let slot = &mut self.docs[idx];
         let title = slot.title.clone();
@@ -1671,6 +2710,8 @@ impl MarkdAiHost<'_> {
             outline: &mut slot.outline,
             stats: &mut slot.stats,
             fallback_dir,
+            workspace_root,
+            workspace_index,
             wrote_current: false,
             backup,
         };
@@ -2147,28 +3188,71 @@ impl HostAccess for MarkdAiHost<'_> {
         )
     }
 
-    fn workspace_info(&mut self) -> WorkspaceInfo {
-        let root = self.default_cwd();
-        let is_git = root.join(".git").exists();
-        let git_branch = if is_git {
-            std::fs::read_to_string(root.join(".git").join("HEAD"))
-                .ok()
-                .and_then(|h| h.trim().strip_prefix("ref: ").map(|s| s.to_string()))
-                .and_then(|r| r.rsplit('/').next().map(|s| s.to_string()))
-        } else {
-            None
-        };
-        WorkspaceInfo {
-            root: Some(root.display().to_string()),
-            name: root
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            is_git,
-            git_branch,
-            git_dirty: None,
-            open_documents: self.open_documents(),
+    fn workspace_index_info(&mut self) -> WorkspaceIndexInfo {
+        match self.workspace_index.as_ref() {
+            None => WorkspaceIndexInfo {
+                supported: true,
+                enabled: false,
+                status: "off".into(),
+                ..WorkspaceIndexInfo::default()
+            },
+            Some(index) => match index.stats() {
+                Ok(stats) => WorkspaceIndexInfo {
+                    supported: true,
+                    enabled: true,
+                    status: if index.exists() {
+                        "ready".into()
+                    } else {
+                        "stale".into()
+                    },
+                    indexed_documents: stats.indexed_documents,
+                    last_indexed_at: stats.last_indexed_at,
+                    size_bytes: stats.size_bytes,
+                },
+                Err(_) => WorkspaceIndexInfo {
+                    supported: true,
+                    enabled: true,
+                    status: "error".into(),
+                    ..WorkspaceIndexInfo::default()
+                },
+            },
         }
+    }
+
+    fn workspace_info(&mut self) -> WorkspaceInfo {
+        let root = if self.workspace_root.as_os_str().is_empty() {
+            self.default_cwd()
+        } else {
+            self.workspace_root.clone()
+        };
+        build_workspace_info(&root, self.open_documents(), self.workspace_index.as_ref())
+    }
+
+    fn workspace_search(
+        &mut self,
+        query: &str,
+        limit: usize,
+        path_glob: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<WorkspaceSearchResult, String> {
+        let Some(index) = self.workspace_index.as_ref() else {
+            return Err("WORKSPACE_INDEX_DISABLED: 本地工作区索引尚未启用。请让用户在「设置 → 智能体 → 工作区索引」或命令面板「AI：在工作区中查找相关笔记」中确认启用后重试；不要扫描整个磁盘。".to_string());
+        };
+        build_workspace_search_result(index, query, limit, path_glob, tag)
+    }
+
+    fn propose_workspace_change_set(
+        &mut self,
+        change: &WorkspaceChangeSet,
+    ) -> Result<WorkspacePreview, String> {
+        self.propose_workspace_change_set_impl(change)
+    }
+
+    fn apply_workspace_change_set(
+        &mut self,
+        change: &WorkspaceChangeSet,
+    ) -> Result<WorkspaceChangeResult, String> {
+        self.apply_workspace_change_set_impl(change)
     }
 
     fn undo_last_change(&mut self) -> Result<ChangeResult, String> {
@@ -2227,6 +3311,7 @@ impl crate::app::MarkdApp {
         }
 
         let theme = self.theme.clone();
+        let ws_pending = self.markd_ai_acp.pending_workspace_proposal_count();
         let mut action: Option<&'static str> = None;
         let width = editor_bounds.width().clamp(260.0, 460.0);
         let area = egui::Area::new(egui::Id::unique("markd_inline_proposal_overlay"))
@@ -2246,17 +3331,28 @@ impl crate::app::MarkdApp {
                 .show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("✦ AI 建议修改")
+                        if ws_pending > 0 {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "✦ AI 建议修改当前文档 · 另有 {ws_pending} 篇待审阅"
+                                ))
                                 .size(11.5)
                                 .strong()
                                 .color(theme.accent),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("· {}", proposal.title))
-                                .size(11.5)
-                                .color(theme.text),
-                        );
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("✦ AI 建议修改")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(theme.accent),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("· {}", proposal.title))
+                                    .size(11.5)
+                                    .color(theme.text),
+                            );
+                        }
                     });
                     if !proposal.preview.summary.trim().is_empty() {
                         ui.label(
@@ -2341,6 +3437,9 @@ impl crate::app::MarkdApp {
                         if ui.button("拒绝").clicked() {
                             action = Some("reject");
                         }
+                        if ws_pending > 0 && ui.button("审阅全部").clicked() {
+                            action = Some("review_workspace");
+                        }
                     });
                 });
         });
@@ -2353,6 +3452,8 @@ impl crate::app::MarkdApp {
             .and_then(|p| p.parent())
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
+        let inline_workspace_root = self.workspace_root();
+        let inline_workspace_index = self.current_workspace_index(&inline_workspace_root);
         match action {
             Some("accept") => {
                 let result = {
@@ -2361,6 +3462,8 @@ impl crate::app::MarkdApp {
                         editor: &mut self.editor,
                         outline: &mut self.outline,
                         stats: &mut self.stats_cache,
+                        workspace_root: inline_workspace_root.clone(),
+                        workspace_index: inline_workspace_index.clone(),
                         fallback_dir,
                         wrote_current: false,
                         backup: Some(&mut self.backup),
@@ -2388,6 +3491,8 @@ impl crate::app::MarkdApp {
                     editor: &mut self.editor,
                     outline: &mut self.outline,
                     stats: &mut self.stats_cache,
+                    workspace_root: inline_workspace_root,
+                    workspace_index: inline_workspace_index,
                     fallback_dir,
                     wrote_current: false,
                     backup: None,
@@ -2395,6 +3500,10 @@ impl crate::app::MarkdApp {
                 if let Err(err) = self.markd_ai_acp.locate_proposal(&proposal.id, &mut host) {
                     self.status = format!("定位失败：{err}");
                 }
+            }
+            Some("review_workspace") => {
+                self.markd_ai_acp.open_workspace_review(None);
+                self.open_markd_ai_tab();
             }
             _ => {}
         }
@@ -2419,6 +3528,8 @@ mod tests {
             outline,
             stats,
             fallback_dir: std::env::temp_dir(),
+            workspace_root: std::env::temp_dir(),
+            workspace_index: None,
             wrote_current: false,
             backup: None,
         }
@@ -3018,6 +4129,8 @@ mod tests {
                 outline: &mut outline,
                 stats: &mut stats,
                 fallback_dir: dir.clone(),
+                workspace_root: dir.clone(),
+                workspace_index: None,
                 wrote_current: false,
                 backup: Some(&mut backup),
             };
@@ -3072,6 +4185,8 @@ mod tests {
                 current: Some(0),
                 selected_override: &mut override_uid,
                 fallback_dir: dir.clone(),
+                workspace_root: dir.clone(),
+                workspace_index: None,
                 wrote_current: false,
                 wrote_title: None,
                 backup: None,
@@ -3216,6 +4331,8 @@ mod tests {
                 current,
                 selected_override: &mut selected_override,
                 fallback_dir: dir.clone(),
+                workspace_root: dir.clone(),
+                workspace_index: None,
                 wrote_current: false,
                 wrote_title: None,
                 backup: None,
@@ -3256,5 +4373,346 @@ mod tests {
         assert_eq!(docs.len(), 2);
         assert_eq!(current, Some(0), "保存后当前文档应仍为新建文章");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2a_workspace_info_and_search_use_local_index() {
+        let dir = std::env::temp_dir().join(format!("markd-p2a-index-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("算法笔记.md");
+        std::fs::write(
+            &note,
+            "# 冒泡排序\n\n冒泡排序通过相邻元素比较交换完成排序。\n",
+        )
+        .unwrap();
+        let db = dir.join("index.sqlite");
+        let index = WorkspaceIndex::with_path(&dir, &db, Vec::new());
+        let stats = index.rebuild().unwrap();
+        assert_eq!(stats.indexed_documents, 1);
+        assert!(db.exists(), "索引应保存在单独指定的数据库文件");
+
+        let mut doc = Document::new("草稿", None);
+        let mut editor = EditorState::default();
+        let mut outline = Vec::new();
+        let mut stats_cache = Stats::default();
+        let mut host = MarkdHost {
+            doc: &mut doc,
+            editor: &mut editor,
+            outline: &mut outline,
+            stats: &mut stats_cache,
+            fallback_dir: dir.clone(),
+            workspace_root: dir.clone(),
+            workspace_index: Some(index),
+            wrote_current: false,
+            backup: None,
+        };
+        let info = host.workspace_info();
+        assert!(info.index.enabled);
+        assert_eq!(info.index.status, "ready");
+        assert_eq!(info.index.indexed_documents, 1);
+        assert!(info.recent_files.iter().any(|f| f.path == "算法笔记.md"));
+        assert!(
+            !dir.join("index.sqlite-write-probe").exists(),
+            "索引不应写工作区里的其他文件"
+        );
+
+        let result = host
+            .workspace_search("冒泡排序", 5, None, None)
+            .expect("启用索引后应能检索");
+        assert!(result.ok && result.enabled);
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].path, "算法笔记.md");
+        assert!(result.hits[0].snippet.contains("冒泡排序"));
+        assert!(result.hits[0].snippet.chars().count() <= 500);
+
+        // 未启用时返回可操作错误，不静默扫描。
+        let mut disabled = host_for(&mut doc, &mut editor, &mut outline, &mut stats_cache);
+        let err = disabled
+            .workspace_search("冒泡排序", 5, None, None)
+            .unwrap_err();
+        assert!(err.contains("WORKSPACE_INDEX_DISABLED"), "{err}");
+        assert!(!err.is_empty());
+        let info = disabled.workspace_info();
+        assert!(!info.index.enabled);
+        assert_eq!(info.index.status, "off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn p2b_workspace_proposal_applies_disk_and_open_docs_with_baselines() {
+        use markd_ui_acp::{DocumentChangeSet, WorkspaceChangeSet};
+        let dir = std::env::temp_dir().join(format!(
+            "markd-p2b-host-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let path_a = dir.join("a.md");
+        let path_b = dir.join("notes/b.md");
+        std::fs::write(&path_a, "# A\n\n旧术语\n").unwrap();
+        std::fs::write(&path_b, "# B\n\n旧术语\n").unwrap();
+        let mut docs = vec![MarkdAiDocument {
+            uid: 1,
+            title: "A".into(),
+            doc: Document::new("# A\n\n旧术语\n", Some(path_a.clone())),
+            editor: EditorState::default(),
+            outline: Vec::new(),
+            stats: Stats::default(),
+            last_active: true,
+        }];
+        let mut override_uid = None;
+        let mut host = MarkdAiHost {
+            docs: &mut docs,
+            current: Some(0),
+            selected_override: &mut override_uid,
+            fallback_dir: dir.clone(),
+            workspace_root: dir.clone(),
+            workspace_index: None,
+            wrote_current: false,
+            wrote_title: None,
+            backup: None,
+        };
+        let base_rev = host.docs[0].doc.rev;
+        let insert_term = vec![ChangeOp::InsertBlockAfter {
+            block: 0,
+            content: "统一术语：新术语".into(),
+        }];
+        let ws = WorkspaceChangeSet {
+            intent: "统一术语".into(),
+            changes: vec![
+                DocumentChangeSet {
+                    target_document: "a.md".into(),
+                    base_revision: Some(base_rev),
+                    base_hash: None,
+                    ops: insert_term.clone(),
+                },
+                DocumentChangeSet {
+                    target_document: "notes/b.md".into(),
+                    base_revision: None,
+                    base_hash: None,
+                    ops: insert_term.clone(),
+                },
+            ],
+        };
+        let preview = host.propose_workspace_change_set(&ws).unwrap();
+        assert_eq!(preview.summary.documents, 2);
+        assert_eq!(preview.summary.conflicts, 0);
+        assert_eq!(preview.items[0].document_id, Some(1));
+        assert_eq!(preview.items[0].path, "a.md");
+        assert!(preview.items[0].new_source.contains("统一术语"));
+        assert_eq!(preview.items[1].document_id, None);
+        assert_eq!(preview.items[1].path, "notes/b.md");
+        assert!(preview.items[1].new_source.contains("统一术语"));
+        assert!(preview.items[1].error.is_none());
+        // propose 不落盘、不改内存文档。
+        assert_eq!(std::fs::read_to_string(&path_b).unwrap(), "# B\n\n旧术语\n");
+        assert!(!host.docs[0].doc.source().contains("统一术语"));
+
+        // 应用磁盘文档：需要预览返回的 base_hash。
+        let disk_change = DocumentChangeSet {
+            target_document: "notes/b.md".into(),
+            base_revision: Some(preview.items[1].base_revision),
+            base_hash: Some(preview.items[1].base_hash.clone()),
+            ops: insert_term.clone(),
+        };
+        let applied = host
+            .apply_workspace_change_set(&WorkspaceChangeSet {
+                intent: "统一术语".into(),
+                changes: vec![disk_change.clone()],
+            })
+            .unwrap();
+        assert!(applied.ok);
+        assert!(applied.results[0].ok);
+        let b_after = std::fs::read_to_string(&path_b).unwrap();
+        assert!(b_after.contains("统一术语"), "{b_after}");
+        assert_eq!(applied.results[0].source_hash, fnv_hex(&b_after));
+
+        // 手改磁盘后再用旧基线应用：该篇冲突且不覆盖用户修改。
+        std::fs::write(&path_b, "# B\n\n手改内容\n").unwrap();
+        let conflict = host
+            .apply_workspace_change_set(&WorkspaceChangeSet {
+                intent: "统一术语".into(),
+                changes: vec![disk_change],
+            })
+            .unwrap();
+        assert!(!conflict.ok);
+        assert!(!conflict.results[0].ok);
+        let err = conflict.results[0].error.clone().unwrap_or_default();
+        assert!(err.contains("修改") || err.contains("哈希"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path_b).unwrap(),
+            "# B\n\n手改内容\n"
+        );
+
+        // 应用已打开文档：走单文档事务，revision 递增。
+        let open_change = DocumentChangeSet {
+            target_document: "1".into(),
+            base_revision: Some(base_rev),
+            base_hash: Some(preview.items[0].base_hash.clone()),
+            ops: insert_term,
+        };
+        let applied_open = host
+            .apply_workspace_change_set(&WorkspaceChangeSet {
+                intent: "统一术语".into(),
+                changes: vec![open_change],
+            })
+            .unwrap();
+        assert!(applied_open.ok, "{:?}", applied_open.results);
+        assert!(host.docs[0].doc.source().contains("统一术语"));
+        assert!(host.docs[0].doc.rev > base_rev);
+        assert_eq!(
+            applied_open.results[0].source_hash,
+            fnv_hex(&host.docs[0].doc.source())
+        );
+
+        // 打开文档在预览后被手改：应用时按 revision 冲突拒绝。
+        let ws2 = WorkspaceChangeSet {
+            intent: "再改".into(),
+            changes: vec![DocumentChangeSet {
+                target_document: "a.md".into(),
+                base_revision: Some(host.docs[0].doc.rev),
+                base_hash: None,
+                ops: vec![ChangeOp::InsertBlockAfter {
+                    block: 0,
+                    content: "第二处".into(),
+                }],
+            }],
+        };
+        let p2 = host.propose_workspace_change_set(&ws2).unwrap();
+        assert!(p2.items[0].error.is_none());
+        host.docs[0].doc.set_source("# A\n\n用户手改\n");
+        let stale = host
+            .apply_workspace_change_set(&WorkspaceChangeSet {
+                intent: "再改".into(),
+                changes: vec![DocumentChangeSet {
+                    target_document: "a.md".into(),
+                    base_revision: Some(p2.items[0].base_revision),
+                    base_hash: Some(p2.items[0].base_hash.clone()),
+                    ops: vec![ChangeOp::InsertBlockAfter {
+                        block: 0,
+                        content: "第二处".into(),
+                    }],
+                }],
+            })
+            .unwrap();
+        assert!(!stale.results[0].ok);
+        assert!(
+            stale.results[0]
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("修改")
+        );
+        assert_eq!(host.docs[0].doc.source(), "# A\n\n用户手改\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2b_workspace_limits_path_guards_and_missing_files() {
+        use markd_ui_acp::{DocumentChangeSet, WorkspaceChangeSet};
+        let root = std::env::temp_dir().join(format!(
+            "markd-p2b-guard-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let outside =
+            std::env::temp_dir().join(format!("markd-p2b-outside-{}.md", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&outside, "# 外部\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        std::fs::write(root.join("notes.md"), "# 笔记\n\n内容\n").unwrap();
+        let mut docs: Vec<MarkdAiDocument> = Vec::new();
+        let mut override_uid = None;
+        let mut host = MarkdAiHost {
+            docs: &mut docs,
+            current: None,
+            selected_override: &mut override_uid,
+            fallback_dir: root.clone(),
+            workspace_root: root.clone(),
+            workspace_index: None,
+            wrote_current: false,
+            wrote_title: None,
+            backup: None,
+        };
+        let op = vec![ChangeOp::InsertBlockAfter {
+            block: 0,
+            content: "新增".into(),
+        }];
+        let mk = |target: &str| WorkspaceChangeSet {
+            intent: "测试".into(),
+            changes: vec![DocumentChangeSet {
+                target_document: target.into(),
+                base_revision: None,
+                base_hash: None,
+                ops: op.clone(),
+            }],
+        };
+        // 拒绝 ..
+        let err = host
+            .propose_workspace_change_set(&mk("../outside.md"))
+            .unwrap_err();
+        assert!(err.contains(".."), "{err}");
+        // 拒绝工作区外绝对路径
+        let err = host
+            .propose_workspace_change_set(&mk(&outside.to_string_lossy()))
+            .unwrap_err();
+        assert!(err.contains("越出"), "{err}");
+        // 拒绝非 Markdown
+        let err = host
+            .propose_workspace_change_set(&mk("notes.txt"))
+            .unwrap_err();
+        assert!(err.contains("Markdown"), "{err}");
+        // 拒绝符号链接逃逸
+        #[cfg(unix)]
+        {
+            let link = root.join("escape.md");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let err = host
+                .propose_workspace_change_set(&mk("escape.md"))
+                .unwrap_err();
+            assert!(err.contains("越出"), "{err}");
+        }
+        // 文件不存在：作为该篇 Missing 项报告，不拖累整批。
+        let preview = host
+            .propose_workspace_change_set(&mk("notes/missing.md"))
+            .unwrap();
+        assert_eq!(preview.summary.conflicts, 1);
+        assert!(
+            preview.items[0]
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("文件不存在")
+        );
+        // 超过 20 篇整批拒绝。
+        let many = WorkspaceChangeSet {
+            intent: "太多".into(),
+            changes: (0..21)
+                .map(|i| DocumentChangeSet {
+                    target_document: format!("notes/{i}.md"),
+                    base_revision: None,
+                    base_hash: None,
+                    ops: op.clone(),
+                })
+                .collect(),
+        };
+        let err = host.propose_workspace_change_set(&many).unwrap_err();
+        assert!(err.contains("最多 20 篇"), "{err}");
+        // 超过约 200 KB 整批拒绝。
+        let big = root.join("big.md");
+        std::fs::write(&big, format!("# 大\n\n{}", "字".repeat(120_000))).unwrap();
+        let err = host
+            .propose_workspace_change_set(&mk("big.md"))
+            .unwrap_err();
+        assert!(err.contains("200 KB"), "{err}");
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

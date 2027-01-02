@@ -97,6 +97,121 @@ pub(super) fn new_markd_ai_panel() -> markd_ui_acp::AcpPanel {
     panel
 }
 
+fn audit_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "export" => "导出",
+        "cloud" => "云盘",
+        "tool_call" => "工具调用",
+        "permission" => "权限",
+        "proposal" => "提案",
+        "write" => "写入",
+        "shell" => "Shell",
+        "mcp" => "MCP",
+        "memory" => "记忆",
+        "index" => "索引",
+        _ => "事件",
+    }
+}
+
+fn audit_result_label(result: &str) -> String {
+    match result {
+        "ok" => "成功".to_string(),
+        "error" => "失败".to_string(),
+        "conflict" => "冲突".to_string(),
+        "partial" => "部分成功".to_string(),
+        "denied" => "已拒绝".to_string(),
+        "cancelled" => "已取消".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn audit_detail_ui(ui: &mut egui::Ui, ev: &markd_acp::audit::AuditEvent, label_color: Color32) {
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    rows.push(("时间", ev.ts.clone()));
+    rows.push(("类型", audit_kind_label(&ev.kind).to_string()));
+    rows.push(("结果", audit_result_label(&ev.result).to_string()));
+    if let Some(v) = &ev.tool {
+        rows.push(("工具", v.clone()));
+    }
+    if let Some(v) = &ev.action {
+        rows.push(("动作", v.clone()));
+    }
+    if let Some(v) = &ev.target {
+        rows.push(("目标", v.clone()));
+    }
+    if let Some(v) = &ev.group_id {
+        rows.push(("提案组", v.clone()));
+    }
+    if let Some(v) = &ev.session_id {
+        rows.push(("会话", v.clone()));
+    }
+    if let Some(v) = &ev.agent {
+        rows.push(("智能体", v.clone()));
+    }
+    if let Some(v) = &ev.source {
+        rows.push(("来源", v.clone()));
+    }
+    if let Some(v) = &ev.decision {
+        rows.push(("决定", v.clone()));
+    }
+    if let Some(v) = ev.added_chars {
+        rows.push(("新增", format!("{v} 字")));
+    }
+    if let Some(v) = ev.deleted_chars {
+        rows.push(("删除", format!("{v} 字")));
+    }
+    if let Some(v) = &ev.backup_id {
+        rows.push(("备份", v.clone()));
+    }
+    if let Some(v) = ev.duration_ms {
+        rows.push(("耗时", format!("{v} ms")));
+    }
+    if let Some(v) = &ev.command {
+        rows.push(("命令", v.clone()));
+    }
+    if let Some(v) = &ev.cwd {
+        rows.push(("工作目录", v.clone()));
+    }
+    if let Some(v) = ev.exit_code {
+        rows.push(("退出码", v.to_string()));
+    }
+    if let Some(v) = &ev.connector {
+        rows.push(("连接器", v.clone()));
+    }
+    if let Some(v) = &ev.scope {
+        rows.push(("作用域", v.clone()));
+    }
+    if let Some(v) = &ev.error {
+        rows.push(("错误", v.clone()));
+    }
+    egui::Frame::NONE
+        .stroke(egui::Stroke::new(1.0, label_color.gamma_multiply(0.35)))
+        .corner_radius(6)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new("事件详情")
+                    .size(11.5)
+                    .strong()
+                    .color(label_color),
+            );
+            egui::Grid::new("markd-ai-audit-detail-grid")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    for (k, v) in rows {
+                        ui.label(egui::RichText::new(k).size(11.0).color(label_color));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(v).size(11.0))
+                                .selectable(true)
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 impl MarkdApp {
     /// 打开 MarkdAI 模型配置弹窗：从磁盘加载已保存设置与 API Key 作为草稿。
     fn open_markd_ai_settings(&mut self) {
@@ -118,6 +233,11 @@ impl MarkdApp {
         let mut open = true;
         let mut save_clicked = false;
         let mut cancel_clicked = false;
+        let mut ws_rebuild = false;
+        let mut ws_clear = false;
+        let mut audit_export_clicked = false;
+        let mut audit_clear_clicked = false;
+        let ws_root = self.workspace_root();
         if let Some(rx) = &self.markd_ai_mcp_probe {
             match rx.try_recv() {
                 Ok(res) => {
@@ -681,6 +801,87 @@ impl MarkdApp {
                             }
                         });
 
+                        // ================= 工作区索引（P2-A） =================
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("工作区索引（本地检索）").size(13.0).strong(),
+                        )
+                        .show(ui, |ui| {
+                            let mut enabled = draft.workspace_index.is_enabled_for(&ws_root);
+                            if ui
+                                .checkbox(
+                                    &mut enabled,
+                                    "为当前工作区启用本地索引（默认关闭，仅检索已索引的 Markdown 笔记）",
+                                )
+                                .changed()
+                            {
+                                draft.workspace_index.set_enabled_for(&ws_root, enabled);
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "当前工作区：{}",
+                                    ws_root.display()
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            let (_, docs, size, last_at) =
+                                Self::workspace_index_settings_summary(
+                                    &ws_root,
+                                    &draft.workspace_index,
+                                );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "已索引 {docs} 篇 · 占用 {:.1} KB{}",
+                                    size as f64 / 1024.0,
+                                    last_at
+                                        .as_ref()
+                                        .map(|t| format!(" · 最近索引 {t}"))
+                                        .unwrap_or_default()
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            ui.label(
+                                egui::RichText::new("排除规则（每行一个 gitignore 风格 glob，例如 私密/**）")
+                                    .size(11.5)
+                                    .color(label_color),
+                            );
+                            let mut excluded_text =
+                                draft.workspace_index.excluded.join("
+");
+                            if ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut excluded_text)
+                                        .desired_rows(2)
+                                        .desired_width(420.0)
+                                        .hint_text("私密/**"),
+                                )
+                                .changed()
+                            {
+                                draft.workspace_index.excluded = excluded_text
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("重建索引").clicked() {
+                                    ws_rebuild = true;
+                                }
+                                if ui.button("清除索引").clicked() {
+                                    ws_clear = true;
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(
+                                    "索引只保存在 ~/.markd/agent/workspace-index，不会写入工作区，也不会上传；保存文档后自动增量更新。",
+                                )
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                        });
+
                         // ================= 权限与隐私 =================
                         egui::CollapsingHeader::new(
                             egui::RichText::new("权限与隐私").size(13.0).strong(),
@@ -690,6 +891,228 @@ impl MarkdApp {
                             ui.label("· 所有文档写入先生成备份，单步可撤销；破坏性修改走变更提案卡片。");
                             ui.label("· Shell 危险命令默认拦截；MCP 连接器可设为只读。");
                             ui.label("· 显式记忆保存在独立目录 ~/.markd/agent/memory，不进入项目仓库。");
+                            ui.add_space(6.0);
+
+                            // ---- 智能体 · 审计与隐私 ----
+                            ui.label(
+                                egui::RichText::new("智能体 · 审计与隐私")
+                                    .size(12.5)
+                                    .strong(),
+                            );
+                            let index_enabled =
+                                draft.workspace_index.is_enabled_for(&ws_root);
+                            let (_, idx_docs, idx_size, _) =
+                                Self::workspace_index_settings_summary(
+                                    &ws_root,
+                                    &draft.workspace_index,
+                                );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "工作区索引：{} · 已索引 {} 篇 · {:.1} KB",
+                                        if index_enabled { "已开启" } else { "未开启" },
+                                        idx_docs,
+                                        idx_size as f64 / 1024.0
+                                    ))
+                                    .size(11.5)
+                                    .color(label_color),
+                                );
+                                if index_enabled
+                                    && ui.small_button("关闭索引").clicked()
+                                {
+                                    draft
+                                        .workspace_index
+                                        .set_enabled_for(&ws_root, false);
+                                }
+                                if ui.small_button("清除索引").clicked() {
+                                    ws_clear = true;
+                                }
+                            });
+                            let mem_count = self.markd_ai_acp.memory_count();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "显式记忆：{mem_count} 条（在上方「记忆 Memory」中管理；仅本机 ~/.markd/agent/memory）"
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            let cred_path = markd_acp::markd_ai::mcp_credentials_file();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "MCP 凭据：{}（{}）",
+                                    if cred_path.is_file() {
+                                        "已加密保存于本机文件"
+                                    } else {
+                                        "尚未保存"
+                                    },
+                                    cred_path.display()
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            let audit_path = self.markd_ai_acp.audit_path().to_path_buf();
+                            let audit_size = self.markd_ai_acp.audit_log_size();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "审计日志：{}（{:.1} KB；单文件 2 MB 自动轮转，保留 3 个历史文件）",
+                                    audit_path.display(),
+                                    audit_size as f64 / 1024.0
+                                ))
+                                .size(11.5)
+                                .color(label_color),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "只记录元数据（工具、动作、目标相对路径、结果、耗时、错误码），不记录 API Key、MCP Token、环境变量值、系统提示词、用户完整请求、文档全文或 MCP 返回正文。",
+                                )
+                                .size(11.0)
+                                .color(label_color),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui.small_button("导出 JSONL").clicked() {
+                                    audit_export_clicked = true;
+                                }
+                                if ui.small_button("清空审计日志").clicked() {
+                                    let cid =
+                                        egui::Id::unique("markd-ai-audit-confirm-clear");
+                                    ui.data_mut(|d| d.insert_temp(cid, true));
+                                }
+                            });
+                            let confirm_id = egui::Id::unique("markd-ai-audit-confirm-clear");
+                            let confirm_clear: bool = ui
+                                .data(|d| d.get_temp(confirm_id))
+                                .unwrap_or(false);
+                            if confirm_clear {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "确认清空全部审计日志与轮转历史？此操作不可撤销。",
+                                        )
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(220, 38, 38)),
+                                    );
+                                    if ui.small_button("确认清空").clicked() {
+                                        audit_clear_clicked = true;
+                                        ui.data_mut(|d| d.insert_temp(confirm_id, false));
+                                    }
+                                    if ui.small_button("取消").clicked() {
+                                        ui.data_mut(|d| d.insert_temp(confirm_id, false));
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+
+                            // ---- 最近 200 条审计事件 ----
+                            let filter_id = egui::Id::unique("markd-ai-audit-filter");
+                            let mut filter: String = ui
+                                .data(|d| d.get_temp(filter_id))
+                                .unwrap_or_else(|| "all".to_string());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new("最近记录")
+                                        .size(11.5)
+                                        .color(label_color),
+                                );
+                                let mut filter_changed = false;
+                                for (key, label) in [
+                                    ("all", "全部"),
+                                    ("write", "写入"),
+                                    ("proposal", "提案"),
+                                    ("shell", "Shell"),
+                                    ("mcp", "MCP"),
+                                    ("permission", "权限"),
+                                ] {
+                                    if ui
+                                        .selectable_label(filter == key, label)
+                                        .clicked()
+                                    {
+                                        filter = key.to_string();
+                                        filter_changed = true;
+                                    }
+                                }
+                                if filter_changed {
+                                    let sid = egui::Id::unique("markd-ai-audit-selected");
+                                    ui.data_mut(|d| d.insert_temp(sid, None::<usize>));
+                                }
+                            });
+                            let events = self.markd_ai_acp.audit_events(200);
+                            let filtered: Vec<&markd_acp::audit::AuditEvent> = events
+                                .iter()
+                                .filter(|e| filter == "all" || e.kind == filter)
+                                .collect();
+                            if filtered.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("暂无审计记录")
+                                        .size(11.5)
+                                        .color(label_color),
+                                );
+                            } else {
+                                let selected_id =
+                                    egui::Id::unique("markd-ai-audit-selected");
+                                let mut selected: Option<usize> = ui
+                                    .data(|d| d.get_temp(selected_id))
+                                    .unwrap_or(None);
+                                egui::Frame::NONE
+                                    .fill(if dark {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 6)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(0, 0, 0, 5)
+                                    })
+                                    .corner_radius(6)
+                                    .inner_margin(6.0)
+                                    .show(ui, |ui| {
+                                        ui.set_max_height(200.0);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("markd-ai-audit-list")
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                for (i, ev) in
+                                                    filtered.iter().enumerate()
+                                                {
+                                                    let summary = format!(
+                                                        "{} · {} · {} · {} · {}",
+                                                        ev.ts,
+                                                        audit_kind_label(&ev.kind),
+                                                        ev.action
+                                                            .as_deref()
+                                                            .unwrap_or("-"),
+                                                        ev.target.as_deref().unwrap_or("-"),
+                                                        audit_result_label(&ev.result),
+                                                    );
+                                                    if ui
+                                                        .selectable_label(
+                                                            selected == Some(i),
+                                                            summary,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        selected = if selected
+                                                            == Some(i)
+                                                        {
+                                                            None
+                                                        } else {
+                                                            Some(i)
+                                                        };
+                                                    }
+                                                }
+                                            });
+                                    });
+                                if let Some(i) = selected {
+                                    if let Some(ev) = filtered.get(i) {
+                                        audit_detail_ui(ui, ev, label_color);
+                                    } else {
+                                        selected = None;
+                                    }
+                                }
+                                ui.data_mut(|d| {
+                                    d.insert_temp(selected_id, selected);
+                                    d.insert_temp(filter_id, filter.clone());
+                                });
+                            }
+                            if filter.is_empty() {
+                                filter = "all".to_string();
+                            }
+                            ui.data_mut(|d| d.insert_temp(filter_id, filter));
                         });
                     });
 
@@ -728,6 +1151,64 @@ impl MarkdApp {
                 });
             });
 
+        if ws_rebuild {
+            match self.rebuild_workspace_index_with(&ws_root, &draft.workspace_index.excluded) {
+                Ok(stats) => {
+                    self.markd_ai_settings_error = None;
+                    self.status =
+                        format!("工作区索引已重建：共 {} 篇笔记", stats.indexed_documents);
+                }
+                Err(err) => {
+                    self.markd_ai_settings_error = Some(format!("重建索引失败：{err}"));
+                }
+            }
+        }
+        if ws_clear {
+            match self.clear_workspace_index_with(&ws_root) {
+                Ok(()) => {
+                    self.markd_ai_settings_error = None;
+                    self.status = "已清除当前工作区的本地索引文件".into();
+                    self.markd_ai_acp
+                        .record_audit(&markd_acp::audit::event("index", "ok").action("cleared"));
+                }
+                Err(err) => {
+                    self.markd_ai_settings_error = Some(format!("清除索引失败：{err}"));
+                    self.markd_ai_acp.record_audit(
+                        &markd_acp::audit::event("index", "error")
+                            .action("cleared")
+                            .error(err.clone()),
+                    );
+                }
+            }
+        }
+        if audit_clear_clicked {
+            match self.markd_ai_acp.clear_audit_log() {
+                Ok(()) => {
+                    self.status = "已清空智能体审计日志".into();
+                }
+                Err(err) => {
+                    self.status = format!("清空审计日志失败：{err}");
+                }
+            }
+        }
+        if audit_export_clicked {
+            let source = self.markd_ai_acp.audit_path().to_path_buf();
+            if let Some(dest) = rfd::FileDialog::new()
+                .add_filter("JSON Lines", &["jsonl"])
+                .set_file_name("markd-agent-audit.jsonl")
+                .save_file()
+            {
+                match markd_acp::audit::export_audit_jsonl(&source, &dest) {
+                    Ok(count) => {
+                        self.status = format!("已导出 {count} 条审计记录到 {}", dest.display());
+                    }
+                    Err(err) => {
+                        self.status = format!("导出审计日志失败：{err}");
+                    }
+                }
+            }
+        }
+
         if save_clicked {
             let mut errors = Vec::new();
             if draft.base_url.trim().is_empty() && draft.preset != "custom" {
@@ -751,6 +1232,16 @@ impl MarkdApp {
                 errors.push(e);
             }
             if errors.is_empty() {
+                // 启用后若索引文件尚不存在，立即完成首次构建（仅当前工作区）。
+                if draft.workspace_index.is_enabled_for(&ws_root) {
+                    if let Some(index) = self.workspace_index_for(&ws_root, &draft) {
+                        if !index.exists() {
+                            if let Err(err) = index.rebuild() {
+                                self.status = format!("工作区索引构建失败：{err}");
+                            }
+                        }
+                    }
+                }
                 self.markd_ai_settings_draft = None;
                 self.markd_ai_settings_error = None;
                 self.markd_ai_reconnect = true;
@@ -780,11 +1271,12 @@ impl MarkdApp {
                     markd_ui_acp::capabilities::MemoryStore::load(&markd_ai::memory_store_path())
                         .entries
                 };
+                let workflows = crate::app::export_ai::builtin_workflows_with_precheck(&self.doc);
                 self.markd_ai_acp
                     .set_capabilities(markd_ui_acp::capabilities::CapabilityRuntime {
                         skills,
                         memories,
-                        workflows: markd_ui_acp::capabilities::builtin_workflows(),
+                        workflows,
                     });
                 self.markd_ai_acp
                     .set_memory_prefs(draft.memory.enabled, draft.memory.max_entries);
@@ -972,13 +1464,17 @@ impl MarkdApp {
         if !cfg!(test) && !self.markd_ai_started {
             self.sync_copilot_from_markd_ai();
         }
-        let workspace_root = fallback_dir.clone();
+        let workspace_root = self.root.clone().unwrap_or_else(|| fallback_dir.clone());
+        let ai_settings = MarkdAiSettings::load();
+        let workspace_index = self.workspace_index_for(&workspace_root, &ai_settings);
         let mut selected_override = self.markd_ai_target_uid;
         let mut host = acp::MarkdAiHost {
             docs: &mut docs,
             current,
             selected_override: &mut selected_override,
             fallback_dir,
+            workspace_root: workspace_root.clone(),
+            workspace_index,
             wrote_current: false,
             wrote_title: None,
             backup: Some(&mut self.backup),
@@ -1054,11 +1550,12 @@ impl MarkdApp {
         } else {
             markd_ui_acp::capabilities::MemoryStore::load(&markd_ai::memory_store_path()).entries
         };
+        let workflows = crate::app::export_ai::builtin_workflows_with_precheck(&self.doc);
         self.markd_ai_acp
             .set_capabilities(markd_ui_acp::capabilities::CapabilityRuntime {
                 skills,
                 memories,
-                workflows: markd_ui_acp::capabilities::builtin_workflows(),
+                workflows,
             });
         self.markd_ai_acp
             .set_memory_prefs(ai_settings.memory.enabled, ai_settings.memory.max_entries);
@@ -1080,11 +1577,39 @@ impl MarkdApp {
                     &mut self.markd_ai_focus,
                     &show_theme,
                 ));
+                // P2-B：跨文档提案审阅窗口（全局浮层，宿主仍可用时绘制并处理逐篇动作）。
+                self.markd_ai_acp
+                    .show_workspace_review_window(ctx, &mut host, &show_theme);
+                // 审阅窗口里点「重新生成这一篇」时，下一帧由 MarkdAI 连接就绪后自动提交。
+                if let Some(prompt) = self.markd_ai_acp.take_workspace_regenerate_prompt() {
+                    self.markd_ai_auto_prompt = Some(prompt);
+                }
             },
         );
         let wrote_current = host.wrote_current;
         let wrote_title = host.wrote_title.clone();
         drop(host);
+        // P2-C：把 ACP Shell 工具事件送入只读 Agent 终端（不共享 PTY、不允许输入）。
+        let shell_events = self.markd_ai_acp.drain_agent_shell_events();
+        if !shell_events.is_empty() {
+            let terminal = self.terminal.agent_terminal_mut();
+            for ev in shell_events {
+                let status = match ev.exit_code {
+                    Some(code) => crate::terminal::AgentCommandStatus::Exited(code),
+                    None => crate::terminal::AgentCommandStatus::Running,
+                };
+                terminal.upsert_command(
+                    &ev.tool_id,
+                    &ev.source_agent,
+                    &ev.document,
+                    &ev.cwd,
+                    &ev.command,
+                    &ev.output,
+                    status,
+                    ev.duration_ms,
+                );
+            }
+        }
         let mut uid_remap: Vec<(u64, u64)> = Vec::new();
         for d in docs {
             let acp::MarkdAiDocument {
@@ -1200,6 +1725,15 @@ impl MarkdApp {
         if matches!(action, A::OpenAssistant) {
             self.launch_markd_ai_prompt(String::new());
             self.status = "已打开 MarkdAI 助手".to_string();
+            return;
+        }
+        if matches!(action, A::WorkspaceSearch) {
+            self.open_workspace_search_palette();
+            return;
+        }
+        if matches!(action, A::PublishCheck) {
+            self.open_export_precheck_for(crate::app::export_ai::ExportPrecheckKind::Html);
+            self.status = "已打开发布前检查（本地离线检查）".to_string();
             return;
         }
         if matches!(action, A::ContinueWriting) && self.trigger_copilot_continue(ctx) {
@@ -1392,5 +1926,7 @@ pub(super) fn palette_ai_prompt(action: crate::features::PaletteAiAction, contex
                 format!("请解释下面这段选中的内容，说明含义、关键概念及其在文档中的作用，不要直接改写原文：\n\n{quoted}\n\n")
             }
         }
+        A::WorkspaceSearch => "请使用 markd_workspace_search 在当前工作区中查找相关笔记。".to_string(),
+        A::PublishCheck => "请对当前文档执行「发布前检查」，先用 markd_apply_changeset（mode=propose）提交修复提案，不要直接覆盖全文。".to_string(),
     }
 }

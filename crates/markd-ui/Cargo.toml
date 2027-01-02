@@ -20,6 +20,8 @@ image.workspace = true
 # 代码转图片：加载内置 JetBrains Mono 后把代码块 SVG 栅格化成 PNG。
 resvg = { version = "0.47.0", default-features = false, features = ["text", "system-fonts"] }
 markd-core.workspace = true
+markd-core-index.workspace = true
+git2 = { version = "0.20.2", default-features = false, features = ["vendored-libgit2"] }
 markd-core-font.workspace = true
 markd-auth = { path = "../markd-auth" }
 markd-license.workspace = true
