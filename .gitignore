@@ -48,3 +48,6 @@ test_docs/
 # Python 缓存（gen-stress-doc.py 的伴生产物）
 __pycache__/
 *.pyc
+
+# 本地设计/方案文档，不随仓库提交（仅留在本机）
+/docs/
