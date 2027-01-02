@@ -336,7 +336,7 @@ GitHub Actions 自动构建与发布（`.github/workflows/` 拆分为 `ci.yml` /
 
 本项目基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：任何**非商业用途**（个人学习、研究、爱好项目、公益 / 教育 / 政府机构使用等）均可自由使用、修改与分发；**商业用途需要另行获得作者授权**。完整协议见 [`LICENSE`](LICENSE)。
 
-商业授权范围与获取方式见 [`COMMERCIAL.md`](COMMERCIAL.md)（联系邮箱：<aurelianus@126.com>）；作为许可条件的许可心跳（遥测）采集范围、隐私说明与降级规则见 [`TELEMETRY.md`](TELEMETRY.md)。
+商业授权范围、获取方式与联系渠道见 [`COMMERCIAL.md`](COMMERCIAL.md)；作为许可条件的许可心跳（遥测）采集范围、隐私说明与降级规则见 [`TELEMETRY.md`](TELEMETRY.md)。
 
 第三方软件、依赖与素材的许可声明（含内置智能体 `markd-agent` 的 Apache-2.0 许可等）见 [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES)。
 

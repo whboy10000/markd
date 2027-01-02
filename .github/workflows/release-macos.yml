@@ -44,6 +44,16 @@ jobs:
           # 通用 .app 另存一份 zip（快速试用，不经过 DMG 挂载）
           ditto -c -k --keepParent "dist/Markd.app" "Markd-${MARKD_VERSION}-macos.zip"
 
+      # 只编译全 workspace 的测试目标、不运行：macOS 专属的
+      # #[cfg(target_os = "macos")] 代码与 cfg(test) 测试在 Ubuntu 测试任务里会被整体编译掉，
+      # 这里保证它们在 macOS 上至少能编译通过。放在打包之后，避免 dev 产物与打包脚本
+      # 的双 target release 产物同时占用 runner 有限的磁盘（见 package-macos.sh 的清理注释）。
+      - name: Compile workspace tests (no run)
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --workspace --locked --no-run
+
       - name: Upload packages
         uses: actions/upload-artifact@v7
         with:

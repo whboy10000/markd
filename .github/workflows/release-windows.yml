@@ -36,6 +36,14 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # 只编译全 workspace 的测试目标、不运行：Windows 专属的
+      # #[cfg(target_os = "windows")] 代码与 cfg(test) 测试在 Ubuntu 测试任务里会被整体编译掉，
+      # 这里保证它们在 Windows 上至少能编译通过。关闭增量与 debuginfo 以控制 target 体积。
+      - name: Compile workspace tests (no run)
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --workspace --locked --no-run
       - name: Build release binary
         run: cargo build --release --locked -p markd -p markd-ai-agent-bin
 

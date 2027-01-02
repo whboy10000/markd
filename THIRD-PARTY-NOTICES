@@ -97,7 +97,7 @@ Markd 根 workspace 的第三方 crate 依赖列于根 Cargo.lock（默认静态
 PART II — 相关指引
 ================================================================================
 - Markd 主体许可：LICENSE（PolyForm Noncommercial License 1.0.0）
-- 商业授权说明：COMMERCIAL.md（联系邮箱：aurelianus@126.com）
+- 商业授权与联系方式：COMMERCIAL.md
 - 遥测与许可心跳：TELEMETRY.md
 - 内置智能体许可与第三方声明：agent/LICENSE、agent/THIRD-PARTY-NOTICES
 - 智能体来源与构建说明：agent/README.md

@@ -34,3 +34,5 @@ Markd 采用 **PolyForm Noncommercial License 1.0.0** 发布，**商业用途需
 - 联系邮箱：<aurelianus@126.com>
 - 仓库：<https://github.com/whboy10000/markd>
 - Copyright (c) 2026 aurelianus
+
+> **联系方式统一入口**：本文件是项目联系渠道（邮箱、仓库、Issue）的唯一对外入口，`README`、`README.en.md`、`TELEMETRY.md`、`THIRD-PARTY-NOTICES` 等均指向此处，不再各自重复联系方式。如本文件与 [`LICENSE`](LICENSE) 顶部的 `Required Notice:` 行不一致（例如仓库迁移、邮箱变更后未及时同步），以 `LICENSE` 该行为最新有效信息，并应同步更新本文件。
