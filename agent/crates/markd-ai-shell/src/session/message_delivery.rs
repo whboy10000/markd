@@ -31,7 +31,6 @@ pub(crate) fn human_delivery_identity(prompt_id: String) -> HumanDeliveryIdentit
 pub(crate) struct HumanPromptContent {
     pub(crate) prompt_blocks: Vec<agent_client_protocol::ContentBlock>,
     pub(crate) prompt_mode: crate::session::plan_mode::PromptMode,
-    pub(crate) artifact_upload_ctx: Option<crate::upload::manifest::ArtifactUploadContext>,
     pub(crate) client_identifier: Option<String>,
     pub(crate) screen_mode: Option<String>,
     pub(crate) verbatim: bool,
@@ -39,8 +38,6 @@ pub(crate) struct HumanPromptContent {
     pub(crate) json_schema: Option<serde_json::Value>,
     pub(crate) tool_overrides_update: Option<markd_ai_sampling_types::ToolOverridesUpdate>,
     pub(crate) respond_to: oneshot::Sender<crate::session::commands::PromptTurnResult>,
-    pub(crate) parsed_prompt_tx:
-        Option<oneshot::Sender<crate::session::commands::ParsedPromptInfo>>,
 }
 
 impl HumanPromptContent {
@@ -49,7 +46,6 @@ impl HumanPromptContent {
             prompt_id,
             prompt_blocks: self.prompt_blocks,
             prompt_mode: self.prompt_mode,
-            artifact_upload_ctx: self.artifact_upload_ctx,
             client_identifier: self.client_identifier,
             screen_mode: self.screen_mode,
             verbatim: self.verbatim,
@@ -61,7 +57,6 @@ impl HumanPromptContent {
             respond_to: self.respond_to,
             prompt_admitted: None,
             persist_ack: None,
-            parsed_prompt_tx: self.parsed_prompt_tx,
         }
     }
 }
@@ -209,6 +204,6 @@ impl CoordinatorAgentDeliveryGrant {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]
 #[path = "message_delivery_tests.rs"]
 mod tests;

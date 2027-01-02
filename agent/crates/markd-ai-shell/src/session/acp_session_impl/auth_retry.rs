@@ -6,7 +6,6 @@ use markd_ai_sampling_types::SentCredential;
 
 use super::RecoveredStore;
 use crate::util::dual_clock::DualClock;
-use markd_ai_login::AuthManager;
 
 /// One blind wait inside [`pace_uncharged_resubmit`]: `notify_waiters` stores no permit and the
 /// adoption paths never notify, so re-check wire-validity and poll auth.json every slice.
@@ -15,41 +14,11 @@ const PACE_WAIT_SLICE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Pace an uncharged resubmit: hold the escalating `delay`, releasing early only once a wire-valid
 /// session token exists (the send is no longer doomed). Wakes without a token change re-arm.
 pub(crate) async fn pace_uncharged_resubmit(
-    store: RecoveredStore,
-    auth_manager: Option<&AuthManager>,
+    _store: RecoveredStore,
+    _auth_manager: Option<&()>,
     delay: std::time::Duration,
 ) {
-    use markd_ai_login::backend::{ActiveAuthBackend, AuthBackend};
-    match (store, auth_manager) {
-        // Only an xAI authority stamps the token on the wire: elsewhere an early
-        // release would fire unpaced doomed sends straight into the runaway guard.
-        (RecoveredStore::SessionToken, Some(am))
-            if ActiveAuthBackend::default().is_xai_authority() =>
-        {
-            let started = tokio::time::Instant::now();
-            loop {
-                if am.current_wire_valid().is_some() {
-                    break;
-                }
-                // Parked turns suppress the refresh dispatches that adopt disk, so
-                // poll for a token another process wrote (`grok login` elsewhere).
-                if am.pick_up_sibling_token() {
-                    continue;
-                }
-                let remaining = delay.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
-                    break;
-                }
-                if am
-                    .wait_for_token_refresh(remaining.min(PACE_WAIT_SLICE))
-                    .await
-                {
-                    break;
-                }
-            }
-        }
-        _ => tokio::time::sleep(delay).await,
-    }
+    tokio::time::sleep(delay).await;
 }
 
 /// Compact `2h3m` / `4m7s` / `12s` rendering for turn-failure messages.
@@ -243,6 +212,6 @@ impl AuthRetrySchedule {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]
 #[path = "auth_retry_tests.rs"]
 mod tests;

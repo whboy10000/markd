@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::agent::session_registry_client::SessionRecord;
+use crate::session::session_record::SessionRecord;
 use crate::session::persistence::Summary;
 
 pub const SESSION_KIND_HEADLESS: &str = "headless";

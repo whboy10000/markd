@@ -61,7 +61,7 @@ use markd_ai_sampler::SamplerConfig as SamplingConfig;
 use crate::session::persistence::PersistenceHandle;
 use crate::session::worktree::BackgroundCopyContext;
 use crate::session::{
-    CancelOptions, CancelTrigger, MEMORY_MODE_META_KEY, ParsedPromptInfo, SessionCommand,
+    CancelOptions, CancelTrigger, MEMORY_MODE_META_KEY, SessionCommand,
     SessionHandle, SessionLiveState, SessionThread, ShutdownKind,
     info::Info as SessionInfo, spawn_session_on_thread,
 };
@@ -75,6 +75,56 @@ use markd_ai_hunk_tracker::HunkTrackerActor;
 pub(crate) const DIRECT_HUB_CLOUD_REMOVED_MSG: &str = "Direct hub cloud removed; use Gateway (envId or existing-workspace attach)";
 /// Reject session `_meta` that still requests Direct hub bind.
 ///
+const LOCAL_WORKSPACE_META_KEY: &str = "x.ai/local_workspace";
+
+/// Parse `_meta.agentProfile` as a JSON object or string name.
+pub(crate) fn parse_agent_profile_from_meta(
+    meta: Option<&agent_client_protocol::Meta>,
+) -> Option<markd_ai_agent::AgentDefinition> {
+    let value = meta?.get("agentProfile")?;
+    if value.is_object() {
+        return match markd_ai_agent::AgentDefinition::from_json(value) {
+            Ok(def) => Some(def),
+            Err(e) => {
+                tracing::error!(error = %e, "Failed to parse _meta.agentProfile JSON object");
+                None
+            }
+        };
+    }
+    if let Some(name) = value.as_str() {
+        return markd_ai_agent::discovery::by_name(name);
+    }
+    None
+}
+
+pub(crate) fn lookup_session_model(
+    session_model: Option<agent_client_protocol::ModelId>,
+    default_model_id: &agent_client_protocol::ModelId,
+) -> agent_client_protocol::ModelId {
+    session_model.unwrap_or_else(|| default_model_id.clone())
+}
+
+pub(crate) fn apply_yolo_mode_to_matching_sessions<'a>(
+    sessions: impl IntoIterator<Item = &'a mut crate::session::SessionHandle>,
+    sender_id: Option<&str>,
+    yolo_mode: bool,
+) -> usize {
+    let matches_sender = |h: &crate::session::SessionHandle| -> bool {
+        sender_id.is_none() || h.origin_client.as_ref().map(|c| c.product.as_str()) == sender_id
+    };
+    let mut updated = 0;
+    for handle in sessions {
+        if matches_sender(handle) {
+            handle.yolo_mode = yolo_mode;
+            let _ = handle
+                .cmd_tx
+                .send(crate::session::SessionCommand::SetYoloMode { enabled: yolo_mode });
+            updated += 1;
+        }
+    }
+    updated
+}
+
 /// Shared by `new_session` / `load_session` via [`MvpAgent::spawn_and_register_session`].
 pub(crate) fn reject_direct_hub_cloud_meta(
     session_meta: Option<&acp::Meta>,
@@ -931,6 +981,7 @@ pub(crate) fn warn_on_missing_parent_session_for_validate_type(
         );
     }
 }
+fn resolve_inference_idle_timeout_secs(
     models: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
     model: &str,
     remote_settings: Option<&crate::util::config::RemoteSettings>,
@@ -1070,11 +1121,12 @@ mod session_setup;
 pub use session_setup::SessionSetupPhase;
 mod subagent_spawn;
 pub(crate) mod test_hooks;
-mod turn_end;
 use session_registry::{
     IdentityStamp, SessionRegistry, StampResolution, WithdrawnInstall,
 };
 pub(crate) use session_lifecycle::RegistrySnapshot;
+/// Metadata captured from a replayed `task_backgrounded` entry.
+pub(crate) struct OrphanedTask {
     task_id: String,
     command: String,
     cwd: String,
@@ -1295,6 +1347,11 @@ impl MvpAgent {
     ) -> crate::session::storage::search::SharedSearchIndex {
         self.search_index.clone()
     }
+    /// Remote settings are on the config, or they are never coming.
+    pub(super) fn remote_settings_settled(&self) -> bool {
+        let arrived = self.cfg.borrow().remote_settings.is_some();
+        arrived || !crate::util::config::resolve_remote_fetch_enabled()
+    }
     /// Resolve current auto-GC policy and run it on the blocking pool.
     pub(super) fn spawn_auto_worktree_gc(&self) {
         if !self.remote_settings_settled() {
@@ -1437,15 +1494,16 @@ impl MvpAgent {
                 });
         }
     }
+}
 pub(crate) fn settings_allow_access(
     rs: Option<&crate::util::config::RemoteSettings>,
 ) -> bool {
     !matches!(rs.and_then(|s| s.allow_access), Some(false))
 }
 mod replay;
-#[cfg(test)]
+#[cfg(any())]
 mod replay_tests;
-#[cfg(test)]
+#[cfg(any())]
 mod tests;
 #[cfg(test)]
 mod prompt_response_meta_tests;

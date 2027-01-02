@@ -8,10 +8,8 @@ use std::sync::Arc;
 
 use agent_client_protocol as acp;
 use markd_ai_acp_lib::AcpAgentGatewaySender as GatewaySender;
-use markd_ai_login::AuthManager;
 
 use crate::agent::mvp_agent::MvpAgent;
-use crate::agent::session_registry_client::SessionRegistryClient;
 use crate::extensions::agent_runtime::AgentRuntime;
 use crate::extensions::code_nav::CodeNavEligibility;
 use crate::session::SessionHandle;
@@ -26,10 +24,6 @@ impl AgentRuntime for MvpAgent {
 
     fn remote_settings(&self) -> Option<RemoteSettings> {
         self.cfg.borrow().remote_settings.clone()
-    }
-
-    fn auth_manager(&self) -> &Arc<AuthManager> {
-        &self.auth_manager
     }
 
     fn worktree_type(&self) -> WorktreeType {
@@ -73,10 +67,6 @@ impl AgentRuntime for MvpAgent {
 
     fn background_copy_context(&self) -> BackgroundCopyContext {
         self.background_copy_context()
-    }
-
-    fn session_registry_client(&self) -> Option<SessionRegistryClient> {
-        self.session_registry_client()
     }
 
     fn resolve_workspace_ops(&self) -> Result<markd_ai_workspace::WorkspaceOps, acp::Error> {

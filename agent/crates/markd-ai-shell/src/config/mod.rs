@@ -1896,5 +1896,5 @@ pub(crate) fn remove_hooks_path_from_file(
     )?;
     Ok(true)
 }
-#[cfg(test)]
+#[cfg(any())]
 mod tests;

@@ -729,7 +729,6 @@ impl SessionActor {
             .iter()
             .enumerate()
             .map(|(idx, prepared)| {
-                let am = self.auth_manager.clone();
                 let shared_recovery = Arc::clone(&shared_recovery);
                 let workspace_ops = workspace_ops.clone();
                 let session_id = session_id.clone();
@@ -894,8 +893,8 @@ impl SessionActor {
                             tokio::select! {
                                 biased;
                                 result = call_with_auth_retry(
-                                    am.as_ref(),
-                                    Some(&shared_recovery),
+                                    (),
+                                    (),
                                     &prepared.tool_name,
                                     run_tool,
                                 ) => (result, false),
@@ -930,8 +929,8 @@ impl SessionActor {
                     } else {
                         (
                             call_with_auth_retry(
-                                am.as_ref(),
-                                Some(&shared_recovery),
+                                (),
+                                (),
                                 &prepared.tool_name,
                                 run_tool,
                             )

@@ -2789,18 +2789,6 @@ impl MvpAgent {
             })?;
         tool_ctx.subagent_event_tx = Some(self.subagent_event_tx.event_sender().0);
         tool_ctx.subagent_coordinator_sender = Some(self.subagent_event_tx.clone());
-        tool_ctx.synthetic_trace_tx = self
-            .subagent_presentation
-            .borrow()
-            .synthetic_trace_tx
-            .clone();
-        if let Some(ref shared) = tool_ctx.synthetic_trace_tx_shared {
-            *shared.lock().unwrap_or_else(|e| e.into_inner()) = self
-                .subagent_presentation
-                .borrow()
-                .synthetic_trace_tx
-                .clone();
-        }
         tool_ctx.is_turn_active = Some(
             self.subagent_presentation.borrow().turn_active_flag(),
         );
@@ -2934,7 +2922,7 @@ impl MvpAgent {
                 &mut sampling_config,
                 initial_reasoning_effort,
                 &session_info.id,
-                EffortTarget::NewSession,
+                crate::sampling::types::EffortTarget::NewSession,
             );
         sampling_config.conversation_group_id = Some(
             crate::sampling::derive_conversation_group_id(session_info.id.0.as_ref()),

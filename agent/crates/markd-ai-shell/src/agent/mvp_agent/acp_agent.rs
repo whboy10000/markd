@@ -1,19 +1,12 @@
 #![cfg_attr(rustfmt, rustfmt::skip)]
 #![allow(unused_imports)]
 use super::*;
-use super::turn_end::{
-    ErrorTurnArtifacts, TraceCaptures, TurnEndCapture, TurnEndOutcome, TurnResultArgs,
-    run_detached_turn_end, run_registry_turn_end, run_trace_completion,
-    upload_error_turn_artifacts,
-};
 use markd_ai_telemetry::instrument_task;
 use markd_ai_telemetry::region;
 use markd_ai_telemetry::region::Parent;
 use markd_ai_telemetry::startup;
 use tracing::Instrument;
-use markd_ai_login::{CachedTokenState, SilentRefresh};
-use crate::upload::trace::PromptMetadataParams;
-use crate::leader::protocol::InternalMethod;
+use crate::agent::internal_method::InternalMethod;
 use crate::agent::config::ModelInfo;
 use crate::agent::handlers::model_switch::SwitchContextWindow;
 use markd_ai_sampling_types::CONTEXT_WINDOW_META_KEY;
@@ -177,38 +170,6 @@ impl acp::Agent for MvpAgent {
                 );
             });
         markd_ai_workspace::trust::migrate_legacy_hook_trust();
-        if let Some(auth) = self.auth_manager.current() {
-            let user_id = auth.user_id.trim();
-            let needs_user_info = user_id.is_empty()
-                || user_id.eq_ignore_ascii_case("unknown");
-            markd_ai_telemetry::unified_log::info(
-                "auth init user_info check",
-                None,
-                Some(
-                    serde_json::json!({
-                    "user_id": user_id,
-                    "needs_user_info": needs_user_info,
-                    "key_prefix": markd_ai_auth::bearer_suffix(&auth.key),
-                    "rt_prefix": auth.refresh_token.as_deref().map(markd_ai_auth::bearer_suffix),
-                }),
-                ),
-            );
-            if needs_user_info {
-                let _t = markd_ai_telemetry::instrumentation::timer(
-                    "startup.acp_initialize.user_info",
-                );
-                let _s = region!("startup.acp_initialize.user_info", Parent::Inherit);
-                if let Err(e) = self.auth_manager.update(auth).await {
-                    tracing::warn!(
-                        "Failed to refresh user info from proxy during new_session: {}",
-                        e
-                    );
-                }
-            }
-        }
-        if !self.tier_allowed.get() {
-            self.spawn_tier_recheck();
-        }
         let mut client_type = arguments
             .meta
             .as_ref()
@@ -274,247 +235,6 @@ impl acp::Agent for MvpAgent {
         if self.initialize_request.set(arguments).is_err() {
             tracing::info!("Initialize called on reconnect (already initialized)");
         }
-        let pre = self
-            .auth_manager
-            .current()
-            .map(|a| (
-                markd_ai_auth::bearer_suffix(&a.key).to_owned(),
-                a
-                    .refresh_token
-                    .as_deref()
-                    .map(|t| markd_ai_auth::bearer_suffix(t).to_owned()),
-            ));
-        {
-            let _t = markd_ai_telemetry::instrumentation::timer(
-                "startup.acp_initialize.auth_reload",
-            );
-            let _s = region!("startup.acp_initialize.auth_reload", Parent::Inherit);
-            self.auth_manager.force_reload_from_disk();
-        }
-        let post = self
-            .auth_manager
-            .current()
-            .map(|a| (
-                markd_ai_auth::bearer_suffix(&a.key).to_owned(),
-                a
-                    .refresh_token
-                    .as_deref()
-                    .map(|t| markd_ai_auth::bearer_suffix(t).to_owned()),
-            ));
-        markd_ai_telemetry::unified_log::info(
-            "auth init disk refresh",
-            None,
-            Some(
-                serde_json::json!({
-                "pre_key": pre.as_ref().map(|p| &p.0),
-                "pre_rt": pre.as_ref().and_then(|p| p.1.as_deref()),
-                "post_key": post.as_ref().map(|p| &p.0),
-                "post_rt": post.as_ref().and_then(|p| p.1.as_deref()),
-                "changed": pre.as_ref().map(|p| &p.0) != post.as_ref().map(|p| &p.0),
-            }),
-            ),
-        );
-        markd_ai_telemetry::unified_log::info(
-            "auth: initialize() refreshed auth state from disk",
-            None,
-            Some(
-                serde_json::json!({
-                "has_current": self.auth_manager.current().is_some(),
-                "is_expired": self.auth_manager.is_expired(),
-                "auth_mode": self.auth_manager.current().map(|a| format!("{:?}", a.auth_mode)),
-            }),
-            ),
-        );
-        if !self.cfg.borrow().grok_com_config.api_key_auth_disabled()
-            && auth_method::read_xai_api_key_env().is_err()
-            && let Some(api_key) = markd_ai_login::read_api_key(
-                &crate::util::grok_home::grok_home(),
-            )
-        {
-            markd_ai_login::auth_method::set_runtime_xai_api_key(&api_key);
-            tracing::info!("auth: loaded API key from auth.json (xai::api_key scope)");
-            markd_ai_telemetry::unified_log::info(
-                "auth: loaded API key from auth.json (xai::api_key scope)",
-                None,
-                None,
-            );
-        }
-        let disable_api_key_auth = self
-            .cfg
-            .borrow()
-            .grok_com_config
-            .api_key_auth_disabled();
-        {
-            let cfg = self.cfg.borrow();
-            let gc = &cfg.grok_com_config;
-            if disable_api_key_auth || gc.force_login_team_uuid.is_some() {
-                markd_ai_telemetry::unified_log::info(
-                    "auth: enterprise login policy active",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "force_login_team_uuid": gc.force_login_team_uuid.as_ref().map(|t| format!("{t:?}")),
-                        "disable_api_key_auth_knob": gc.disable_api_key_auth,
-                        "api_key_auth_disabled": disable_api_key_auth,
-                    }),
-                    ),
-                );
-            }
-        }
-        let preferred_method_early = self.cfg.borrow().grok_com_config.preferred_method;
-        let xai_api_base_url = self.cfg.borrow().endpoints.xai_api_base_url.clone();
-        let has_byok = self
-            .models_manager
-            .models()
-            .values()
-            .any(crate::agent::config::ModelEntry::has_own_credentials);
-        let first_party_env_ok = if markd_ai_login::should_probe_first_party_env_key(
-            disable_api_key_auth,
-            has_byok,
-            auth_method::has_xai_api_key_env(),
-            preferred_method_early.is_some(),
-        ) {
-            markd_ai_login::first_party_env_key_allows_advertise(
-                    &xai_api_base_url,
-                    markd_ai_login::DEFAULT_PROBE_TIMEOUT,
-                )
-                .await
-        } else {
-            true
-        };
-        self.auth_manager.set_first_party_env_api_key_ok(first_party_env_ok);
-        let has_external_api_key = auth_method::should_advertise_xai_api_key_with_env_ok(
-            disable_api_key_auth,
-            self.models_manager.models().values(),
-            first_party_env_ok,
-        );
-        let init_token_state = self.auth_manager.cached_token_state();
-        let init_has_current = matches!(init_token_state, CachedTokenState::Valid(_));
-        let init_is_expired = matches!(init_token_state, CachedTokenState::Expired);
-        markd_ai_telemetry::unified_log::info(
-            "auth init token state",
-            None,
-            Some(
-                serde_json::json!({
-                "has_current": init_has_current,
-                "is_expired": init_is_expired,
-            }),
-            ),
-        );
-        let mut has_cached_token = init_has_current;
-        if !init_has_current && init_is_expired {
-            let _t = markd_ai_telemetry::instrumentation::timer(
-                "startup.acp_initialize.silent_refresh",
-            );
-            let _s = region!("startup.acp_initialize.silent_refresh", Parent::Inherit);
-            has_cached_token = match self.auth_manager.silent_refresh().await {
-                SilentRefresh::Renewed(_) => true,
-                SilentRefresh::Failed(remedy) => remedy.is_self_healing(),
-            };
-        }
-        let (
-            login_label,
-            has_auth_provider,
-            has_enterprise_oidc,
-            enterprise_oidc_issuer,
-        ) = {
-            let cfg = self.cfg.borrow();
-            let issuer = cfg.grok_com_config.oidc.as_ref().map(|o| o.issuer.clone());
-            (
-                cfg.grok_com_config.auth_provider_label.clone(),
-                cfg.grok_com_config.auth_provider_command.is_some(),
-                cfg.grok_com_config.oidc.is_some(),
-                issuer,
-            )
-        };
-        if has_enterprise_oidc {
-            let issuer = enterprise_oidc_issuer
-                .as_deref()
-                .expect(
-                    "enterprise_oidc_issuer must be Some when has_enterprise_oidc is true",
-                );
-            tracing::info!(
-                issuer = %issuer,
-                "auth: advertising enterprise OIDC auth method",
-            );
-            markd_ai_telemetry::unified_log::info(
-                "auth: advertising enterprise OIDC auth method",
-                None,
-                Some(serde_json::json!({ "issuer": issuer })),
-            );
-        } else {
-            tracing::info!(
-                label = ?login_label,
-                has_auth_provider,
-                "auth: advertising grok.com auth method",
-            );
-        }
-        let preferred_method = preferred_method_early;
-        let has_external_api_key = match preferred_method {
-            Some(markd_ai_login::PreferredAuthMethod::Oidc) => false,
-            _ => has_external_api_key,
-        };
-        let has_cached_token = match preferred_method {
-            Some(markd_ai_login::PreferredAuthMethod::ApiKey) => false,
-            _ => has_cached_token,
-        };
-        let built = {
-            let _t = markd_ai_telemetry::instrumentation::timer(
-                "startup.acp_initialize.auth_methods",
-            );
-            let _s = region!("startup.acp_initialize.auth_methods", Parent::Inherit);
-            auth_method::build_auth_methods(auth_method::AuthMethodsBuildInputs {
-                has_external_api_key,
-                has_cached_token,
-                has_enterprise_oidc,
-                enterprise_oidc_issuer: enterprise_oidc_issuer.as_deref(),
-                login_label: login_label.as_deref(),
-                has_auth_provider_command: has_auth_provider,
-                preferred_method,
-            })
-        };
-        let auth_methods = built.methods;
-        markd_ai_telemetry::unified_log::info(
-            "auth: initialize() built auth_methods for ACP response",
-            None,
-            Some(
-                serde_json::json!({
-                "grok_home": crate::util::grok_home::grok_home().display().to_string(),
-                "HOME": std::env::var("HOME").unwrap_or_else(|_| "(unset)".into()),
-                "has_external_api_key": has_external_api_key,
-                "first_party_env_api_key_ok": first_party_env_ok,
-                "disable_api_key_auth": disable_api_key_auth,
-                "has_cached_token": has_cached_token,
-                "has_enterprise_oidc": has_enterprise_oidc,
-                "init_has_current": init_has_current,
-                "init_is_expired": init_is_expired,
-                "auth_mode": self.auth_manager.current().map(|a| format!("{:?}", a.auth_mode)),
-                "methods": auth_methods.iter().map(|m| m.id().0.as_ref()).collect::<Vec<_>>(),
-                "default_auth_method_id": built.default_auth_method_id.as_ref().map(|id| id.0.as_ref()),
-            }),
-            ),
-        );
-        let default_auth_method_id_wire: Option<String> = built
-            .default_auth_method_id
-            .as_ref()
-            .map(|id| id.0.to_string());
-        if let Some(default_id) = built.default_auth_method_id {
-            markd_ai_telemetry::unified_log::info(
-                "auth method selection",
-                None,
-                Some(
-                    serde_json::json!({
-                    "default_auth_method_id": default_id.0.as_ref(),
-                    "has_external_api_key": has_external_api_key,
-                    "has_cached_token": has_cached_token,
-                    "methods_first": auth_methods.first().map(|m| m.id().0.as_ref()),
-                    "methods_count": auth_methods.len(),
-                }),
-                ),
-            );
-            self.set_auth_method(default_id);
-        }
-        self.sync_process_static_api_key(None);
         let current_working_directory = self.launch_cwd.clone();
         let hostname = gethostname::gethostname();
         let mcp_servers: Vec<crate::extensions::mcp::McpServerEntry> = Vec::new();
@@ -528,27 +248,17 @@ impl acp::Agent for MvpAgent {
             });
         }
         self.spawn_announcements_refresh();
-        self.spawn_heap_profile_monitor();
         let init_model_state = {
             let _t = markd_ai_telemetry::instrumentation::timer(
                 "startup.acp_initialize.model_state",
             );
             let _s = region!("startup.acp_initialize.model_state", Parent::Inherit);
-            if crate::agent::chat_modes::process_chat_mode_enabled() {
-                self.chat_modes.model_state().await
-            } else {
-                self.model_state(None)
-            }
+            self.model_state(None)
         };
         let session_capabilities = acp::SessionCapabilities::new()
-            .close(acp::SessionCloseCapabilities::new());
-        let session_capabilities = if crate::agent::chat_modes::process_chat_mode_enabled() {
-            session_capabilities
-        } else {
-            session_capabilities
-                    .list(acp::SessionListCapabilities::new())
-                    .resume(acp::SessionResumeCapabilities::new())
-        };
+            .close(acp::SessionCloseCapabilities::new())
+            .list(acp::SessionListCapabilities::new())
+            .resume(acp::SessionResumeCapabilities::new());
         Ok(
             acp::InitializeResponse::new(acp::ProtocolVersion::V1)
                 .agent_capabilities(
@@ -578,7 +288,7 @@ impl acp::Agent for MvpAgent {
                         )
                         .session_capabilities(session_capabilities),
                 )
-                .auth_methods(auth_methods)
+                .auth_methods(Vec::new())
                 .meta({
                     let metadata = crate::util::parse_json_object_env(
                         "GROK_AGENT_METADATA",
@@ -586,7 +296,7 @@ impl acp::Agent for MvpAgent {
                     serde_json::json!({
                     "grokShell": true,
                     // Re-deriving this precedence client-side has regressed OIDC refresh, so clients consume the agent's choice from here
-                    "defaultAuthMethodId": default_auth_method_id_wire,
+                    "defaultAuthMethodId": serde_json::Value::Null,
                     // The agent can drive in-process SDK MCP servers over the ACP reverse channel (`x.ai/mcp/sdk_call`)
                     // The SDK reads this to enable transport="acp"
                     (markd_ai_mcp::wire::MCP_SDK): true,
@@ -611,7 +321,7 @@ impl acp::Agent for MvpAgent {
                     // The client gates BOTH its automatic away-recap poll and the manual `/recap` on this
                     // A disabled feature produces zero `x.ai/recap` traffic
                     "sessionRecap": self.cfg.borrow().is_session_recap_enabled(),
-                    "feedbackTraceOffer": self.feedback_trace_offer(),
+                    "feedbackTraceOffer": false,
                     "voiceMode": self.cfg.borrow().is_voice_mode_enabled(),
                 })
                         .as_object()
@@ -621,362 +331,10 @@ impl acp::Agent for MvpAgent {
     }
     async fn authenticate(
         &self,
-        arguments: acp::AuthenticateRequest,
+        _arguments: acp::AuthenticateRequest,
     ) -> Result<AuthenticateResponse, acp::Error> {
-        // Phase 1 封口（docs/MARKD_AGENT_AUTH_CLEANUP.md）：Markd 只使用模型级静态 API Key，
-        // 不向 ACP 客户端提供任何登录 / 认证流程；非测试构建一律返回 method_not_found。
-        // 旧实现保留到 Phase 4 随 login crate 一并删除。
-        if !cfg!(test) {
-            let _ = arguments;
-            return Err(acp::Error::method_not_found());
-        }
-        tracing::info!(method = %arguments.method_id.0, "auth: authenticate request");
-        markd_ai_telemetry::unified_log::info(
-            "auth started",
-            None,
-            Some(serde_json::json!({"method": arguments.method_id.0.as_ref()})),
-        );
-        if let Some(preferred) = self.cfg.borrow().grok_com_config.preferred_method {
-            let kind = auth_method::AuthMethodKind::from_id(&arguments.method_id);
-            let allowed = match preferred {
-                markd_ai_login::PreferredAuthMethod::ApiKey => kind.is_api_key(),
-                markd_ai_login::PreferredAuthMethod::Oidc => kind.is_session_based(),
-            };
-            if !allowed {
-                let msg = match preferred {
-                    markd_ai_login::PreferredAuthMethod::ApiKey => {
-                        auth_method::PREFERRED_API_KEY_UNAVAILABLE
-                    }
-                    markd_ai_login::PreferredAuthMethod::Oidc => {
-                        "preferred_method=oidc; API-key auth is not allowed."
-                    }
-                };
-                emit_login_span(
-                    false,
-                    arguments.method_id.0.as_ref(),
-                    None,
-                    Some("preferred_method_mismatch"),
-                );
-                return Err(acp::Error::auth_required().data(msg));
-            }
-        }
-        match arguments.method_id.0.as_ref() {
-            auth_method::XAI_API_KEY_METHOD_ID => {
-                if self.cfg.borrow().grok_com_config.api_key_auth_disabled() {
-                    emit_login_span(false, "api_key", None, Some("disabled_by_admin"));
-                    return Err(
-                        acp::Error::auth_required()
-                            .data("API-key auth is disabled by your administrator."),
-                    );
-                }
-                let mut sampling_config = self.sampling_config.borrow_mut();
-                if sampling_config.api_key.is_none() {
-                    if let Ok(api_key) = auth_method::read_xai_api_key_env() {
-                        sampling_config.api_key = Some(api_key.clone());
-                        if let Err(e) = markd_ai_login::store_api_key(
-                            &crate::util::grok_home::grok_home(),
-                            &api_key,
-                        ) {
-                            tracing::warn!("failed to persist API key to auth.json: {e}");
-                            markd_ai_telemetry::unified_log::warn(
-                                "failed to persist API key to auth.json",
-                                None,
-                                Some(serde_json::json!({ "error" : e.to_string() })),
-                            );
-                        }
-                    } else if !self
-                        .models_manager
-                        .models()
-                        .values()
-                        .any(|m| m.has_own_credentials())
-                    {
-                        emit_login_span(false, "api_key", None, Some("no_credentials"));
-                        return Err(
-                            acp::Error::auth_required()
-                                .data(
-                                    "Set XAI_API_KEY or add api_key/env_key to config.toml.",
-                                ),
-                        );
-                    }
-                }
-                self.set_auth_method(arguments.method_id.clone());
-                self.sync_process_static_api_key(None);
-                self.ensure_telemetry_client();
-                if crate::agent::chat_modes::process_chat_mode_enabled() {
-                    self.chat_modes.warm_in_background();
-                }
-                emit_login_span(true, "api_key", None, None);
-                log_event(markd_ai_telemetry::events::Login {
-                    auth_method: "api_key".to_string(),
-                    user_id: None,
-                });
-                Ok(Default::default())
-            }
-            auth_method::CACHED_TOKEN_AUTH_METHOD_ID => {
-                let auth_meta = AuthRequestMeta::from_json(arguments.meta.as_ref());
-                if auth_meta.force_interactive {
-                    return self
-                        .authenticate(
-                            acp::AuthenticateRequest::new(
-                                    acp::AuthMethodId::new(auth_method::OIDC_METHOD_ID),
-                                )
-                                .meta(arguments.meta),
-                        )
-                        .await;
-                }
-                let current_auth = self.auth_manager.current();
-                let has_current = current_auth.is_some();
-                let is_expired = self.auth_manager.is_expired();
-                let is_legacy = current_auth
-                    .as_ref()
-                    .is_some_and(|a| a.auth_mode == markd_ai_login::AuthMode::WebLogin);
-                let check_payload = serde_json::json!({
-                    "has_current": has_current,
-                    "is_expired": is_expired,
-                    "is_legacy": is_legacy,
-                });
-                markd_ai_telemetry::unified_log::info(
-                    "auth cached_token check",
-                    None,
-                    Some(check_payload),
-                );
-                let token_state = self.auth_manager.cached_token_state();
-                let was_expired = matches!(token_state, CachedTokenState::Expired);
-                let resolved = match token_state {
-                    CachedTokenState::Valid(auth) => Some(*auth),
-                    CachedTokenState::Missing => None,
-                    CachedTokenState::Expired => {
-                        match self.auth_manager.silent_refresh().await {
-                            SilentRefresh::Renewed(auth) => Some(*auth),
-                            SilentRefresh::Failed(remedy) if remedy.is_self_healing() => {
-                                self.auth_manager.current_or_expired()
-                            }
-                            SilentRefresh::Failed(_) => None,
-                        }
-                    }
-                };
-                let Some(auth) = resolved else {
-                    let message = if was_expired {
-                        "Session expired, re-authentication required"
-                    } else {
-                        "No cached auth token found"
-                    };
-                    tracing::info!(%message, "cached_token missing/expired, falling through");
-                    markd_ai_telemetry::unified_log::warn(
-                        "auth cached_token fallthrough",
-                        None,
-                        Some(serde_json::json!({ "reason": message })),
-                    );
-                    return self
-                        .authenticate_after_cached_token_unavailable(arguments)
-                        .await;
-                };
-                if auth.auth_mode == markd_ai_login::AuthMode::WebLogin {
-                    tracing::info!("auth: rejecting legacy WebLogin token");
-                    markd_ai_telemetry::unified_log::warn(
-                        "auth cached_token legacy rejected",
-                        None,
-                        Some(
-                            serde_json::json!({ "auth_mode": format!("{:?}", auth.auth_mode) }),
-                        ),
-                    );
-                    self.auth_manager.clear_in_memory();
-                    if let Err(e) = self
-                        .auth_manager
-                        .remove_scope(markd_ai_login::LEGACY_AUTH_SCOPE)
-                    {
-                        tracing::warn!(error = ?e, "auth: failed to remove legacy scope during WebLogin rejection (non-fatal)");
-                    }
-                    return self
-                        .authenticate_after_cached_token_unavailable(arguments)
-                        .await;
-                }
-                self.enforce_grok_code_access(&auth).await;
-                        let auth_for_settings = auth.clone();
-                {
-                    let mut sampling_config = self.sampling_config.borrow_mut();
-                    sampling_config.api_key = Some(auth.key);
-                    tracing::debug!("auth: cached_token handler set api_key (SessionToken)");
-                    markd_ai_telemetry::unified_log::debug(
-                        "auth: cached_token handler set api_key (SessionToken)",
-                        None,
-                        None,
-                    );
-                }
-                self.set_auth_method(arguments.method_id.clone());
-                self.ensure_telemetry_client();
-                if crate::agent::chat_modes::process_chat_mode_enabled() {
-                    self.chat_modes.warm_in_background();
-                }
-                let uid = self.auth_manager.current().map(|a| a.user_id);
-                emit_login_span(true, "cached_token", uid.as_deref(), None);
-                log_event(markd_ai_telemetry::events::Login {
-                    auth_method: "cached_token".to_string(),
-                    user_id: uid,
-                });
-                self.spawn_post_auth_settings(auth_for_settings);
-                Ok(self.auth_response_with_meta())
-            }
-            auth_method::GROK_COM_METHOD_ID | auth_method::OIDC_METHOD_ID => {
-                let grok_ctx = self.auth_manager.grok_com_config();
-                let auth_meta = AuthRequestMeta::from_json(arguments.meta.as_ref());
-                tracing::info!(
-                    method = arguments.method_id.0.as_ref(),
-                    headless = auth_meta.headless,
-                    reauth = auth_meta.reauth,
-                    use_oauth = auth_meta.use_oauth,
-                    "auth: inline auth flow",
-                );
-                markd_ai_telemetry::unified_log::info(
-                    "auth: inline auth flow",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "method": arguments.method_id.0.as_ref(),
-                        "headless": auth_meta.headless,
-                        "reauth": auth_meta.reauth,
-                        "use_oauth": auth_meta.use_oauth,
-                    }),
-                    ),
-                );
-                if auth_meta.reauth {
-                    let _ = self.auth_manager.clear();
-                }
-                let cli_oauth = auth_meta.use_oauth.then_some(true);
-                let use_oidc = self.cfg.borrow().resolve_grok_oauth(cli_oauth);
-                tracing::debug!(resolved = use_oidc.value, source = ?use_oidc.source, "auth: method resolved");
-                markd_ai_telemetry::unified_log::debug(
-                    "auth: method resolved",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "use_oidc": use_oidc.value,
-                        "source": format!("{:?}", use_oidc.source),
-                    }),
-                    ),
-                );
-                let login_override = auth_meta.login_override();
-                let config_device_flow = self.cfg.borrow().login_device_flow;
-                let mut cancelled = false;
-                let client_seq = auth_meta.request_seq;
-                let auth_result = if !auth_meta.headless {
-                    let (url_tx, url_rx) = tokio::sync::oneshot::channel();
-                    let (code_tx, code_rx) = tokio::sync::mpsc::channel(1);
-                    let (cancel, _guard) = self
-                        .interactive_auth
-                        .begin(
-                            Some(
-                                markd_ai_login::single_flight::AttemptChannels::new(
-                                    code_tx,
-                                    url_rx,
-                                ),
-                            ),
-                            client_seq,
-                        );
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            cancelled = true;
-                            Err(anyhow::anyhow!("Authentication cancelled"))
-                        }
-                        r = markd_ai_login::run_auth_flow_with_stderr_bridge(
-                            &self.auth_manager,
-                            grok_ctx,
-                            config_device_flow,
-                            markd_ai_login::AuthChannels {
-                                url_tx: Some(url_tx),
-                                code_rx,
-                            },
-                            auth_meta.reauth,
-                            auth_meta.force_interactive,
-                            login_override,
-                        ) => r,
-                    }
-                } else {
-                    let (cancel, _guard) = self.interactive_auth.begin(None, client_seq);
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            cancelled = true;
-                            Err(anyhow::anyhow!("Authentication cancelled"))
-                        }
-                        r = markd_ai_login::run_auth_flow(
-                            &self.auth_manager,
-                            grok_ctx,
-                            config_device_flow,
-                            auth_meta.reauth,
-                            None,
-                            None,
-                            None,
-                            login_override,
-                        ) => r,
-                    }
-                };
-                let (auth, _did_auth) = auth_result
-                    .map_err(|e| {
-                        emit_login_span(
-                            false,
-                            arguments.method_id.0.as_ref(),
-                            None,
-                            Some(
-                                if cancelled {
-                                    "login_cancelled"
-                                } else {
-                                    "login_flow_failed"
-                                },
-                            ),
-                        );
-                        let mut err = acp::Error::auth_required();
-                        err.message = e.to_string();
-                        err
-                    })?;
-                {
-                    let mut sampling_config = self.sampling_config.borrow_mut();
-                    sampling_config.api_key = Some(auth.key.clone());
-                    tracing::debug!("auth: grok.com/oidc handler set api_key (SessionToken)");
-                    markd_ai_telemetry::unified_log::debug(
-                        "auth: grok.com/oidc handler set api_key (SessionToken)",
-                        None,
-                        None,
-                    );
-                }
-                self.auth_manager.hot_swap(auth.clone());
-                self.enforce_grok_code_access(&auth).await;
-                        tokio::task::spawn_local(
-                    markd_ai_cloud_config::managed_config::post_login_sync(
-                        Some(auth.clone()),
-                    ),
-                );
-                self.set_auth_method(arguments.method_id.clone());
-                self.models_manager.on_auth_changed().await;
-                if crate::agent::chat_modes::process_chat_mode_enabled() {
-                    self.chat_modes.warm_in_background();
-                }
-                emit_login_span(
-                    true,
-                    arguments.method_id.0.as_ref(),
-                    Some(auth.user_id.as_str()),
-                    None,
-                );
-                log_event(markd_ai_telemetry::events::Login {
-                    auth_method: arguments.method_id.0.as_ref().to_string(),
-                    user_id: Some(auth.user_id.clone()),
-                });
-                self.spawn_post_auth_settings(auth);
-                Ok(self.auth_response_with_meta())
-            }
-            _ => {
-                Err(
-                    acp::Error::invalid_params()
-                        .data(
-                            format!(
-                "unsupported auth method: {}",
-                arguments.method_id.0
-            ),
-                        ),
-                )
-            }
-        }
+        // Markd 只使用模型级静态 API Key，不向 ACP 客户端提供登录 / 认证流程。
+        Err(acp::Error::method_not_found())
     }
     async fn new_session(
         &self,
@@ -1166,16 +524,6 @@ impl acp::Agent for MvpAgent {
         let turn_number = self.allocate_turn_number(&arguments.session_id);
         tracing::Span::current().record("turn_number", turn_number);
         tracing::info!("Setting up prompt tracing");
-        let trace_context = self.get_trace_context(&handle.info, turn_number).await;
-        let (wait_for_uploads, upload_flush_timeout) = crate::util::config::load_upload_wait_config_sync();
-        crate::upload::drain::capture_flush_timeout_pre_exit(upload_flush_timeout);
-        let turn_end_uploads = if wait_for_uploads {
-            TurnEndUploads::Wait {
-                budget: upload_flush_timeout,
-            }
-        } else {
-            TurnEndUploads::Background
-        };
         let (model_tx, model_rx) = oneshot::channel();
         let _ = handle
             .cmd_tx
@@ -1186,7 +534,6 @@ impl acp::Agent for MvpAgent {
             .await
             .map(|current| current.id)
             .unwrap_or_else(|_| self.sampling_config.borrow().model.clone());
-        let mut parsed_prompt_tx: Option<oneshot::Sender<ParsedPromptInfo>> = None;
         let verbatim = arguments
             .meta
             .as_ref()
@@ -1199,131 +546,6 @@ impl acp::Agent for MvpAgent {
             .and_then(|m| m.get("sendNow"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let mut before_upload_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-        if let Some(ctx) = trace_context.clone() {
-            let (tx, parsed_prompt_rx) = oneshot::channel::<ParsedPromptInfo>();
-            parsed_prompt_tx = Some(tx);
-            let auth = self.auth_manager.current();
-            let user_id = auth.as_ref().map(|a| a.user_id.clone());
-            let team_id = auth.as_ref().and_then(|a| a.team_id.clone());
-            let user_email = auth.and_then(|a| a.email);
-            let init_meta = self
-                .initialize_request
-                .get()
-                .and_then(|req| req.meta.as_ref());
-            let client_source = init_meta
-                .and_then(|meta| {
-                    meta
-                        .get("clientSource")
-                        .or_else(|| meta.get("clientType"))
-                        .or_else(|| meta.get("clientIdentifier"))
-                })
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let client_version = init_meta
-                .and_then(|meta| meta.get("clientVersion"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| self.cfg.borrow().client_version.clone());
-            let plugin_registry = self.plugin_registry_snapshot();
-            let prompt_images: Vec<agent_client_protocol::ImageContent> = arguments
-                .prompt
-                .iter()
-                .filter_map(|block| {
-                    if let agent_client_protocol::ContentBlock::Image(img) = block {
-                        Some(img.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let mut prompt_metadata = PromptMetadata::new(PromptMetadataParams {
-                schema_version: GCS_SCHEMA_VERSION.to_string(),
-                session_id: ctx.session_info.id.0.to_string(),
-                turn_number: ctx.turn_number,
-                request_id: prompt_id.clone(),
-                turn_started_at: turn_started_at.clone(),
-                user_id,
-                user_email,
-                team_id,
-                client_source,
-                client_version,
-                model: model.to_owned(),
-                reasoning_effort: ctx
-                    .session_handle
-                    .reasoning_effort
-                    .map(|e| e.as_ref().to_string()),
-                experiment_id: None,
-                host_os: std::env::consts::OS.to_string(),
-                host_arch: std::env::consts::ARCH.to_string(),
-                prompt_has_image: Some(!prompt_images.is_empty()),
-                prompt_was_truncated: Some(false),
-                prompt_verbatim: if verbatim { Some(true) } else { None },
-                cwd: Some(ctx.session_info.cwd.clone()),
-                agent_type: Some(ctx.session_handle.agent_name.clone()),
-                shell_version: Some(markd_ai_version::VERSION.to_string()),
-                sandbox: local_sandbox_telemetry(),
-                ..Default::default()
-            });
-            prompt_metadata.attempt_id = ctx.attempt_id.clone();
-            let (session_copy_tx, session_copy_rx) = oneshot::channel();
-            let copy_sent = ctx
-                .session_handle
-                .cmd_tx
-                .send(SessionCommand::CopyFile {
-                    respond_to: session_copy_tx,
-                })
-                .is_ok();
-            if !copy_sent {
-                tracing::warn!(
-                    session_id = %ctx.session_info.id.0,
-                    turn_number = ctx.turn_number,
-                    "Failed to send CopyFile command, skipping session state upload"
-                );
-            }
-            before_upload_handles
-                .push(
-                    spawn_upload_task(
-                        "prompt_metadata",
-                        {
-                            let ctx = ctx.clone();
-                            async move {
-                                if let Ok(Ok(info)) = tokio::time::timeout(
-                                        crate::session::commands::PARSED_PROMPT_WAIT,
-                                        parsed_prompt_rx,
-                                    )
-                                    .await && !info.text.is_empty()
-                                {
-                                    prompt_metadata.prompt_was_truncated = Some(
-                                        info.full_text.is_some(),
-                                    );
-                                    if let Some(full_text) = &info.full_text {
-                                        upload_full_prompt_txt(&ctx, full_text, UploadWait::Confirm)
-                                            .await;
-                                    }
-                                }
-                                upload_metadata(&ctx, prompt_metadata, UploadWait::Confirm)
-                                    .await;
-                            }
-                        },
-                    ),
-                );
-            before_upload_handles
-                .push(
-                    spawn_upload_task(
-                        "before_uploads",
-                        async move {
-                            let before_workspace_fut = async {};
-                            futures::join!(
-                    upload_session_state(&ctx, "before", session_copy_rx, UploadWait::Confirm),
-                    before_workspace_fut,
-                    upload_images(&ctx, &prompt_images),
-                    upload_plugin_state(&ctx, plugin_registry.as_deref()),
-                );
-                        },
-                    ),
-                );
-        }
         let next_trace_turn = self
             .session_turn_number(&arguments.session_id)
             .unwrap_or_else(|| turn_number.saturating_add(1));
@@ -1376,9 +598,6 @@ impl acp::Agent for MvpAgent {
             }
         };
         let prompt_blocks = arguments.prompt.clone();
-        let artifact_upload_ctx = trace_context
-            .as_ref()
-            .map(|ctx| ctx.artifact_upload_context());
         let traceparent = markd_ai_otel::current_traceparent();
         let dispatch_result: Result<(), acp::Error> = if send_now {
             handle
@@ -1387,7 +606,6 @@ impl acp::Agent for MvpAgent {
                     prompt_id: prompt_id.clone(),
                     prompt_blocks,
                     prompt_mode,
-                    artifact_upload_ctx,
                     client_identifier: prompt_client_identifier,
                     screen_mode: prompt_screen_mode,
                     verbatim,
@@ -1399,7 +617,6 @@ impl acp::Agent for MvpAgent {
                     respond_to: tx,
                     prompt_admitted: None,
                     persist_ack: None,
-                    parsed_prompt_tx,
                 })
                 .map_err(|e| {
                     acp::Error::internal_error()
@@ -1411,7 +628,6 @@ impl acp::Agent for MvpAgent {
                 crate::session::message_delivery::HumanPromptContent {
                     prompt_blocks,
                     prompt_mode,
-                    artifact_upload_ctx,
                     client_identifier: prompt_client_identifier,
                     screen_mode: prompt_screen_mode,
                     verbatim,
@@ -1419,7 +635,6 @@ impl acp::Agent for MvpAgent {
                     json_schema,
                     tool_overrides_update,
                     respond_to: tx,
-                    parsed_prompt_tx,
                 },
                 crate::session::message_delivery::human_delivery_identity(
                     prompt_id.clone(),
@@ -1464,10 +679,6 @@ impl acp::Agent for MvpAgent {
             &stop_result,
             Ok(ok) if matches!(ok.completion_kind, crate::session::commands::PromptCompletionKind::RemovedFromQueue)
         );
-        let capture = trace_context.is_some() && !removed_from_queue
-            && stop_result.is_ok();
-        let turn_end_capture: Option<TurnEndCapture> = capture
-            .then(|| TurnEndCapture::begin(&handle, handle.info.cwd.clone()));
         let finalize_span = region!("prompt.finalize", Parent::Inherit);
         let turn_usage_span = region!("finalize.turn_usage", Parent::Explicit(finalize_span.span()));
         let last_turn_usage_for_meta = handle
@@ -1571,30 +782,6 @@ impl acp::Agent for MvpAgent {
             };
             self.push_roster_activity_delta(&arguments.session_id, end_activity);
         }
-        let harness_trace_turns = {
-            let (tx, rx) = oneshot::channel();
-            if handle
-                .cmd_tx
-                .send(SessionCommand::TakeHarnessTraceTurns {
-                    respond_to: tx,
-                })
-                .is_ok()
-            {
-                rx.await.ok().unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        };
-        if trace_context.is_some() && !harness_trace_turns.is_empty() {
-            self.upload_harness_trace_turns(
-                    &arguments.session_id,
-                    &handle.info,
-                    &handle.cmd_tx,
-                    &model,
-                    harness_trace_turns,
-                )
-                .await;
-        }
         match stop_result {
             Ok(turn_ok) => {
                 let crate::session::commands::PromptTurnOk {
@@ -1606,129 +793,6 @@ impl acp::Agent for MvpAgent {
                     usage: prompt_usage,
                     tool_overrides: _,
                 } = turn_ok;
-                let subagent_refs = self
-                    .spawned_subagent_refs_for_prompt(
-                        arguments.session_id.0.as_ref(),
-                        &prompt_id,
-                    )
-                    .await;
-                let permission_events = self
-                    .collect_permission_events(&arguments.session_id);
-                let turn_messages: Option<markd_ai_chat_state::TurnCapture> = {
-                    let (tx, rx) = oneshot::channel();
-                    if handle
-                        .cmd_tx
-                        .send(SessionCommand::TakeTurnMessages {
-                            respond_to: tx,
-                        })
-                        .is_ok()
-                    {
-                        rx.await.ok().flatten()
-                    } else {
-                        None
-                    }
-                };
-                let streaming_partial = crate::upload::turn::take_streaming_partial(
-                        &handle.cmd_tx,
-                        prompt_id.clone(),
-                        crate::upload::turn::stop_reason_commits_turn(stop_reason),
-                        Some(model.clone()),
-                    )
-                    .await
-                    .map(|mut cap| {
-                        cap.reason
-                            .get_or_insert_with(|| match &completion_kind {
-                                crate::session::commands::PromptCompletionKind::Cancelled {
-                                    category,
-                                    ..
-                                } => {
-                                    match category {
-                                        Some(cat) => format!("cancelled:{cat:?}"),
-                                        None => "cancelled".to_string(),
-                                    }
-                                }
-                                _ => "non_completed".to_string(),
-                            });
-                        cap
-                    });
-                if let Some(ctx) = trace_context && let Some(cap) = turn_end_capture {
-                    let (head, head_branch, registry_claim, session_copy_rx) = cap
-                        .finish()
-                        .await;
-                    let turn_result = TurnResultArgs {
-                        request_id: prompt_id.clone(),
-                        completed: crate::upload::turn::stop_reason_commits_turn(
-                            stop_reason,
-                        ),
-                        stop_reason: format!("{stop_reason:?}"),
-                        total_tokens: Some(total_tokens),
-                        error: None,
-                        finished_at: chrono::Utc::now().to_rfc3339(),
-                        turn_snapshot,
-                        prompt_mode: prompt_mode.to_string(),
-                        subagents_spawned: subagent_refs,
-                    };
-                    let registry = self
-                        .build_registry_turn_end_args(
-                            &arguments.session_id,
-                            turn_number,
-                            &handle,
-                            &arguments.prompt,
-                            registry_claim,
-                            head,
-                            head_branch,
-                        );
-                    let captures = TraceCaptures {
-                        permission_events,
-                        session_copy_rx,
-                        turn_messages,
-                        streaming_partial,
-                    };
-                    match turn_end_uploads {
-                        TurnEndUploads::Wait { budget } => {
-                            let deadline = tokio::time::Instant::now() + budget;
-                            for handle in std::mem::take(&mut before_upload_handles) {
-                                let _ = tokio::time::timeout_at(deadline, handle).await;
-                            }
-                            let wait = UploadWait::Defer { deadline };
-                            let (archive_confirmed_tx, archive_confirmed_rx) = oneshot::channel();
-                            spawn_linked_upload_task(
-                                "turn_end.registry",
-                                &prompt_id,
-                                &arguments.session_id.0,
-                                run_registry_turn_end(registry, archive_confirmed_rx),
-                            );
-                            let result = turn_result.into_metadata(resolved_model);
-                            upload_turn_result(&ctx, &result, wait)
-                                .instrument(
-                                    tracing::debug_span!("turn_end.turn_result_upload"),
-                                )
-                                .await;
-                            let confirmed = run_trace_completion(&ctx, captures, wait)
-                                .instrument(
-                                    tracing::debug_span!("turn_end.trace_completion"),
-                                )
-                                .await;
-                            let _ = archive_confirmed_tx.send(confirmed);
-                        }
-                        TurnEndUploads::Background => {
-                            spawn_linked_upload_task(
-                                "turn_end.finalize_detached",
-                                &prompt_id,
-                                &arguments.session_id.0,
-                                run_detached_turn_end(
-                                    ctx,
-                                    turn_result,
-                                    resolved_model,
-                                    TurnEndOutcome::Completed {
-                                        captures,
-                                        registry: Box::new(registry),
-                                    },
-                                ),
-                            );
-                        }
-                    }
-                }
                 let last_turn_usage = last_turn_usage_for_meta;
                 Ok(
                     acp::PromptResponse::new(stop_reason)
@@ -1753,91 +817,6 @@ impl acp::Agent for MvpAgent {
                 )
             }
             Err(err) => {
-                let subagent_refs = self
-                    .spawned_subagent_refs_for_prompt(
-                        arguments.session_id.0.as_ref(),
-                        &prompt_id,
-                    )
-                    .await;
-                let turn_messages: Option<markd_ai_chat_state::TurnCapture> = {
-                    let (tx, rx) = oneshot::channel();
-                    if handle
-                        .cmd_tx
-                        .send(SessionCommand::TakeTurnMessages {
-                            respond_to: tx,
-                        })
-                        .is_ok()
-                    {
-                        rx.await.ok().flatten()
-                    } else {
-                        None
-                    }
-                };
-                let err_kind_str = format!("{:?}", err.code);
-                let streaming_partial = crate::upload::turn::take_streaming_partial(
-                        &handle.cmd_tx,
-                        prompt_id.clone(),
-                        false,
-                        Some(model.clone()),
-                    )
-                    .await
-                    .map(|mut cap| {
-                        cap.reason = Some(format!("sampler_error:{err_kind_str}"));
-                        cap
-                    });
-                if let Some(ctx) = trace_context {
-                    let turn_result = TurnResultArgs {
-                        request_id: prompt_id.clone(),
-                        completed: false,
-                        stop_reason: crate::sampling::error::stop_reason_for_turn_error(
-                                &err,
-                            )
-                            .to_string(),
-                        total_tokens: None,
-                        error: Some(format!("{err:?}")),
-                        finished_at: chrono::Utc::now().to_rfc3339(),
-                        turn_snapshot: None,
-                        prompt_mode: prompt_mode.to_string(),
-                        subagents_spawned: subagent_refs,
-                    };
-                    let artifacts = ErrorTurnArtifacts {
-                        turn_messages,
-                        streaming_partial,
-                        upload_unified: matches!(
-                            crate::sampling::error::http_status_from_error(&err),
-                            Some(401 | 404),
-                        ),
-                    };
-                    match turn_end_uploads {
-                        TurnEndUploads::Wait { budget } => {
-                            let deadline = tokio::time::Instant::now() + budget;
-                            for handle in std::mem::take(&mut before_upload_handles) {
-                                let _ = tokio::time::timeout_at(deadline, handle).await;
-                            }
-                            let result = turn_result.into_metadata(resolved_model);
-                            upload_error_turn_artifacts(
-                                    &ctx,
-                                    &result,
-                                    artifacts,
-                                    UploadWait::Defer { deadline },
-                                )
-                                .await;
-                        }
-                        TurnEndUploads::Background => {
-                            spawn_linked_upload_task(
-                                "turn_end.finalize_detached_error",
-                                &prompt_id,
-                                &arguments.session_id.0,
-                                run_detached_turn_end(
-                                    ctx,
-                                    turn_result,
-                                    resolved_model,
-                                    TurnEndOutcome::Failed(artifacts),
-                                ),
-                            );
-                        }
-                    }
-                }
                 let err = if crate::sampling::error::prompt_usage_from_error(&err)
                     .is_some()
                 {
@@ -1991,9 +970,6 @@ impl acp::Agent for MvpAgent {
             | "x.ai/sessions/list" => {
                 crate::agent::handlers::session::handle(self, &args).await
             }
-            "x.ai/workspaces/list" => {
-                crate::agent::handlers::workspaces::handle(self, &args).await
-            }
             "x.ai/models/list" => {
                 crate::agent::handlers::models::handle(self, &args).await
             }
@@ -2048,8 +1024,10 @@ impl acp::Agent for MvpAgent {
             "x.ai/interject" => crate::extensions::interject::handle(self, &args).await,
             "x.ai/feedback" | "x.ai/feedback/dismiss" | "x.ai/feedback/drafts/list"
             | "x.ai/feedback/drafts/get" | "x.ai/feedback/drafts/delete"
-            | "x.ai/feedback/drafts/update" | "x.ai/feedback/upload-trace"
-            | "x.ai/btw" => crate::extensions::feedback::handle(self, &args).await,
+            | "x.ai/feedback/drafts/update" | "x.ai/feedback/upload-trace" => {
+                Err(acp::Error::method_not_found())
+            }
+            "x.ai/btw" => crate::extensions::btw::handle_btw(self, &args).await,
             "x.ai/recap" => crate::extensions::recap::handle(self, &args).await,
             "x.ai/rollout/survey" => {
                 crate::extensions::rollout::handle(self, &args).await

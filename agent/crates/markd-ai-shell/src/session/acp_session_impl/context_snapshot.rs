@@ -53,12 +53,6 @@ impl SessionActor {
     }
 
     async fn tokenize_api_key(&self) -> Option<String> {
-        if let Some(manager) = &self.auth_manager
-            && let Ok(auth) = manager.auth().await
-            && !auth.key.is_empty()
-        {
-            return Some(auth.key);
-        }
         self.chat_state_handle
             .get_credentials()
             .await

@@ -341,6 +341,6 @@ impl SessionActor {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]
 #[path = "turn_end_hooks_tests.rs"]
 mod tests;

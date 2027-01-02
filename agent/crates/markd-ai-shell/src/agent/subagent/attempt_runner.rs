@@ -48,8 +48,6 @@ pub(super) struct OneTurnAttemptInput<'a> {
     pub task_prompt_text: &'a str,
     pub prompt_id: String,
     pub inherited_tool_overrides: Option<markd_ai_sampling_types::ToolOverrides>,
-    pub gcs_bucket_url: Option<&'a str>,
-    pub gcs_upload_method: Option<&'a crate::session::repo_changes::UploadMethod>,
     pub turn_number: u64,
     pub cancel_token: CancellationToken,
     pub child_run_started_at: std::time::Instant,
@@ -120,25 +118,6 @@ pub(super) async fn run_one_turn_attempt(
             input.task_prompt_text.to_owned(),
         ))],
         prompt_mode: crate::session::plan_mode::PromptMode::Agent,
-        artifact_upload_ctx: input.gcs_bucket_url.and_then(|_| {
-            input
-                .gcs_upload_method
-                .map(|method| crate::upload::manifest::ArtifactUploadContext {
-                    gcs_config: crate::session::repo_changes::TraceExportConfig {
-                        bucket_url: input.gcs_bucket_url.map(str::to_owned),
-                        service_account_key: None,
-                        prefix_dir: None,
-                        gcs_prefix: Some(subagent_trace_prefix(
-                            &input.request.id,
-                            input.turn_number,
-                        )),
-                        absolute_paths: false,
-                        archive_name_override: None,
-                        upload_method: method.clone(),
-                    },
-                    artifact_tracker: crate::upload::manifest::new_artifact_tracker(),
-                })
-        }),
         client_identifier: None,
         screen_mode: None,
         verbatim: true,
@@ -150,7 +129,6 @@ pub(super) async fn run_one_turn_attempt(
         respond_to: prompt_tx,
         prompt_admitted: Some(input.prompt_admitted),
         persist_ack: None,
-        parsed_prompt_tx: None,
     });
     let mut turn_token_totals = None;
     let wait_outcome =

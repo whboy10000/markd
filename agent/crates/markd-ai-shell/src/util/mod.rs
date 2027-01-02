@@ -1,6 +1,4 @@
 pub mod config;
-// Extracted to the `markd-ai-login` crate; re-exported so `crate::util::grok_auth_credentials::*` call sites keep compiling unchanged.
-pub use markd_ai_login::grok_auth_credentials;
 pub mod hooks;
 pub mod limits;
 pub(crate) mod text_sanitize;

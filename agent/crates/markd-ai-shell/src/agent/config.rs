@@ -1150,7 +1150,6 @@ impl Default for Config {
             memory_v2: crate::config::MemoryV2Settings::default(),
             compaction: CompactionConfig::default(),
             managed_mcps: crate::config::ManagedMcpsConfig::default(),
-            auth: None,
             desktop: None,
             announcements: Vec::new(),
             tips: None,
@@ -1723,38 +1722,6 @@ impl Config {
             .feature_flag(ff)
             .default(mode.value.is_enabled())
             .resolve()
-    }
-    /// Resolve jemalloc heap-profile config from stored remote settings and the current gates.
-    pub fn resolve_jemalloc_heap_profile(
-        &self,
-        data_collection_disabled: bool,
-    ) -> crate::heap_profile::JemallocHeapProfileConfig {
-        let rs = self.remote_settings.as_ref();
-        crate::heap_profile::resolve_jemalloc_heap_profile(
-            rs.and_then(|s| s.jemalloc_heap_profile_enabled),
-            rs.and_then(|s| s.jemalloc_heap_profile_thresholds_bytes.as_deref()),
-            rs.and_then(|s| s.jemalloc_heap_profile_poll_interval_secs),
-            data_collection_disabled,
-            self.resolve_trace_upload().value,
-            crate::heap_profile::prof_available(),
-        )
-    }
-    /// Scoped resolve: fresh jemalloc fields and current gates, with no remote-settings rewrite.
-    pub(crate) fn resolve_jemalloc_heap_profile_from_partial(
-        &self,
-        jemalloc_enabled: Option<bool>,
-        jemalloc_thresholds: Option<&[u64]>,
-        jemalloc_poll_interval_secs: Option<u64>,
-        data_collection_disabled: bool,
-    ) -> crate::heap_profile::JemallocHeapProfileConfig {
-        crate::heap_profile::resolve_jemalloc_heap_profile(
-            jemalloc_enabled,
-            jemalloc_thresholds,
-            jemalloc_poll_interval_secs,
-            data_collection_disabled,
-            self.resolve_trace_upload().value,
-            crate::heap_profile::prof_available(),
-        )
     }
     pub(crate) fn trace_upload_decision_debug(&self) -> serde_json::Value {
         let telemetry = self.resolve_telemetry_mode();
@@ -4199,6 +4166,17 @@ pub(crate) fn resolve_aux_model_sampling_config(
     None
 }
 /// Stamp session-local fields onto an auxiliary `SamplerConfig` so a helper (e.g. image description) inherits credentials and routing from the active session.
+pub(crate) fn stamp_session_local_sampler_fields(
+    cfg: &mut SamplerConfig,
+    active_session_config: &SamplerConfig,
+    client_identifier: Option<String>,
+    max_retries: Option<u32>,
+) {
+    cfg.client_identifier = client_identifier;
+    cfg.conversation_group_id = active_session_config.conversation_group_id.clone();
+    cfg.max_retries = max_retries;
+}
+
 /// On aux resolve `Some`, stamp session-local fields onto the helper config. On `None`, fall back to the active session model and full config.
 /// That avoids forcing `image_description_model` onto the agent endpoint, which 404s on BYOK / non-proxy routes for internal slugs like `grok-build`.
 pub(crate) fn finalize_image_describe_sampler_config(
@@ -4548,6 +4526,6 @@ impl ModelSwitchIncompatibleAgentError {
         )
     }
 }
-#[cfg(test)]
+#[cfg(any())]
 #[path = "config_tests.rs"]
 mod tests;

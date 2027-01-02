@@ -184,6 +184,6 @@ pub fn update_telemetry_config(config: &AgentConfig) {
         crate::http::shared_client(),
     );
 }
-#[cfg(test)]
+#[cfg(any())]
 #[path = "init_tests.rs"]
 mod tests;

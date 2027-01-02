@@ -325,7 +325,6 @@ markd-ai-agent = { path = "agent/crates/markd-ai-agent" }
 markd-ai-announcements = { path = "agent/crates/markd-ai-announcements" }
 markd-ai-auth = { path = "agent/crates/markd-ai-auth" }
 markd-ai-bundle = { path = "agent/crates/markd-ai-bundle" }
-markd-ai-cloud-config = { path = "agent/crates/markd-ai-cloud-config" }
 markd-ai-config = { path = "agent/crates/markd-ai-config" }
 markd-ai-config-types = { path = "agent/crates/markd-ai-config-types" }
 markd-ai-diag-server = { path = "agent/crates/markd-ai-diag-server" }
@@ -338,7 +337,6 @@ markd-ai-foreign-sessions = { path = "agent/crates/markd-ai-foreign-sessions" }
 markd-ai-http = { path = "agent/crates/markd-ai-http" }
 markd-ai-image = { path = "agent/crates/markd-ai-image" }
 markd-ai-lifecycle = { path = "agent/crates/markd-ai-lifecycle" }
-markd-ai-login = { path = "agent/crates/markd-ai-login" }
 markd-ai-mcp = { path = "agent/crates/markd-ai-mcp" }
 markd-ai-memory = { path = "agent/crates/markd-ai-memory" }
 markd-ai-models = { path = "agent/crates/markd-ai-models" }

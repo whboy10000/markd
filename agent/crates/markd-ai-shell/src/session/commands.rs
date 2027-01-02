@@ -186,18 +186,6 @@ pub(crate) fn ok_end_turn(tokens: u64, snapshot: Option<TurnDeltaSnapshot>) -> P
         tool_overrides: None,
     })
 }
-/// Bound on awaiting [`ParsedPromptInfo`] for the metadata upload, shared by the main-session and subagent paths so the two bounds can't drift.
-/// The prompt is parsed early in the turn, so this only fires when the turn never dispatched (or the actor is wedged).
-pub(crate) const PARSED_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
-/// Pre-parsed prompt metadata sent back to the caller after `parse_prompt`.
-pub struct ParsedPromptInfo {
-    /// Post-truncation text (what the model sees).
-    pub text: String,
-    /// Pre-truncation text, only `Some` when truncated.
-    pub full_text: Option<String>,
-    /// Local disk path embedded in truncated message, only `Some` when truncated.
-    pub local_path: Option<std::path::PathBuf>,
-}
 /// Ordering: `Next < Later` (derived from declaration order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NotificationPriority {
@@ -421,8 +409,6 @@ pub enum SessionCommand {
         prompt_blocks: Vec<acp::ContentBlock>,
         /// Prompt mode parsed from request `_meta.mode`.
         prompt_mode: PromptMode,
-        #[allow(private_interfaces)]
-        artifact_upload_ctx: Option<crate::upload::manifest::ArtifactUploadContext>,
         /// Optional client identifier from the prompt request meta (overrides session-level one)
         client_identifier: Option<String>,
         /// Optional screen mode from the prompt request meta (`_meta.screenMode`, pager-only: `fullscreen` | `inline` | `minimal` | `headless`).
@@ -447,10 +433,6 @@ pub enum SessionCommand {
         /// When a `UserPromptSubmit` hook blocked the prompt it fires immediately: nothing was stored, so there is nothing to flush.
         /// Used by callers that need `chat_history.jsonl` settled before trace snapshots or `session/load`; a blocked prompt never appears there.
         persist_ack: Option<oneshot::Sender<()>>,
-        /// Pre-parsed prompt content blocks from `parse_prompt`, sent back to the caller.
-        /// The caller can then use the fully-rendered prompt for metadata.json without re-parsing.
-        /// The session sends on this channel right after parsing.
-        parsed_prompt_tx: Option<oneshot::Sender<ParsedPromptInfo>>,
     },
     /// Admit an owning parent's message as an ordinary protected turn or running-turn Steer.
     ParentAgentMessage {

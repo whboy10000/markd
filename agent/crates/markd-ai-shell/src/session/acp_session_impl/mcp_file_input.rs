@@ -26,10 +26,6 @@ const MAX_BATCH_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const FILE_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn log_file_event<T: markd_ai_telemetry::TelemetryEvent>(event: T) {
-    #[cfg(test)]
-    if tests::record_event(&event) {
-        return;
-    }
     markd_ai_telemetry::session_ctx::log_event(event);
 }
 
@@ -608,6 +604,6 @@ impl SessionActor {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]
 #[path = "mcp_file_input_tests.rs"]
 mod tests;

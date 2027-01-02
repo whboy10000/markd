@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::session::persistence::{PersistedAgent, PersistenceMsg};
-use markd_ai_login::backend::{ActiveAuthBackend, AuthBackend};
 use markd_ai_telemetry::region;
 use markd_ai_telemetry::region::Parent;
 
@@ -175,47 +174,12 @@ pub(super) fn is_auth_tool_error(err: &markd_ai_tool_runtime::ToolError) -> bool
         || lower.contains("invalid_token")
 }
 
-/// Gate inputs bundled with the composed decision so the 401-recovery log can report the components.
-#[derive(Clone, Copy)]
-struct SessionTokenAuthGate {
-    is_session_based: bool,
-    model_byok: crate::agent::auth_method::ModelByok,
-    /// Whether the request targets a first-party host.
-    /// Lets an `Unknown` BYOK status still refresh against cli-chat-proxy / `*.x.ai` without risking a session-token leak to a third-party BYOK endpoint.
-    endpoint_is_first_party: bool,
-}
-
-impl SessionTokenAuthGate {
-    /// Single place `is_session_based` / `endpoint_is_first_party` are derived, so all call sites assemble the gate identically.
-    fn new(
-        auth_method_id: Option<&acp::AuthMethodId>,
-        model_byok: crate::agent::auth_method::ModelByok,
-        base_url: &str,
-    ) -> Self {
-        Self {
-            // `None` (pre-`authenticate`) classifies as non-session-based, so the gate stays inactive until a method is selected
-            is_session_based: auth_method_id
-                .is_some_and(crate::agent::auth_method::is_session_based_method),
-            model_byok,
-            endpoint_is_first_party: crate::util::is_xai_api_url(base_url),
-        }
-    }
-
-    fn active(self) -> bool {
-        crate::agent::auth_method::session_token_auth_gate(
-            self.is_session_based,
-            self.model_byok,
-            self.endpoint_is_first_party,
-        )
-    }
-}
-
-/// Run a tool call; on an auth-shaped failure, attempt recovery via `AuthManager` and one retry.
-/// When `shared_recovery` is `Some`, concurrent 401s in the same batch deduplicate via `OnceCell::get_or_init`.
-pub(super) async fn call_with_auth_retry<F, Fut>(
-    auth_manager: Option<&std::sync::Arc<markd_ai_login::AuthManager>>,
-    shared_recovery: Option<&tokio::sync::OnceCell<bool>>,
-    tool_name: &str,
+/// Run a tool call. Token-refresh based 401 recovery was removed with the auth layer, so the
+/// first result is returned directly.
+pub(super) async fn call_with_auth_retry<F, Fut, A, B>(
+    _shared_recovery: A,
+    _auth_manager: B,
+    _tool_name: &str,
     mut call: F,
 ) -> Result<markd_ai_tools::types::output::ToolRunResult, markd_ai_tool_runtime::ToolError>
 where
@@ -227,35 +191,15 @@ where
             >,
         >,
 {
-    let result = call().await;
-    let Err(ref err) = result else { return result };
-    if !is_auth_tool_error(err) {
-        return result;
-    }
-    let Some(am) = auth_manager else {
-        return result;
-    };
-    // Tool-call 401s show up as tool errors, not the ReAuthRequired banner
-    let src = markd_ai_login::recovery::RecoverySource::Background;
-    let recovered = match shared_recovery {
-        Some(cell) => *cell.get_or_init(|| am.try_recover_unauthorized(src)).await,
-        None => am.try_recover_unauthorized(src).await,
-    };
-    if recovered {
-        tracing::info!(
-            tool = tool_name,
-            "auth recovery: tool 401, recovered, retrying"
-        );
-        call().await
-    } else {
-        tracing::warn!(tool = tool_name, "auth recovery: tool 401, refresh failed");
-        markd_ai_telemetry::unified_log::warn(
-            "auth recovery: tool 401, refresh failed",
-            None,
-            Some(serde_json::json!({ "tool": tool_name })),
-        );
-        result
-    }
+    call().await
+}
+
+fn parse_jwt_expiration(_key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    None
+}
+
+fn is_jwt_expired_or_near(_key: &str, _threshold: chrono::Duration) -> bool {
+    false
 }
 
 const STREAM_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -453,180 +397,7 @@ impl SessionActor {
     }
 
     pub(super) fn model_auth_facts(&self, model_id: &str) -> crate::agent::config::ModelAuthFacts {
-        self.model_auth_state(model_id).0
-    }
-
-    pub(super) fn model_auth_provider(
-        &self,
-        model_id: &str,
-    ) -> Option<markd_ai_login::AuthProviderRef> {
-        self.model_auth_state(model_id).1
-    }
-
-    /// Drop the memoized per-model auth state; see [`Self::model_auth_memo`] for why each model/credential chokepoint must call this.
-    pub(crate) fn invalidate_model_auth_memo(&self) {
-        self.model_auth_memo.replace(None);
-    }
-
-    /// Reads and populates [`Self::model_auth_memo`]; a fresh `Unknown` falls back to the last definite entry (see the field's contract).
-    fn model_auth_state(
-        &self,
-        model_id: &str,
-    ) -> (
-        crate::agent::config::ModelAuthFacts,
-        Option<markd_ai_login::AuthProviderRef>,
-    ) {
-        use crate::agent::auth_method::ModelByok;
-        use crate::session::acp_session::ModelAuthMemo;
-        if let Some(memo) = self.model_auth_memo.borrow().as_ref()
-            && memo.model_id == model_id
-            && memo.facts.byok != ModelByok::Unknown
-        {
-            return (memo.facts, memo.provider.clone());
-        }
-        let (fresh, provider) =
-            crate::agent::config::resolve_model_auth_facts_and_provider(model_id);
-        if fresh.byok == ModelByok::Unknown {
-            if let Some(memo) = self.model_auth_memo.borrow().as_ref()
-                && memo.model_id == model_id
-            {
-                return (memo.facts, memo.provider.clone());
-            }
-            return (fresh, provider);
-        }
-        *self.model_auth_memo.borrow_mut() = Some(ModelAuthMemo {
-            model_id: model_id.to_string(),
-            facts: fresh,
-            provider: provider.clone(),
-        });
-        (fresh, provider)
-    }
-
-    /// The single writer of a provider mint/rotation into chat-state credentials.
-    async fn set_chat_api_key(&self, new_key: String) {
-        let mut creds = self.chat_state_handle.get_credentials().await;
-        creds.api_key = Some(new_key);
-        self.chat_state_handle.update_credentials(creds);
-    }
-
-    /// Pre-turn arm for a provider-backed model: mint on a cold cache, re-mint near expiry, and adopt a rotation that chat state missed.
-    /// No-op when `current_key` is already the fresh cached token.
-    async fn refresh_provider_token_pre_turn(
-        &self,
-        provider: &markd_ai_login::AuthProviderRef,
-        current_key: Option<&str>,
-        model_id: &str,
-    ) {
-        match provider.ensure_fresh_token(current_key).await {
-            markd_ai_login::ProviderRefreshOutcome::Rotated(new_key) => {
-                tracing::info!(
-                    model = %model_id,
-                    provider = %provider.name,
-                    cold = current_key.is_none(),
-                    "auth provider token rotated pre-turn"
-                );
-                self.set_chat_api_key(new_key).await;
-            }
-            markd_ai_login::ProviderRefreshOutcome::Unchanged => {}
-            // A genuine mint failure; the 401 arm handles the rejection.
-            markd_ai_login::ProviderRefreshOutcome::MintFailed => {
-                tracing::warn!(
-                    session_id = %self.session_info.id.0,
-                    provider = %provider.name,
-                    model = %model_id,
-                    "auth provider pre-turn refresh failed"
-                );
-                markd_ai_telemetry::unified_log::warn(
-                    "auth provider pre-turn refresh failed",
-                    Some(self.session_info.id.0.as_ref()),
-                    Some(serde_json::json!({
-                        "provider": provider.name,
-                        "model": model_id,
-                        "cold": current_key.is_none(),
-                    })),
-                );
-            }
-            // Unusable provider: already warned once, no per-turn breadcrumb.
-            markd_ai_login::ProviderRefreshOutcome::Unusable => {}
-        }
-    }
-
-    /// 401 arm for a provider-backed model: re-run the helper once and resubmit.
-    /// A missing key means the cold mint failed and the request went out unauthenticated, so mint instead.
-    /// Returns `false` when the fresh-mint guard blocked the re-run or the helper failed; the 401 then becomes a terminal error.
-    async fn try_provider_401_recovery(&self, provider: &markd_ai_login::AuthProviderRef) -> bool {
-        let rejected_key = self.chat_state_handle.get_credentials().await.api_key;
-        let recovered = match rejected_key {
-            Some(ref rejected_key) => provider.recover_rejected_token(rejected_key).await,
-            None => provider.ensure_fresh_token(None).await.rotated(),
-        };
-        let Some(new_key) = recovered else {
-            tracing::warn!(
-                session_id = %self.session_info.id.0,
-                provider = %provider.name,
-                "auth recovery: sampler 401, provider re-mint declined or failed"
-            );
-            markd_ai_telemetry::unified_log::warn(
-                "auth recovery: sampler 401, provider re-mint declined or failed",
-                Some(self.session_info.id.0.as_ref()),
-                Some(serde_json::json!({ "provider": provider.name })),
-            );
-            return false;
-        };
-        tracing::info!(
-            session_id = %self.session_info.id.0,
-            provider = %provider.name,
-            "auth recovery: sampler 401, auth provider re-mint, retrying"
-        );
-        markd_ai_telemetry::unified_log::info(
-            "auth recovery: sampler 401, auth provider re-mint, retrying",
-            Some(self.session_info.id.0.as_ref()),
-            None,
-        );
-        self.set_chat_api_key(new_key).await;
-        true
-    }
-
-    /// Gate inputs for `model_id` routed to `base_url`.
-    /// See [`crate::agent::auth_method::session_token_auth_gate`] for the rationale.
-    /// `base_url` keeps an `Unknown` BYOK status refreshable only against first-party xAI hosts.
-    fn auth_gate(&self, model_id: &str, base_url: &str) -> SessionTokenAuthGate {
-        let byok = self.model_auth_facts(model_id).byok;
-        let auth_method = self.auth_method_id.load();
-        SessionTokenAuthGate::new(auth_method.as_deref(), byok, base_url)
-    }
-
-    /// Emit a unified-log breadcrumb whenever the session-token refresh gate sees an `Unknown` per-model BYOK status on a session-based method.
-    /// The uploaded per-turn unified log then shows whether the first-party-endpoint fallback kept refresh active or withheld it.
-    /// A burst of these is itself the signal that `Unknown` is being hit in the field.
-    fn log_auth_gate_unknown(&self, site: &str, gate: SessionTokenAuthGate, base_url: &str) {
-        use crate::agent::auth_method::ModelByok;
-        if gate.model_byok != ModelByok::Unknown || !gate.is_session_based {
-            return;
-        }
-        let refresh_active = gate.active();
-        let ctx = serde_json::json!({
-            "site": site,
-            "model_byok": gate.model_byok.as_ref(),
-            "is_session_based": gate.is_session_based,
-            "endpoint_is_first_party": gate.endpoint_is_first_party,
-            "refresh_active": refresh_active,
-            "base_url": base_url,
-        });
-        let sid = Some(self.session_info.id.0.as_ref());
-        if refresh_active {
-            markd_ai_telemetry::unified_log::info(
-                "auth gate: Unknown BYOK on first-party endpoint — session-token refresh kept active",
-                sid,
-                Some(ctx),
-            );
-        } else {
-            markd_ai_telemetry::unified_log::warn(
-                "auth gate: Unknown BYOK on non-first-party endpoint — refresh withheld (may surface stale-token 401)",
-                sid,
-                Some(ctx),
-            );
-        }
+        crate::agent::config::resolve_model_auth_facts(model_id)
     }
 
     /// Reconstruct a full `SamplerConfig` (with credentials) by combining the actor's `SamplingConfig` and `Credentials`.
@@ -680,30 +451,7 @@ impl SessionActor {
             });
         let creds = self.chat_state_handle.get_credentials().await;
         let model_facts = self.model_auth_facts(cfg.model.as_str());
-        // Gate on the stable session classifier, not `creds.auth_type`; see `crate::agent::auth_method::session_token_auth_gate`
-        // `cfg.base_url` keeps an `Unknown` BYOK status refreshable against first-party xAI hosts
-        // That avoids leaking the session token to a third-party endpoint
-        let auth_method = self.auth_method_id.load();
-        let gate =
-            SessionTokenAuthGate::new(auth_method.as_deref(), model_facts.byok, &cfg.base_url);
-        let use_bearer_resolver = gate.active();
-        self.log_auth_gate_unknown("reconstruct_full_config", gate, &cfg.base_url);
-        // Refresh the session token before the sampler reads it; gated to sessions that use it.
-        if use_bearer_resolver && let Some(am) = self.auth_manager.as_ref() {
-            let _ = am.auth().await;
-        }
-        // Session path: only seed a wire-valid AT
-        // Hard-expired keys must not land in default headers when the resolver has nothing to stamp
-        let api_key = if use_bearer_resolver {
-            // `use_bearer_resolver` means the endpoint is a first-party xAI URL.
-            // A session from another authority must not seed the default headers either.
-            self.auth_manager
-                .as_ref()
-                .filter(|_| ActiveAuthBackend::default().is_xai_authority())
-                .and_then(|am| am.current_wire_valid().map(|a| a.key))
-        } else {
-            creds.api_key
-        };
+        let api_key = creds.api_key;
         let auth_scheme = model_facts.auth_scheme;
         let mut extra_headers = cfg.extra_headers;
         crate::agent::config::inject_url_derived_headers(
@@ -769,28 +517,11 @@ impl SessionActor {
             stream_tool_calls: cfg.stream_tool_calls.unwrap_or(false),
             idle_timeout_secs: None,
             client_identifier: self.client_identifier.clone(),
-            deployment_id: markd_ai_cloud_config::managed_config::resolve_deployment_id(
-                markd_ai_cloud_config::managed_config::resolve_deployment_key().as_deref(),
-            ),
-            user_id: self
-                .auth_manager
-                .as_ref()
-                .and_then(|am| am.current_or_expired())
-                .filter(|a| a.is_xai_auth())
-                .map(|a| a.user_id),
+            deployment_id: None,
+            user_id: None,
             origin_client: self.origin_client.clone(),
-            // Attribute sampler 401s against the bearer sent on the wire.
-            // `None` for sessions spawned without an `AuthManager` (BYOK direct, certain test fixtures)
-            attribution_callback: self.attribution_callback.clone(),
-            // Per-request bearer override is only valid for session-token auth.
-            // Explicit API-key/env-key models must keep their configured bearer and must not be overwritten by the interactive session token
-            bearer_resolver: if use_bearer_resolver {
-                self.auth_manager.as_ref().map(|am| {
-                    markd_ai_login::credential_provider::WireValidBearerResolver::shared(am.clone())
-                })
-            } else {
-                None
-            },
+            attribution_callback: None,
+            bearer_resolver: None,
             supports_backend_search: self.supports_backend_search.get(),
             compactions_remaining: self.compactions_remaining.get(),
             compaction_at_tokens: self.compaction_at_tokens.get(),
@@ -958,23 +689,12 @@ impl SessionActor {
         slug: &str,
     ) -> Option<markd_ai_sampler::SamplerConfig> {
         let creds = self.chat_state_handle.get_credentials().await;
-        let session_key = self
-            .auth_manager
-            .as_ref()
-            .and_then(|am| am.current_or_expired().map(|a| a.key.clone()));
         let models = self.models_manager.models();
         let endpoints = self.models_manager.endpoints();
-        let disable_api_key_auth = self
-            .auth_manager
-            .as_ref()
-            .map(|am| am.grok_com_config().api_key_auth_disabled())
-            .unwrap_or(false);
         crate::agent::config::resolve_aux_model_sampling_config(
             slug,
             &models,
             &endpoints,
-            session_key.as_deref(),
-            disable_api_key_auth,
             creds.alpha_test_key.clone(),
             creds.client_version.clone(),
         )
@@ -987,14 +707,7 @@ impl SessionActor {
         &self,
         slug: &str,
     ) -> Option<(markd_ai_sampler::SamplingClient, String, u64)> {
-        let active_session_config = self.reconstruct_full_config().await;
-        let mut cfg = self.resolve_aux_sampler_config(slug).await?;
-        crate::agent::config::stamp_session_local_sampler_fields(
-            &mut cfg,
-            &active_session_config,
-            self.client_identifier.clone(),
-            active_session_config.max_retries,
-        );
+        let cfg = self.resolve_aux_sampler_config(slug).await?;
         let model = cfg.model.clone();
         let context_window = cfg.context_window;
         let client = markd_ai_sampler::SamplingClient::new(cfg)
@@ -1045,29 +758,6 @@ impl SessionActor {
         self.sampler_handle.update_config(sampler_config);
     }
 
-    /// Fold an auth remedy into a turn failure: its advice becomes the tail of the message.
-    /// Its `turn_error_type` becomes the classification the client keys its re-auth prompt off.
-    fn apply_auth_remedy(
-        &self,
-        remedy: &markd_ai_login::AuthRemedy,
-        message: String,
-        status_code: Option<u16>,
-    ) -> (&'static str, String) {
-        markd_ai_telemetry::unified_log::info(
-            "auth: turn failure classified",
-            Some(self.session_info.id.0.as_ref()),
-            Some(serde_json::json!({
-                "status_code": status_code,
-                "remedy": format!("{remedy:?}"),
-            })),
-        );
-        let message = match remedy.advice() {
-            Some(advice) => format!("{message}\n\n{advice}"),
-            None => message,
-        };
-        (remedy.turn_error_type(), message)
-    }
-
     /// Terminal failure when consecutive Length salvages exceed the cap: executing more calls is not converging, so surface the pre-salvage `MaxTokensTruncation` failure.
     /// The sampler emitted only Completed events for these samples, so the error signal is recorded here.
     pub(crate) async fn fail_turn_length_salvage_exhausted(&self) -> acp::Error {
@@ -1092,14 +782,7 @@ impl SessionActor {
     /// `RetryState::Failed` (the pager's re-auth prompt keys off it).
     pub(crate) async fn fail_turn_auth_budget_exhausted(&self, message: String) -> acp::Error {
         const STATUS: Option<u16> = Some(401);
-        let (error_type, message) = match self.auth_manager.as_ref() {
-            Some(auth_manager) => self.apply_auth_remedy(
-                &auth_manager.auth_remedy().after_retries_exhausted(),
-                message,
-                STATUS,
-            ),
-            None => ("auth", message),
-        };
+        let (error_type, message) = ("auth", message);
         self.log_terminal_failure(error_type, STATUS, &message);
         self.send_xai_notification(XaiSessionUpdate::RetryState(
             crate::extensions::notification::RetryState::Failed {
@@ -1114,10 +797,6 @@ impl SessionActor {
     }
 
     fn log_terminal_failure(&self, error_type: &str, status_code: Option<u16>, message: &str) {
-        let auth = self
-            .auth_manager
-            .as_ref()
-            .and_then(|am| am.current_or_expired());
         let reauthable = is_reauthable_failure(Some(error_type), message);
         markd_ai_telemetry::unified_log::warn(
             "turn.terminal_failure",
@@ -1126,11 +805,7 @@ impl SessionActor {
                 "error_type": error_type,
                 "status_code": status_code,
                 "reauthable": reauthable,
-                "auth_mode": auth.as_ref().map(|a| format!("{:?}", a.auth_mode)),
-                "key_prefix": auth.as_ref().map(|a| markd_ai_auth::bearer_suffix(&a.key).to_owned()),
-                "expires_at": auth
-                    .as_ref()
-                    .and_then(|a| a.expires_at.map(|e| e.to_rfc3339())),
+                "auth_mode": "ApiKey",
                 "message": crate::util::truncate(message, 300),
             })),
         );
@@ -1145,41 +820,6 @@ impl SessionActor {
         } else {
             self.chat_state_handle
                 .mark_usage_incomplete_nowait(true, true);
-        }
-    }
-
-    /// Park eligibility for a credential-less 401: kill switch on, provably no credential on the
-    /// wire, a self-healing remedy (manual-login stays terminal). One predicate so the two
-    /// fail-closed gates cannot drift.
-    fn uncharged_401_park_eligible(
-        &self,
-        am: &markd_ai_login::AuthManager,
-        credential: markd_ai_sampling_types::SentCredential,
-    ) -> bool {
-        self.uncharged_401_park_enabled
-            && credential.is_missing()
-            && am.auth_remedy().is_self_healing()
-    }
-
-    /// Park outcome plus its log line; `dispatch_skipped` marks the already-parked arm.
-    fn park_uncharged_401(
-        &self,
-        credential: markd_ai_sampling_types::SentCredential,
-        dispatch_skipped: bool,
-    ) -> SamplerFailureRecovery {
-        tracing::warn!(
-            session_id = %self.session_info.id.0,
-            dispatch_skipped,
-            "auth recovery: credential-less 401, parking on uncharged resubmit"
-        );
-        markd_ai_telemetry::unified_log::warn(
-            "auth recovery: credential-less 401, parking on uncharged resubmit",
-            Some(self.session_info.id.0.as_ref()),
-            dispatch_skipped.then(|| serde_json::json!({ "dispatch": "skipped_already_parked" })),
-        );
-        SamplerFailureRecovery::RefreshAuthAndResubmit {
-            credential,
-            store: RecoveredStore::SessionToken,
         }
     }
 
@@ -1341,130 +981,6 @@ impl SessionActor {
             return Err(acp_err);
         }
 
-        // Auth-401 recovery only applies to refreshable session-token auth (the stable gate, not `creds.auth_type`).
-        // A static api-key isn't refreshable, so retrying re-sends the same rejected bearer and 401-loops the turn See `crate::agent::auth_method::session_token_auth_gate`.
-        // One sampling-config snapshot drives every arm-4 decision, so the provider resolution and the gate can't disagree mid-model-switch.
-        let (failed_model_id, failed_base_url) = self
-            .chat_state_handle
-            .get_sampling_config()
-            .await
-            .map(|c| (c.model, c.base_url))
-            .unwrap_or_default();
-
-        // Provider-backed models recover via arm 4c below
-        // The provider is resolved before the eligibility check so its warnings stay quiet for a 401 that 4c handles
-        let auth_provider =
-            if matches!(error.kind, SamplingErrorKind::Auth) || error.status_code == Some(401) {
-                self.model_auth_provider(&failed_model_id)
-            } else {
-                None
-            };
-
-        let auth_recovery_eligible = matches!(error.kind, SamplingErrorKind::Auth) && {
-            let gate = self.auth_gate(&failed_model_id, &failed_base_url);
-            let eligible = gate.active();
-            // Log the Unknown-BYOK decision (eligible or not) so a session still 401ing shows whether refresh fired
-            self.log_auth_gate_unknown("handle_sampling_failure", gate, &failed_base_url);
-            if !eligible && auth_provider.is_none() {
-                tracing::warn!(
-                    session_id = %self.session_info.id.0,
-                    is_session_based = gate.is_session_based,
-                    model_byok = gate.model_byok.as_ref(),
-                    endpoint_is_first_party = gate.endpoint_is_first_party,
-                    "auth recovery: sampler 401 not refreshable (api-key auth) — surfacing 401",
-                );
-                markd_ai_telemetry::unified_log::warn(
-                    "auth recovery: sampler 401 not eligible (api-key auth)",
-                    Some(self.session_info.id.0.as_ref()),
-                    Some(serde_json::json!({
-                        "kind": error.kind.as_ref(),
-                        "status_code": error.status_code,
-                        "is_session_based": gate.is_session_based,
-                        "model_byok": gate.model_byok.as_ref(),
-                        "endpoint_is_first_party": gate.endpoint_is_first_party,
-                    })),
-                );
-            }
-            eligible
-        };
-
-        // A provider-backed model is BYOK, so its gate is inactive and the session arm (4b) can't fire; provider recovery (4c) is exclusive
-        // Assert it so a future gate change trips here, not double-recovers.
-        debug_assert!(
-            !(auth_recovery_eligible && auth_provider.is_some()),
-            "a provider-backed model must not be session-recovery-eligible"
-        );
-
-        // Observability: a 401 that did NOT classify as `Auth` kind bypasses the session arm 4b; only provider-backed models recover (4c)
-        // Make that decision visible; it is otherwise indistinguishable from a failed refresh in the unified log
-        if !matches!(error.kind, SamplingErrorKind::Auth)
-            && error.status_code == Some(401)
-            && auth_provider.is_none()
-        {
-            markd_ai_telemetry::unified_log::warn(
-                "auth recovery: sampler 401 not eligible (non-auth error kind)",
-                Some(self.session_info.id.0.as_ref()),
-                Some(serde_json::json!({
-                    "kind": error.kind.as_ref(),
-                    "status_code": error.status_code,
-                })),
-            );
-        }
-
-        // Last-resort recovery used to short-circuit on whatever is in memory, so it reported success with the bearer the server had just rejected.
-        // That bearer was resubmitted until the turn's retry budget ran out. Recovery already walks disk adoption and the authority first.
-        if auth_recovery_eligible && let Some(ref am) = self.auth_manager {
-            // Already parked and still credential-less: re-park without a recovery dispatch.
-            // A parked turn makes at most one recovery attempt (the pre-park one): each dispatch is up to two counted.
-            // IdP attempts and `OidcRefresher` escalates five into a process-wide permanent verdict, so 50 parked cycles must not drive refreshes — the escalation-aware proactive loop owns refresh while parked.
-            if park.is_parked() && self.uncharged_401_park_eligible(am, error.credential) {
-                return Ok(self.park_uncharged_401(error.credential, true));
-            }
-            if am
-                .try_recover_unauthorized(markd_ai_login::recovery::RecoverySource::Turn)
-                .await
-            {
-                tracing::info!(session_id = %self.session_info.id.0, "auth recovery: sampler 401, recovered, retrying");
-                markd_ai_telemetry::unified_log::info(
-                    "auth recovery: sampler 401, recovered, retrying",
-                    Some(self.session_info.id.0.as_ref()),
-                    None,
-                );
-                self.prepare_sampler_for_turn().await;
-                return Ok(SamplerFailureRecovery::RefreshAuthAndResubmit {
-                    credential: error.credential,
-                    store: RecoveredStore::SessionToken,
-                });
-            }
-            tracing::warn!(session_id = %self.session_info.id.0, "auth recovery: sampler 401, refresh failed");
-            // `park_enabled` makes a kill-switch flip observable; `credential`
-            // distinguishes a Sent/Unknown refusal from a remedy refusal.
-            markd_ai_telemetry::unified_log::warn(
-                "auth recovery: sampler 401, refresh failed",
-                Some(self.session_info.id.0.as_ref()),
-                Some(serde_json::json!({
-                    "park_enabled": self.uncharged_401_park_enabled,
-                    "credential": error.credential,
-                })),
-            );
-            // The 401 says nothing about the missing credential: park instead of failing the turn.
-            // Do not add `prepare_sampler_for_turn` here — a prepare's refresh would count against the shared escalation budget.
-            if self.uncharged_401_park_eligible(am, error.credential) {
-                return Ok(self.park_uncharged_401(error.credential, false));
-            }
-        }
-
-        // 4c. Auth failure or bare 401 on a provider-backed model (gateway 401s can classify under other error kinds).
-        if let Some(ref provider) = auth_provider
-            && self.try_provider_401_recovery(provider).await
-        {
-            self.prepare_sampler_for_turn().await;
-            return Ok(SamplerFailureRecovery::RefreshAuthAndResubmit {
-                credential: error.credential,
-                store: RecoveredStore::AuthProvider,
-            });
-        }
-
         // 4d. Bounded resubmit, after the auth arms, before the terminal paths.
         //     Budgeted workflow children stay terminal (guards above)
         if transient_retry_eligible(&error) && transient.enabled {
@@ -1534,34 +1050,8 @@ impl SessionActor {
         }
 
         // 5c and 5d. Auth diagnostics for sampling failures.
-        let auth_mode = self
-            .auth_manager
-            .as_ref()
-            .and_then(|am| am.current_or_expired())
-            .map(|a| a.auth_mode)
-            .unwrap_or(markd_ai_login::AuthMode::ApiKey);
-        let auth_mode_str = format!("{auth_mode:?}");
+        let auth_mode_str = "ApiKey".to_string();
         let client_version = markd_ai_version::VERSION;
-
-        // 5c. Legacy WebLogin auth: always show a deprecation message regardless of error type.
-        if auth_mode == markd_ai_login::AuthMode::WebLogin {
-            let msg = format!(
-                "{detailed_message}\n\n\
-                 You are using a deprecated authentication method (WebLogin).\n\
-                 This auth method is no longer supported and will cause errors.\n\n\
-                 To fix: run `grok update`, then `grok logout`, then `grok login` to re-authenticate with OAuth2.\n\n\
-                 Version: {client_version}"
-            );
-            self.log_terminal_failure("legacy_auth", error.status_code, &msg);
-            self.send_xai_notification(XaiSessionUpdate::RetryState(
-                crate::extensions::notification::RetryState::Failed {
-                    error_type: "legacy_auth".to_string(),
-                    message: msg.clone(),
-                },
-            ))
-            .await;
-            return Err(acp::Error::internal_error().data(msg));
-        }
 
         // 5d. Enriched error for 404 model-not-found and 401 auth errors.
         //     Includes auth mode, client version, and available models.
@@ -1588,12 +1078,6 @@ impl SessionActor {
             let mut msg = format!("{detailed_message}\n");
             msg.push_str(&format!("\n  Model:     {current_model}"));
             msg.push_str(&format!("\n  Auth:      {auth_mode_str}"));
-            if let Some(ref provider) = auth_provider {
-                msg.push_str(&format!(
-                    "\n  Provider:  [auth_provider.{}] (check the provider command and the debug log)",
-                    provider.name
-                ));
-            }
             msg.push_str(&format!("\n  Version:   {client_version}"));
             if available.is_empty() {
                 msg.push_str("\n  Available: (none)");
@@ -1626,14 +1110,6 @@ impl SessionActor {
             crate::extensions::notification::CONTEXT_LENGTH_ERROR_TYPE
         } else {
             error.kind.as_ref()
-        };
-        let (error_type, detailed_message) = match self.auth_manager.as_ref() {
-            Some(auth_manager) if error_type == "auth" => self.apply_auth_remedy(
-                &auth_manager.auth_remedy(),
-                detailed_message,
-                error.status_code,
-            ),
-            _ => (error_type, detailed_message),
         };
         self.log_terminal_failure(error_type, error.status_code, &detailed_message);
         self.send_xai_notification(XaiSessionUpdate::RetryState(
@@ -2023,75 +1499,8 @@ impl SessionActor {
         );
     }
 
-    /// Proactively refresh the auth token if near expiry.
-    /// Session-token path is best-effort: on success, update credentials and return.
-    /// On failure, do not fall through to the JWT/config.toml branch when the session gate was active; that path is for BYOK JWTs only.
+    /// Proactively refresh a BYOK JWT api key if near expiry, reloading from config.toml.
     pub(crate) async fn refresh_token_if_expired(&self) {
-        if let Some(ref am) = self.auth_manager {
-            let creds = self.chat_state_handle.get_credentials().await;
-            // Gate on the stable classifier, not `creds.auth_type`; this also heals a transient `ApiKey` flip by writing the refreshed token into `creds.api_key` below
-            // See `crate::agent::auth_method::session_token_auth_gate`
-            let (model_id, base_url) = self
-                .chat_state_handle
-                .get_sampling_config()
-                .await
-                .map(|c| (c.model, c.base_url))
-                .unwrap_or_default();
-            // Same condition as the seed guard above, so without this the re-seed puts the key back.
-            if self.auth_gate(&model_id, &base_url).active()
-                && ActiveAuthBackend::default().is_xai_authority()
-            {
-                match am.get_valid_token().await {
-                    Ok(key) => {
-                        if creds.api_key.as_deref() != Some(&key) {
-                            let mut creds = creds;
-                            creds.api_key = Some(key);
-                            self.chat_state_handle.update_credentials(creds);
-                        }
-                        // Re-enable auth-suppressed compact; waiting for a 200 deadlocks over-window
-                        self.clear_auth_compact_suppression();
-                        return;
-                    }
-                    Err(e) => {
-                        // Session path applied and failed
-                        // Never fall through to JWT/config.toml reload (that branch is BYOK-only)
-                        // Hard-expired: strip the chat-state seed so default headers cannot carry a dead AT (resolver is wire-valid only)
-                        let hard_expired = !am.has_usable_token();
-                        if hard_expired && creds.api_key.is_some() {
-                            let mut cleared = creds;
-                            cleared.api_key = None;
-                            self.chat_state_handle.update_credentials(cleared);
-                        }
-                        tracing::warn!(
-                            error = %e,
-                            hard_expired,
-                            model = %model_id,
-                            "auth: preflight get_valid_token failed"
-                        );
-                        markd_ai_telemetry::unified_log::warn(
-                            "auth.preflight.refresh_failed",
-                            Some(self.session_info.id.0.as_ref()),
-                            Some(serde_json::json!({
-                                "error": format!("{e}"),
-                                "hard_expired": hard_expired,
-                                "model": model_id,
-                            })),
-                        );
-                        return;
-                    }
-                }
-            }
-        } else {
-            markd_ai_telemetry::unified_log::debug(
-                "token refresh skipped: no auth manager",
-                Some(self.session_info.id.0.as_ref()),
-                None,
-            );
-        }
-
-        // JWT from config.toml: a separate mechanism for BYOK tokens
-        use markd_ai_login::{is_jwt_expired_or_near, parse_jwt_expiration};
-
         const REFRESH_THRESHOLD: chrono::Duration = chrono::Duration::minutes(5);
 
         let creds = self.chat_state_handle.get_credentials().await;
@@ -2102,18 +1511,6 @@ impl SessionActor {
             .await
             .map(|c| c.model)
             .unwrap_or_default();
-
-        // Provider-backed models mint and refresh here so `resolve_credentials` stays cache-only
-        if let Some(provider) = self.model_auth_provider(&current_model_id) {
-            self.refresh_provider_token_pre_turn(
-                &provider,
-                current_key.as_deref(),
-                &current_model_id,
-            )
-            .await;
-            // Provider models carry no session JWT, so skip the JWT refresh below.
-            return;
-        }
 
         let Some(ref key) = current_key else { return };
 

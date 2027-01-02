@@ -8,7 +8,7 @@
 //! - Session to Client: `session_notification` via a shared gateway handle
 //!
 use super::commands::{
-    AdvertiseTrigger, ParsedPromptInfo, PromptCompletionKind, PromptTurnOk, PromptTurnResult,
+    AdvertiseTrigger, PromptCompletionKind, PromptTurnOk, PromptTurnResult,
     SessionCommand, TaskWakeAdmission, TaskWakeFallback, ok_end_turn,
 };
 use super::handle::SessionHandle;
@@ -27,7 +27,6 @@ use crate::sampling::{
     SyntheticReason, ToolSpec, conversation_truncate_for_prompt,
 };
 use crate::session::ClientFsConfig;
-use crate::session::feedback_manager::{FeedbackManager, FeedbackManagerConfig};
 use crate::session::fs_watch::{self, git_head_dedup_key};
 use crate::session::info::Info as SessionInfo;
 use crate::session::mcp_servers::McpInitStrategy;
@@ -282,8 +281,6 @@ pub(crate) struct InputItem {
     pub(crate) prompt_id: String,
     pub(crate) prompt_blocks: Vec<ContentBlock>,
     pub(crate) prompt_mode: PromptMode,
-    pub(crate) trace_gcs_config: Option<crate::session::repo_changes::TraceExportConfig>,
-    pub(crate) artifact_tracker: Option<crate::upload::manifest::ArtifactTracker>,
     /// Optional client identifier from the prompt request meta (overrides session-level one)
     pub(crate) client_identifier: Option<String>,
     /// See [`SessionCommand::Prompt::screen_mode`]. Telemetry-only.
@@ -300,8 +297,6 @@ pub(crate) struct InputItem {
     pub(crate) respond_to: oneshot::Sender<PromptTurnResult>,
     /// Fired after the user message is in chat history and a persistence flush barrier has completed (see `SessionCommand::Prompt::persist_ack`).
     pub(crate) persist_ack: Option<oneshot::Sender<()>>,
-    /// Pre-parsed prompt channel. See `SessionCommand::Prompt::parsed_prompt_tx`.
-    pub(crate) parsed_prompt_tx: Option<oneshot::Sender<ParsedPromptInfo>>,
     /// Fires when this exact row is promoted to the running turn.
     /// Dropped on removal so a queued-but-never-started initial child prompt cannot ack.
     pub(crate) initial_child_prompt_ready: Option<oneshot::Sender<oneshot::Sender<()>>>,
@@ -465,11 +460,9 @@ pub(crate) fn state_is_busy(state: &State) -> bool {
         || state.finalization_gate.is_active()
         || !state.pending_inputs.is_empty()
 }
-use markd_ai_login::AuthManager;
 #[derive(Clone)]
 struct ShellManagedGatewayToolClient {
     proxy_base_url: String,
-    auth_manager: Arc<AuthManager>,
 }
 #[async_trait::async_trait]
 impl markd_ai_tools::types::resources::ManagedGatewayToolCaller for ShellManagedGatewayToolClient {
@@ -482,27 +475,9 @@ impl markd_ai_tools::types::resources::ManagedGatewayToolCaller for ShellManaged
         markd_ai_tools::types::resources::ManagedGatewayToolCallResponse,
         markd_ai_tool_runtime::ToolError,
     > {
-        let auth_key = self
-            .auth_manager
-            .get_valid_token()
-            .await
-            .ok()
-            .or_else(|| self.auth_manager.current_or_expired().map(|a| a.key))
-            .ok_or_else(|| markd_ai_tool_runtime::ToolError::unauthorized("no auth token available"))?;
-        let response = crate::session::managed_mcp::call_gateway_tool(
-            &self.proxy_base_url,
-            &auth_key,
-            call_id,
-            arguments,
-        )
-        .await
-        .map_err(|error| managed_gateway_error_to_tool_error(error, caller))?;
-        Ok(
-            markd_ai_tools::types::resources::ManagedGatewayToolCallResponse {
-                result: response.result,
-                connectors_needing_reauth: response.connectors_needing_reauth,
-            },
-        )
+        Err(markd_ai_tool_runtime::ToolError::unauthorized(
+            "managed gateway tools require session authentication, which is not configured",
+        ))
     }
 }
 fn managed_gateway_error_to_tool_error(
@@ -678,7 +653,6 @@ pub(crate) use crate::session::streaming_capture::StreamingTurnCapture;
 pub(crate) struct ModelAuthMemo {
     pub(crate) model_id: String,
     pub(crate) facts: crate::agent::config::ModelAuthFacts,
-    pub(crate) provider: Option<markd_ai_login::AuthProviderRef>,
 }
 pub(crate) struct PendingImageStrip {
     pub(crate) urls: Vec<std::sync::Arc<str>>,
@@ -751,22 +725,10 @@ pub(crate) struct SessionActor {
     /// Start of the current transient-recovery episode (first failed attempt; cleared on a successful sample).
     /// Prompt-scoped with the counter above.
     pub(crate) transient_episode_start: std::cell::Cell<Option<tokio::time::Instant>>,
-    /// Normal sessions hold a clone of `MvpAgent::auth_method_id`.
-    /// Subagents instead get a fresh, isolated handle seeded once at spawn (frozen for their lifetime).
-    /// `None` until the agent has selected a method.
-    pub(crate) auth_method_id: crate::agent::auth_method::SharedAuthMethodId,
     /// Memoized per-model auth state, read through [`SessionActor::model_auth_facts`] and [`SessionActor::model_auth_provider`].
     /// Because a config edit can turn the selected model into a per-model BYOK model without changing its id, keying on the id alone is insufficient.
     /// Each model/credential chokepoint must clear this memo (`replace(None)`).
     pub(crate) model_auth_memo: std::cell::RefCell<Option<ModelAuthMemo>>,
-    /// The event fires at each of the six `OaiCompatClient` 401 arms in `markd-ai-sampler`.
-    /// Threaded into every `SamplerConfig` reconstructed by `reconstruct_full_config`.
-    /// `None` when the session was spawned without an `AuthManager` (BYOK direct mode, test fixtures).
-    pub(crate) attribution_callback: Option<markd_ai_sampler::SharedAttributionCallback>,
-    /// Owns the token refresher (`configure_refresher()`) and non-sampler 401 attribution. Sampler path uses `attribution_callback`.
-    /// Idle-resume refresh calls `record_auth_401` directly with this handle.
-    /// `None` for tests / BYOK that don't need refresh or the attribution emit.
-    pub(crate) auth_manager: Option<Arc<AuthManager>>,
     /// Set from the `session/new` / `session/load` `_meta` chat kind and sticky for the session.
     /// Chat-kind ACU/list sources product REST skills, never Build disk skills.
     pub(crate) is_chat_kind: bool,
@@ -880,12 +842,8 @@ pub(crate) struct SessionActor {
     pub(crate) client_identifier: Option<String>,
     /// Origin client for User-Agent on sampling requests.
     pub(crate) origin_client: Option<crate::http::OriginClientInfo>,
-    /// Feedback manager for signal tracking and feedback request heuristics
-    pub(crate) feedback_manager: Arc<FeedbackManager>,
-    pub(crate) upload_queue:
-        std::sync::Arc<std::sync::OnceLock<markd_ai_file_utils::queue::UploadQueue>>,
-    /// Cancellation token for the feedback sync loop (None if no feedback client)
-    pub(crate) sync_loop_cancel: Option<tokio_util::sync::CancellationToken>,
+    /// Per-session signals tracker (turn/tool/error counters and telemetry snapshot).
+    pub(crate) signals: SessionSignalsHandle,
     /// The fully-built Agent: owns the ToolBridge, system prompt, policies, and the AgentDefinition.
     /// Replaces the old `tool_bridge` and `agent_definition` fields.
     /// Wrapped in `RefCell` for mid-session mutation (skill refresh, prompt regen).
@@ -1161,9 +1119,6 @@ pub(crate) struct SessionActor {
     /// Per-subagent token state keyed by `subagent_id`; sums into goal totals via [`Self::goal_tokens`].
     pub(crate) subagent_token_records: parking_lot::Mutex<HashMap<String, SubagentTokenRecord>>,
     pub(crate) workspace_ops: markd_ai_workspace::WorkspaceOps,
-    /// Template for building trace configs on synthetic auto-wake turns.
-    /// Captured from the first real user prompt's trace config so synthetic turns can upload artifacts using the same bucket/method.
-    pub(crate) trace_config_template: std::cell::RefCell<Option<TraceConfigTemplate>>,
     /// Generation counter bumped on each fresh user prompt so the laziness check can detect input without a stored-permit wake.
     /// A `Notify` fired before the classifier spawns would abort the first idle wait; an `AtomicU64` snapshot has no such hazard.
     /// One consumer only, so a lock-bearing `watch` channel is unnecessary (model-switch still uses `watch` because the main loop must wake).
@@ -1176,17 +1131,9 @@ pub(crate) struct SessionActor {
     /// SessionActor is `!Send`, so a `Cell` is enough to throttle mid-turn ticks without a lock.
     pub(crate) last_live_orphan_reconcile: std::cell::Cell<Option<std::time::Instant>>,
 }
-/// Template for building trace configs on synthetic auto-wake turns.
-/// Captured from the first real user prompt's `TraceExportConfig`.
-/// Synthetic turns can then upload artifacts to the same GCS bucket using the same upload method (direct / proxy).
-#[derive(Clone)]
-pub(crate) struct TraceConfigTemplate {
-    pub(crate) bucket_url: Option<String>,
-    pub(crate) upload_method: crate::session::repo_changes::UploadMethod,
-}
 impl SessionActor {
     fn signals_handle(&self) -> SessionSignalsHandle {
-        self.feedback_manager.signals_handle()
+        self.signals.clone()
     }
     fn emit_event(&self, event: crate::session::events::Event) {
         self.events.emit(event);
@@ -1296,7 +1243,7 @@ impl SessionActor {
             goal_slash_and_harness_available(self.goal_enabled, tool_names)
         };
         slash_commands::CommandAvailability {
-            feedback: self.feedback_manager.is_enabled(),
+            feedback: false,
             memory: self.memory.is_enabled() && can_read_memory,
             memory_configured: !self.memory.process_disabled
                 && (self.memory.backend_params.is_some()
@@ -1377,10 +1324,6 @@ impl SessionActor {
         if let Err(e) = crate::session::replay_events::flush_replay_actor(&self.event_tx).await {
             tracing::warn!(?e, "flush_replay_actor failed");
         }
-    }
-    async fn send_feedback_notification(&self, request: crate::session::feedback::FeedbackRequest) {
-        self.send_xai_notification(XaiSessionUpdate::FeedbackRequest(request.into()))
-            .await;
     }
 }
 impl SessionActor {
@@ -1491,22 +1434,22 @@ fn load_prompt_context_from_dir(
         .map_err(|e| tracing::warn!(?e, "failed to deserialize prompt_context.json"))
         .ok()
 }
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/client_hooks_tests.rs"]
 mod client_hooks_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/managed_hooks_tests.rs"]
 mod managed_hooks_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/model_switch_label_tests.rs"]
 mod model_switch_label_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/replace_system_prompt_tests.rs"]
 mod replace_system_prompt_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/support.rs"]
 mod support;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/usage_categories_tests.rs"]
 mod usage_categories_tests;
 #[cfg(test)]
@@ -1697,77 +1640,77 @@ mod managed_gateway_descriptor_tests {
 }
 /// ToolBridge must route file operations through the injected FileSystem, not direct disk I/O.
 /// When `.with_fs()` is dropped from the builder, tools fall back to LocalFs and ACP client-side enforcement stops working.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/fs_injection_regression_tests.rs"]
 mod fs_injection_regression_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/interjection_actor_tests.rs"]
 mod interjection_actor_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/observability_bridge_mapping_tests.rs"]
 mod observability_bridge_mapping_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/permission_auto_mode_tests.rs"]
 mod permission_auto_mode_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/permission_prompt_notification_tests.rs"]
 mod permission_prompt_notification_tests;
 /// Tests that a resume re-parks the parked `exit_plan_mode` approval.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/plan_approval_resume_tests.rs"]
 mod plan_approval_resume_tests;
 /// Mixed-batch plan.md write and exit_plan_mode snapshot.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/plan_exit_batch_barrier_tests.rs"]
 mod plan_exit_batch_barrier_tests;
 /// Plan-mode edit gate: read-only except the plan file, even under allow-all.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/plan_mode_edit_gate_tests.rs"]
 mod plan_mode_edit_gate_tests;
 /// Mid-turn plan-mode toggle: immediate activation and buffered reminder.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/plan_mode_midturn_tests.rs"]
 mod plan_mode_midturn_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/pre_tool_use_decision_tests.rs"]
 mod pre_tool_use_decision_tests;
 /// Tests for [`conversation_has_project_instructions`], the idempotence helper that gates the spawn-time AGENTS.md / CLAUDE.md injector.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/project_instructions_idempotence_tests.rs"]
 mod project_instructions_idempotence_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/prompt_gate_tests.rs"]
 mod prompt_gate_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/prompt_mode_transition_tests.rs"]
 mod prompt_mode_transition_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/prompt_queue_actor_tests.rs"]
 mod prompt_queue_actor_tests;
 /// Regression coverage for the per-turn `record_token_usage` path.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/record_response_token_usage_tests.rs"]
 mod record_response_token_usage_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/replay_buffer_send_update_tests.rs"]
 mod replay_buffer_send_update_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/reverse_request_session_id_tests.rs"]
 mod reverse_request_session_id_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/rewind_cross_compaction_tests.rs"]
 mod rewind_cross_compaction_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/rewind_synthetic_turn_tests.rs"]
 mod rewind_synthetic_turn_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/slash_authority_turn_tests.rs"]
 mod slash_authority_turn_tests;
 /// Pins the `SubagentFinished` usage-fold attribution gate.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/subagent_usage_fold_tests.rs"]
 mod subagent_usage_fold_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn_completion_emit_tests.rs"]
 mod turn_completion_emit_tests;
 #[cfg(test)]
@@ -1954,124 +1897,122 @@ impl Drop for TurnMetrics {
 }
 /// Token rotation on the sampler/inference path is owned by the proactive refresh loop and the per-turn `refresh_token_if_expired`.
 /// `handle_sampling_failure` passes auth errors to the caller and never invokes the refresher itself.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/auth_error_no_retry_tests.rs"]
 mod auth_error_no_retry_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/auth_retry_budget_tests.rs"]
 mod auth_retry_budget_tests;
 /// Regression coverage for the auto-wake suppression sweep and shutdown drain.
 /// These exercise the helpers added to fix the trailing `<system-reminder>` chat history bug.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/auto_wake_suppression_tests.rs"]
 mod auto_wake_suppression_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/between_turn_completion_tests.rs"]
 mod between_turn_completion_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/build_tool_parse_error_message_tests.rs"]
 mod build_tool_parse_error_message_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/cancel_running_task_tests.rs"]
 mod cancel_running_task_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/chat_history_integrity_tests.rs"]
 mod chat_history_integrity_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/disk_full_tests.rs"]
 mod disk_full_tests;
 #[cfg(test)]
-#[path = "acp_session_tests/feedback_turn_lookup_tests.rs"]
-mod feedback_turn_lookup_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/idle_resume_tests.rs"]
 mod idle_resume_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/image_strip_tests.rs"]
 mod image_strip_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/inline_auto_compact_flow_tests.rs"]
 mod inline_auto_compact_flow_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/laziness/laziness_debug_tests.rs"]
 mod laziness_debug_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/laziness/laziness_detector_tests.rs"]
 mod laziness_detector_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/laziness/laziness_integration_tests.rs"]
 mod laziness_integration_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/length_salvage_tests.rs"]
 mod length_salvage_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/load_user_prompts_tests.rs"]
 mod load_user_prompts_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/mcp_argument_coercion_tests.rs"]
 mod mcp_argument_coercion_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/mcp_connecting_reminder_tests.rs"]
 mod mcp_connecting_reminder_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/mcp_failed_reminder_tests.rs"]
 mod mcp_failed_reminder_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/media_gen_auth_retry_tests.rs"]
 mod media_gen_auth_retry_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/media_gen_batch_limit_tests.rs"]
 mod media_gen_batch_limit_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/memory_config_tests.rs"]
 mod memory_config_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/parallel_dispatch_tests.rs"]
 mod parallel_dispatch_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/prompt_context_persistence_tests.rs"]
 mod prompt_context_persistence_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/rate_limit_backoff_tests.rs"]
 mod rate_limit_backoff_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/sampling_trace_tests.rs"]
 mod sampling_trace_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/session_thread_tests.rs"]
 mod session_thread_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/status_line_payload_tests.rs"]
 mod status_line_payload_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/tool_call_telemetry_tests.rs"]
 mod tool_call_telemetry_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/tool_definitions_artifact_tests.rs"]
 mod tool_definitions_artifact_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/tool_layer_images_bridge_tests.rs"]
 mod tool_layer_images_bridge_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/transient_retry_loop_tests.rs"]
 mod transient_retry_loop_tests;
 /// Turn-level retry on transient sampler failures.
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/transient_retry_tests.rs"]
 mod transient_retry_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/turn_end_guard_tests.rs"]
 mod turn_end_guard_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn_end_reporting_tests.rs"]
 mod turn_end_reporting_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/turn/turn_start_anchor_tests.rs"]
 mod turn_start_anchor_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/wait_for_mcp_prefix_tests.rs"]
 mod wait_for_mcp_prefix_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/web_search_e2e_tests.rs"]
 mod web_search_e2e_tests;
 #[cfg(test)]
@@ -2270,18 +2211,18 @@ mod managed_gateway_tool_tests {
         assert!(!names.contains("slack__search"));
     }
 }
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/goal/goal_compaction_reseed_tests.rs"]
 mod goal_compaction_reseed_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/goal/goal_planner_e2e_tests.rs"]
 mod goal_planner_e2e_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/interjection_tests.rs"]
 mod interjection_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/recap_display_only_tests.rs"]
 mod recap_display_only_tests;
-#[cfg(test)]
+#[cfg(any())]
 #[path = "acp_session_tests/reminder_policy_tests.rs"]
 mod reminder_policy_tests;

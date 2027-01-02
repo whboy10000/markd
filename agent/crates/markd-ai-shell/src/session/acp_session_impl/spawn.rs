@@ -7,7 +7,7 @@ use super::*;
 use crate::agent::remote_config::task_model_policy::{
     LatchedTaskModelSelection, TaskModelPolicyInputs,
 };
-use crate::remote::DEFAULT_CONTEXT_WINDOW;
+const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 use tracing::Instrument;
 use markd_ai_telemetry::region;
 use markd_ai_telemetry::region::Parent as SpanParent;
@@ -219,9 +219,6 @@ pub(crate) async fn spawn_session_actor(
     gateway: GatewaySender,
     sampling_config: SamplingConfig,
     credentials: markd_ai_chat_state::Credentials,
-    auth_method_id: crate::agent::auth_method::SharedAuthMethodId,
-    auth_manager: Option<Arc<AuthManager>>,
-    attribution_callback: Option<markd_ai_sampler::SharedAttributionCallback>,
     mut tool_context: ToolContext,
     mcp_servers: Vec<acp::McpServer>,
     initial_client_mcp_servers: Vec<acp::McpServer>,
@@ -253,9 +250,6 @@ pub(crate) async fn spawn_session_actor(
     code_nav_enabled: bool,
     fs_watch_caps: fs_watch::FsWatchCapabilities,
     client_caps: crate::session::notifications::SessionClientCaps,
-    feedback_proxy_url: Option<String>,
-    feedback_user_token: Option<String>,
-    feedback_alpha_test_key: Option<String>,
     deployment_key: Option<String>,
     client_terminal_capable: bool,
     client_fs_capable: bool,
@@ -275,7 +269,6 @@ pub(crate) async fn spawn_session_actor(
     persisted_announcement_state: Option<crate::session::announcement_state::AnnouncementState>,
     memory_config: Option<crate::config::MemoryConfig>,
     loc_tracking_enabled: bool,
-    feedback_flags: crate::session::feedback_manager::FeedbackFlags,
     managed_mcp_handle: crate::session::managed_mcp::ManagedMcpStateHandle,
     managed_mcp_proxy_base_url: String,
     session_model_id: acp::ModelId,
@@ -681,15 +674,6 @@ pub(crate) async fn spawn_session_actor(
         markd_ai_tools::reminders::task_completion::TaskWakeSuppressed::default();
     tool_context.task_completion_reservations = Some(task_completion_reservations.clone());
     tool_context.task_wake_suppressed = Some(task_wake_suppressed.clone());
-    let synthetic_trace_tx_shared: std::sync::Arc<
-        std::sync::Mutex<
-            Option<
-                tokio::sync::mpsc::UnboundedSender<crate::upload::turn::SyntheticTurnTraceRequest>,
-            >,
-        >,
-    > = std::sync::Arc::new(std::sync::Mutex::new(None));
-    *synthetic_trace_tx_shared.lock().unwrap() = tool_context.synthetic_trace_tx.clone();
-    tool_context.synthetic_trace_tx_shared = Some(synthetic_trace_tx_shared.clone());
     let mut tool_context = tool_context.with_file_state_handle(file_state_handle);
     let index_root_for_session =
         markd_ai_workspace::session::git::find_git_root_from_path(tool_context.cwd.as_path())
@@ -742,7 +726,6 @@ pub(crate) async fn spawn_session_actor(
             session_cmd_tx: cmd_tx.clone(),
             task_completion_reservations: task_completion_reservations.clone(),
             task_wake_suppressed: task_wake_suppressed.clone(),
-            synthetic_trace_tx: synthetic_trace_tx_shared.clone(),
             task_output_tool_name: task_output_tool_name.clone(),
             read_tool_name: read_tool_name.clone(),
             auto_wake_enabled: tool_context.auto_wake_enabled,
@@ -857,12 +840,6 @@ pub(crate) async fn spawn_session_actor(
     let (user_question_tx, user_question_rx) = tokio::sync::mpsc::unbounded_channel::<
         markd_ai_tools::implementations::grok_build::ask_user_question::types::UserQuestionRequest,
     >();
-    let attribution_callback_for_spec = auth_manager.as_ref().map(|am| {
-        markd_ai_login::attribution::ShellAttribution::new_tool_callback(
-            am.clone(),
-            Some(session_info.id.0.to_string()),
-        )
-    });
     let (memory_init_timer, memory_init_span) = spawn_await_step!(
         "memory_init",
         memory_chunks = tracing::field::Empty,
@@ -998,9 +975,10 @@ pub(crate) async fn spawn_session_actor(
         } else {
             None
         };
-        let embed_credentials = markd_ai_login::credential_provider::embedding_session_credentials(
+        let embed_credentials = markd_ai_memory::EndpointScopedCredentials::for_endpoint(
             &embed_base_url,
-            auth_manager.as_ref(),
+            markd_ai_shell_base::util::is_xai_api_bearer_url,
+            None,
             api_key_provider.clone(),
         );
         let params = crate::session::memory::MemoryBackendParams {
@@ -1128,14 +1106,7 @@ pub(crate) async fn spawn_session_actor(
     let context_window_tokens = context_window_override
         .map(|c| c.get())
         .unwrap_or(sampling_config.context_window);
-    let managed_gateway_tool_client = auth_manager.as_ref().map(|am| {
-        markd_ai_tools::types::resources::ManagedGatewayToolClient(Arc::new(
-            ShellManagedGatewayToolClient {
-                proxy_base_url: managed_mcp_proxy_base_url.clone(),
-                auth_manager: am.clone(),
-            },
-        ))
-    });
+    let managed_gateway_tool_client: Option<markd_ai_tools::types::resources::ManagedGatewayToolClient> = None;
     let (mcp_state, admitted_mcp_servers) = {
         let mut state = McpState::new_with_meta(mcp_servers.clone(), mcp_meta_config_map);
         let admitted_mcp_servers = state.admitted_servers();
@@ -1238,7 +1209,7 @@ pub(crate) async fn spawn_session_actor(
         lsp: tool_context.lsp.clone(),
         plugin_registry: plugin_registry.clone(),
         api_key_provider: api_key_provider.clone(),
-        attribution_callback: attribution_callback_for_spec,
+        attribution_callback: None,
         tool_params_json: tool_params_json.clone(),
         subagent_event_tx: tool_context.subagent_event_tx.clone(),
         subagent_coordinator_sender: tool_context.subagent_coordinator_sender.clone(),
@@ -1462,55 +1433,7 @@ pub(crate) async fn spawn_session_actor(
         persist_chat_history_jsonl_sync(&session_info, &conversation);
     }
     chat_state_handle.replace_conversation(conversation);
-    let feedback_client = feedback_proxy_url.map(|base_url| {
-        let mut client =
-            crate::agent::feedback_client::FeedbackClient::new(base_url, feedback_user_token)
-                .with_alpha_test_key(feedback_alpha_test_key)
-                .with_deployment_key(deployment_key);
-        if let Some(am) = auth_manager.as_ref() {
-            client = client.with_auth_manager(am.clone());
-        }
-        client
-    });
-    let has_feedback_client = feedback_client.is_some();
-    tracing::info!(
-        session_id = %session_info.id.0,
-        has_feedback_client = has_feedback_client,
-        "Creating feedback manager"
-    );
-    let feedback_client_type = match client_type {
-        ClientType::GrokTUI => markd_ai_chat_proxy_types::feedback_types::ClientType::Tui,
-        ClientType::GrokWeb => markd_ai_chat_proxy_types::feedback_types::ClientType::Web,
-        ClientType::Nebula => markd_ai_chat_proxy_types::feedback_types::ClientType::Nebula,
-        ClientType::Extension => {
-            markd_ai_chat_proxy_types::feedback_types::ClientType::Extension
-        }
-        ClientType::Generic => markd_ai_chat_proxy_types::feedback_types::ClientType::Agent,
-        ClientType::Desktop => markd_ai_chat_proxy_types::feedback_types::ClientType::Desktop,
-        ClientType::GrokPager => markd_ai_chat_proxy_types::feedback_types::ClientType::Tui,
-    };
-    let user_cfg = feedback_flags.user;
-    let feedback_config = FeedbackManagerConfig {
-        feedback_enabled: feedback_flags.enabled,
-        telemetry_enabled,
-        client_type: feedback_client_type,
-        loc_tracking_enabled,
-        user: user_cfg.clone(),
-        ..Default::default()
-    };
-    if feedback_flags.enabled
-        && let Some(user_cfg) = user_cfg
-    {
-        tokio::spawn(async move {
-            let _ = crate::util::user_identity::cached_identity(Some(&user_cfg)).await;
-        });
-    }
-    let feedback_manager = Arc::new(FeedbackManager::new(
-        session_info.id.0.to_string(),
-        feedback_client,
-        feedback_config,
-    ));
-    let signals_handle = feedback_manager.signals_handle();
+    let signals_handle = crate::session::signals::SessionSignalsHandle::new();
     if let Some(persisted) = persisted_signals {
         signals_handle.restore_signals(persisted);
     } else {
@@ -1524,11 +1447,7 @@ pub(crate) async fn spawn_session_actor(
     }
     signals_handle.set_primary_model(&primary_model_id);
     signals_handle.set_tracing_config(inference_idle_timeout_secs);
-    let sync_loop_cancel = if has_feedback_client {
-        Some(tokio_util::sync::CancellationToken::new())
-    } else {
-        None
-    };
+    let _ = (loc_tracking_enabled, deployment_key);
     let force_compact = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let resolved_workspace_root = markd_ai_workspace::session::git::find_git_root_from_path(
         std::path::Path::new(&session_info.cwd),
@@ -1564,7 +1483,6 @@ pub(crate) async fn spawn_session_actor(
         sampler_retry_policy,
         sampler_event_tx,
     );
-    let attribution_callback_for_handle = attribution_callback.clone();
     let agent_name_for_handle = initial_agent_type
         .as_deref()
         .unwrap_or(crate::agent::config::DEFAULT_AGENT_TYPE)
@@ -1630,7 +1548,6 @@ pub(crate) async fn spawn_session_actor(
         .iter()
         .map(|e| e.to_string())
         .collect();
-    let upload_queue = Arc::new(std::sync::OnceLock::new());
     let (goal_update_tx, goal_update_rx) = tokio::sync::mpsc::unbounded_channel::<
         markd_ai_tools::implementations::grok_build::update_goal::UpdateGoalEnvelope,
     >();
@@ -1811,10 +1728,7 @@ pub(crate) async fn spawn_session_actor(
             ),
         transient_retries_prompt_total: std::cell::Cell::new(0),
         transient_episode_start: std::cell::Cell::new(None),
-        auth_method_id,
         model_auth_memo: std::cell::RefCell::new(None),
-        attribution_callback,
-        auth_manager,
         is_chat_kind,
         state,
         notifications: NotificationSender {
@@ -1967,9 +1881,7 @@ pub(crate) async fn spawn_session_actor(
         buffering_settings,
         client_identifier: session_client_identifier.clone(),
         origin_client: origin_client.clone(),
-        feedback_manager: feedback_manager.clone(),
-        upload_queue: upload_queue.clone(),
-        sync_loop_cancel: sync_loop_cancel.clone(),
+        signals: signals_handle.clone(),
         agent: std::cell::RefCell::new(agent),
         last_reported_branch: Arc::new(Mutex::new(None)),
         git_head_enabled: fs_watch_caps.git_head,
@@ -2093,7 +2005,6 @@ pub(crate) async fn spawn_session_actor(
         image_describe_cache: Arc::new(crate::session::image_describe::ImageDescribeCache::new()),
         subagent_token_records: parking_lot::Mutex::new(HashMap::new()),
         workspace_ops: workspace_ops.clone(),
-        trace_config_template: std::cell::RefCell::new(None),
     });
     drop(actor_build);
     let (actor_setup_timer, actor_setup_span) = spawn_await_step!("actor_setup");
@@ -2283,21 +2194,6 @@ pub(crate) async fn spawn_session_actor(
         });
         *session.memory.init_reindex_handle.borrow_mut() = Some(reindex_handle);
     }
-    if let Some(cancel) = sync_loop_cancel {
-        tracing::info!(
-            session_id = %session_info.id.0,
-            "Spawning feedback sync loop"
-        );
-        let fm = feedback_manager.clone();
-        tokio::spawn(async move {
-            fm.run_sync_loop(cancel).await;
-        });
-    } else {
-        tracing::debug!(
-            session_id = %session_info.id.0,
-            "No feedback client available, skipping sync loop"
-        );
-    }
     {
         use agent_client_protocol::Client as _;
         use markd_ai_tools::implementations::grok_build::ask_user_question::{
@@ -2454,9 +2350,6 @@ pub(crate) async fn spawn_session_actor(
         mcp_servers: admitted_mcp_servers,
         initial_client_mcp_servers,
         display_cwd: None,
-        feedback_manager: feedback_manager.clone(),
-        upload_queue: upload_queue.clone(),
-        upload_failures_since_success: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         tool_context: tool_context_for_handle,
         model_id: session_model_id,
         reasoning_effort: sampling_config.reasoning_effort,
@@ -2469,7 +2362,6 @@ pub(crate) async fn spawn_session_actor(
         plan_mode: plan_mode.clone(),
         force_compact,
         permission_handle: permissions_for_handle,
-        attribution_callback: attribution_callback_for_handle,
         agent_name: agent_name_for_handle,
         managed_mcp_proxy_base_url,
         session_default_agent_profile,
@@ -2551,9 +2443,6 @@ pub(crate) async fn spawn_session_on_thread(
     gateway: GatewaySender,
     sampling_config: SamplingConfig,
     credentials: markd_ai_chat_state::Credentials,
-    auth_method_id: crate::agent::auth_method::SharedAuthMethodId,
-    auth_manager: Option<Arc<AuthManager>>,
-    attribution_callback: Option<markd_ai_sampler::SharedAttributionCallback>,
     tool_context: ToolContext,
     mcp_servers: Vec<acp::McpServer>,
     initial_client_mcp_servers: Vec<acp::McpServer>,
@@ -2583,9 +2472,6 @@ pub(crate) async fn spawn_session_on_thread(
     code_nav_enabled: bool,
     fs_watch_caps: fs_watch::FsWatchCapabilities,
     client_caps: crate::session::notifications::SessionClientCaps,
-    feedback_proxy_url: Option<String>,
-    feedback_user_token: Option<String>,
-    feedback_alpha_test_key: Option<String>,
     deployment_key: Option<String>,
     client_terminal_capable: bool,
     client_fs_capable: bool,
@@ -2605,7 +2491,6 @@ pub(crate) async fn spawn_session_on_thread(
     persisted_announcement_state: Option<crate::session::announcement_state::AnnouncementState>,
     memory_config: Option<crate::config::MemoryConfig>,
     loc_tracking_enabled: bool,
-    feedback_flags: crate::session::feedback_manager::FeedbackFlags,
     managed_mcp_handle: crate::session::managed_mcp::ManagedMcpStateHandle,
     managed_mcp_proxy_base_url: String,
     session_model_id: acp::ModelId,
@@ -2765,9 +2650,6 @@ pub(crate) async fn spawn_session_on_thread(
                     gateway,
                     sampling_config,
                     credentials,
-                    auth_method_id,
-                    auth_manager,
-                    attribution_callback,
                     tool_context,
                     mcp_servers,
                     initial_client_mcp_servers,
@@ -2799,9 +2681,6 @@ pub(crate) async fn spawn_session_on_thread(
                     code_nav_enabled,
                     fs_watch_caps,
                     client_caps,
-                    feedback_proxy_url,
-                    feedback_user_token,
-                    feedback_alpha_test_key,
                     deployment_key,
                     client_terminal_capable,
                     client_fs_capable,
@@ -2821,7 +2700,6 @@ pub(crate) async fn spawn_session_on_thread(
                     persisted_announcement_state,
                     memory_config,
                     loc_tracking_enabled,
-                    feedback_flags,
                     managed_mcp_handle,
                     managed_mcp_proxy_base_url,
                     session_model_id,

@@ -110,21 +110,10 @@ pub(super) async fn fire_session_end_hooks(
     let _stop = session_end::timed_child(timer, Phase::HooksStop, span.span());
     session.dispatch_session_end_stop(reason).await;
 }
-/// Cancel the feedback sync loop, drain/sync under exit budgets, persist background-task state, and drop scratch.
-/// Owns the single final signal sync via [`FeedbackManager::shutdown`]; the sync loop cancel arm does not sync.
-/// `FeedbackManager::shutdown` short-circuits force_sync/drain when telemetry is off or the session is empty with nothing pending.
+/// Persist background-task state and drop scratch on session exit.
 async fn finish_session_exit_feedback(session: &SessionActor, timer: &SharedSessionEndTimer) {
+
     let span = session_end::span(Phase::Feedback);
-    if let Some(cancel) = &session.sync_loop_cancel {
-        cancel.cancel();
-    }
-    {
-        let _drain = session_end::timed_child(timer, Phase::FeedbackDrain, span.span());
-        session
-            .feedback_manager
-            .shutdown(session.upload_queue.get())
-            .await;
-    }
     if !session.startup_hints.is_subagent {
         let _tasks = session_end::timed_child(timer, Phase::BackgroundTasksSave, span.span());
         session.persist_resume_status().await;
@@ -722,7 +711,7 @@ pub(super) async fn run_session(
                         SessionCommand::SetToolOverrides { overrides } => {
                             session.set_tool_overrides(overrides);
                         }
-                        SessionCommand::Prompt { prompt_id, prompt_blocks, prompt_mode, artifact_upload_ctx, client_identifier, screen_mode, verbatim, traceparent, json_schema, send_now, admission, tool_overrides_update, respond_to, prompt_admitted, persist_ack, parsed_prompt_tx } => {
+                        SessionCommand::Prompt { prompt_id, prompt_blocks, prompt_mode, client_identifier, screen_mode, verbatim, traceparent, json_schema, send_now, admission, tool_overrides_update, respond_to, prompt_admitted, persist_ack } => {
                             let origin = super::PromptOrigin::from_prompt_id(&prompt_id);
                             let (actor_admitted, task_wake_fallback) = match admission {
                                 Some(admission) => {
@@ -777,18 +766,12 @@ pub(super) async fn run_session(
                                     "auto-wake: session actor received synthetic prompt"
                                 );
                             }
-                            let (trace_gcs_config, artifact_tracker) = match artifact_upload_ctx {
-                                Some(tu) => (Some(tu.gcs_config), Some(tu.artifact_tracker)),
-                                None => (None, None),
-                            };
                             let cancel_for_send_now = session
                                 .queue_input(QueueInputRequest {
                                     prompt_blocks,
                                     prompt_id,
                                     input_origin: InputOrigin::new(origin),
                                     prompt_mode,
-                                    trace_gcs_config,
-                                    artifact_tracker,
                                     client_identifier,
                                     screen_mode,
                                     verbatim,
@@ -798,7 +781,6 @@ pub(super) async fn run_session(
                                     tool_overrides_update,
                                     respond_to,
                                     persist_ack,
-                                    parsed_prompt_tx,
                                     initial_child_prompt_ready: prompt_admitted,
                                     traceparent,
                                 })
@@ -874,16 +856,14 @@ pub(super) async fn run_session(
                                 session.chat_state_handle.update_sampling_config(cfg);
 
                                 let existing = session.chat_state_handle.get_credentials().await;
-                                if let Some(r) = crate::agent::config::try_resolve_model_credentials(model_name.as_str(), existing.api_key.as_deref()) {
+                                if let Some(r) = crate::agent::config::try_resolve_model_credentials(model_name.as_str()) {
                                     session.chat_state_handle.update_credentials(markd_ai_chat_state::Credentials {
                                         api_key: r.api_key,
-                                        auth_type: r.auth_type,
+                                        auth_type: existing.auth_type,
                                         alpha_test_key: existing.alpha_test_key,
                                         client_version: existing.client_version,
                                     });
                                 }
-                                // Credentials changed under a possibly-unchanged model id.
-                                session.invalidate_model_auth_memo();
                             }
                         }
                         SessionCommand::GetCurrentModel { responds_to } => {
@@ -1866,21 +1846,10 @@ pub(super) async fn run_session(
                         SessionCommand::RefreshMcpSearchIndex => {
                             session.refresh_mcp_snapshot_and_schedule_reminder().await;
                         }
-                        SessionCommand::TriggerTestFeedback { tier, mode, respond_to } => {
-                            let s = session.clone();
-                            tokio::task::spawn_local(async move {
-                                let request = s.feedback_manager.force_feedback_request(tier, mode).await;
-                                let notification = crate::extensions::notification::FeedbackRequestNotification::from(request.clone());
-                                s.send_feedback_notification(request).await;
-                                let resp = ExtMethodResult::success(notification).to_ext_response();
-                                let _ = respond_to.send(resp);
-                            });
+                        SessionCommand::TriggerTestFeedback { respond_to, .. } => {
+                            let _ = respond_to.send(ExtMethodResult::success(serde_json::json!({"error": "feedback is not supported"})).to_ext_response());
                         }
-                        SessionCommand::PersistFeedback(entry) => {
-                            let _ = session
-                                .notifications.persistence_tx
-                                .send(PersistenceMsg::Feedback(*entry));
-                        }
+                        SessionCommand::PersistFeedback(_entry) => {}
                         SessionCommand::AdvertiseCommands { trigger } => {
                             session.send_available_commands_update(trigger).await;
                         }
@@ -2102,8 +2071,6 @@ pub(super) async fn run_session(
                                     prompt_id,
                                     prompt_blocks,
                                     prompt_mode: crate::session::plan_mode::PromptMode::Agent,
-                                    trace_gcs_config: None,
-                                    artifact_tracker: None,
                                     client_identifier: None,
                                     screen_mode: None,
                                     verbatim: true,
@@ -2113,7 +2080,6 @@ pub(super) async fn run_session(
                                     tool_overrides_update: None,
                                     respond_to,
                                     persist_ack: None,
-                                    parsed_prompt_tx: None,
                                     initial_child_prompt_ready: None,
                                     queue_meta: None,
                                     queue_mutation_policy: QueueMutationPolicy::hidden(),
@@ -2159,8 +2125,6 @@ pub(super) async fn run_session(
                                     prompt_id,
                                     prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(prompt_text))],
                                     prompt_mode: crate::session::plan_mode::PromptMode::Agent,
-                                    trace_gcs_config: None,
-                                    artifact_tracker: None,
                                     client_identifier: None,
                                     screen_mode: None,
                                     verbatim: true,
@@ -2172,7 +2136,6 @@ pub(super) async fn run_session(
                                     tool_overrides_update: None,
                                     respond_to,
                                     persist_ack: None,
-                                    parsed_prompt_tx: None,
                                     initial_child_prompt_ready: None,
                                     queue_meta: None,
                                     queue_mutation_policy: QueueMutationPolicy::hidden(),

@@ -5,7 +5,6 @@ pub(crate) mod chat_conversation_history;
 pub mod code_nav;
 pub mod content;
 pub mod debug;
-pub mod feedback;
 pub mod feedback_drafts;
 pub mod fs;
 pub mod git;

@@ -29,9 +29,6 @@ pub(crate) fn completion_identity(actor: &SessionActor) -> std::rc::Rc<()> {
         .map(|task| task.identity.clone())
         .unwrap_or_else(|| std::rc::Rc::new(()))
 }
-pub(crate) fn test_auth_method_id(id: &str) -> crate::agent::auth_method::SharedAuthMethodId {
-    crate::agent::auth_method::new_shared_auth_method_id(Some(acp::AuthMethodId::new(id)))
-}
 /// True when `events.jsonl` text `log` has a line of `type == ty` whose parsed JSON satisfies `predicate`.
 pub(crate) fn has_event_with(
     log: &str,
@@ -341,10 +338,8 @@ async fn create_test_actor_inner(
             id: acp::SessionId::new("test-actor"),
             cwd: cwd.as_str().to_string(),
         },
-        auth_method_id: test_auth_method_id("test-auth"),
         model_auth_memo: std::cell::RefCell::new(None),
-        attribution_callback: None,
-        auth_manager: None,
+        signals: crate::session::signals::SessionSignalsHandle::new(),
         is_chat_kind: false,
         state,
         notifications: NotificationSender::for_tests(
@@ -433,9 +428,6 @@ async fn create_test_actor_inner(
         buffering_settings: None,
         client_identifier: None,
         origin_client: None,
-        feedback_manager: Arc::new(FeedbackManager::local_only("test-session")),
-        upload_queue: Arc::new(OnceLock::new()),
-        sync_loop_cancel: None,
         agent: std::cell::RefCell::new(test_agent_default().await),
         last_reported_branch: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         git_head_enabled: false,
@@ -542,7 +534,6 @@ async fn create_test_actor_inner(
         image_describe_cache: Arc::new(crate::session::image_describe::ImageDescribeCache::new()),
         subagent_token_records: parking_lot::Mutex::new(HashMap::new()),
         workspace_ops: markd_ai_workspace::WorkspaceOps::for_test(),
-        trace_config_template: std::cell::RefCell::new(None),
     };
     if let Some(reservations) = actor.tool_context.task_completion_reservations.clone() {
         actor
@@ -591,8 +582,6 @@ pub(crate) fn user_item_with_rx(
         prompt_id: id.to_string(),
         prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(text.clone()))],
         prompt_mode: PromptMode::Agent,
-        trace_gcs_config: None,
-        artifact_tracker: None,
         client_identifier: Some(owner.to_string()),
         screen_mode: None,
         verbatim: false,
@@ -602,7 +591,6 @@ pub(crate) fn user_item_with_rx(
         tool_overrides_update: None,
         respond_to,
         persist_ack: None,
-        parsed_prompt_tx: None,
         initial_child_prompt_ready: None,
         queue_meta: Some(crate::session::prompt_queue::QueueEntryMeta {
             id: id.to_string(),
@@ -635,8 +623,6 @@ pub(crate) fn input_with_origin_rx(
         prompt_id: prompt_id.to_string(),
         prompt_blocks: vec![],
         prompt_mode: PromptMode::Agent,
-        trace_gcs_config: None,
-        artifact_tracker: None,
         client_identifier: None,
         screen_mode: None,
         verbatim,
@@ -646,7 +632,6 @@ pub(crate) fn input_with_origin_rx(
         tool_overrides_update: None,
         respond_to,
         persist_ack: None,
-        parsed_prompt_tx: None,
         initial_child_prompt_ready: None,
         queue_meta: None,
         queue_mutation_policy: QueueMutationPolicy::hidden(),

@@ -6,8 +6,6 @@
 //! - `start_subagent_coordinator`: takes the event receiver and presentation state and starts the coordinator via `spawn_subagent_coordinator`.
 //! - `build_subagent_validation_context` and `try_build_subagent_spawn_context`: snapshot config and the parent handle for the child.
 use super::*;
-use crate::agent::config::TraceUploadEndpoints;
-use crate::session::repo_changes::UploadMethod;
 impl MvpAgent {
     /// Starts the shared coordinator actor; idempotent.
     /// Takes the event receiver and the concurrency limits off private state and passes them to `spawn_subagent_coordinator`.
@@ -22,23 +20,6 @@ impl MvpAgent {
             behavior: self.cfg.borrow().subagents_limit_behavior,
         };
         crate::agent::subagent::spawn_subagent_coordinator(agent_ref.clone(), rx, limits);
-        let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<
-            crate::upload::turn::SyntheticTurnTraceRequest,
-        >();
-        self.subagent_presentation.borrow_mut().synthetic_trace_tx = Some(trace_tx);
-        tokio::task::spawn_local({
-            let agent_ref = agent_ref.clone();
-            async move {
-                while let Some(request) = trace_rx.recv().await {
-                    tokio::task::spawn_local({
-                        let agent_ref = agent_ref.clone();
-                        async move {
-                            handle_synthetic_turn_trace(agent_ref, request).await;
-                        }
-                    });
-                }
-            }
-        });
     }
     /// Lightweight context for the `SubagentEvent::ValidateType` drain arm.
     /// Tolerates an evicted parent session: returns built-in defaults and warns.
@@ -162,7 +143,6 @@ impl MvpAgent {
         let session_env = ps
             .map(|h| h.tool_context.session_env.clone())
             .unwrap_or_else(|| std::sync::Arc::new(std::collections::HashMap::new()));
-        let parent_attribution_callback = ps.and_then(|h| h.attribution_callback.clone());
         let parent_agent_name = ps.map(|h| h.agent_name.clone());
         let parent_managed_mcp_proxy_base_url = ps.map(|h| h.managed_mcp_proxy_base_url.clone());
         let (
@@ -188,7 +168,6 @@ impl MvpAgent {
                     .and_then(|h| h.tool_context.process_scope.clone()),
             )
         };
-        let am = self.auth_manager.clone();
         let inference_idle_timeout_secs = {
             let per_model = config::find_model_by_id(&available_models, parent_model_id.0.as_ref())
                 .and_then(|e| e.info.inference_idle_timeout_secs);
@@ -208,25 +187,6 @@ impl MvpAgent {
             .as_ref()
             .map(|h| h.non_interactive)
             .unwrap_or(false);
-        let (gcs_upload_method, gcs_bucket_url) = match self.trace_upload_config_snapshot() {
-            Some(method) => {
-                let bucket = match &method {
-                    UploadMethod::Direct { .. } => self
-                        .cfg
-                        .borrow()
-                        .endpoints
-                        .resolve_trace_bucket_url()
-                        .map(|r| r.value),
-                    UploadMethod::Proxy { .. } => Some("proxy-managed".to_string()),
-                    UploadMethod::S3 { bucket, .. } => Some(format!("s3://{bucket}")),
-                };
-                match bucket {
-                    Some(url) => (Some(method), Some(url)),
-                    None => (None, None),
-                }
-            }
-            None => (None, None),
-        };
         let project_trusted = crate::agent::folder_trust::project_scope_allowed(&parent_cwd);
         let (base_roles, base_personas, subagent_model_overrides, subagent_toggle) = {
             let cfg = self.cfg.borrow();
@@ -262,14 +222,7 @@ impl MvpAgent {
             managed_mcp_proxy_base_url: parent_managed_mcp_proxy_base_url
                 .unwrap_or_else(|| self.cli_chat_proxy_base_url()),
             alpha_test_key: self.alpha_test_key(),
-            auth_method_id: self
-                .auth_method_id
-                .load()
-                .as_deref()
-                .cloned()
-                .unwrap_or_else(|| acp::AuthMethodId::new("default")),
             model_id: parent_model_id,
-            auth: self.current_or_buffered_auth(),
             parent_cwd: parent_cwd.clone(),
             parent_session_id: parent_session_id.to_string(),
             active_message_parent_prompt_index: parent_handle
@@ -365,17 +318,13 @@ impl MvpAgent {
                     None
                 }
             },
-            gcs_bucket_url,
             agent_config: Some(self.cfg.borrow().clone()),
-            gcs_upload_method,
             hook_registry: parent_hook_registry,
             permission_handle: parent_handle.as_ref().map(|h| h.permission_handle.clone()),
             worktree_type: self.worktree_type,
-            api_key_provider: Some(Arc::new(markd_ai_login::SharedAuthKeyProvider(am.clone()))),
+            api_key_provider: None,
             image_description_model: self.resolve_image_description_model(),
             workspace_ops: parent_workspace_ops.clone(),
-            auth_manager: am.clone(),
-            attribution_callback: parent_attribution_callback,
             parent_agent_name,
             parent_model_agent_type,
             allowed_subagent_types: parent_handle
@@ -392,9 +341,6 @@ impl MvpAgent {
             parent_skills_config: self.cfg.borrow().skills.clone(),
             parent_compat: self.cfg.borrow().compat_resolved,
             parent_paths_config: self.cfg.borrow().paths.clone(),
-            synthetic_trace_tx: parent_handle
-                .as_ref()
-                .and_then(|h| h.tool_context.synthetic_trace_tx.clone()),
             task_output_tool_name: parent_handle
                 .as_ref()
                 .map(|h| h.tool_context.task_output_tool_name.clone())

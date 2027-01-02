@@ -151,10 +151,8 @@ pub(super) async fn create_test_actor_with_memory(
             id: acp::SessionId::new("test-memory"),
             cwd: cwd.as_str().to_string(),
         },
-        auth_method_id: test_auth_method_id("test-auth"),
         model_auth_memo: std::cell::RefCell::new(None),
-        attribution_callback: None,
-        auth_manager: None,
+        signals: crate::session::signals::SessionSignalsHandle::new(),
         is_chat_kind: false,
         state,
         notifications: NotificationSender::for_tests(
@@ -283,9 +281,6 @@ pub(super) async fn create_test_actor_with_memory(
         buffering_settings: None,
         client_identifier: None,
         origin_client: None,
-        feedback_manager: Arc::new(FeedbackManager::local_only("test-memory")),
-        upload_queue: Arc::new(OnceLock::new()),
-        sync_loop_cancel: None,
         agent: std::cell::RefCell::new(test_agent_default().await),
         last_reported_branch: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         git_head_enabled: false,
@@ -392,7 +387,6 @@ pub(super) async fn create_test_actor_with_memory(
         image_describe_cache: Arc::new(crate::session::image_describe::ImageDescribeCache::new()),
         subagent_token_records: parking_lot::Mutex::new(HashMap::new()),
         workspace_ops: markd_ai_workspace::WorkspaceOps::for_test(),
-        trace_config_template: std::cell::RefCell::new(None),
     }
 }
 #[tokio::test(flavor = "current_thread")]

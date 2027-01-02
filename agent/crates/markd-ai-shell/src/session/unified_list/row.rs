@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::envelope::{FacetMap, SessionKind, SessionMetaEnvelope};
 use super::facets::{FacetRegistry, NormalizedItem};
-use crate::remote::Conversation;
+use crate::session::remote_types::Conversation;
 use crate::session::merge::MergedSession;
 
 #[derive(Debug, Clone)]

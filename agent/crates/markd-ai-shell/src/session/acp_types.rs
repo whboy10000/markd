@@ -162,46 +162,7 @@ impl ClientFeedbackInput {
         model_fingerprint: Option<String>,
         turn_number: Option<i64>,
     ) -> markd_ai_chat_proxy_types::feedback_types::FeedbackSubmission {
-        use markd_ai_chat_proxy_types::feedback_types::FeedbackContent;
-
-        let clamped_rating_value = Self::clamp_rating_value(self.rating_type, self.rating_value);
-        let content = match (
-            self.rating_type,
-            clamped_rating_value,
-            self.feedback_text.clone(),
-        ) {
-            (Some(rating_type), Some(rating_value), Some(text)) => {
-                FeedbackContent::RatingWithText {
-                    rating_type,
-                    rating_value,
-                    text,
-                }
-            }
-            (Some(rating_type), Some(rating_value), None) => FeedbackContent::Rating {
-                rating_type,
-                rating_value,
-            },
-            // Fallback: any other shape becomes Text (empty string preserved).
-            (_, _, text) => FeedbackContent::Text(text.unwrap_or_default()),
-        };
-
-        let mut s = crate::session::feedback_manager::new_submission(
-            self.session_id.clone(),
-            self.client_type,
-            content,
-        );
-        s.turn_number = turn_number;
-        s.images = std::mem::take(&mut self.images);
-        s.feedback_categories = self.feedback_categories.clone();
-        s.model_id = model_id;
-        s.resolved_model_id = resolved_model_id;
-        s.model_fingerprint = model_fingerprint;
-        s.context_type = self.context_type;
-        s.request_id = self.request_id.clone();
-        s.client_version = self.client_version.clone();
-        s.metadata = self.metadata.clone();
-        s.terminal_info = self.terminal_info.clone();
-        s
+        unimplemented!("feedback is not supported in this build")
     }
 
     pub(crate) fn is_solicited(&self) -> bool {

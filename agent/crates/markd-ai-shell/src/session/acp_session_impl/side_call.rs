@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::remote::DEFAULT_CONTEXT_WINDOW;
+const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 
 #[derive(Debug, PartialEq)]
 struct PromptCacheUsage {

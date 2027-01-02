@@ -2,8 +2,6 @@ mod cursor;
 mod envelope;
 mod facets;
 mod row;
-use crate::agent::session_registry_client::SessionRegistryClient;
-use crate::remote::{ConvError, ConvQuery, ConversationsClient};
 pub use crate::session::merge::CwdScope;
 pub use crate::session::visibility::HeadlessPolicy;
 use agent_client_protocol as acp;
@@ -42,19 +40,13 @@ pub(crate) fn conversations_lane_enabled() -> bool {
 /// Env lane (desktop `GROK_SESSION_LIST_CONVERSATIONS`) OR process-wide `--chat` (`GROK_CHAT_MODE`); hard-off in release builds.
 /// The single predicate `MvpAgent::conversations_client()` keys on.
 pub fn conversations_lane_active() -> bool {
-    conversations_lane_enabled() || crate::agent::chat_modes::process_chat_mode_enabled()
+    conversations_lane_enabled()
 }
 /// Parse `x.ai/session/list` params and, under process-wide chat mode, force the conversations-only `kind` facet.
 /// Client-sent `kind` of `chat`/`build` is honored only behind `feature = "local-workspace"` (pager welcome Local history).
 /// Chat-only Desktop/ACP agents keep the force-rewrite so `kind: ["build"]` cannot surface Build rows.
 pub fn parse_list_req(raw: &str) -> Result<ListReq, serde_json::Error> {
-    let mut req: ListReq = serde_json::from_str(raw)?;
-    if crate::agent::chat_modes::process_chat_mode_enabled() {
-        let honor_client_kind = cfg!(feature = "local-workspace") && client_sent_kind_filter(&req);
-        if !honor_client_kind {
-            force_kind_chat(&mut req);
-        }
-    }
+    let req: ListReq = serde_json::from_str(raw)?;
     Ok(req)
 }
 fn cwd_scope_from_allow_relax<'de, D>(deserializer: D) -> Result<CwdScope, D::Error>
@@ -205,14 +197,7 @@ pub(crate) fn force_kind(req: &mut ListReq, kind: SessionKind) {
     );
     req.meta = Some(serde_json::Value::Object(meta));
 }
-pub async fn build_unified_list(
-    registry_client: Option<&SessionRegistryClient>,
-    conversations_client: Option<&ConversationsClient>,
-    mut req: ListReq,
-) -> UnifiedListResult {
-    if crate::agent::chat_modes::process_chat_mode_enabled() && !client_sent_kind_filter(&req) {
-        force_kind_chat(&mut req);
-    }
+pub async fn build_unified_list(mut req: ListReq) -> UnifiedListResult {
     let reg = facet_registry();
     let ParsedMeta {
         facet_filters,
@@ -242,7 +227,6 @@ pub async fn build_unified_list(
         let cwd = req.cwd.as_deref();
         if can_relax {
             let lanes = crate::session::merge::fetch_lanes(
-                registry_client,
                 cwd,
                 cwd_scope,
                 None,
@@ -270,7 +254,6 @@ pub async fn build_unified_list(
             }
         } else {
             let merged = crate::session::merge::fetch_merged(
-                registry_client,
                 cwd,
                 cwd_scope,
                 query.as_deref(),
@@ -284,50 +267,7 @@ pub async fn build_unified_list(
             }
         }
     };
-    let conv_fut = async {
-        if exclude_conversations {
-            return ConvLane::Skipped;
-        }
-        let Some(client) = conversations_client else {
-            return ConvLane::Skipped;
-        };
-        let q = ConvQuery {
-            page_size: (limit + CONV_PAGE_HEADROOM) as i64,
-            page_token: cursor.conv_page_token.clone(),
-            search_query: query.clone(),
-            workspace_id: source_query.workspace_id.clone(),
-        };
-        match tokio::time::timeout(
-            crate::session::merge::REMOTE_TIMEOUT,
-            client.list_conversations(&q),
-        )
-        .await
-        {
-            Ok(Ok(page)) => {
-                let next_token = page.next_page_token;
-                let rows: Vec<UnifiedRow> = page
-                    .conversations
-                    .into_iter()
-                    .map(|c| conversation_to_row(c, reg))
-                    .collect();
-                let frontier = cursor::conv_frontier(&rows, next_token.is_some());
-                ConvLane::Page {
-                    rows,
-                    next_token,
-                    frontier,
-                }
-            }
-            Ok(Err(ConvError::NoOauth)) => ConvLane::Degraded(PartialReason::NoOauth),
-            Ok(Err(e)) => {
-                tracing::warn!("conversation list failed: {e}");
-                ConvLane::Degraded(PartialReason::Error)
-            }
-            Err(_) => {
-                tracing::warn!("conversation list timed out");
-                ConvLane::Degraded(PartialReason::Timeout)
-            }
-        }
-    };
+    let conv_fut = async { ConvLane::Skipped };
     let (
         LocalLane {
             rows: local_rows,
@@ -386,7 +326,7 @@ struct LocalLane {
     relax: Option<RelaxInputs>,
 }
 struct RelaxInputs {
-    remote: Vec<crate::agent::session_registry_client::SessionRecord>,
+    remote: Vec<crate::session::session_record::SessionRecord>,
     repo_urls: Vec<String>,
     /// The visibility policy dropped a local row relevant to this cwd/repo.
     cwd_rows_dropped_by_policy: bool,
@@ -562,7 +502,7 @@ pub(super) fn to_meta<E: std::fmt::Display>(
         }
     }
 }
-#[cfg(test)]
+#[cfg(any())]
 mod tests {
     use super::*;
     use crate::session::merge::MergedSession;

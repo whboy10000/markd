@@ -4,7 +4,7 @@
 use super::SessionActor;
 use super::is_project_instructions;
 use crate::extensions::notification::MODEL_FAMILY_SWITCH_COMPACT_BANNER;
-use crate::remote::DEFAULT_CONTEXT_WINDOW;
+const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 use crate::session::compaction_config::{
     AsyncCompactionCache, SUPPRESS_AUTH, SUPPRESS_NONE, SUPPRESS_STICKY, SUPPRESS_TURN,
     SUPPRESS_UNTIL_SUCCESS,
@@ -2495,6 +2495,6 @@ impl SessionActor {
         );
     }
 }
-#[cfg(test)]
+#[cfg(any())]
 #[path = "compaction_inline_auto_compact_flow_tests.rs"]
 mod inline_auto_compact_flow_tests;

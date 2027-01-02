@@ -453,15 +453,12 @@ impl SessionActor {
         prompt_id: &str,
         prompt_blocks: Vec<acp::ContentBlock>,
         prompt_mode: PromptMode,
-        trace_gcs_config: Option<crate::session::repo_changes::TraceExportConfig>,
-        artifact_tracker: Option<crate::upload::manifest::ArtifactTracker>,
         prompt_client_identifier: Option<String>,
         prompt_screen_mode: Option<String>,
         verbatim: bool,
         send_now: bool,
         json_schema: Option<serde_json::Value>,
         persist_ack: Option<oneshot::Sender<()>>,
-        parsed_prompt_tx: Option<oneshot::Sender<ParsedPromptInfo>>,
     ) -> PromptTurnResult {
         self.signals_handle().increment_turn();
         self.handle_turn_input(TurnInputRequest {
@@ -469,15 +466,12 @@ impl SessionActor {
             input_origin: InputOrigin::from_prompt_id(prompt_id),
             prompt_blocks,
             prompt_mode,
-            trace_gcs_config,
-            artifact_tracker,
             client_identifier: prompt_client_identifier,
             screen_mode: prompt_screen_mode,
             verbatim,
             send_now,
             json_schema,
             persist_ack,
-            parsed_prompt_tx,
             traceparent: None,
             start_gate: None,
         })
@@ -511,15 +505,12 @@ impl SessionActor {
             input_origin,
             prompt_blocks,
             prompt_mode,
-            trace_gcs_config,
-            artifact_tracker,
             client_identifier: prompt_client_identifier,
             screen_mode: prompt_screen_mode,
             verbatim,
             send_now,
             json_schema,
             mut persist_ack,
-            parsed_prompt_tx,
             traceparent: _,
             start_gate: _,
         } = request;
@@ -1082,17 +1073,6 @@ impl SessionActor {
                 .await
             };
             let was_truncated = truncated_local_path.is_some();
-            if let Some(tx) = parsed_prompt_tx {
-                let _ = tx.send(ParsedPromptInfo {
-                    text: user_message.clone(),
-                    full_text: if was_truncated {
-                        Some(pre_truncation_text)
-                    } else {
-                        None
-                    },
-                    local_path: truncated_local_path,
-                });
-            }
             let _ = self
                 .notifications
                 .persistence_tx
@@ -1182,9 +1162,6 @@ impl SessionActor {
                     attached_image_refs,
                 ))
                 .await;
-            if trace_gcs_config.is_some() {
-                self.chat_state_handle.begin_turn_capture();
-            }
             let mut user_chat = match input_origin.as_prompt_origin() {
                 super::super::PromptOrigin::TaskCompleted { .. } => {
                     ConversationItem::task_completed(user_message)
@@ -1305,8 +1282,6 @@ impl SessionActor {
                 }),
             })
         } else {
-            let mut round_trace = trace_gcs_config;
-            let mut round_artifact = artifact_tracker;
             let mut stop_continuations_this_turn: u32 = 0;
             let mut salvage =
                 super::length_salvage::LengthSalvage::new(self.length_salvage_budget());
@@ -1319,8 +1294,6 @@ impl SessionActor {
                 let round = self
                     .process_conversation_turn_with_recovery(
                         prompt_id,
-                        round_trace.take(),
-                        round_artifact.take(),
                         json_schema.clone(),
                         &mut salvage,
                         &mut turn_sampling,
@@ -1977,8 +1950,6 @@ impl SessionActor {
     pub(super) async fn process_conversation_turn_with_recovery(
         self: &Arc<Self>,
         req_id: &str,
-        trace_gcs_config: Option<crate::session::repo_changes::TraceExportConfig>,
-        artifact_tracker: Option<crate::upload::manifest::ArtifactTracker>,
         json_schema: Option<serde_json::Value>,
         salvage: &mut super::length_salvage::LengthSalvage,
         turn_sampling: &mut TurnSampling,
@@ -1996,8 +1967,6 @@ impl SessionActor {
                 return self
                     .process_conversation_turn(
                         req_id,
-                        trace_gcs_config,
-                        artifact_tracker.as_ref(),
                         json_schema,
                         &mut *salvage,
                         &mut *turn_sampling,
@@ -2011,8 +1980,6 @@ impl SessionActor {
                 return self
                     .process_conversation_turn(
                         req_id,
-                        trace_gcs_config,
-                        artifact_tracker.as_ref(),
                         json_schema,
                         &mut *salvage,
                         &mut *turn_sampling,
@@ -2025,8 +1992,6 @@ impl SessionActor {
         let mut result = self
             .process_conversation_turn(
                 req_id,
-                trace_gcs_config.clone(),
-                artifact_tracker.as_ref(),
                 json_schema.clone(),
                 &mut *salvage,
                 &mut *turn_sampling,
@@ -2095,8 +2060,6 @@ impl SessionActor {
             result = self
                 .process_conversation_turn(
                     req_id,
-                    trace_gcs_config.clone(),
-                    artifact_tracker.as_ref(),
                     None,
                     &mut *salvage,
                     &mut *turn_sampling,
@@ -2483,13 +2446,7 @@ impl SessionActor {
         self.emit_turn_end_plan_cleanup().await;
         self.signals_handle().record_turn_complete();
         turn_sampling.fold(round);
-        if let Some(request) = self
-            .feedback_manager
-            .maybe_request_feedback(Some(req_id.to_string()))
-            .await
-        {
-            self.send_feedback_notification(request).await;
-        }
+        let _ = req_id;
     }
     /// The completed turn's one turn-end snapshot, stamped with its token sums for the turn
     /// upload; the terminal posts it as the analytics delta. `None` when the signals actor is
@@ -2526,14 +2483,7 @@ impl SessionActor {
                 .persistence_tx
                 .send(PersistenceMsg::Signals(snap.current.clone()));
         }
-        self.feedback_manager
-            .send_turn_delta_with_snapshot(
-                snapshot,
-                Some(req_id.to_string()),
-                turn_duration_ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
-                turn_outcome,
-            )
-            .await;
+        let _ = (req_id, turn_duration_ms, turn_outcome);
     }
     /// Emitted whether or not the reminder is armed, so cohorts compare on identical properties.
     /// Runs at turn end and when a cancel aborts the turn task (under the state lock, before a
@@ -2564,8 +2514,6 @@ impl SessionActor {
     async fn process_conversation_turn(
         self: &Arc<Self>,
         req_id: &str,
-        trace_gcs_config: Option<crate::session::repo_changes::TraceExportConfig>,
-        artifact_tracker: Option<&crate::upload::manifest::ArtifactTracker>,
         json_schema: Option<serde_json::Value>,
         salvage: &mut super::length_salvage::LengthSalvage,
         turn_sampling: &mut TurnSampling,
@@ -2573,8 +2521,6 @@ impl SessionActor {
         let result = self
             .process_conversation_turn_inner(
                 req_id,
-                trace_gcs_config,
-                artifact_tracker,
                 json_schema,
                 salvage,
                 turn_sampling,
@@ -2615,8 +2561,6 @@ impl SessionActor {
     async fn process_conversation_turn_inner(
         self: &Arc<Self>,
         req_id: &str,
-        trace_gcs_config: Option<crate::session::repo_changes::TraceExportConfig>,
-        artifact_tracker: Option<&crate::upload::manifest::ArtifactTracker>,
         json_schema: Option<serde_json::Value>,
         salvage: &mut super::length_salvage::LengthSalvage,
         turn_sampling: &mut TurnSampling,
@@ -2684,21 +2628,6 @@ impl SessionActor {
                 "elapsed_since_turn_start_ms": conv_turn_start.elapsed().as_millis() as u64,
             })),
         );
-        if let Some(ref gcs_config) = trace_gcs_config {
-            let gcs_cfg = gcs_config.clone();
-            let tool_defs = tool_definitions.clone();
-            let manifest_clone = artifact_tracker.cloned();
-            let auth_manager = self.auth_manager.clone();
-            tokio::spawn(async move {
-                crate::upload::trace::upload_tool_definitions(
-                    gcs_cfg,
-                    auth_manager,
-                    &tool_defs,
-                    manifest_clone.as_ref(),
-                )
-                .await;
-            });
-        }
         self.record_turn_model().await;
         let mut metrics_drop_guard = TurnMetrics::new();
         let mut turn_tools_called: Vec<String> = Vec::new();
@@ -2969,14 +2898,7 @@ impl SessionActor {
                     effective_tools,
                     memory_reminder,
                     self.memory.is_enabled(),
-                    trace_gcs_config
-                        .clone()
-                        .map(|cfg| -> Box<dyn crate::sampling::TraceContext> {
-                            Box::new(crate::sampling::ConversationRequestTrace {
-                                gcs_config: cfg,
-                                artifact_tracker: artifact_tracker.cloned(),
-                            })
-                        }),
+                    None,
                     self.session_info.id.to_string(),
                     req_id.to_owned(),
                 )
@@ -3005,12 +2927,6 @@ impl SessionActor {
             request.x_grok_agent_id = Some(markd_ai_telemetry::id::agent_id());
             request.x_grok_transient_retry =
                 (transient_retry_attempts > 0).then(|| transient_retry_attempts.to_string());
-            if request.x_grok_deployment_id.is_none() {
-                request.x_grok_deployment_id =
-                    markd_ai_cloud_config::managed_config::resolve_deployment_id(
-                        markd_ai_cloud_config::managed_config::resolve_deployment_key().as_deref(),
-                    );
-            }
             if structured_output_native {
                 request.json_schema = json_schema.clone();
             }
@@ -3209,7 +3125,7 @@ impl SessionActor {
                                 },
                             ))
                             .await;
-                            pace_uncharged_resubmit(store, self.auth_manager.as_deref(), delay)
+                            pace_uncharged_resubmit(store, None, delay)
                                 .await;
                             turn_phases.record_sampling_retries(1);
                             continue;

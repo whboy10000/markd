@@ -6,7 +6,6 @@ use super::persistence::{LocalFeedbackEntry, PersistenceMsg};
 use agent_client_protocol as acp;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::{mpsc, oneshot};
-use markd_ai_file_utils::queue::UploadQueue;
 use markd_ai_sampling_types::ReasoningEffort;
 use markd_ai_hunk_tracker::HunkTrackerHandle;
 /// Coarse lifecycle state of a session as known to the leader/agent.
@@ -88,16 +87,6 @@ pub struct SessionHandle {
     /// When set, the hunk tracker extension handler rewrites worktree paths in API responses to this path.
     /// The client UI then shows the original project path, not the worktree path.
     pub display_cwd: Option<String>,
-    /// Feedback manager for periodic signal sync.
-    /// Exposed so callers can attach GCS upload queue stats for snapshotting into signals.
-    pub feedback_manager: std::sync::Arc<crate::session::feedback_manager::FeedbackManager>,
-    /// Session-scoped upload queue. Lazily initialized on the first turn that enables trace uploads.
-    /// `Arc<OnceLock<_>>` ensures all `SessionHandle` clones share the same underlying queue instance.
-    pub(crate) upload_queue: std::sync::Arc<std::sync::OnceLock<UploadQueue>>,
-    /// Consecutive upload failures with no confirmed upload in between, driving this session's upload-failure log suppression.
-    /// Shared across handle clones but per-session, so one session's bucket outage cannot mute another session's first-failure log.
-    /// Each session's unified_log artifact must carry evidence of its own failures.
-    pub(crate) upload_failures_since_success: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Session context captured at spawn time so callers can inherit shared runtime state.
     pub tool_context: crate::tools::ToolContext,
     /// The model this session was created with (or switched to via setModel).
@@ -131,10 +120,6 @@ pub struct SessionHandle {
     /// Set via `x.ai/debug/arm_auto_compact`.
     pub force_compact: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub permission_handle: markd_ai_workspace::permission::PermissionHandle,
-    /// The parent SessionActor's live `Auth401AttributionCallback` (if any).
-    /// Exposed on the handle so `MvpAgent::build_subagent_spawn_context` can copy it into the spawn context.
-    /// Subagents then inherit the parent's callback rather than getting a fresh one, preserving the parent's session_id on the child's emits.
-    pub attribution_callback: Option<markd_ai_sampler::SharedAttributionCallback>,
     /// The agent definition name for this session.
     pub agent_name: String,
     pub managed_mcp_proxy_base_url: String,

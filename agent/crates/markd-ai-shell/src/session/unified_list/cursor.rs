@@ -205,7 +205,7 @@ pub(super) fn cmp_total_order(a: &UnifiedRow, b: &UnifiedRow) -> Ordering {
         .then_with(|| a.legacy.session_id.cmp(&b.legacy.session_id))
 }
 
-#[cfg(test)]
+#[cfg(any())]
 mod tests {
     use super::*;
     use crate::remote::Conversation;

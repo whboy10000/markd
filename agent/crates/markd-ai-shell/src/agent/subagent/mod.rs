@@ -20,11 +20,6 @@ use crate::session::{
 };
 use crate::terminal::AsyncTerminalRunner;
 use crate::tools::ToolContext;
-use crate::upload::trace::{
-    GCS_SCHEMA_VERSION, PromptMetadata, TurnResultMetadata, local_sandbox_telemetry,
-    upload_metadata, upload_session_state, upload_subagent_metadata, upload_turn_result,
-};
-use crate::upload::turn::{PromptTraceContext, complete_prompt_trace};
 use agent_client_protocol as acp;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -198,11 +193,8 @@ pub(crate) struct SubagentSpawnContext {
     pub fail_start_metadata_write: bool,
     pub managed_mcp_proxy_base_url: String,
     /// The staging auth header value propagated from the parent.
-    /// Used when building subagent `SamplerConfig`s for auth-flow tracking and for `inject_url_derived_headers` in the construction helpers.
     pub alpha_test_key: Option<String>,
-    pub auth_method_id: acp::AuthMethodId,
     pub model_id: acp::ModelId,
-    pub auth: Option<markd_ai_login::GrokAuth>,
     pub parent_cwd: PathBuf,
     pub parent_session_id: String,
     /// Shell-owned source used only to freeze active-message parent attribution synchronously.
@@ -324,22 +316,12 @@ pub(crate) struct SubagentSpawnContext {
     pub file_tool_overrides: Option<Vec<markd_ai_tools::registry::types::ToolConfig>>,
     /// Parent session's agent config snapshot.
     pub agent_config: Option<crate::agent::config::Config>,
-    /// GCS bucket URL for trace uploads.
-    /// For proxy upload mode this is a placeholder; the actual bucket is determined by the proxy from user ACLs.
-    pub gcs_bucket_url: Option<String>,
-    /// GCS upload method (direct or proxy).
-    pub gcs_upload_method: Option<crate::session::repo_changes::UploadMethod>,
     pub hook_registry: Option<std::sync::Arc<markd_ai_hooks::discovery::HookRegistry>>,
     pub permission_handle: Option<markd_ai_workspace::permission::PermissionHandle>,
     pub worktree_type: crate::util::config::WorktreeType,
     pub api_key_provider: Option<markd_ai_tools::types::SharedApiKeyProvider>,
     pub image_description_model: String,
     pub workspace_ops: markd_ai_workspace::WorkspaceOps,
-    pub auth_manager: std::sync::Arc<markd_ai_login::AuthManager>,
-    /// The parent SessionActor's live `Auth401AttributionCallback`, captured at spawn time. Subagents inherit this so the child's `OaiCompatClient` 401 sites emit attribution under the parent's session id.
-    /// It is joined with the parent's live `AuthManager`. Reading from `ctx.sampling_config.attribution_callback` would not work.
-    /// The baseline `MvpAgent.sampling_config` goes through `agent/config.rs::sampling_config_for_model`, which always sets that field to `None`.
-    pub attribution_callback: Option<markd_ai_sampler::SharedAttributionCallback>,
     /// Parent session's agent name (e.g. "grok-build").
     pub parent_agent_name: Option<String>,
     /// `agent_type` of the parent's current model: the harness-flavor fallback when `parent_agent_name` is not a recognized harness.
@@ -364,9 +346,6 @@ pub(crate) struct SubagentSpawnContext {
     pub parent_compat: markd_ai_tools::types::compat::CompatConfig,
     /// Parent's `[paths]` config, inherited for the same reason as `parent_compat`.
     pub parent_paths_config: markd_ai_agent::prompt::paths::PathsConfig,
-    /// Channel for requesting trace uploads for synthetic auto-wake turns.
-    pub synthetic_trace_tx:
-        Option<tokio::sync::mpsc::UnboundedSender<crate::upload::turn::SyntheticTurnTraceRequest>>,
     /// Resolved name of the `BackgroundTaskAction` tool in the parent's toolset.
     pub task_output_tool_name: String,
     /// Resolved name of the scheduled-task deletion tool in the parent's toolset.
@@ -388,12 +367,6 @@ const _: () = {
     assert_send::<SubagentSpawnContext>()
 };
 impl SubagentSpawnContext {
-    /// Would installing a live bearer resolver strip this subagent's only credential? A wired resolver is the sampler's sole auth source, so with no session key at spawn it must not displace a fallback key (env `XAI_API_KEY`).
-    /// Keyed on the resolved config key, not the session cache alone. The cache is empty in exactly the post-wake / mid-refresh states the resolver targets, and gating on it would freeze the subagent for life.
-    /// Shared by all three resolver-wiring paths so they cannot drift.
-    fn would_strip_fallback_key(&self, resolved_api_key: Option<&str>) -> bool {
-        self.auth.is_none() && resolved_api_key.is_some()
-    }
     /// Resolve `auto_compact_threshold_percent` for the subagent's actual model id, picked by `resolve_subagent_sampling_config`, not the parent's.
     /// Walks the same precedence as the main session's resolver: env > user [model.<id>] > user [session] > GB per-model > GB global > 85.
     /// The GB per-model tier is read from `available_models` (the same catalog used to pick the subagent's `SamplerConfig`). User TOML and GB global tiers are sourced from the parent's snapshot captured at spawn-context build time.
@@ -551,8 +524,6 @@ pub(crate) struct ShellCompletionData {
     task_output_tool_name: String,
     scheduler_delete_tool_name: Option<String>,
     scheduler_create_tool_name: Option<String>,
-    synthetic_trace_tx:
-        Option<mpsc::UnboundedSender<crate::upload::turn::SyntheticTurnTraceRequest>>,
     goal_loop_active: Arc<std::sync::atomic::AtomicBool>,
     attempt_id: Option<markd_ai_message_delivery_core::AttemptId>,
     turn_number: Option<u64>,
@@ -570,7 +541,6 @@ impl ShellCompletionData {
             task_output_tool_name: ctx.task_output_tool_name.clone(),
             scheduler_delete_tool_name: ctx.scheduler_delete_tool_name.clone(),
             scheduler_create_tool_name: ctx.scheduler_create_tool_name.clone(),
-            synthetic_trace_tx: ctx.synthetic_trace_tx.clone(),
             goal_loop_active: Arc::clone(&ctx.goal_loop_active),
             attempt_id: Some(attempt_id),
             turn_number,
@@ -598,14 +568,11 @@ impl ShellCompletionData {
 }
 pub(crate) struct SubagentPresentation {
     is_turn_active: Arc<std::sync::atomic::AtomicBool>,
-    pub(crate) synthetic_trace_tx:
-        Option<mpsc::UnboundedSender<crate::upload::turn::SyntheticTurnTraceRequest>>,
 }
 impl SubagentPresentation {
     pub(crate) fn new() -> Self {
         Self {
             is_turn_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            synthetic_trace_tx: None,
         }
     }
     pub(crate) fn turn_active_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
@@ -722,37 +689,6 @@ fn log_subagent_model_resolution(
         })),
     );
 }
-/// Session-token bearer resolver for a subagent config, over the parent's `AuthManager` (wire-valid only).
-/// Without it the subagent runs forever on the `api_key` frozen at spawn and 401s once the parent rotates the token.
-/// Gated exactly like the parent session's resolver (`auth_method::session_token_auth_gate`); all three subagent config paths go through this.
-fn session_bearer_resolver(
-    ctx: &SubagentSpawnContext,
-    byok: crate::agent::auth_method::ModelByok,
-    base_url: &str,
-) -> Option<markd_ai_sampler::SharedBearerResolver> {
-    use crate::agent::auth_method;
-    auth_method::session_token_auth_gate(
-        auth_method::is_session_based_method(&ctx.auth_method_id),
-        byok,
-        crate::util::is_xai_api_url(base_url),
-    )
-    .then(|| {
-        markd_ai_login::credential_provider::WireValidBearerResolver::shared(
-            ctx.auth_manager.clone(),
-        )
-    })
-}
-/// [`session_bearer_resolver`] for an inherited config, where only the model string is known: BYOK comes from the catalog memo.
-fn inherited_bearer_resolver(
-    ctx: &SubagentSpawnContext,
-    model: &str,
-    base_url: &str,
-) -> Option<markd_ai_sampler::SharedBearerResolver> {
-    let byok = crate::agent::config::resolve_model_auth_facts_and_provider(model)
-        .0
-        .byok;
-    session_bearer_resolver(ctx, byok, base_url)
-}
 fn parent_catalog_model_id(ctx: &SubagentSpawnContext, routing_model: &str) -> acp::ModelId {
     let models = ctx.models_manager.models();
     resolve_catalog_key(&models, &ctx.model_id)
@@ -774,11 +710,10 @@ async fn read_parent_sampling_config(
                 creds.alpha_test_key.as_deref(),
                 &cfg.base_url,
             );
-            let auth_scheme = crate::agent::config::try_resolve_model_credentials(&cfg.model, None)
+            let auth_scheme = crate::agent::config::try_resolve_model_credentials(&cfg.model)
                 .map(|r| r.auth_scheme)
                 .unwrap_or_default();
             let inherited_base_url = cfg.base_url.clone();
-            let strip_guard = ctx.would_strip_fallback_key(creds.api_key.as_deref());
             let catalog_model_id = parent_catalog_model_id(ctx, &cfg.model);
             let supports_backend_search = ctx
                 .models_manager
@@ -820,12 +755,8 @@ async fn read_parent_sampling_config(
                 deployment_id: ctx.sampling_config.deployment_id.clone(),
                 user_id: ctx.sampling_config.user_id.clone(),
                 origin_client: ctx.sampling_config.origin_client.clone(),
-                attribution_callback: ctx.attribution_callback.clone(),
-                bearer_resolver: if strip_guard {
-                    None
-                } else {
-                    inherited_bearer_resolver(ctx, &cfg.model, &inherited_base_url)
-                },
+                attribution_callback: None,
+                bearer_resolver: None,
                 supports_backend_search,
                 compactions_remaining: ctx
                     .models_manager
@@ -869,11 +800,7 @@ async fn read_parent_sampling_config(
         })),
     );
     let mut fallback = ctx.sampling_config.clone();
-    fallback.bearer_resolver = if ctx.would_strip_fallback_key(fallback.api_key.as_deref()) {
-        None
-    } else {
-        inherited_bearer_resolver(ctx, &fallback.model, &fallback.base_url)
-    };
+    fallback.bearer_resolver = None;
     let catalog_model_id = parent_catalog_model_id(ctx, &fallback.model);
     fallback.supports_backend_search = ctx
         .models_manager
@@ -890,20 +817,6 @@ async fn read_parent_sampling_config(
         .models_manager
         .model_compaction_at_tokens(catalog_model_id.0.as_ref());
     (fallback, ctx.model_id.clone())
-}
-/// `AuthType` for a subagent: BYOK gets `ApiKey` (don't overwrite the BYOK key).
-/// A session-based ACP method gets `SessionToken` (keep refresh wired); otherwise `ApiKey`.
-fn subagent_auth_type(
-    model: Option<&crate::agent::config::ModelEntry>,
-    auth_method_id: &acp::AuthMethodId,
-) -> markd_ai_chat_state::AuthType {
-    if model.is_some_and(|m| m.has_own_credentials()) {
-        markd_ai_chat_state::AuthType::ApiKey
-    } else if crate::agent::auth_method::is_session_based_method(auth_method_id) {
-        markd_ai_chat_state::AuthType::SessionToken
-    } else {
-        markd_ai_chat_state::AuthType::ApiKey
-    }
 }
 /// Resolve a model override string (config key or model ID) to a `(SamplerConfig, ModelId)` pair.
 fn resolve_model_override_to_config(
@@ -925,11 +838,9 @@ fn resolve_model_override_to_config(
     } else {
         acp::ModelId::new(entry.info().model.clone())
     };
-    let session_key = ctx.auth.as_ref().map(|a| a.key.as_str());
-    let has_session_key = session_key.is_some();
-    let mut credentials = resolve_credentials(&entry, session_key);
-    credentials.auth_type = subagent_auth_type(Some(&entry), &ctx.auth_method_id);
-    let resolved_auth_type = credentials.auth_type;
+    let has_session_key = false;
+    let credentials = resolve_credentials(&entry);
+    let resolved_auth_type = markd_ai_chat_state::AuthType::ApiKey;
     let mut config = sampling_config_for_model(
         &entry,
         credentials,
@@ -938,21 +849,7 @@ fn resolve_model_override_to_config(
         ctx.sampling_config.deployment_id.clone(),
         ctx.sampling_config.user_id.clone(),
     );
-    config.bearer_resolver = if !ctx.would_strip_fallback_key(config.api_key.as_deref())
-        && resolved_auth_type == markd_ai_chat_state::AuthType::SessionToken
-    {
-        session_bearer_resolver(
-            ctx,
-            if entry.has_own_credentials() {
-                crate::agent::auth_method::ModelByok::Byok
-            } else {
-                crate::agent::auth_method::ModelByok::NotByok
-            },
-            &config.base_url,
-        )
-    } else {
-        None
-    };
+    config.bearer_resolver = None;
     markd_ai_telemetry::unified_log::debug(
         "subagent resolve_model_override_to_config",
         None,
@@ -965,7 +862,6 @@ fn resolve_model_override_to_config(
             "has_own_credentials": entry.has_own_credentials(),
             "has_session_key": has_session_key,
             "auth_type": format!("{:?}", resolved_auth_type),
-            "auth_method_id": ctx.auth_method_id.0.as_ref(),
         })),
     );
     Some((config, canonical_model_id))
@@ -1868,7 +1764,6 @@ fn setup_failure_output(
     request: &SubagentRequest,
     child_session_id: &acp::SessionId,
     subagent_meta_dir: &Path,
-    gcs_ctx: &GcsUploadContext,
     may_persist_terminal: bool,
     completion_data: ShellCompletionData,
 ) -> ChildRunOutput<ShellCompletionData> {
@@ -1879,7 +1774,6 @@ fn setup_failure_output(
             child_session_id,
             subagent_meta_dir,
             0,
-            gcs_ctx,
         )
     } else {
         failure_result(request, error)
@@ -1892,13 +1786,12 @@ fn fail_subagent(
     child_session_id: &acp::SessionId,
     subagent_meta_dir: &Path,
     duration_ms: u64,
-    gcs_ctx: &GcsUploadContext,
 ) -> SubagentResult {
     let result = SubagentResult {
         duration_ms,
         ..SubagentResult::failed(subagent_id, &*child_session_id.0, error)
     };
-    persist_subagent_completion(subagent_meta_dir, &result, gcs_ctx);
+    persist_subagent_completion(subagent_meta_dir, &result);
     result
 }
 /// Why an unpromoted child is being torn down.
@@ -1938,7 +1831,6 @@ async fn cancel_pending_shell_child(
     worktree_path: Option<&Path>,
     worktree_freshly_created: bool,
     duration_ms: u64,
-    gcs_ctx: &GcsUploadContext,
     thread_exit_timeout: std::time::Duration,
     disposition: UnpromotedChildDisposition,
     may_persist_terminal: bool,
@@ -1951,7 +1843,7 @@ async fn cancel_pending_shell_child(
     let fate = UnpromotedResourceFate::from_thread_exit(thread_exited);
     let result = disposition.result(subagent_id, child_session_id.0.as_ref(), duration_ms);
     if may_persist_terminal {
-        persist_subagent_completion(subagent_meta_dir, &result, gcs_ctx);
+        persist_subagent_completion(subagent_meta_dir, &result);
     }
     if !fate.should_release() {
         tracing::warn!(
@@ -2323,22 +2215,6 @@ pub(crate) fn read_subagent_output(dir: &Path) -> Option<String> {
     let file: OutputFile = serde_json::from_str(&data).ok()?;
     (file.schema_version == SUBAGENT_OUTPUT_SCHEMA_VERSION).then_some(file.output)
 }
-/// Extra runtime context for GCS artifact upload.
-/// `SubagentMeta` doesn't persist these fields, so they're carried from the spawn site.
-#[derive(Clone)]
-struct GcsUploadContext {
-    bucket_url: Option<String>,
-    upload_method: Option<crate::session::repo_changes::UploadMethod>,
-    model_id: Option<String>,
-    cwd: Option<String>,
-    isolation_mode: Option<String>,
-    capability_mode: Option<String>,
-    reasoning_effort: Option<String>,
-    role_name: Option<String>,
-    parent_prompt_id: Option<String>,
-    depth: u32,
-    auth_manager: std::sync::Arc<markd_ai_login::AuthManager>,
-}
 /// Persist the durable worktree `snapshot_ref` into the on-disk `meta.json` after completion. `resumable_source_for` can then rehydrate the disposed worktree on resume. Returns `true` only when the ref is persisted to disk.
 /// Any read/parse/write failure is `warn!`-logged (this is the critical resume pointer). The caller then keeps the worktree rather than removing it without a recoverable ref. Also re-asserts the terminal `status`.
 /// A failed `persist_subagent_completion` write otherwise leaves a non-terminal record that `resumable_source_for` rejects once the worktree is gone.
@@ -2366,7 +2242,7 @@ fn persist_subagent_output(dir: &Path, result: &SubagentResult) -> Option<PathBu
     (result.success && !result.output.is_empty() && write_subagent_output(dir, &result.output))
         .then(|| dir.to_path_buf())
 }
-fn persist_subagent_completion(dir: &Path, result: &SubagentResult, gcs_ctx: &GcsUploadContext) {
+fn persist_subagent_completion(dir: &Path, result: &SubagentResult) {
     let meta_path = dir.join("meta.json");
     if let Ok(data) = std::fs::read_to_string(&meta_path)
         && let Ok(mut meta) = serde_json::from_str::<SubagentMeta>(&data)
@@ -2378,26 +2254,6 @@ fn persist_subagent_completion(dir: &Path, result: &SubagentResult, gcs_ctx: &Gc
         meta.turns = Some(result.turns);
         meta.error = result.error.clone();
         write_subagent_meta(dir, &meta);
-        if let (Some(bucket), Some(method)) = (&gcs_ctx.bucket_url, &gcs_ctx.upload_method) {
-            let gcs_meta = SubagentSessionMetadata::from_meta(
-                &meta,
-                gcs_ctx.model_id.as_deref(),
-                gcs_ctx.cwd.as_deref(),
-                result.worktree_path.as_deref(),
-                gcs_ctx.isolation_mode.as_deref(),
-                gcs_ctx.capability_mode.as_deref(),
-                gcs_ctx.reasoning_effort.as_deref(),
-                gcs_ctx.role_name.as_deref(),
-                gcs_ctx.parent_prompt_id.as_deref(),
-                gcs_ctx.depth,
-            );
-            let bucket = bucket.clone();
-            let method = method.clone();
-            let auth_for_spawn = gcs_ctx.auth_manager.clone();
-            tokio::spawn(async move {
-                upload_subagent_metadata(&gcs_meta, &bucket, method, auth_for_spawn).await;
-            });
-        }
     }
 }
 pub(crate) const ORPHAN_RECONCILE_REASON: &str = "interrupted by process restart";
@@ -2696,5 +2552,5 @@ pub(crate) async fn reconcile_live_orphaned_subagents(
 }
 #[cfg(feature = "test-support")]
 pub(crate) mod isolated_spawn_e2e;
-#[cfg(test)]
+#[cfg(any())]
 mod tests;

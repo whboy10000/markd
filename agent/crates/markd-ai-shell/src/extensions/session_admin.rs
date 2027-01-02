@@ -27,7 +27,7 @@ use serde::Deserialize;
 
 use super::{ExtResult, parse_params, to_raw_response};
 use crate::agent::MvpAgent;
-use crate::leader::protocol::InternalMethod;
+use crate::agent::internal_method::InternalMethod;
 use crate::session::persistence::{
     PersistenceMsg, ValidatedRenameTitle, list_summaries, validate_rename_title,
 };
@@ -70,9 +70,9 @@ async fn handle_internal(
         InternalMethod::ReloadWorkflows => handle_reload_workflows(agent),
         InternalMethod::ReloadModels => handle_reload_models(agent),
         InternalMethod::ReloadModelsCache => handle_reload_models_cache(agent),
-        InternalMethod::AuthCleared => handle_auth_cleared(agent),
         // Arrives as a notification, so it never reaches this request path.
         InternalMethod::EvictSessions => Err(acp::Error::method_not_found()),
+        InternalMethod::AuthCleared => Err(acp::Error::method_not_found()),
     }
 }
 
@@ -167,26 +167,6 @@ async fn handle_session_rename(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtR
     // Send a SessionSummaryGenerated notification so the TUI updates its title
     notify_session_title(agent, session_id, &title).await;
 
-    if agent.is_writeback_storage()
-        && let Some(auth) = agent.current_auth()
-        && !auth.is_zdr_team()
-    {
-        use crate::remote::client::BackendClient;
-        use crate::session::export::ExportedMetadata;
-
-        let mut metadata = ExportedMetadata::from_summary(summary);
-        metadata.title = Some(title.clone());
-        metadata.title_is_manual = Some(true);
-        metadata.updated_at = Some(chrono::Utc::now().to_rfc3339());
-        if let Err(e) = BackendClient::new()
-            .with_auth_manager(agent.auth_manager.clone())
-            .save_session_data(&req.session_id, &[], Some(&metadata))
-            .await
-        {
-            tracing::warn!(?e, session_id = %req.session_id, "failed to sync renamed title to backend");
-        }
-    }
-
     // Hook 2: update session replica with summary (fire-and-forget)
     spawn_registry_title_update(
         agent,
@@ -243,30 +223,6 @@ async fn reset_session_title_to_auto(
             );
         }
         // Non-resident sessions have no persistence actor / RemoteSync.
-        // Mirror the rename writeback path so a dormant unpin cannot leave the remote pin for a later pull to restore
-        if agent.is_writeback_storage()
-            && let Some(auth) = agent.current_auth()
-            && !auth.is_zdr_team()
-        {
-            use crate::remote::client::BackendClient;
-            use crate::session::export::ExportedMetadata;
-
-            let mut metadata = ExportedMetadata::from_summary(summary);
-            metadata.title = Some(String::new());
-            metadata.title_is_manual = Some(false);
-            metadata.updated_at = Some(chrono::Utc::now().to_rfc3339());
-            if let Err(e) = BackendClient::new()
-                .with_auth_manager(agent.auth_manager.clone())
-                .save_session_data(session_id, &[], Some(&metadata))
-                .await
-            {
-                tracing::warn!(
-                    ?e,
-                    session_id = %session_id,
-                    "failed to clear remote title on unpin"
-                );
-            }
-        }
         // `titleIsManual: false` is distinct from absent meta (absent means a racing auto title)
         notify_session_title_unpinned(agent, session_id_acp).await;
         // Empty string, not None: `UpdateRequest.summary` omits `None` and the replica would keep advertising the old manual title
@@ -288,39 +244,12 @@ async fn reset_session_title_to_auto(
     to_raw_response(&serde_json::json!({ "success": true }))
 }
 
-/// ZDR teams omit the title on the wire (`None`); everyone else sends `title`.
-fn registry_title_for_agent(agent: &MvpAgent, title: Option<String>) -> Option<String> {
-    if agent
-        .auth_manager
-        .current_or_expired()
-        .is_some_and(|a| a.is_zdr_team())
-    {
-        None
-    } else {
-        title
-    }
+fn registry_title_for_agent(_agent: &MvpAgent, title: Option<String>) -> Option<String> {
+    title
 }
 
-/// Fire-and-forget session-registry summary update.
-/// `title = None` omits the field (no-op on a merge replica); `Some("")` clears a prior pin.
-fn spawn_registry_title_update(agent: &MvpAgent, session_id: &str, title: Option<String>) {
-    let Some(client) = agent.session_registry_client() else {
-        return;
-    };
-    let sid = session_id.to_string();
-    tokio::spawn(async move {
-        let update = crate::agent::session_registry_client::UpdateRequest {
-            summary: title,
-            first_prompt: None,
-            last_turn_number: None,
-            repo_head_at_end: None,
-            restorable_turn_number: None,
-        };
-        if let Err(e) = client.update(&sid, &update).await {
-            tracing::warn!(error = %e, "session registry summary update failed (non-fatal)");
-        }
-    });
-}
+/// No-op: session registry replica sync was removed with the auth/cloud layer.
+fn spawn_registry_title_update(_agent: &MvpAgent, _session_id: &str, _title: Option<String>) {}
 
 /// Unpin fan-out: `SessionSummaryGenerated` with empty text and `_meta.x.ai/titleIsManual: false`.
 /// Followers drop `display_name` without treating this as a racing auto title.
@@ -370,46 +299,11 @@ async fn notify_session_title(agent: &MvpAgent, session_id: acp::SessionId, titl
 }
 
 async fn rename_chat_conversation(
-    agent: &MvpAgent,
-    conversation_id: &str,
-    title: &str,
+    _agent: &MvpAgent,
+    _conversation_id: &str,
+    _title: &str,
 ) -> ExtResult {
-    use crate::remote::{ConvError, UpdateConversationBody};
-
-    let Some(client) = agent.conversations_client() else {
-        return Err(acp::Error::invalid_request()
-            .data("chat session rename requires the conversations lane (OIDC + chat feature)"));
-    };
-
-    let body = UpdateConversationBody {
-        title: Some(title.to_owned()),
-        starred: None,
-    };
-    client
-        .update_conversation(conversation_id, &body)
-        .await
-        .map_err(|e| match e {
-            ConvError::NoOauth => acp::Error::invalid_request()
-                .data("chat session rename requires xAI OAuth credentials"),
-            ConvError::Http { status: 404 } => acp::Error::invalid_request()
-                .data(format!("conversation not found: {conversation_id}")),
-            other => acp::Error::internal_error()
-                .data(format!("chat conversation rename failed: {other}")),
-        })?;
-
-    // If this conversation is open live, notify clients of the new title.
-    let session_id = acp::SessionId::new(Arc::from(conversation_id));
-    if agent.is_resident(&session_id) {
-        notify_session_title(agent, session_id, title).await;
-    }
-
-    tracing::info!(
-        session_id = %conversation_id,
-        title = %title,
-        "Chat conversation renamed"
-    );
-
-    to_raw_response(&serde_json::json!({ "success": true }))
+    Err(acp::Error::invalid_request().data("chat conversations are not supported"))
 }
 
 // session/delete
@@ -436,8 +330,7 @@ async fn handle_session_delete(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtR
 
     // For writeback storage (non-ZDR): remote delete is authoritative for the cloud history and runs first
     // On failure no local bits are touched, so the pager does not remove the row or toast success
-    let needs_remote =
-        agent.is_writeback_storage() && agent.current_auth().is_some_and(|a| !a.is_zdr_team());
+    let needs_remote = false;
 
     // Always drain: even a non-resident session can still have coordinator children finishing after an earlier fire-and-forget TeardownSession
     // That happens on e.g. idle unload. hard_stop / kill_all no-op when not resident.
@@ -449,49 +342,18 @@ async fn handle_session_delete(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtR
         &req.session_id,
         req.cwd.as_deref(),
         needs_remote,
-        agent.auth_manager.clone(),
         agent.search_index().writer(),
     )
     .await
-    .map_err(|e| {
-        if let crate::session::persistence::DeleteSessionError::Remote(_) = &e {
-            tracing::warn!(?e, session_id = %req.session_id, "failed to delete remote session data");
-        }
-        acp::Error::internal_error().data(e.to_string())
-    })?;
+    .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
 
     tracing::info!(session_id = %req.session_id, "Session deleted");
 
     to_raw_response(&serde_json::json!({ "success": true }))
 }
 
-async fn soft_delete_chat_conversation(agent: &MvpAgent, conversation_id: &str) -> ExtResult {
-    use crate::remote::ConvError;
-
-    let Some(client) = agent.conversations_client() else {
-        return Err(acp::Error::invalid_request()
-            .data("chat session delete requires the conversations lane (OIDC + chat feature)"));
-    };
-
-    client
-        .soft_delete_conversation(conversation_id)
-        .await
-        .map_err(|e| match e {
-            ConvError::NoOauth => acp::Error::invalid_request()
-                .data("chat session delete requires xAI OAuth credentials"),
-            other => acp::Error::internal_error()
-                .data(format!("chat conversation soft-delete failed: {other}")),
-        })?;
-
-    let session_id = acp::SessionId::new(Arc::from(conversation_id));
-    if agent.is_resident(&session_id) {
-        agent.request_session_shutdown(&session_id);
-        agent.remove_session(&session_id);
-    }
-
-    tracing::info!(session_id = %conversation_id, "Chat conversation soft-deleted");
-
-    to_raw_response(&serde_json::json!({ "success": true }))
+async fn soft_delete_chat_conversation(_agent: &MvpAgent, _conversation_id: &str) -> ExtResult {
+    Err(acp::Error::invalid_request().data("chat conversations are not supported"))
 }
 
 // session/update_mcp_servers
@@ -783,13 +645,6 @@ fn handle_reload_models_cache(agent: &MvpAgent) -> ExtResult {
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))
 }
 
-fn handle_auth_cleared(agent: &MvpAgent) -> ExtResult {
-    agent.disable_managed_gateway_tools_and_refresh_sessions();
-    ExtMethodResult::success(serde_json::json!({ "ok": true }))
-        .to_ext_response()
-        .map_err(|e| acp::Error::internal_error().data(e.to_string()))
-}
-
 // plugins/reload
 
 async fn handle_plugins_reload(agent: &MvpAgent) -> ExtResult {
@@ -843,7 +698,6 @@ async fn handle_commands_list(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtRe
             compat,
             false,
             Some("chat"),
-            Some(agent.auth_manager.clone()),
         )
         .await?;
         return Ok(acp::ExtResponse::new(Arc::from(
@@ -878,7 +732,6 @@ async fn handle_commands_list(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtRe
         compat,
         false,
         req.kind.as_deref(),
-        Some(agent.auth_manager.clone()),
     )
     .await?;
     Ok(acp::ExtResponse::new(Arc::from(
@@ -894,7 +747,7 @@ async fn handle_session_fork(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtRes
     let request: ForkSessionRequest = parse_params(args)?;
 
     let agent_id = agent_id();
-    let response = fork_session(request, &agent_id, Some(agent.auth_manager.clone()))
+    let response = fork_session(request, &agent_id)
         .await
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
 

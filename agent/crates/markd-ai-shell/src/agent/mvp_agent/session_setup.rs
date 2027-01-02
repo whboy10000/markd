@@ -252,34 +252,11 @@ impl MvpAgent {
             trust_scan,
         })
     }
-    /// Start the relay mirror for a session and forward its connection state to the client.
-    /// Returns `None` when relay is not configured.
-    fn start_relay_sync(
-        &self,
-        session_id: &acp::SessionId,
-        session_info: &crate::session::info::Info,
-    ) -> Option<crate::relay::RelaySync> {
-        let sync = self.create_relay_sync(&session_id.0, session_info)?;
-        Self::spawn_relay_state_forwarder(
-            sync.subscribe_state(),
-            sync.session_id().to_owned(),
-            self.gateway.clone(),
-        );
-        Some(sync)
-    }
     /// Where generated titles are pushed, suppressed for ZDR teams.
     fn registry_title_sync(
         &self,
     ) -> Option<crate::session::persistence::RegistryGeneratedTitleSync> {
-        self.session_registry_client().map(|client| {
-            crate::session::persistence::RegistryGeneratedTitleSync {
-                client,
-                suppress_for_zdr: self
-                    .auth_manager
-                    .current_or_expired()
-                    .is_some_and(|a| a.is_zdr_team()),
-            }
-        })
+        None
     }
 }
 /// A blocking step in `new_session_inner`, recorded on entry so a timeout can name the stuck step.
@@ -609,7 +586,6 @@ impl MvpAgent {
         );
         spawn_sampler_transport_prewarm(&session_sampling.base_url);
         let (summary_client, summary_model) = self.build_summary_client(&session_sampling)?;
-        let relay_sync = self.start_relay_sync(&session_id, &session_info);
         let model_id = match &session_initial_model {
             Some(chat_model) => acp::ModelId::new(chat_model.clone()),
             None => resolved_custom_model
@@ -629,8 +605,6 @@ impl MvpAgent {
                 crate::session::persistence::SessionDeps {
                     sampling_client: summary_client,
                     storage_mode: self.storage_mode.get(),
-                    auth_manager: Some(self.auth_manager.clone()),
-                    relay_sync,
                     gateway: Some(self.gateway.clone()),
                     session_summary_model: summary_model,
                     registry_title_sync,
@@ -863,7 +837,7 @@ impl MvpAgent {
         self.report_setup_phase(SessionSetupPhase::FinalizeResponse);
         let models = if is_chat_kind {
             chat_new_session_model_state(
-                self.chat_modes.model_state().await,
+                self.model_state(None),
                 session_initial_model.filter(|_| matches!(bridge_attach, BridgeAttach::Spawned)),
             )
         } else {
@@ -1024,25 +998,16 @@ impl MvpAgent {
             crate::sampling::derive_conversation_group_id(session_id.0.as_ref()),
         );
         let (summary_client, summary_model) = self.build_summary_client(&load_session_sampling)?;
-        let relay_sync = self.start_relay_sync(&session_id, &session_info);
         let mut persistence_timer = crate::instrumentation_timer!("session.load");
         persistence_timer.with_field("session_id", session_id.0.as_ref());
         persistence_timer.with_subphase(markd_ai_telemetry::startup::Subphase::SessionLoad);
-        let backend = if self.build_registry_config().is_some() {
-            Some(crate::remote::BackendClient::new().with_auth_manager(self.auth_manager.clone()))
-        } else {
-            None
-        };
         let registry_title_sync = self.registry_title_sync();
         let (persistence_info, persistence) = crate::session::persistence::load_light(
             &session_info,
-            backend.as_ref(),
             false,
             crate::session::persistence::SessionDeps {
                 sampling_client: summary_client,
                 storage_mode: self.storage_mode.get(),
-                auth_manager: Some(self.auth_manager.clone()),
-                relay_sync,
                 gateway: Some(self.gateway.clone()),
                 session_summary_model: summary_model,
                 registry_title_sync,
@@ -1427,8 +1392,7 @@ impl MvpAgent {
         summary: &crate::session::persistence::Summary,
         restore_code_requested: bool,
     ) -> Option<serde_json::Value> {
-        let registry_client_for_restore = self.session_registry_client();
-        if restore_code_requested && registry_client_for_restore.is_none() {
+        if restore_code_requested {
             markd_ai_workspace::session::git::warn_registry_disabled_restore(session_id.0.as_ref());
         }
         let restore_checkout_allowed =
@@ -1474,13 +1438,7 @@ impl MvpAgent {
             let kind = if !outcome.checked_out {
                 RestoreKind::CheckoutFailed
             } else {
-                match registry_client_for_restore {
-                    None => RestoreKind::RegistryOff,
-                    Some(registry_client) => {
-                        let _ = registry_client;
-                        RestoreKind::RegistryOff
-                    }
-                }
+                RestoreKind::RegistryOff
             };
             code_restore_info =
                 crate::agent::restore_code::build_code_restore_meta(target_sha, &outcome, kind);
@@ -1617,17 +1575,6 @@ impl MvpAgent {
         let _ = handle
             .cmd_tx
             .send(crate::session::SessionCommand::NoteInterruptedTurn { turn: turn.clone() });
-        if let Some(ctx) = self.get_trace_context(&handle.info, turn.trace_turn).await {
-            let result = turn.turn_result();
-            crate::upload::turn::spawn_upload_task("interrupted_turn_result", async move {
-                crate::upload::trace::upload_turn_result(
-                    &ctx,
-                    &result,
-                    crate::upload::turn::UploadWait::Confirm,
-                )
-                .await;
-            });
-        }
     }
     /// Enqueue a persist+broadcast of the live *local* list before `session/load`
     /// returns. Cold spawn has an empty registry, so this writes `tasks: []` and
@@ -2002,8 +1949,7 @@ impl MvpAgent {
         if !args.additional_directories.is_empty() {
             return Err(acp::Error::invalid_params().data(RESUME_REFUSES_EXTRA_DIRS));
         }
-        if crate::agent::chat_modes::process_chat_mode_enabled()
-            || ChatKindClaim::from_meta(args.meta.as_ref()).resolve(self, &args.session_id)
+        if ChatKindClaim::from_meta(args.meta.as_ref()).resolve(self, &args.session_id)
                 == SessionKind::Chat
         {
             return Err(acp::Error::invalid_params().data(RESUME_REFUSES_CHAT));

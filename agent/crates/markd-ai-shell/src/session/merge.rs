@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::agent::session_registry_client::{SessionRecord, SessionRegistryClient};
+use crate::session::session_record::SessionRecord;
 use crate::session::persistence::{Summary, list_summaries};
 use markd_ai_workspace::session::git::normalize_repo_url;
 
@@ -108,7 +108,6 @@ pub(crate) fn retain_matching_cwd(remote: &mut Vec<SessionRecord>, keys: &[Strin
 
 /// Fetch sessions from both local storage and the remote registry, merge, dedup, and return a sorted list.
 pub async fn fetch_merged(
-    client: Option<&SessionRegistryClient>,
     cwd: Option<&str>,
     scope: CwdScope,
     query: Option<&str>,
@@ -120,7 +119,7 @@ pub async fn fetch_merged(
         remote,
         repo_urls,
         ..
-    } = fetch_lanes(client, cwd, scope, query, limit, headless).await;
+    } = fetch_lanes(cwd, scope, query, limit, headless).await;
     merge(remote, local, query, &repo_urls, limit)
 }
 
@@ -144,7 +143,6 @@ pub(crate) fn filter_summaries_by_repo(
 
 /// Fetch the three [`merge`] lanes concurrently for `cwd`.
 pub(crate) async fn fetch_lanes(
-    client: Option<&SessionRegistryClient>,
     cwd: Option<&str>,
     scope: CwdScope,
     query: Option<&str>,
@@ -189,23 +187,7 @@ pub(crate) async fn fetch_lanes(
         all
     };
 
-    let remote_fut = async {
-        let Some(client) = client else {
-            return Vec::new();
-        };
-        // Fetch more than the user-facing limit from the remote source to avoid premature truncation before merging with local results
-        let remote_limit = over_fetch(limit) as i64;
-        tokio::time::timeout(REMOTE_TIMEOUT, client.search(query, remote_limit))
-            .await
-            .unwrap_or_else(|_| {
-                tracing::warn!("remote session search timed out");
-                Ok(Vec::new())
-            })
-            .unwrap_or_else(|e| {
-                tracing::warn!("remote session search failed: {e}");
-                Vec::new()
-            })
-    };
+    let remote_fut = async { Vec::<SessionRecord>::new() };
 
     let repo_urls_fut = async {
         if matches!(scope, CwdScope::Only) {

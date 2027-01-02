@@ -3,27 +3,14 @@
 use super::*;
 use markd_ai_tools::types::skill_discovery_tracker::SkillUpdateKind;
 impl SessionActor {
-    /// `true` for session-based ACP auth methods.
-    fn is_session_based_auth(&self) -> bool {
-        self.auth_method_id
-            .load()
-            .as_deref()
-            .is_some_and(crate::agent::auth_method::is_session_based_method)
-    }
     pub(super) fn to_acp_error(&self, err: SamplingError) -> acp::Error {
         if err.is_auth_error() {
-            let method_guard = self.auth_method_id.load();
-            let method = method_guard.as_deref();
-            let msg = if method.is_some_and(crate::agent::auth_method::is_session_based_method) {
-                crate::agent::auth_method::AUTH_ERROR_SESSION_EXPIRED
-            } else {
-                crate::agent::auth_method::AUTH_ERROR_API_KEY
-            };
+            let msg = "Authentication failed. Check your API key.";
             markd_ai_telemetry::unified_log::error(
                 "sampling auth error",
                 Some(self.session_info.id.0.as_ref()),
                 Some(serde_json::json!({
-                    "method": method.map(|id| id.0.as_ref()),
+                    "method": "ApiKey",
                     "error": format!("{err}"),
                 })),
             );
@@ -370,141 +357,7 @@ impl SessionActor {
     /// Check if the session has been idle and proactively refresh model metadata.
     /// When idle exceeds `IDLE_REFRESH_THRESHOLD_SECS`, fetches `/models-v2` from cli-chat-proxy.
     /// Skipped for BYOK users (no remote settings, no `/models-v2`).
-    #[tracing::instrument(level = "debug", skip_all)]
-    pub(super) async fn maybe_refresh_model_metadata_on_resume(&self) {
-        if !self.is_session_based_auth() {
-            return;
-        }
-        let last_request_ms = self
-            .last_api_request_at
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if last_request_ms == 0 {
-            return;
-        }
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let idle_secs = (now_ms - last_request_ms) / 1000;
-        if idle_secs < Self::IDLE_REFRESH_THRESHOLD_SECS {
-            return;
-        }
-        let Some(current_config) = self.chat_state_handle.get_sampling_config().await else {
-            return;
-        };
-        let current_model = &current_config.model;
-        let base_url = &current_config.base_url;
-        if !crate::util::is_cli_chat_proxy_url(base_url) {
-            return;
-        }
-        tracing::info!(
-            idle_secs,
-            threshold_secs = Self::IDLE_REFRESH_THRESHOLD_SECS,
-            "Session resumed after idle — refreshing model metadata from cli-chat-proxy"
-        );
-        let Some(ref am) = self.auth_manager else {
-            tracing::debug!("No auth manager available for model metadata refresh");
-            return;
-        };
-        let _ = am.auth().await;
-        let provider: Arc<dyn markd_ai_auth::AuthCredentialProvider> = Arc::new(
-            markd_ai_login::credential_provider::ShellAuthCredentialProvider::new(
-                am.clone(),
-                None,
-                None,
-            ),
-        );
-        let middleware_client =
-            crate::http::with_auth_retry(crate::http::shared_client(), provider);
-        let url = format!("{}/models-v2", base_url);
-        let parse_models_response =
-            |json: serde_json::Value| -> Option<(std::num::NonZeroU64, Option<u32>)> {
-                let data = json.get("data")?.as_array()?;
-                for entry in data {
-                    let parsed = crate::remote::client::parse_remote_model_value(entry, base_url)?;
-                    if parsed.model == *current_model {
-                        return Some((parsed.context_window, parsed.max_completion_tokens));
-                    }
-                }
-                None
-            };
-        #[allow(unused_mut)]
-        let mut request = middleware_client
-            .get(&url)
-            .header("X-XAI-Token-Auth", "xai-grok-cli")
-            .header("x-grok-client-version", markd_ai_version::VERSION)
-            .header(
-                crate::http::CLIENT_MODE_HEADER,
-                crate::http::process_client_mode(),
-            )
-            .timeout(std::time::Duration::from_secs(5));
-        let built = match request.build() {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(error = %e, "Failed to build idle-refresh models request");
-                return;
-            }
-        };
-        let (response, stamp) =
-            match markd_ai_auth::execute_with_stamp(&middleware_client, built).await {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!(error = %e, "Failed to fetch models for idle refresh");
-                    return;
-                }
-            };
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            markd_ai_login::attribution::record_consumer_401(
-                am,
-                None,
-                markd_ai_login::attribution::ConsumerKind::IdleResumeModelRefresh,
-                "",
-                stamp.as_ref().map(|s| s.0.as_str()),
-            );
-        }
-        let result = if !response.status().is_success() {
-            tracing::warn!(
-                status = response.status().as_u16(),
-                "Failed to fetch models for idle refresh"
-            );
-            None
-        } else {
-            response
-                .json::<serde_json::Value>()
-                .await
-                .ok()
-                .and_then(parse_models_response)
-        };
-        let Some((new_context_window, new_max_completion_tokens)) = result else {
-            tracing::debug!("Model metadata refresh: no update or fetch failed");
-            return;
-        };
-        let mut config_changed = false;
-        let mut updated_config = current_config.clone();
-        if current_config.context_window != new_context_window
-            && !self.is_context_window_fixed(current_config.context_window)
-        {
-            tracing::info!(
-                old_context_window = current_config.context_window.get(),
-                new_context_window = new_context_window.get(),
-                "Context window updated on session resume"
-            );
-            updated_config.context_window = new_context_window;
-            config_changed = true;
-        }
-        if let Some(new_mct) = new_max_completion_tokens
-            && current_config.max_completion_tokens != Some(new_mct)
-        {
-            tracing::info!(
-                old_max_completion_tokens = current_config.max_completion_tokens,
-                new_max_completion_tokens = new_mct,
-                "Max completion tokens updated on session resume"
-            );
-            updated_config.max_completion_tokens = Some(new_mct);
-            config_changed = true;
-        }
-        if config_changed {
-            self.chat_state_handle
-                .update_sampling_config(updated_config);
-        }
-    }
+    pub(super) async fn maybe_refresh_model_metadata_on_resume(&self) {}
     /// Update cached sampling config if model metadata changed (from response headers).
     #[tracing::instrument(level = "debug", skip_all)]
     pub(super) async fn handle_model_metadata_update(

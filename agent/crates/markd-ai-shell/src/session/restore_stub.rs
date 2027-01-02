@@ -3,7 +3,11 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use markd_ai_file_utils::storage_client::StorageClient;
 
-use crate::agent::session_registry_client::{SessionRecord, SessionRegistryClient};
+use crate::session::session_record::SessionRecord;
+
+/// Minimal local stand-in for the removed remote session registry client.
+#[derive(Debug, Clone, Default)]
+pub struct SessionRegistryClient;
 
 const UNAVAILABLE: &str = "Remote session restore is not available in this build";
 

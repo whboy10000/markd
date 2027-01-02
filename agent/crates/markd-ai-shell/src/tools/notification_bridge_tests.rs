@@ -96,7 +96,6 @@ fn make_test_config_full_raw() -> (
             markd_ai_tools::reminders::task_completion::TaskCompletionReservations::default(),
         task_wake_suppressed:
             markd_ai_tools::reminders::task_completion::TaskWakeSuppressed::default(),
-        synthetic_trace_tx: Arc::new(std::sync::Mutex::new(None)),
         task_output_tool_name: Arc::new(std::sync::OnceLock::new()),
         read_tool_name: Arc::new(std::sync::OnceLock::new()),
         auto_wake_enabled: true,
@@ -310,11 +309,6 @@ async fn task_completed_notification_stamps_will_wake() {
         .task_output_tool_name
         .set(Some("get_command_or_subagent_output".to_string()))
         .expect("slot is fresh in this test fixture");
-    let (trace_tx, mut trace_rx) = mpsc::unbounded_channel();
-    *config
-        .synthetic_trace_tx
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(trace_tx);
     let mut offsets = HashMap::new();
     handle_notification_with_admission(
         &config,
@@ -343,11 +337,6 @@ async fn task_completed_notification_stamps_will_wake() {
     );
 
     let (config, mut gateway_rx, mut persistence_rx, mut cmd_rx) = make_test_config_full();
-    let (trace_tx, mut trace_rx) = mpsc::unbounded_channel();
-    *config
-        .synthetic_trace_tx
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(trace_tx);
     let mut offsets = HashMap::new();
     handle_notification_with_admission(
         &config,
