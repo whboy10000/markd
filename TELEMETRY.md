@@ -61,7 +61,6 @@ Markd 基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：**非商�
    - `LICENSE_KID=k1`、`LICENSE_TTL_HOURS=168`
 3. 客户端构建时注入公钥：`MARKD_LICENSE_PUBLIC_KEYS=k1:<公钥 base64>`（支持逗号分隔多把公钥用于轮换）；未设置时使用与后端测试种子配对的开发公钥 `test-k1`（仅本地开发用，正式构建必须覆盖）；
 4. 执行迁移 `markd-backend/sql/0004_license.sql`（新增 `license_installs` 表与 4 个企业能力目录）；
-5. 发布包签名（可选）：在 GitHub Secrets 配置 `MARKD_RELEASE_SIGNING_KEY=<私钥 seed>`，CI 会为每个安装包生成 `<file>.sig` 与 `SHA256SUMS.txt`；本地可用 `./scripts/sign-release.sh Markd-*` 复现。
 
 管理端调整商业授权层级：`UPDATE license_installs SET tier = 'commercial' WHERE install_id = '...'`（或 `'enterprise'`），下一次心跳起签发的凭证会带上全部企业能力开关；`status = 'blocked'` 则心跳返回 403。
 

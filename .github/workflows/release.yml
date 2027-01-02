@@ -68,7 +68,6 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
       build_id: ${{ needs.prepare.outputs.build_id }}
-    secrets: inherit
 
   linux:
     name: Linux (${{ matrix.arch }})
@@ -82,7 +81,6 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       build_id: ${{ needs.prepare.outputs.build_id }}
       arch: ${{ matrix.arch }}
-    secrets: inherit
 
   windows:
     name: Windows (${{ matrix.arch }})
@@ -96,7 +94,6 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       build_id: ${{ needs.prepare.outputs.build_id }}
       arch: ${{ matrix.arch }}
-    secrets: inherit
 
   release:
     name: Publish release
@@ -123,7 +120,7 @@ jobs:
       - name: Collect
         run: |
           rm -rf out && mkdir -p out
-          # 各平台签名步骤可能产出同名 SHA256SUMS.txt，这里跳过，统一在下面生成全局校验和。
+          # 跳过平台产物中可能出现的同名文件，统一在下面生成全局校验和。
           find dist -type f | while read -r f; do
             base="$(basename "$f")"
             [ "$base" = "SHA256SUMS.txt" ] && continue
