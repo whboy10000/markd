@@ -3,10 +3,6 @@
 //! Inherent [`MvpAgent`] helpers (MCP/clients/gateway, settings/models, session ops, spawn).
 //! Co-located child of `mvp_agent` (`use super::*`).
 use super::*;
-use crate::agent::config::TraceUploadEndpoints;
-use crate::sampling::EffortTarget;
-use markd_ai_login::PreferredAuthMethod;
-use crate::upload::trace::PromptMetadataParams;
 use markd_ai_tools::implementations::grok_build::task::backend::SubagentBackend;
 use markd_ai_tty_utils::ProcessScope;
 struct SessionConfigInputs {
@@ -25,23 +21,6 @@ fn byok_from_models(
         .and_then(|m| m.own_credential())
         .or_else(|| models.get(current).and_then(|m| m.own_credential()))
         .or_else(|| models.values().find_map(|m| m.own_credential()))
-}
-struct MissingSessionCtx {
-    has_session_key: bool,
-    has_own_credentials: bool,
-    is_session_based_auth: bool,
-    preferred: Option<PreferredAuthMethod>,
-}
-/// Warn only when a missing session is a real failure, not on API-key hosts.
-fn should_warn_missing_session(ctx: MissingSessionCtx) -> bool {
-    if ctx.has_session_key || ctx.has_own_credentials {
-        return false;
-    }
-    match ctx.preferred {
-        Some(PreferredAuthMethod::Oidc) => true,
-        Some(PreferredAuthMethod::ApiKey) => false,
-        None => ctx.is_session_based_auth,
-    }
 }
 /// The stored fields a settings poll may replace. Snapshotted before the fetch so a full reapply landing mid-fetch makes the poll skip.
 type PolledFields = (
@@ -95,23 +74,16 @@ impl MvpAgent {
         primary: &SamplingConfig,
     ) -> Result<(OaiCompatClient, String), acp::Error> {
         let slug = self.resolve_session_summary_model();
-        let session_key = self.auth_manager.current_or_expired().map(|a| a.key.clone());
         let models = self.models_manager.models();
         let endpoints = self.models_manager.endpoints();
-        let (disable_api_key_auth, alpha_test_key, client_version) = {
+        let (alpha_test_key, client_version) = {
             let cfg = self.cfg.borrow();
-            (
-                cfg.grok_com_config.api_key_auth_disabled(),
-                cfg.endpoints.alpha_test_key.clone(),
-                cfg.client_version.clone(),
-            )
+            (cfg.endpoints.alpha_test_key.clone(), cfg.client_version.clone())
         };
         let config = match crate::agent::config::resolve_aux_model_sampling_config(
             &slug,
             &models,
             &endpoints,
-            session_key.as_deref(),
-            disable_api_key_auth,
             alpha_test_key,
             client_version,
         ) {
@@ -136,83 +108,24 @@ impl MvpAgent {
     }
     fn has_proxy_credentials(&self) -> bool {
         self.cfg.borrow().endpoints.deployment_key.is_some()
-            || self.auth_manager.current_or_expired().is_some_and(|a| a.is_xai_auth())
     }
     /// `true` for session-based ACP auth methods.
     fn is_session_based_auth(&self) -> bool {
-        self.auth_method_id
-            .load()
-            .as_deref()
-            .is_some_and(crate::agent::auth_method::is_session_based_method)
+        false
     }
-    /// Publish the current ACP auth method into the shared live handle so every running session's per-turn auth gate observes it on its next turn.
-    pub(super) fn set_auth_method(&self, id: acp::AuthMethodId) {
-        self.auth_method_id.store(Some(std::sync::Arc::new(id)));
-    }
-    /// Publish model-owned credentials for voice/tools static fallthrough.
-    /// Only [`ModelEntry::own_credential`], not `sampling_config.api_key` (which may be a session JWT).
-    pub(crate) fn sync_process_static_api_key(&self, preferred_model_id: Option<&str>) {
-        if self.cfg.borrow().grok_com_config.api_key_auth_disabled() {
-            self.auth_manager.set_process_static_api_key(None);
-            return;
-        }
-        let models = self.models_manager.models();
-        let current = self.models_manager.current_model_id();
-        self.auth_manager
-            .set_process_static_api_key(
-                byok_from_models(&models, preferred_model_id, current.0.as_ref()),
-            );
-    }
-    /// Return auth for sync config construction.
-    pub(super) fn current_or_buffered_auth(&self) -> Option<markd_ai_login::GrokAuth> {
-        self.auth_manager
-            .current()
-            .or_else(|| {
-                if self.is_session_based_auth() {
-                    let auth = self.auth_manager.expired_auth();
-                    if auth.is_some() {
-                        markd_ai_telemetry::unified_log::info(
-                            "auth buffered token fallback",
-                            None,
-                            None,
-                        );
-                    }
-                    auth
-                } else {
-                    None
-                }
-            })
-    }
+    pub(super) fn set_auth_method(&self, _id: acp::AuthMethodId) {}
+    pub(crate) fn sync_process_static_api_key(&self, _preferred_model_id: Option<&str>) {}
     fn has_managed_mcp_auth(&self) -> bool {
-        self.auth_manager
-            .current_or_expired()
-            .is_some_and(|a| a.is_managed_mcp_eligible())
+        false
     }
     fn can_fetch_managed_mcp_gateway_tools(&self) -> bool {
-        self.cfg.borrow().managed_mcp_gateway_tools_enabled
-            && self.has_managed_mcp_auth()
+        false
     }
     pub(crate) async fn get_managed_mcp_gateway_tool_catalog(
         &self,
     ) -> Option<crate::session::managed_mcp::GatewayToolCatalog> {
-        if !self.can_fetch_managed_mcp_gateway_tools() {
-            self.managed_mcp_cache.lock().await.disable_gateway_tools();
-            return None;
-        }
-        self.managed_mcp_cache.lock().await.enable_gateway_tools();
-        let proxy_url = self.cfg.borrow().endpoints.proxy_url();
-        let auth_key = self
-            .auth_manager
-            .get_valid_token()
-            .await
-            .ok()
-            .or_else(|| self.auth_manager.current_or_expired().map(|a| a.key));
-        crate::session::managed_mcp::get_or_fetch_gateway_tool_catalog(
-                &self.managed_mcp_cache,
-                &proxy_url,
-                auth_key.as_deref(),
-            )
-            .await
+        self.managed_mcp_cache.lock().await.disable_gateway_tools();
+        None
     }
     pub(crate) fn managed_mcp_cache(
         &self,
@@ -242,47 +155,8 @@ impl MvpAgent {
         });
     }
     pub(crate) fn spawn_managed_gateway_tool_catalog_fetch(&self) {
-        let session_txs = self.resident_cmd_txs();
-        if !self.can_fetch_managed_mcp_gateway_tools() {
-            self.disable_managed_gateway_tools_and_refresh_sessions_with_txs(
-                session_txs,
-            );
-            return;
-        }
-        let cache = self.managed_mcp_cache.clone();
-        let proxy_url = self.cfg.borrow().endpoints.proxy_url();
-        let auth_manager = self.auth_manager.clone();
-        tokio::task::spawn_local(async move {
-            let auth_key = auth_manager
-                .get_valid_token()
-                .await
-                .ok()
-                .or_else(|| auth_manager.current_or_expired().map(|a| a.key));
-            if !auth_manager
-                .current_or_expired()
-                .is_some_and(|a| a.is_managed_mcp_eligible())
-            {
-                cache.lock().await.disable_gateway_tools();
-                for tx in session_txs {
-                    let _ = tx.send(SessionCommand::RefreshMcpSearchIndex);
-                }
-                return;
-            }
-            cache.lock().await.enable_gateway_tools();
-            crate::session::managed_mcp::get_or_fetch_gateway_tool_catalog(
-                    &cache,
-                    &proxy_url,
-                    auth_key.as_deref(),
-                )
-                .await;
-            for tx in session_txs {
-                let _ = tx.send(SessionCommand::RefreshMcpSearchIndex);
-            }
-        });
+        self.disable_managed_gateway_tools_and_refresh_sessions();
     }
-    /// Rebuild `search_tool` in every live session after a fresh gateway tool catalog committed.
-    /// Gateway tools live in the agent-level catalog, not per-session `McpServers`.
-    /// Callers skip on a failed refetch so the last-good index stays.
     pub(crate) fn refresh_mcp_search_index_in_sessions(&self) {
         let session_txs = self.resident_cmd_txs();
         for tx in session_txs {
@@ -585,125 +459,22 @@ impl MvpAgent {
             );
         }
     }
-    /// Returns `(base_url, user_token, optional_extra_access_key, deployment_key)`.
-    /// Used by both [`feedback_client`] and session spawning.
-    #[allow(clippy::type_complexity)]
-    fn feedback_credentials(
-        &self,
-    ) -> Option<(String, Option<String>, Option<String>, Option<String>)> {
-        if !self.has_proxy_credentials() {
-            return None;
-        }
-        let user_token = self
-            .auth_manager
-            .current_or_expired()
-            .filter(|a| a.is_xai_auth())
-            .map(|a| a.key.clone());
-        let cfg = self.cfg.borrow();
-        let base_url = cfg.endpoints.resolve_feedback_base_url();
-        let alpha_test_key = cfg.endpoints.alpha_test_key.clone();
-        let deployment_key = cfg.endpoints.deployment_key.clone();
-        Some((base_url, user_token, alpha_test_key, deployment_key))
-    }
     pub(super) fn ensure_telemetry_client(&self) {
-        markd_ai_login::credential_provider::sync_external_otel_identity();
         let cfg = self.cfg.borrow();
         let mode = cfg.resolve_telemetry_mode().value;
         if !mode.is_disabled() {
-            let Some(auth) = self
-                .auth_manager
-                .current()
-                .filter(|a| {
-                    a.is_xai_auth() || a.auth_mode == markd_ai_login::AuthMode::ApiKey
-                }) else {
-                return;
-            };
-            let subscription_tier = resolve_subscription_tier_for_telemetry(
-                cfg
-                    .remote_settings
-                    .as_ref()
-                    .and_then(|rs| rs.subscription_tier_display.clone()),
-                Some(&auth),
-            );
-            let (user_id, team_id) = if auth.is_xai_auth() {
-                (Some(auth.user_id), auth.team_id)
-            } else {
-                (None, auth.team_id)
-            };
             markd_ai_telemetry::client::init_if_needed(
                 cfg.telemetry.clone(),
                 mode,
-                user_id,
-                team_id,
+                None,
+                None,
                 cfg.endpoints.deployment_key.clone(),
                 self.origin_client_info_from_meta(None),
                 markd_ai_version::VERSION.to_owned(),
-                subscription_tier,
+                None,
                 crate::http::shared_client(),
             );
         }
-    }
-    pub(crate) fn feedback_client(&self) -> Option<FeedbackClient> {
-        let (base_url, user_token, alpha_test_key, deployment_key) = self
-            .feedback_credentials()?;
-        Some(
-            FeedbackClient::new(base_url, user_token)
-                .with_alpha_test_key(alpha_test_key)
-                .with_deployment_key(deployment_key)
-                .with_auth_manager(self.auth_manager.clone()),
-        )
-    }
-    /// Build a `RegistryConfig` if the feature is enabled (for passing to persistence actor).
-    pub(super) fn build_registry_config(
-        &self,
-    ) -> Option<crate::session::RegistryConfig> {
-        let remote = self
-            .cfg
-            .borrow()
-            .remote_settings
-            .as_ref()
-            .and_then(|s| s.session_registry_enabled);
-        if !self.session_registry_local.or(remote).unwrap_or(false) {
-            return None;
-        }
-        let auth = self.auth_manager.current_or_expired()?;
-        if !auth.is_xai_auth() {
-            return None;
-        }
-        let key = auth.key.clone();
-        let cfg = self.cfg.borrow();
-        Some(crate::session::RegistryConfig {
-            base_url: cfg.endpoints.proxy_url(),
-            user_token: key,
-            deployment_key: cfg.endpoints.deployment_key.clone(),
-            alpha_test_key: cfg.endpoints.alpha_test_key.clone(),
-        })
-    }
-    /// Delegates to `build_registry_config()` for the enabled check and config.
-    pub(crate) fn session_registry_client(
-        &self,
-    ) -> Option<crate::agent::session_registry_client::SessionRegistryClient> {
-        let cfg = self.build_registry_config()?;
-        Some(
-            crate::agent::session_registry_client::SessionRegistryClient::new(
-                    cfg.base_url,
-                    cfg.user_token,
-                )
-                .with_deployment_key(cfg.deployment_key)
-                .with_alpha_test_key(cfg.alpha_test_key)
-                .with_auth(self.auth_manager.clone()),
-        )
-    }
-    pub(crate) fn conversations_client(
-        &self,
-    ) -> Option<crate::remote::ConversationsClient> {
-        if !crate::session::unified_list::conversations_lane_active() {
-            return None;
-        }
-        Some(crate::remote::ConversationsClient::new(self.auth_manager.clone()))
-    }
-    pub(crate) fn workspaces_client(&self) -> crate::remote::WorkspacesClient {
-        crate::remote::WorkspacesClient::new(self.auth_manager.clone())
     }
     /// Pre-session command availability snapshot. Used by the `x.ai/commands/list` ext method and the `InitializeResponse._meta` path (`builtin_commands()`). Both fire before any session exists.
     /// The eventual agent's toolset is unknown (it depends on the model the user picks). So runtime/tool-dependent gates (`/flush`, `/loop`, `/memory`, …) fail closed.
@@ -717,37 +488,14 @@ impl MvpAgent {
             ..crate::session::slash_commands::CommandAvailability::default()
         }
     }
-    /// `true` when data collection should be suppressed (team ZDR or coding-data-retention opt-out).
-    /// Delegates to [`AuthManager::is_data_collection_disabled`].
-    pub(crate) fn is_data_collection_disabled(&self) -> bool {
-        self.auth_manager.is_data_collection_disabled()
-    }
-    /// Privacy half of the trace-upload gate; see [`TraceUploadEndpoints::is_trace_upload_blocked_for`].
-    /// Like [`Self::is_data_collection_disabled`], a missing credential does not block.
-    fn is_trace_upload_blocked(&self) -> bool {
-        use crate::agent::config::TraceUploadEndpoints;
-        self.auth_manager
-            .current_or_expired()
-            .is_some_and(|auth| {
-                self.cfg.borrow().endpoints.is_trace_upload_blocked_for(&auth)
-            })
-    }
     /// Telemetry enabled and not ZDR. Same gate as session `telemetry_enabled`.
     pub(crate) fn product_analytics_enabled(&self) -> bool {
-        self.cfg
-            .borrow()
-            .product_analytics_enabled(self.auth_manager.current_or_expired().as_ref())
+        self.cfg.borrow().product_analytics_enabled()
     }
     /// Re-sync the `Send` mirror of `cfg.is_trace_upload_enabled()` that the per-session collection gates read.
     /// `cfg` is `!Send`; the gates run on the tokio pool.
     /// Must be called after any mid-session config change that can flip the switch, i.e. every `remote_settings` rewrite.
-    pub(super) fn sync_collection_config_gate(&self) {
-        self.trace_upload_live
-            .store(
-                self.cfg.borrow().is_trace_upload_enabled(),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-    }
+    pub(super) fn sync_collection_config_gate(&self) {}
     /// Current client type as set by the most recent `initialize()` call.
     pub(crate) fn client_type(&self) -> ClientType {
         *self.client_type.borrow()
@@ -755,10 +503,6 @@ impl MvpAgent {
     /// Most recently allocated turn number for `sid`, or `None` if the session has not started a turn yet.
     pub(crate) fn session_turn_number(&self, sid: &acp::SessionId) -> Option<u64> {
         self.session_registry.turn_number(sid)
-    }
-    /// Return the current GrokAuth credentials, if authenticated and not expired.
-    pub(crate) fn current_auth(&self) -> Option<markd_ai_login::GrokAuth> {
-        self.auth_manager.current()
     }
     /// Shared plugin registry handle used by extensions for snapshot/reload.
     pub(crate) fn plugin_registry_handle(
@@ -1379,22 +1123,7 @@ impl MvpAgent {
             return Ok(ops);
         }
         let (cwd, project_lsp_trusted) = self.prime_launch_dir_trust();
-        let workspace_identity = self
-            .auth_manager
-            .current_or_expired()
-            .map(|a| match a.team_id.filter(|t| !t.is_empty()) {
-                Some(team) => {
-                    markd_ai_workspace::WorkspaceIdentity::team(a.user_id, team)
-                }
-                None => {
-                    markd_ai_workspace::WorkspaceIdentity::new(
-                        a.user_id,
-                        a.principal_type,
-                        a.principal_id,
-                    )
-                }
-            })
-            .unwrap_or_default();
+        let workspace_identity = markd_ai_workspace::WorkspaceIdentity::default();
         let ops = match markd_ai_workspace::handle::WorkspaceHandle::new_minimal(
             cwd.to_path_buf(),
             workspace_identity,
@@ -1440,495 +1169,19 @@ impl MvpAgent {
     /// Bearer liveness is tracked by the auth manager; the mechanism is fixed by `auth_method_id`.
     /// Returns `ApiKey` only when the auth method is BYOK (`xai.api_key`) or no auth method has been selected yet AND no live credential exists. The session-based clause is load-bearing. Without it, chat_state can get locked into `auth_type = ApiKey` and skip token refresh on later prompts.
     pub(crate) fn auth_type(&self) -> markd_ai_chat_state::AuthType {
-        if self.auth_manager.current().is_some() || self.is_session_based_auth() {
-            markd_ai_chat_state::AuthType::SessionToken
-        } else {
-            markd_ai_chat_state::AuthType::ApiKey
-        }
-    }
-    /// Fall through to `xai.api_key` if the startup probe still allows it, else `grok.com`.
-    /// `None` when `preferred_method` is pinned.
-    pub(super) fn cached_token_fallthrough_method_id(
-        &self,
-    ) -> Option<acp::AuthMethodId> {
-        let preferred = self.cfg.borrow().grok_com_config.preferred_method;
-        let id = auth_method::method_id_after_cached_token_unavailable(
-            auth_method::should_advertise_xai_api_key_with_env_ok(
-                self.cfg.borrow().grok_com_config.api_key_auth_disabled(),
-                self.models_manager.models().values(),
-                self.auth_manager.first_party_env_api_key_ok(),
-            ),
-            preferred,
-        )?;
-        Some(acp::AuthMethodId::new(id))
-    }
-    /// Shared exit for missing/expired/legacy `cached_token`: fall through with `use_oauth` only when the target is interactive `grok.com`.
-    /// When `preferred_method` is pinned, fail instead of falling through.
-    pub(super) async fn authenticate_after_cached_token_unavailable(
-        &self,
-        arguments: acp::AuthenticateRequest,
-    ) -> Result<AuthenticateResponse, acp::Error> {
-        let Some(method_id) = self.cached_token_fallthrough_method_id() else {
-            let preferred = self.cfg.borrow().grok_com_config.preferred_method;
-            let msg = match preferred {
-                Some(markd_ai_login::PreferredAuthMethod::ApiKey) => {
-                    auth_method::PREFERRED_API_KEY_UNAVAILABLE
-                }
-                _ => auth_method::PREFERRED_OIDC_UNAVAILABLE,
-            };
-            tracing::info!(%msg, "cached_token unavailable; preferred_method forbids fallthrough");
-            markd_ai_telemetry::unified_log::warn(
-                "auth cached_token fallthrough blocked by preferred_method",
-                None,
-                Some(
-                    serde_json::json!({
-                    "preferred_method": preferred.map(|p| format!("{p:?}")),
-                }),
-                ),
-            );
-            return Err(acp::Error::auth_required().data(msg));
-        };
-        let meta = if method_id.0.as_ref() == auth_method::GROK_COM_METHOD_ID {
-            serde_json::json!({ "use_oauth": true }).as_object().cloned()
-        } else {
-            arguments.meta
-        };
-        tracing::info!(fallback = %method_id.0, "cached_token fallthrough");
-        markd_ai_telemetry::unified_log::warn(
-            "auth cached_token fallthrough",
-            None,
-            Some(serde_json::json!({ "fallback": method_id.0.as_ref() })),
-        );
-        acp::Agent::authenticate(
-                self,
-                acp::AuthenticateRequest::new(method_id).meta(meta),
-            )
-            .await
+        markd_ai_chat_state::AuthType::ApiKey
     }
     pub(crate) fn deployment_key(&self) -> Option<String> {
         self.cfg.borrow().endpoints.deployment_key.clone()
     }
-    /// Apply settings side effects and push `x.ai/settings/update` to clients.
-    /// Shared tail for every settings-arrival site.
-    pub(super) fn on_remote_settings_changed(&self) {
-        self.sync_memory_config_from_agent_config();
-        {
-            let cfg = self.cfg.borrow();
-            crate::agent::config::apply_remote_settings_side_effects(
-                cfg.remote_settings.as_ref(),
-                &cfg.endpoints.proxy_url(),
-            );
-        }
-        if let Some(identity) = self
-            .auth_manager
-            .current_or_expired()
-            .filter(|a| a.is_xai_auth())
-            .map(|a| a.user_id)
-        {
-            self.tier_allowed
-                .set(
-                    super::settings_allow_access(
-                        self.cfg.borrow().remote_settings.as_ref(),
-                    ),
-                );
-            *self.allow_access_resolved_for.borrow_mut() = Some(identity);
-        }
-        self.reapply_storage_mode();
-        self.reapply_official_marketplace();
-        {
-            let cfg_snapshot = self.cfg.borrow().clone();
-            if self.session_registry.resident_count() == 0 {
-                self.models_manager.apply_config_reselecting_default(cfg_snapshot);
-            } else {
-                self.models_manager.apply_config(cfg_snapshot);
-            }
-        }
-        self.sync_collection_config_gate();
-        self.emit_settings_update_notification();
-        self.emit_announcements(AnnouncementsPushMode::IfChanged);
-        self.reconfigure_heap_profile_monitor();
-    }
-    /// Re-evaluates the official-marketplace auto-register gate now that remote settings exist.
-    /// `init_process` ran the same gate at boot without them, so a settings-targeted (not env-set) team would otherwise never register.
-    /// Idempotent: a no-op once installed.
-    fn reapply_official_marketplace(&self) {
-        if self.cfg.borrow().resolve_official_marketplace_auto_register().value {
-            let task = tokio_util::task::AbortOnDropHandle::new(
-                tokio::task::spawn_blocking(|| {
-                    crate::extensions::marketplace::ensure_official_marketplace_source(
-                        &crate::util::grok_home::grok_home(),
-                    );
-                }),
-            );
-            *self.official_marketplace_register.borrow_mut() = Some(task);
-        }
-    }
     /// Upgrade storage mode from newly-arrived remote settings.
     /// Mirrors the `resolve_config` gate: only upgrades from `Local`, writeback needs xai auth.
-    fn reapply_storage_mode(&self) {
-        if self.storage_mode.get() != StorageMode::Local {
-            return;
-        }
-        let resolved_mode = {
-            let cfg = self.cfg.borrow();
-            if cfg.mode == crate::agent::config::AgentMode::Generic {
-                return;
-            }
-            let has_xai_auth = self
-                .auth_manager
-                .current_or_expired()
-                .is_some_and(|a| a.is_xai_auth());
-            StorageMode::from_remote_gated(cfg.remote_settings.as_ref(), has_xai_auth)
-        };
-        if resolved_mode == self.storage_mode.get() {
-            return;
-        }
-        tracing::info!(?resolved_mode, "storage mode upgraded from remote settings");
-        self.storage_mode.set(resolved_mode);
-        if resolved_mode == StorageMode::Writeback {
-            self.session_registry
-                .for_each_resident(|_, handle| {
-                    let _ = handle
-                        .persistence_tx
-                        .send(crate::session::persistence::PersistenceMsg::UpgradeToWriteback {
-                            auth_manager: self.auth_manager.clone(),
-                        });
-                });
-        }
-    }
-    /// Live `/v1/settings` read. Does not join the startup load and does not
-    /// accept a warm disk cache. `Rejected` is preserved for 401 self-heal.
-    async fn fetch_settings(
-        &self,
-        auth: &markd_ai_login::GrokAuth,
-    ) -> crate::remote::SettingsFetch {
-        let query = {
-            let cfg = self.cfg.borrow();
-            crate::agent::remote_config::settings_get::SettingsQuery::from_endpoints(
-                &cfg.endpoints,
-                auth.clone(),
-                cfg.grok_com_config.clone(),
-            )
-        };
-        markd_ai_cloud_config::settings_get::fetch_settings_live(
-                query,
-                markd_ai_cloud_config::managed_config::policy_repair_pending,
-            )
-            .await
-    }
-    /// Fetch remote settings for `auth` and drive the external-OTEL gate from the outcome. Re-closes the gate first only on an account switch, then hands the outcome to [`OtelGate::resolve`].
-    /// That returns the settings only on a successful fetch for the still-live identity. Both post-auth callers funnel through here. [`OtelGate::resolve`]: crate::agent::otel_gate::OtelGate::resolve
-    pub(super) async fn fetch_settings_resolving_gate(
-        &self,
-        auth: &markd_ai_login::GrokAuth,
-    ) -> Option<crate::util::config::RemoteSettings> {
-        let identity = auth.user_id.clone();
-        let channel = {
-            let proxy_url = self.cfg.borrow().endpoints.proxy_url();
-            crate::agent::otel_gate::policy_channel_for(&proxy_url)
-        };
-        self.otel_gate.rearm_on_switch(&identity, channel);
-        let outcome = self
-            .settings_refresh
-            .refresh(auth, || self.fetch_settings_self_healing_401(auth))
-            .await;
-        let live = self.auth_manager.current_or_expired().map(|a| a.user_id);
-        match outcome {
-            Some(outcome) => self.otel_gate.resolve(&identity, outcome, live.as_deref()),
-            None => None,
-        }
-    }
-    /// Fetch settings; on a `401` try one self-healing [`AuthManager::auth`] refresh and re-fetch if it yields a *different* token. This recovers a 401 from a token that expired mid-fetch.
-    /// The caller waits at most `STARTUP_AUTH_REFRESH_TIMEOUT`, but the refresh is spawned and runs to completion past the deadline. Dropping it mid-exchange could abandon an IdP response carrying the rotated refresh token.
-    /// On timeout or error the original `Rejected` stands.
-    async fn fetch_settings_self_healing_401(
-        &self,
-        auth: &markd_ai_login::GrokAuth,
-    ) -> crate::remote::SettingsFetch {
-        let outcome = self.fetch_settings(auth).await;
-        if matches!(outcome, crate::remote::SettingsFetch::Rejected) {
-            let manager = self.auth_manager.clone();
-            let attempt = tokio::spawn(async move { manager.auth().await });
-            if let Ok(Ok(Ok(fresh))) = tokio::time::timeout(
-                    crate::http::STARTUP_AUTH_REFRESH_TIMEOUT,
-                    attempt,
-                )
-                .await && fresh.key != auth.key
-            {
-                return self.fetch_settings(&fresh).await;
-            }
-        }
-        outcome
-    }
-    /// Writes remote settings into `cfg` along with the fields derived from them, so no derived field drifts between post-fetch callers.
-    pub(super) fn store_remote_settings(
-        &self,
-        settings: crate::util::config::RemoteSettings,
-    ) {
-        let mut cfg = self.cfg.borrow_mut();
-        cfg.remote_settings = Some(settings);
-        crate::util::config::sync_campaign_fields(&mut cfg);
-        if let Some(v) = cfg
-            .remote_settings
-            .as_ref()
-            .and_then(|s| s.path_not_found_hints)
-        {
-            cfg.path_not_found_hints = v;
-        }
-    }
-    /// Stores settings and fans out side effects via [`Self::on_remote_settings_changed`].
-    /// Shared tail for callers that do not also re-init the telemetry client (those use [`Self::refresh_remote_settings`]).
-    pub(super) fn install_remote_settings(
-        &self,
-        settings: crate::util::config::RemoteSettings,
-    ) {
-        self.store_remote_settings(settings);
-        self.on_remote_settings_changed();
-    }
-    /// Re-fetch remote settings, re-init the telemetry client, apply side effects, and push `x.ai/settings/update` to clients. Called from both auth handlers (first install and reauth/account switch).
-    /// Agent-level fields resolved at startup (`worktree_type`, `restore_code`) are NOT re-resolved here. That requires a broader refactor of the init path.
-    pub(super) async fn refresh_remote_settings(&self, auth: &markd_ai_login::GrokAuth) {
-        if !crate::util::config::resolve_remote_fetch_enabled() {
-            tracing::debug!("post-auth settings refresh skipped: remote_fetch disabled");
-            return;
-        }
-        let is_xai = auth.is_xai_auth();
-        let user_id = auth.user_id.clone();
-        let team_id = auth.team_id.clone();
-        let remote_was_absent = self.cfg.borrow().remote_settings.is_none();
-        let Some(settings) = self.fetch_settings_resolving_gate(auth).await else {
-            if remote_was_absent {
-                self.run_deferred_remote_work();
-            }
-            return;
-        };
-        tracing::info!("post-auth settings refreshed");
-        self.store_remote_settings(settings);
-        let (
-            telemetry_config,
-            telemetry_mode,
-            grok_user_id,
-            grok_team_id,
-            deployment_key,
-            subscription_tier,
-        ) = {
-            let cfg = self.cfg.borrow();
-            crate::util::config::cache_remote_mcp_startup_timeout_secs(
-                cfg.remote_settings.as_ref().and_then(|s| s.mcp_startup_timeout_secs),
-            );
-            let telemetry_mode = cfg.resolve_telemetry_mode();
-            let trace_upload = cfg.resolve_trace_upload();
-            tracing::info!(
-                telemetry = %telemetry_mode,
-                trace_upload = %trace_upload,
-                "post-auth data capture config re-resolved",
-            );
-            let grok_user_id = is_xai.then(|| user_id.clone());
-            let grok_team_id = is_xai.then(|| team_id.clone()).flatten();
-            let telemetry_config = cfg.telemetry.clone();
-            let deployment_key = cfg.endpoints.deployment_key.clone();
-            let subscription_tier_display = cfg
-                .remote_settings
-                .as_ref()
-                .and_then(|rs| rs.subscription_tier_display.clone());
-            (
-                telemetry_config,
-                telemetry_mode.value,
-                grok_user_id,
-                grok_team_id,
-                deployment_key,
-                subscription_tier_display,
-            )
-        };
-        let subscription_tier = resolve_subscription_tier_for_telemetry(
-            subscription_tier,
-            self.auth_manager.current_or_expired().as_ref(),
-        );
-        markd_ai_telemetry::client::init(
-            telemetry_config,
-            telemetry_mode,
-            grok_user_id,
-            grok_team_id,
-            deployment_key,
-            self.origin_client_info_from_meta(None),
-            markd_ai_version::VERSION.to_owned(),
-            subscription_tier,
-            crate::http::shared_client(),
-        );
-        markd_ai_login::credential_provider::sync_external_otel_identity();
-        self.on_remote_settings_changed();
-        if remote_was_absent {
-            self.run_deferred_remote_work();
-        }
-    }
-    /// Refresh remote settings and re-resolve eagerly-resolved config fields. Called on `/new` session creation so feature flags reflect the latest remote settings state without requiring a TUI restart.
-    /// Extends [`refresh_remote_settings`] by also re-running [`resolve_runtime_fields`] with the fresh settings. In-flight sessions are unaffected; they snapshot config at creation.
-    pub(super) async fn refresh_settings_and_reapply(
-        &self,
-        auth: &markd_ai_login::GrokAuth,
-    ) {
-        self.refresh_remote_settings(auth).await;
-        {
-            let mut cfg = self.cfg.borrow_mut();
-            crate::util::config::sync_campaign_fields(&mut cfg);
-        }
-        let raw_config = crate::config::load_effective_config()
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "config reload failed during settings refresh");
-                toml::Value::Table(toml::map::Map::new())
-            });
-        self.re_resolve_runtime_fields_and_sync_memory(&raw_config);
-        self.sync_collection_config_gate();
-        self.emit_settings_update_notification();
-        self.emit_announcements(AnnouncementsPushMode::Force);
-        self.reconfigure_heap_profile_monitor();
-    }
-    /// Spawns a background task coalesced on `in_flight`: a request while one is in flight is dropped.
-    /// The task is bounded by `SETTINGS_REAPPLY_TIMEOUT`.
-    /// Returns whether a task was spawned.
-    fn spawn_coalesced_settings_task(
-        &self,
-        in_flight: &std::rc::Rc<std::cell::Cell<bool>>,
-        task: impl std::future::Future<Output = ()> + 'static,
-    ) -> bool {
-        if in_flight.replace(true) {
-            return false;
-        }
-        let in_flight = in_flight.clone();
-        tokio::task::spawn_local(async move {
-            struct ClearOnDrop(std::rc::Rc<std::cell::Cell<bool>>);
-            impl Drop for ClearOnDrop {
-                fn drop(&mut self) {
-                    self.0.set(false);
-                }
-            }
-            let _clear = ClearOnDrop(in_flight);
-            let _ = tokio::time::timeout(crate::http::SETTINGS_REAPPLY_TIMEOUT, task)
-                .await;
-        });
-        true
-    }
+    fn reapply_storage_mode(&self) {}
     /// Fire-and-forget remote settings refresh for new sessions (at most one in flight).
-    pub(super) fn spawn_settings_reapply(&self) {
-        let agent_ref = LocalRef::new(self);
-        let auth_manager = self.auth_manager.clone();
-        let _spawned = self
-            .spawn_coalesced_settings_task(
-                &self.settings_reapply_in_flight,
-                async move {
-                    let auth_result = tokio::time::timeout(
-                            crate::http::STARTUP_FETCH_TIMEOUT,
-                            auth_manager.auth(),
-                        )
-                        .await;
-                    let mut deferred_to_sibling = false;
-                    if let Ok(Ok(auth)) = auth_result {
-                        let agent = agent_ref.get();
-                        if agent.post_auth_settings_in_flight.get() {
-                            deferred_to_sibling = true;
-                        } else {
-                            agent.refresh_settings_and_reapply(&auth).await;
-                        }
-                    }
-                    if !deferred_to_sibling {
-                        agent_ref.get().run_deferred_remote_work();
-                    }
-                },
-            );
-        #[cfg(test)]
-        if _spawned {
-            self.settings_reapply_spawn_count
-                .set(self.settings_reapply_spawn_count.get() + 1);
-        }
-    }
-    /// Resolve post-auth remote settings in the background. A slow or hung `/settings` then can't gate `authenticate` (and thus the client's first draw).
-    /// The external-OTEL gate stays fail-closed until this resolves; the result reaches clients via `x.ai/settings/update`. Its own guard keeps an in-flight reapply from coalescing away the authenticated identity.
-    pub(super) fn spawn_post_auth_settings(&self, auth: markd_ai_login::GrokAuth) {
-        let agent_ref = LocalRef::new(self);
-        let _spawned = self
-            .spawn_coalesced_settings_task(
-                &self.post_auth_settings_in_flight,
-                async move {
-                    let agent = agent_ref.get();
-                    agent.refresh_remote_settings(&auth).await;
-                    agent.maybe_fetch_post_auth_settings().await;
-                },
-            );
-        #[cfg(test)]
-        if _spawned {
-            self.post_auth_settings_spawn_count
-                .set(self.post_auth_settings_spawn_count.get() + 1);
-        }
-    }
+    pub(super) fn spawn_settings_reapply(&self) {}
     /// Spawn the periodic remote-settings poll that pushes mid-session announcement changes to connected clients. Idempotent.
     /// Plain loop (no cancellation) like `ensure_session_supervisor`; the LocalSet drop at process exit ends it. Skipped under `cfg!(test)` like the managed-config sync (PTY e2e runs the real binary and is unaffected).
-    pub(super) fn spawn_announcements_refresh(&self) {
-        if cfg!(test) || self.announcements_refresh_started.replace(true) {
-            return;
-        }
-        let agent_ref = LocalRef::new(self);
-        tokio::task::spawn_local(async move {
-            let mut interval = tokio::time::interval(announcements_refresh_interval());
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                let result = futures::FutureExt::catch_unwind(
-                        std::panic::AssertUnwindSafe(
-                            agent_ref.get().poll_announcements_refresh_once(),
-                        ),
-                    )
-                    .await;
-                if result.is_err() {
-                    tracing::error!("announcements refresh tick panicked; continuing");
-                }
-            }
-        });
-    }
-    /// One poll cycle. With no settings baseline, first population is delegated to the fill-if-missing path (which emits on success). Otherwise refresh the stored announcements best-effort, then run the emit gate.
-    /// The gate runs even when the fetch was skipped or failed, so a pure expiry crossing still clears client banners on time.
-    async fn poll_announcements_refresh_once(&self) {
-        if self.cfg.borrow().remote_settings.is_none() {
-            self.maybe_fetch_post_auth_settings().await;
-            return;
-        }
-        self.fetch_and_store_polled_settings().await;
-        self.emit_announcements(AnnouncementsPushMode::IfChanged);
-    }
-    /// Fetch half of a poll cycle: fresh settings from the proxy, then the poll-only apply.
-    /// Every failure path is a silent skip; the next tick retries.
-    async fn fetch_and_store_polled_settings(&self) {
-        let Ok(auth) = self.auth_manager.auth().await else {
-            tracing::debug!("announcements refresh skipped: not authenticated");
-            return;
-        };
-        let pre_fetch = self.cfg.borrow().remote_settings.as_ref().map(polled_fields);
-        let Some(settings) = self.fetch_remote_settings(auth).await else {
-            tracing::debug!("announcements refresh skipped: settings fetch failed");
-            return;
-        };
-        self.apply_polled_settings(settings, pre_fetch);
-    }
-    pub(super) fn apply_polled_settings(
-        &self,
-        fresh: crate::util::config::RemoteSettings,
-        pre_fetch: Option<PolledFields>,
-    ) {
-        let mut cfg = self.cfg.borrow_mut();
-        let origin = cfg.endpoints.proxy_url();
-        let Some(stored) = cfg.remote_settings.as_mut() else {
-            return;
-        };
-        if pre_fetch.as_ref() != Some(&polled_fields(stored)) {
-            tracing::debug!("settings poll apply skipped: settings changed mid-fetch");
-            return;
-        }
-        stored.announcements = fresh.announcements;
-        stored.accept_request_encodings = fresh.accept_request_encodings;
-        crate::util::config::cache_remote_accept_request_encodings(
-            &origin,
-            &stored.accept_request_encodings,
-        );
-    }
+    pub(super) fn spawn_announcements_refresh(&self) {}
     /// The single announcements push gate: every `remote_settings` writer funnels through here. Emits `x.ai/announcements/update` and advances the last-emitted baseline per [`announcements_push_payload`].
     /// `mode` decides when an unchanged list still pushes. The baseline advances only once the gateway accepts the send. A failed enqueue leaves it untouched so the next gate call re-diffs and re-pushes.
     /// Synchronous by design: the decide, send, advance sequence cannot interleave with another gate call on the LocalSet.
@@ -1979,34 +1232,6 @@ impl MvpAgent {
         let next = now_secs.max(self.announcements_gen.get() + 1);
         self.announcements_gen.set(next);
         next
-    }
-    /// Shared fetch half of every settings refresh. Endpoint fields come from a scoped `cfg` borrow; failures normalize to `None`. `fetch_settings_blocking` runs off-executor (it already retries transient errors internally).
-    /// Callers own their miss logging; the apply halves deliberately stay separate (full reapply vs announcements-only).
-    pub(super) async fn fetch_remote_settings(
-        &self,
-        auth: markd_ai_login::GrokAuth,
-    ) -> Option<crate::util::config::RemoteSettings> {
-        if !crate::util::config::resolve_remote_fetch_enabled() {
-            tracing::debug!("settings fetch skipped: remote_fetch disabled");
-            return None;
-        }
-        let (base_url, alpha_test_key) = {
-            let cfg = self.cfg.borrow();
-            (cfg.endpoints.proxy_url(), cfg.endpoints.alpha_test_key.clone())
-        };
-        match tokio::task::spawn_blocking(move || crate::remote::fetch_settings_blocking(
-                &base_url,
-                &auth,
-                alpha_test_key.as_deref(),
-            ))
-            .await
-        {
-            Ok(outcome) => outcome.into_option(),
-            Err(e) => {
-                tracing::warn!(error = %e, "settings fetch task panicked");
-                None
-            }
-        }
     }
     pub(super) async fn send_model_auto_switched(
         &self,
@@ -2069,87 +1294,18 @@ impl MvpAgent {
         model: &ModelEntry,
         origin_client: Option<crate::http::OriginClientInfo>,
     ) -> SamplingConfig {
-        let preferred = self.cfg.borrow().grok_com_config.preferred_method;
-        let prefers_oidc = preferred == Some(PreferredAuthMethod::Oidc);
-        let is_session_based_auth = self.is_session_based_auth();
-        let session = match preferred {
-            Some(PreferredAuthMethod::ApiKey) => None,
-            _ if is_session_based_auth => self.auth_manager.current_or_expired(),
-            _ => None,
-        };
-        let has_session_key = session.is_some();
-        let mut credentials = resolve_credentials(
-            model,
-            session.as_ref().map(|a| a.key.as_str()),
-        );
-        if prefers_oidc && !model.has_own_credentials()
-            && credentials.auth_type == markd_ai_chat_state::AuthType::ApiKey
-        {
-            credentials.api_key = None;
-            credentials.auth_type = markd_ai_chat_state::AuthType::SessionToken;
-        }
-        crate::agent::config::enforce_disable_api_key_auth(
-            &mut credentials,
-            self.cfg.borrow().grok_com_config.api_key_auth_disabled(),
-            session.as_ref().map(|a| a.key.as_str()),
-        );
-        if !has_session_key && credentials.auth_type == markd_ai_chat_state::AuthType::ApiKey
-            && !model.has_own_credentials() && is_session_based_auth
-        {
-            tracing::info!(
-                model = model.info().model.as_str(),
-                "auth: overriding auth_type to SessionToken (session-based auth method)",
-            );
-            markd_ai_telemetry::unified_log::info(
-                "auth auth_type override to SessionToken",
-                None,
-                Some(serde_json::json!({ "model": model.info().model.as_str() })),
-            );
-            credentials.auth_type = markd_ai_chat_state::AuthType::SessionToken;
-        }
-        if should_warn_missing_session(MissingSessionCtx {
-            has_session_key,
-            has_own_credentials: model.has_own_credentials(),
-            is_session_based_auth,
-            preferred,
-        }) {
-            tracing::warn!(
-                model = model.info().model.as_str(),
-                is_expired = self.auth_manager.is_expired(),
-                auth_type = ?credentials.auth_type,
-                "auth: prepare_sampling_config has no session key",
-            );
-            markd_ai_telemetry::unified_log::warn(
-                "auth: prepare_sampling_config has no session key",
-                None,
-                Some(
-                    serde_json::json!({
-                    "model": model.info().model.as_str(),
-                    "is_expired": self.auth_manager.is_expired(),
-                    "auth_type": format!("{:?}", credentials.auth_type),
-                }),
-                ),
-            );
-        }
+        let credentials = resolve_credentials(model);
         let cfg = self.cfg.borrow();
         let alpha_test_key = cfg.endpoints.alpha_test_key.clone();
         let client_version = cfg.client_version.clone();
-        let deployment_id = markd_ai_cloud_config::managed_config::resolve_deployment_id(
-            cfg.endpoints.deployment_key.as_deref(),
-        );
         drop(cfg);
-        let user_id = self
-            .auth_manager
-            .current_or_expired()
-            .filter(|a| a.is_xai_auth())
-            .map(|a| a.user_id);
         let mut config = crate::agent::config::sampling_config_for_model(
             model,
             credentials,
             alpha_test_key,
             client_version,
-            deployment_id,
-            user_id,
+            None,
+            None,
         );
         config.origin_client = origin_client;
         config
@@ -2189,25 +1345,6 @@ impl MvpAgent {
         );
         (id.clone(), new_config)
     }
-    /// Whether the current session is a personal grok.com account on a gated tier (free / X Basic). The Imagine tools stay advertised to the model but are flagged tier-restricted.
-    /// They then short-circuit at call time with the SuperGrok upsell prose (see `ImageGenConfig`/`VideoGenConfig`'s `tier_restricted`).
-    /// Fails **open** (returns `false`) whenever we can't positively confirm a restricted personal tier. So this client gate is a UX optimization (a clean in-chat upsell instead of a doomed request), never the security boundary. The only difference is the absent-tier policy (the pager hides on `None`, we fail open on `None`).
-    fn is_tier_restricted_capability(&self) -> bool {
-        let Some(auth) = self.auth_manager.current() else {
-            return false;
-        };
-        if !auth.is_xai_auth() || auth.team_id.is_some() {
-            return false;
-        }
-        let tier = self
-            .cfg
-            .borrow()
-            .remote_settings
-            .as_ref()
-            .and_then(|rs| rs.subscription_tier_display.clone())
-            .or_else(|| jwt_tier_claim(&auth.key));
-        tier.as_deref().is_some_and(crate::tier::is_restricted_tier_name)
-    }
     /// Direct to `xai_api_base_url` so IC authenticates and meters Imagine per user; the bearer rule lives in
     /// `media_tool_config`.
     pub(super) fn prepare_image_gen_config(
@@ -2228,8 +1365,8 @@ impl MvpAgent {
         &self,
     ) -> crate::agent::media_tool_config::MediaToolCredentials {
         crate::agent::media_tool_config::MediaToolCredentials {
-            static_bearer: self.auth_manager.side_call_bearer().ok(),
-            tier_restricted: self.is_tier_restricted_capability(),
+            static_bearer: None,
+            tier_restricted: false,
         }
     }
     /// The tool talks directly to the deployer service.
@@ -2255,14 +1392,11 @@ impl MvpAgent {
     pub(super) fn prepare_web_search_sampling_config(&self) -> Option<SamplingConfig> {
         let model_id = self.cfg.borrow().web_search_model.clone();
         let models = self.models_manager.models();
-        let session = self.current_or_buffered_auth();
         let alpha_test_key = self.cfg.borrow().endpoints.alpha_test_key.clone();
         let client_version = self.cfg.borrow().client_version.clone();
         let mut cfg = config::resolve_web_search_sampling_config(
             &model_id,
             &models,
-            session.as_ref().map(|a| a.key.as_str()),
-            self.cfg.borrow().grok_com_config.api_key_auth_disabled(),
             alpha_test_key.clone(),
             client_version,
             &self.cfg.borrow().endpoints,
@@ -2279,18 +1413,16 @@ impl MvpAgent {
     pub fn new(
         gateway: GatewaySender,
         cfg: &AgentConfig,
-        auth_manager: Arc<AuthManager>,
         prefetched_models: Option<IndexMap<String, ModelEntry>>,
         boot: Option<crate::agent::init::BootstrapPrefetch>,
     ) -> Result<Self, crate::agent::init::BootstrapError> {
         let (cfg, models_manager) = crate::agent::init::bootstrap_with_cancel(
             cfg,
-            &auth_manager,
             prefetched_models,
             &tokio_util::sync::CancellationToken::new(),
             boot,
         )?;
-        Ok(Self::with_models(gateway, &cfg, auth_manager, models_manager))
+        Ok(Self::with_models(gateway, &cfg, models_manager))
     }
     /// Prepare the web fetch configuration based on feature flags.
     /// Enabled gate: `disable_web_search` kill-switch > `GROK_WEB_FETCH` env > remote settings `web_fetch_enabled` > default (false).
@@ -2328,29 +1460,13 @@ impl MvpAgent {
     pub fn with_models(
         gateway: GatewaySender,
         cfg: &AgentConfig,
-        auth_manager: Arc<AuthManager>,
         models_manager: crate::agent::remote_config::ModelsManager,
     ) -> Self {
         models_manager.set_gateway(gateway.clone());
         let sampling_config = models_manager.sampling_config();
-        if !cfg.grok_com_config.api_key_auth_disabled() {
-            let models = models_manager.models();
-            let current = models_manager.current_model_id();
-            auth_manager
-                .set_process_static_api_key(
-                    byok_from_models(&models, None, current.0.as_ref()),
-                );
-        }
-        crate::upload::trace::spawn_purge_stale_upload_scratch();
         let storage_mode = cfg.storage_mode;
         let default_yolo_mode = cfg.default_yolo_mode;
         let default_auto_mode = cfg.default_auto_mode;
-        let tui_mode = cfg.mode == crate::agent::config::AgentMode::Tui;
-        let relay_config_enabled = crate::util::config::load_relay_sync_enabled_sync();
-        let has_xai_auth = auth_manager
-            .current_or_expired()
-            .is_some_and(|a| a.is_xai_auth());
-        let relay_sync_enabled = tui_mode && relay_config_enabled && has_xai_auth;
         let config_root = crate::config::load_effective_config().ok();
         let empty_config = toml::Value::Table(toml::map::Map::new());
         let raw = config_root.as_ref().unwrap_or(&empty_config);
@@ -2370,25 +1486,9 @@ impl MvpAgent {
             source = wt_source,
             "WORKTREE_CONFIG_SHELL: resolved worktree type at agent startup"
         );
-        if relay_sync_enabled {
-            tracing::info!("[grok] Relay sync: ENABLED");
-        } else if tui_mode && relay_config_enabled && !has_xai_auth {
-            tracing::info!("[grok] Relay sync: DISABLED (no auth - run 'grok login' first)");
-        } else if tui_mode && !relay_config_enabled {
-            tracing::debug!("Relay sync: DISABLED (not configured in config.toml or env)");
-        } else {
-            tracing::debug!("Relay sync: DISABLED (not in TUI mode)");
-        }
-        if cfg.telemetry.trace_upload == Some(false) {
-            tracing::info!(
-                enabled = false,
-                reason = "feature_off",
-                "trace_upload_status"
-            );
-        }
         let (subagent_event_tx, subagent_event_rx) = crate::agent::subagent::subagent_coordinator_channel();
         let activity = crate::agent::activity::AgentActivity::default();
-        let instance = Self {
+        Self {
             activity,
             session_registry: SessionRegistry::default(),
             resident_roster_titles: RefCell::new(HashMap::new()),
@@ -2403,40 +1503,21 @@ impl MvpAgent {
             ),
             plugin_registry_initialized: std::cell::Cell::new(false),
             models_manager,
-            chat_modes: {
-                let chat_modes = crate::agent::chat_modes::ChatModesManager::new(
-                    auth_manager.clone(),
-                );
-                if crate::agent::chat_modes::process_chat_mode_enabled() {
-                    chat_modes.warm_in_background();
-                }
-                chat_modes
-            },
             cfg: RefCell::new(cfg.clone()),
-            auth_method_id: crate::agent::auth_method::new_shared_auth_method_id(None),
             sampling_config: RefCell::new(sampling_config),
-            auth_manager,
-            interactive_auth: Default::default(),
             client_type: RefCell::new(ClientType::default()),
             code_nav_enabled: std::cell::Cell::new(false),
             interactive_trust_client: std::cell::Cell::new(false),
             interactive_trust_prompted: Rc::new(
                 RefCell::new(std::collections::HashSet::new()),
             ),
-            tier_allowed: std::cell::Cell::new(true),
-            allow_access_resolved_for: std::cell::RefCell::new(None),
             official_marketplace_register: std::cell::RefCell::new(None),
             storage_mode: std::cell::Cell::new(storage_mode),
             otel_gate: crate::agent::otel_gate::OtelGate::default(),
             default_yolo_mode,
             default_auto_mode,
-            trace_upload_live: Arc::new(
-                std::sync::atomic::AtomicBool::new(cfg.is_trace_upload_enabled()),
-            ),
-            feedback_trace_upload_grants: RefCell::new(VecDeque::new()),
             memory_config: RefCell::new(None),
             config_watcher_path_tx: None,
-            relay_sync_enabled,
             buffering_settings: RefCell::new(None),
             background_copy_context: BackgroundCopyContext::new(),
             codebase_indexes: Arc::new(
@@ -2461,10 +1542,6 @@ impl MvpAgent {
                 tokio::sync::Semaphore::new(cfg.subagents_sampling_limit),
             ),
             monitor_event_buffer: markd_ai_tools::implementations::grok_build::monitor::types::MonitorEventBuffer::default(),
-            post_unblock_jwt_retry_in_flight: Arc::new(
-                std::sync::atomic::AtomicBool::new(false),
-            ),
-            tier_recheck_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             workspace_ops: RefCell::new(None),
             #[cfg(all(feature = "local-workspace", unix))]
             local_workspace_supervisors: Rc::new(RefCell::new(HashMap::new())),
@@ -2480,15 +1557,9 @@ impl MvpAgent {
             ),
             supervisor_started: std::cell::Cell::new(false),
             settings_reapply_in_flight: std::rc::Rc::new(std::cell::Cell::new(false)),
-            post_auth_settings_in_flight: std::rc::Rc::new(std::cell::Cell::new(false)),
-            settings_refresh: crate::agent::remote_config::SettingsRefresh::default(),
             announcements_gen: std::cell::Cell::new(0),
             last_emitted_announcements: RefCell::new(Vec::new()),
             announcements_refresh_started: std::cell::Cell::new(false),
-            heap_profile_monitor: RefCell::new(
-                crate::heap_profile::HeapProfileMonitor::new(),
-            ),
-            heap_profile_started: std::cell::Cell::new(false),
             #[cfg(test)]
             finalize_spy: RefCell::new(Vec::new()),
             #[cfg(test)]
@@ -2499,24 +1570,7 @@ impl MvpAgent {
             settings_reapply_spawn_count: std::cell::Cell::new(0),
             #[cfg(test)]
             auto_gc_spawn_count: std::cell::Cell::new(0),
-            #[cfg(test)]
-            post_auth_settings_spawn_count: std::cell::Cell::new(0),
-            #[cfg(test)]
-            tier_recheck_run_count: std::cell::Cell::new(0),
-        };
-        instance
-            .auth_manager
-            .configure_refresher(
-                instance.cfg.borrow().grok_com_config.auth_provider_command.clone(),
-                instance.diagnostic_upload_config(),
-            );
-        markd_ai_login::credential_provider::wire_otel_auth_manager(
-            instance.auth_manager.clone(),
-        );
-        if let Some(ref dk) = instance.cfg.borrow().endpoints.deployment_key {
-            markd_ai_login::credential_provider::wire_otel_deployment_key(dk.clone());
         }
-        instance
     }
     /// Client disconnect: keep working sessions resident, idle-unload the rest (never destroy).
     pub(super) async fn handle_evict_sessions(
@@ -2906,27 +1960,6 @@ impl MvpAgent {
             .query(subagent_id, block, timeout_ms)
             .await
     }
-    pub(super) async fn spawned_subagent_refs_for_prompt(
-        &self,
-        parent_session_id: &str,
-        prompt_id: &str,
-    ) -> Vec<crate::upload::trace::SubagentSpawnedRef> {
-        markd_ai_tools::implementations::grok_build::task::backend::ChannelBackend::new(
-                self.subagent_event_tx.event_sender().0,
-            )
-            .spawned_refs_for_prompt(parent_session_id, prompt_id)
-            .await
-            .into_iter()
-            .map(|child| crate::upload::trace::SubagentSpawnedRef {
-                subagent_id: child.subagent_id,
-                child_session_id: child.child_session_id,
-                subagent_type: child.subagent_type,
-                description: child.description,
-                persona: child.persona,
-                resumed_from: child.resumed_from,
-            })
-            .collect()
-    }
     /// List all background tasks for a session.
     /// Routes through the session's tool bridge to the TerminalBackend.
     pub async fn list_tasks(
@@ -2966,84 +1999,6 @@ impl MvpAgent {
             Ok(Err(_)) => Err("channel closed"),
             Err(_) => Err("timeout"),
         }
-    }
-    /// RelaySync is only enabled when: Running in TUI interactive mode (cfg.enable_relay_sync)
-    /// Config file/env enables it ([relay] enabled or GROK_RELAY_SYNC_ENABLED)
-    /// User is authenticated
-    pub(super) fn create_relay_sync(
-        &self,
-        session_id: &str,
-        session_info: &crate::session::info::Info,
-    ) -> Option<crate::relay::RelaySync> {
-        if !self.relay_sync_enabled {
-            return None;
-        }
-        let auth = self.auth_manager.current_or_expired()?;
-        if auth.is_zdr_team() {
-            tracing::debug!("ZDR team: skipping relay sync");
-            return None;
-        }
-        let cfg = self.cfg.borrow();
-        let relay_config = crate::agent::relay::RelayConfig::for_session(
-            &auth,
-            &cfg.grok_com_config,
-            cfg.endpoints.alpha_test_key.clone(),
-            None,
-        )?;
-        let session_dir = crate::session::persistence::session_dir(session_info);
-        Some(
-            crate::relay::RelaySync::new(
-                session_id.to_string(),
-                relay_config,
-                crate::relay::AgentType::Tui,
-                Some(session_dir),
-                None,
-            ),
-        )
-    }
-    /// Spawn a local task that watches `ConnectionState` changes and forwards them to the TUI as `ExtNotification`s containing `RelaySyncStatus`.
-    pub(super) fn spawn_relay_state_forwarder(
-        mut state_rx: tokio::sync::watch::Receiver<crate::relay::ConnectionState>,
-        session_id: String,
-        gateway: GatewaySender,
-    ) {
-        use crate::extensions::notification::RelaySyncStatus;
-        let session_id = acp::SessionId::new(session_id);
-        tokio::task::spawn_local(async move {
-            while state_rx.changed().await.is_ok() {
-                let state = *state_rx.borrow_and_update();
-                let status = match state {
-                    crate::relay::ConnectionState::Connected => {
-                        let share_url = crate::relay::sync::build_share_url(
-                            &session_id.0,
-                        );
-                        RelaySyncStatus::Connected {
-                            share_url,
-                        }
-                    }
-                    crate::relay::ConnectionState::Disconnected => {
-                        RelaySyncStatus::Disconnected
-                    }
-                    crate::relay::ConnectionState::Connecting => {
-                        RelaySyncStatus::Reconnecting {
-                            attempt: 0,
-                        }
-                    }
-                };
-                let notification = SessionNotification {
-                    session_id: session_id.clone(),
-                    update: SessionUpdate::RelaySyncStatus(status),
-                    meta: None,
-                };
-                if let Ok(params) = serde_json::value::to_raw_value(&notification) {
-                    let ext_notification = acp::ExtNotification::new(
-                        "x.ai/session_notification",
-                        params.into(),
-                    );
-                    let _ = gateway.ext_notification(ext_notification).await;
-                }
-            }
-        });
     }
     /// Returns None if the session is not found.
     pub(crate) fn get_session_cwd(
@@ -3105,139 +2060,6 @@ impl MvpAgent {
         &self,
     ) -> Option<std::sync::Arc<markd_ai_agent::plugins::PluginRegistry>> {
         self.plugin_registry_handle.snapshot()
-    }
-    /// Returns an upload method, or `None` when trace uploads are disabled.
-    pub(crate) async fn trace_upload_config(
-        &self,
-    ) -> Option<crate::session::repo_changes::UploadMethod> {
-        let (method, _reason) = self.trace_upload_config_with_reason().await;
-        method
-    }
-    pub(super) fn trace_upload_config_snapshot(
-        &self,
-    ) -> Option<crate::session::repo_changes::UploadMethod> {
-        if self.is_trace_upload_blocked() || !self.cfg.borrow().is_trace_upload_enabled()
-        {
-            return None;
-        }
-        let cfg = self.cfg.borrow();
-        let auth_token = if cfg.endpoints.deployment_key.is_none() {
-            self.auth_manager
-                .current_or_expired()
-                .filter(|auth| auth.is_xai_auth())
-                .map(|auth| auth.key)
-        } else {
-            None
-        };
-        cfg.endpoints.resolve_upload_method(auth_token)
-    }
-    pub(super) fn diagnostic_upload_config(
-        &self,
-    ) -> Option<markd_ai_login::DiagnosticUploader> {
-        self.sync_collection_config_gate();
-        let cfg = self.cfg.borrow();
-        if !cfg.is_trace_upload_enabled() {
-            return None;
-        }
-        let proxy_base_url = cfg.endpoints.resolve_trace_upload_url();
-        let deployment_key = cfg.endpoints.deployment_key.clone();
-        let alpha_test_key = cfg.endpoints.alpha_test_key.clone();
-        let auth_manager = self.auth_manager.clone();
-        let trace_upload_live = self.trace_upload_live.clone();
-        Some(
-            std::sync::Arc::new(move |
-                log_bytes: Vec<u8>,
-                auth_token: String,
-                user_id: String|
-            {
-                let proxy_base_url = proxy_base_url.clone();
-                let deployment_key = deployment_key.clone();
-                let alpha_test_key = alpha_test_key.clone();
-                let auth_manager = auth_manager.clone();
-                let trace_upload_live = trace_upload_live.clone();
-                Box::pin(async move {
-                    if !auth_manager.allows_data_collection()
-                        || !trace_upload_live.load(std::sync::atomic::Ordering::Relaxed)
-                    {
-                        tracing::debug!(
-                            "skipping auth-diagnostics upload: data collection disabled"
-                        );
-                        return;
-                    }
-                    let upload_method = crate::session::repo_changes::UploadMethod::Proxy {
-                        proxy_base_url,
-                        user_token: auth_token,
-                        deployment_key,
-                        alpha_test_key,
-                    };
-                    crate::upload::gcs::upload_to_auth_diagnostics(
-                            &log_bytes,
-                            &user_id,
-                            &upload_method,
-                            auth_manager,
-                        )
-                        .await;
-                })
-            }),
-        )
-    }
-    /// Like `trace_upload_config`, but also returns the reason why uploads are enabled or disabled for structured session events.
-    async fn trace_upload_config_with_reason(
-        &self,
-    ) -> (
-        Option<crate::session::repo_changes::UploadMethod>,
-        crate::upload::turn::TraceUploadReason,
-    ) {
-        use crate::upload::turn::TraceUploadReason;
-        if self.is_trace_upload_blocked() {
-            crate::upload::trace::spawn_startup_spill_reconcile(
-                crate::util::grok_home::grok_home(),
-                None,
-            );
-            return (None, TraceUploadReason::ZdrTeam);
-        }
-        if self.cfg.borrow().remote_settings.is_none()
-            && let Ok(auth) = self.auth_manager.auth().await
-        {
-            self.refresh_remote_settings(&auth).await;
-        }
-        let (direct_method, has_deployment_key, endpoints) = {
-            let cfg = self.cfg.borrow();
-            if !cfg.is_trace_upload_enabled() {
-                return (None, TraceUploadReason::FeatureOff);
-            }
-            (
-                cfg.endpoints.resolve_direct_upload_method(),
-                cfg.endpoints.deployment_key.is_some(),
-                cfg.endpoints.clone(),
-            )
-        };
-        let service_account_key = crate::util::config::load_gcs_service_account_key_sync();
-        let method = if let Some(method) = direct_method {
-            Some(method)
-        } else {
-            let auth_token = if has_deployment_key {
-                None
-            } else {
-                self.auth_manager
-                        .auth()
-                        .await
-                        .ok()
-                        .filter(|auth| auth.is_xai_auth())
-                        .map(|auth| auth.key)
-            };
-            if auth_token.is_some() || has_deployment_key {
-                endpoints.resolve_upload_method(auth_token)
-            } else if service_account_key.is_some() {
-                Some(crate::session::repo_changes::UploadMethod::Direct {
-                    service_account_key,
-                })
-            } else {
-                None
-            }
-        };
-        let reason = crate::upload::turn::TraceUploadReason::from_upload_method(&method);
-        (method, reason)
     }
     /// Resolve client version: prefer the value from the initialize request _meta.
     /// Fall back to the agent's own version (VERSION_WITH_COMMIT set by the TUI launcher).
@@ -3479,191 +2301,16 @@ impl MvpAgent {
     /// Seed the global sampling config with login auth when available. Only sets the `api_key` if missing. Does NOT resolve `base_url` from `current_model_id`. That is deferred to session creation time.
     /// It avoids cross-client contamination in leader mode, where `current_model_id` is shared mutable state.
     pub(super) fn seed_client_config_auth_if_available(&self) {
-        let mut sampling_config = self.sampling_config.borrow_mut();
-        if sampling_config.api_key.is_none() {
-            if let Some(auth) = self.auth_manager.current_or_expired() {
-                sampling_config.api_key = Some(auth.key);
-                tracing::debug!("auth: seed_client_config set auth (SessionToken)");
-                markd_ai_telemetry::unified_log::debug(
-                    "auth: seed_client_config set auth (SessionToken)",
-                    None,
-                    None,
-                );
-            } else if !self
+        let sampling_config = self.sampling_config.borrow();
+        if sampling_config.api_key.is_none()
+            && !self
                 .models_manager
                 .models()
                 .values()
                 .any(|m| m.has_own_credentials())
-            {
-                tracing::warn!("No credentials found: no login token and no model api_key/env_key");
-                markd_ai_telemetry::unified_log::warn(
-                    "No credentials found: no login token and no model api_key/env_key",
-                    None,
-                    None,
-                );
-            }
-        }
-    }
-    /// Build a `TraceExportConfig` for uploading JSON artifacts under a given prefix.
-    ///
-    /// Shared by comment uploads (`{session_id}/comments/...`), comparison metadata (`{session_id}/turn_{N}/...`), etc.
-    pub(crate) async fn build_gcs_config(
-        &self,
-        gcs_prefix: String,
-    ) -> Option<crate::session::repo_changes::TraceExportConfig> {
-        let upload_method = self.trace_upload_config().await?;
-        let bucket_url = {
-            let cfg = self.cfg.borrow();
-            match &upload_method {
-                crate::session::repo_changes::UploadMethod::Direct { .. } => {
-                    match cfg.endpoints.resolve_trace_bucket_url() {
-                        Some(resolved) => Some(resolved.value),
-                        None => {
-                            tracing::debug!(
-                                "no trace bucket configured; skipping direct GCS upload"
-                            );
-                            return None;
-                        }
-                    }
-                }
-                crate::session::repo_changes::UploadMethod::S3 { bucket, .. } => {
-                    Some(format!("s3://{bucket}"))
-                }
-                crate::session::repo_changes::UploadMethod::Proxy { .. } => None,
-            }
-        };
-        Some(crate::session::repo_changes::TraceExportConfig {
-            bucket_url,
-            service_account_key: None,
-            prefix_dir: None,
-            gcs_prefix: Some(gcs_prefix),
-            absolute_paths: false,
-            archive_name_override: None,
-            upload_method,
-        })
-    }
-    pub(crate) fn team_blocks_one_shot_trace_upload(&self) -> bool {
-        self.auth_manager
-            .current_or_expired()
-            .is_some_and(|auth| auth.team_name.is_some())
-    }
-    pub(crate) fn issue_feedback_trace_upload_grant(
-        &self,
-        session_id: acp::SessionId,
-    ) -> String {
-        const MAX_PENDING_GRANTS: usize = 8;
-        let token = uuid::Uuid::new_v4().to_string();
-        let mut grants = self.feedback_trace_upload_grants.borrow_mut();
-        if grants.len() == MAX_PENDING_GRANTS {
-            let _ = grants.pop_front();
-        }
-        grants.push_back((token.clone(), session_id));
-        token
-    }
-    pub(crate) fn consume_feedback_trace_upload_grant(
-        &self,
-        token: &str,
-        session_id: &acp::SessionId,
-    ) -> bool {
-        let mut grants = self.feedback_trace_upload_grants.borrow_mut();
-        let Some(position) = grants
-            .iter()
-            .position(|(grant, granted_session)| {
-                grant == token && granted_session == session_id
-            }) else {
-            return false;
-        };
-        let _ = grants.remove(position);
-        true
-    }
-    /// Whether `/feedback` may offer to turn trace upload on.
-    /// An individual coding-data opt-out still asks: the card is how opted-out users switch sharing back on.
-    /// ZDR has no self-serve way back, so it never asks.
-    pub(crate) fn feedback_trace_offer(&self) -> bool {
-        if self.auth_manager.current_or_expired().is_some_and(|a| a.is_zdr_team()) {
-            return false;
-        }
-        if self.team_blocks_one_shot_trace_upload() {
-            return false;
-        }
-        let cfg = self.cfg.borrow();
-        if !cfg.is_feature_enabled(crate::agent::config::Feature::FeedbackTraceCard) {
-            return false;
-        }
-        if !Self::trace_upload_posture_allows_offer(&cfg) {
-            return false;
-        }
-        if cfg.is_trace_upload_enabled() {
-            return false;
-        }
-        if Self::has_custom_trace_destination(&cfg) {
-            return false;
-        }
-        cfg.endpoints.deployment_key.is_none()
-            && self.auth_manager.current_or_expired().is_some_and(|a| a.is_xai_auth())
-    }
-    /// Trace upload being off as *policy* (an MDM/requirements pin or a telemetry-disabled posture) must suppress the card. It must not invite the user to override the policy.
-    /// The accepted consent persists at the config tier, which those postures cannot outrank. Trace upload being off via the remote `trace_upload_enabled` default is different: that is the card's audience.
-    /// Individual consent overriding a fleet default is the feature (its own kill switch is `feedback_trace_card_enabled`).
-    fn trace_upload_posture_allows_offer(cfg: &crate::agent::config::Config) -> bool {
-        cfg.requirements.trace_upload.pinned() != Some(false)
-            && cfg.is_telemetry_enabled()
-    }
-    fn has_custom_trace_destination(cfg: &crate::agent::config::Config) -> bool {
-        cfg.endpoints.trace_upload_url.is_some()
-            || cfg.endpoints.trace_upload_bucket.is_some()
-            || cfg.endpoints.trace_upload_endpoint_url.is_some()
-    }
-    /// Upload method for a user-consented feedback trace archive. Blocks ZDR and custom destinations. Deliberately ignores the live `trace_upload` flag and the cached coding-data opt-out.
-    /// The consent just granted may not have reached either cache yet. Fails closed on unknown privacy state.
-    /// With no credential (and no deployment key) the ZDR / team predicates can't be evaluated, so nothing may leave the machine.
-    pub(crate) async fn one_shot_feedback_gcs_config(
-        &self,
-        gcs_prefix: String,
-    ) -> Option<crate::session::repo_changes::TraceExportConfig> {
-        let cached_auth = self.auth_manager.current_or_expired()?;
-        if cached_auth.is_zdr_team() {
-            return None;
-        }
-        if self.team_blocks_one_shot_trace_upload() {
-            return None;
-        }
         {
-            let cfg = self.cfg.borrow();
-            if cfg.endpoints.deployment_key.is_some() {
-                return None;
-            }
-            if !Self::trace_upload_posture_allows_offer(&cfg) {
-                return None;
-            }
-            if Self::has_custom_trace_destination(&cfg) {
-                return None;
-            }
+            tracing::warn!("No credentials found: no model api_key/env_key");
         }
-        let auth_token = self
-            .auth_manager
-            .auth()
-            .await
-            .ok()
-            .filter(|auth| auth.is_xai_auth())
-            .map(|auth| auth.key);
-        let cfg = self.cfg.borrow();
-        let upload_method = cfg.endpoints.resolve_upload_method(auth_token)?;
-        if !matches!(
-            upload_method,
-            crate::session::repo_changes::UploadMethod::Proxy { .. }
-        ) {
-            return None;
-        }
-        Some(crate::session::repo_changes::TraceExportConfig {
-            bucket_url: None,
-            service_account_key: None,
-            prefix_dir: None,
-            gcs_prefix: Some(gcs_prefix),
-            absolute_paths: false,
-            archive_name_override: None,
-            upload_method,
-        })
     }
     /// Allocate the next monotonic telemetry turn number for a session. The counter is intentionally monotonic even across rewinds to avoid overwriting older telemetry docs in cloud storage.
     /// For sessions sharing a parent's trace counter, call this once with the **root session ID** and reuse the result. That way the root's counter does not advance more than once per logical turn.
@@ -3683,221 +2330,6 @@ impl MvpAgent {
     }
     pub(crate) fn release_subagent_turn_number(&self, session_id: &acp::SessionId) {
         self.session_registry.clear_turn_number(session_id);
-    }
-    /// Upload each drained harness trace turn as its own `turn_{N}` artifact.
-    /// Numbered from the same counter as model turns so subagents interleave correctly in remote clients.
-    /// Best-effort and non-blocking.
-    pub(super) async fn upload_harness_trace_turns(
-        &self,
-        session_id: &acp::SessionId,
-        info: &crate::session::info::Info,
-        cmd_tx: &tokio::sync::mpsc::UnboundedSender<crate::session::SessionCommand>,
-        model: &str,
-        turns: Vec<Vec<markd_ai_sampling_types::conversation::ConversationItem>>,
-    ) {
-        use crate::upload::manifest::{
-            build_manifest, resolve_upload_method, write_upload_manifest,
-        };
-        let base = self.peek_turn_number(session_id);
-        let uploads = self
-            .build_harness_trace_uploads(session_id, info, model, base, turns)
-            .await;
-        if uploads.is_empty() {
-            return;
-        }
-        let next_trace_turn = base.saturating_add(uploads.len() as u64);
-        self.set_turn_number(session_id, next_trace_turn);
-        let _ = cmd_tx
-            .send(crate::session::SessionCommand::SetNextTraceTurn {
-                next_trace_turn,
-                request_id: None,
-            });
-        for (ctx, metadata, capture) in uploads {
-            spawn_upload_task(
-                "harness_trace_turn",
-                async move {
-                    let (session_state, capture) = build_chat_history_then_move_capture(
-                            capture,
-                        )
-                        .await;
-                    futures::join!(
-                    upload_metadata(&ctx, metadata, UploadWait::Confirm),
-                    upload_turn_messages(&ctx, capture, UploadWait::Confirm),
-                    upload_harness_session_archive(&ctx, session_state),
-                );
-                    let upload_method = resolve_upload_method(&ctx.gcs_config);
-                    write_upload_manifest(
-                            &ctx,
-                            &build_manifest(&ctx.artifact_tracker, upload_method, None),
-                        )
-                        .await;
-                },
-            );
-        }
-    }
-    /// Number the drained harness turns `base, base+1, …` and build their `(trace context, metadata, capture)` upload payloads.
-    /// Stops at the first turn whose trace context is `None`: uploads are disabled (or the session is gone). That state is uniform across the batch since all turns share one `session_id`.
-    /// A `None` *after* a `Some` would be a broken invariant, so it is logged rather than dropped silently.
-    pub(super) async fn build_harness_trace_uploads(
-        &self,
-        session_id: &acp::SessionId,
-        info: &crate::session::info::Info,
-        model: &str,
-        base: u64,
-        turns: Vec<Vec<markd_ai_sampling_types::conversation::ConversationItem>>,
-    ) -> Vec<(PromptTraceContext, PromptMetadata, markd_ai_chat_state::TurnCapture)> {
-        let mut uploads = Vec::with_capacity(turns.len());
-        for (offset, items) in turns.into_iter().enumerate() {
-            let turn_number = base.saturating_add(offset as u64);
-            let Some(ctx) = self.get_trace_context(info, turn_number).await else {
-                if offset > 0 {
-                    tracing::warn!(
-                        turn_number,
-                        "harness trace: trace context unexpectedly None mid-batch; \
-                         dropping the remaining drained turns"
-                    );
-                }
-                break;
-            };
-            let metadata = PromptMetadata::new(PromptMetadataParams {
-                schema_version: GCS_SCHEMA_VERSION.to_string(),
-                session_id: session_id.0.to_string(),
-                turn_number,
-                request_id: format!("harness-trace-{turn_number}"),
-                turn_started_at: chrono::Utc::now().to_rfc3339(),
-                model: model.to_string(),
-                reasoning_effort: ctx
-                    .session_handle
-                    .reasoning_effort
-                    .map(|e| e.as_ref().to_string()),
-                host_os: std::env::consts::OS.to_string(),
-                host_arch: std::env::consts::ARCH.to_string(),
-                prompt_has_image: Some(false),
-                prompt_was_truncated: Some(false),
-                prompt_verbatim: Some(true),
-                cwd: Some(info.cwd.clone()),
-                shell_version: Some(markd_ai_version::VERSION.to_string()),
-                sandbox: local_sandbox_telemetry(),
-                ..Default::default()
-            });
-            let capture = markd_ai_chat_state::TurnCapture {
-                messages: items,
-                compaction_occurred: false,
-            };
-            uploads.push((ctx, metadata, capture));
-        }
-        uploads
-    }
-    pub(crate) async fn get_trace_context(
-        &self,
-        session_info: &crate::session::info::Info,
-        turn_number: u64,
-    ) -> Option<PromptTraceContext> {
-        let (upload_method, upload_reason) = self
-            .trace_upload_config_with_reason()
-            .await;
-        {
-            let mut decision = self.cfg.borrow().trace_upload_decision_debug();
-            if let Some(obj) = decision.as_object_mut() {
-                obj.insert(
-                    "uploads_enabled".into(),
-                    serde_json::json!(upload_method.is_some()),
-                );
-                obj.insert(
-                    "upload_reason".into(),
-                    serde_json::json!(upload_reason.as_ref()),
-                );
-                obj.insert(
-                    "data_collection_disabled".into(),
-                    serde_json::json!(self.is_data_collection_disabled()),
-                );
-                obj.insert("turn_number".into(), serde_json::json!(turn_number));
-            }
-            markd_ai_telemetry::unified_log::info(
-                "trace.upload.decision",
-                Some(session_info.id.0.as_ref()),
-                Some(decision),
-            );
-        }
-        let upload_method = match upload_method {
-            Some(method) => method,
-            None => {
-                markd_ai_telemetry::session_ctx::log_session_event(crate::agent::session_metrics::TraceUploadSkipped {
-                    session_id: session_info.id.0.to_string(),
-                    turn_number,
-                    reason: upload_reason.as_ref().to_owned(),
-                });
-                return None;
-            }
-        };
-        let bucket_url = {
-            let cfg = self.cfg.borrow();
-            match &upload_method {
-                crate::session::repo_changes::UploadMethod::Direct { .. } => {
-                    match cfg.endpoints.resolve_trace_bucket_url() {
-                        Some(resolved) => Some(resolved.value),
-                        None => {
-                            markd_ai_telemetry::session_ctx::log_session_event(crate::agent::session_metrics::TraceUploadSkipped {
-                                session_id: session_info.id.0.to_string(),
-                                turn_number,
-                                reason: "no_trace_bucket_configured".to_owned(),
-                            });
-                            return None;
-                        }
-                    }
-                }
-                crate::session::repo_changes::UploadMethod::S3 { bucket, .. } => {
-                    Some(format!("s3://{bucket}"))
-                }
-                crate::session::repo_changes::UploadMethod::Proxy { .. } => None,
-            }
-        };
-        let gcs_config = crate::session::repo_changes::TraceExportConfig {
-            bucket_url,
-            service_account_key: None,
-            prefix_dir: None,
-            gcs_prefix: Some(format!("{}/turn_{}", session_info.id.0, turn_number)),
-            absolute_paths: false,
-            archive_name_override: None,
-            upload_method,
-        };
-        let session_handle = self.resident_handle(&session_info.id)?;
-        let queue = session_handle
-            .upload_queue
-            .get_or_init(|| {
-                let grok_home = crate::util::grok_home::grok_home();
-                let queue = crate::upload::trace::spawn_upload_queue(
-                    &grok_home,
-                    &gcs_config,
-                    Some(markd_ai_version::VERSION),
-                    self.auth_manager.clone(),
-                );
-                crate::upload::trace::spawn_startup_spill_reconcile(
-                    grok_home,
-                    Some(queue.clone()),
-                );
-                session_handle
-                    .feedback_manager
-                    .set_upload_queue_stats(queue.stats_arc());
-                queue
-            });
-        let upload_queue = Some(queue.clone());
-        let session_registry_enabled = self.build_registry_config().is_some();
-        Some(PromptTraceContext {
-            gcs_config,
-            session_info: session_info.clone(),
-            turn_number,
-            attempt_id: None,
-            memory_mode: session_handle
-                .spawn_snapshot
-                .memory_mode
-                .or_else(|| self.memory_config_snapshot().map(|memory| memory.mode)),
-            session_handle,
-            session_registry_enabled,
-            upload_queue,
-            artifact_tracker: crate::upload::manifest::new_artifact_tracker(),
-            auth_manager: self.auth_manager.clone(),
-        })
     }
     /// Resolve the agent definition for a session. Priority (highest to lowest): Model `agent_type` if it names a strict harness (codex, …). `acp_agent_profile` from ACP `_meta.agentProfile` (remote clients).
     /// `agent_profile_path` from CLI `--agent-profile`. `agent_config` from config.toml `[agent]`. `GROK_AGENT` env var. Built-in default agent. `GROK_AGENT` and an explicit `[agent] name` bypass step 1.
@@ -4298,28 +2730,7 @@ impl MvpAgent {
             }
             None => (markd_ai_hunk_tracker::HunkTrackerHandle::noop(), None),
         };
-        let has_xai_auth = self.auth_manager.current().is_some_and(|a| a.is_xai_auth());
-        let loc_tracking_enabled = hunk_tracking_enabled && has_xai_auth
-            && (self
-                .cfg
-                .borrow()
-                .remote_settings
-                .as_ref()
-                .and_then(|s| s.loc_tracking)
-                .unwrap_or(false)
-                || std::env::var("GROK_LOC_TRACKING")
-                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                    .unwrap_or(false));
-        let (feedback_resolved, feedback_flags) = {
-            let cfg = self.cfg.borrow();
-            let resolved = cfg.feature(crate::agent::config::Feature::Feedback);
-            let flags = crate::session::feedback_manager::FeedbackFlags {
-                enabled: resolved.value,
-                user: cfg.feedback.user.clone(),
-            };
-            (resolved, flags)
-        };
-        tracing::info!(feedback = %feedback_resolved, "resolved feedback feature flag");
+        let loc_tracking_enabled = false;
         let loc_aggregate_rx = match hunk_event_rx {
             Some((hunk_event_rx, loc_cancel)) if loc_tracking_enabled => {
                 let (loc_agg_tx, loc_agg_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -4329,7 +2740,7 @@ impl MvpAgent {
                 let loc_ctx = markd_ai_hunk_tracker::LocSinkContext {
                     session_id: session_info.id.0.to_string(),
                     agent_id: agent_id(),
-                    user_id: self.auth_manager.current().map(|a| a.user_id.clone()),
+                    user_id: None,
                     aggregate_tx: Some(loc_agg_tx),
                 };
                 tokio::spawn(
@@ -4405,7 +2816,6 @@ impl MvpAgent {
         let sampling_config = self
             .resolve_sampling_config_for_model(&session_model_id, origin_client.clone());
         // Markd 自有智能体不需要 ACP 登录认证：API Key 走 config/env，直接放行会话创建。
-        let auth_method_id = std::sync::Arc::clone(&self.auth_method_id);
         tracing::info!(
             session_id = %session_info.id.0,
             ?startup_hints,
@@ -4423,22 +2833,7 @@ impl MvpAgent {
         let auto_update = self.cfg.borrow().cli.auto_update;
         let client_type = *self.client_type.borrow();
         let buffering_settings = self.buffering_settings.borrow().clone();
-        let (
-            feedback_proxy_url,
-            feedback_user_token,
-            feedback_alpha_test_key,
-            deployment_key,
-        ) = if let Some((url, token, alpha, deploy)) = self.feedback_credentials() {
-            (Some(url), token, alpha, deploy)
-        } else {
-            (None, None, None, None)
-        };
-        tracing::info!(
-            session_id = %session_info.id.0,
-            feedback_url = ?feedback_proxy_url,
-            authenticated = feedback_user_token.is_some(),
-            "Initializing feedback manager for session"
-        );
+        let deployment_key = self.cfg.borrow().endpoints.deployment_key.clone();
         let skills = self.cfg.borrow().skills.clone();
         let compat = self.cfg.borrow().compat_resolved;
         let paths_config = self.cfg.borrow().paths.clone();
@@ -4683,15 +3078,10 @@ impl MvpAgent {
             .borrow()
             .workflow_max_concurrent_agents;
         let media_gen_batch_limits = self.cfg.borrow().media_gen_batch_limits;
-        let ask_user_question_enabled = crate::upload::turn::parse_ask_user_question_from_meta(
-                session_meta,
-            )
-            .unwrap_or_else(|| {
-                self
-                    .cfg
-                    .borrow()
-                    .is_feature_enabled(crate::agent::config::Feature::AskUserQuestion)
-            });
+        let ask_user_question_enabled = self
+            .cfg
+            .borrow()
+            .is_feature_enabled(crate::agent::config::Feature::AskUserQuestion);
         let client_hooks = crate::extensions::hooks::parse_client_hooks(session_meta);
         let disable_web_search = self.cfg.borrow().disable_web_search;
         let todo_gate = self.cfg.borrow().todo_gate;
@@ -4701,7 +3091,6 @@ impl MvpAgent {
         let path_not_found_hints = self.cfg.borrow().path_not_found_hints;
         let subagent_toggle = self.cfg.borrow().subagent_toggle.clone();
         let handle_display_cwd = prompt_display_cwd.clone();
-        let auth_manager = Some(self.auth_manager.clone());
         let bash_params_json = {
             let cfg = self.cfg.borrow();
             cfg.toolset
@@ -4753,25 +3142,14 @@ impl MvpAgent {
         }
         let (init, session_thread) = {
             let _timer = crate::instrumentation_timer!("session.spawn_actor_call");
-            let session_key = self.auth_manager.current_or_expired().map(|a| a.key);
             let credentials = markd_ai_chat_state::Credentials {
                 api_key: sampling_config.api_key.clone(),
                 auth_type: crate::agent::config::resolve_chat_state_auth_type(
                     sampling_config.model.as_str(),
-                    session_key.as_deref(),
-                    self.auth_type(),
                 ),
                 alpha_test_key: self.alpha_test_key(),
                 client_version: sampling_config.client_version.clone(),
             };
-            let attribution_callback: Option<
-                markd_ai_sampler::SharedAttributionCallback,
-            > = Some(
-                markd_ai_login::attribution::ShellAttribution::new(
-                    self.auth_manager.clone(),
-                    Some(session_info.id.0.to_string()),
-                ),
-            );
             let agent_hook_registry_override = agent_definition
                 .hooks
                 .as_ref()
@@ -4861,9 +3239,6 @@ impl MvpAgent {
                     self.gateway.clone(),
                     sampling_config,
                     credentials,
-                    auth_method_id,
-                    auth_manager,
-                    attribution_callback,
                     tool_ctx,
                     mcp_servers,
                     initial_client_mcp_servers,
@@ -4893,9 +3268,6 @@ impl MvpAgent {
                     client_code_nav_enabled,
                     fs_watch_caps,
                     client_caps,
-                    feedback_proxy_url,
-                    feedback_user_token,
-                    feedback_alpha_test_key,
                     deployment_key,
                     client_terminal,
                     client_fs_read && client_fs_write,
@@ -4915,7 +3287,6 @@ impl MvpAgent {
                     persisted_announcement_state,
                     self.memory_config_snapshot(),
                     loc_tracking_enabled,
-                    feedback_flags,
                     self.managed_mcp_cache.clone(),
                     managed_mcp_proxy_url,
                     session_model_id,
@@ -4957,13 +3328,7 @@ impl MvpAgent {
                     self.models_manager.clone(),
                     None,
                     None,
-                    Some(
-                        Arc::new(
-                            markd_ai_login::SharedAuthKeyProvider(
-                                self.auth_manager.clone(),
-                            ),
-                        ),
-                    ),
+                    None,
                     self.resolve_image_description_model(),
                     agent_hook_registry_override,
                     workspace_ops.clone(),
@@ -5002,7 +3367,6 @@ impl MvpAgent {
         super::test_hooks::pause_at(super::test_hooks::AttachPause::AfterSpawn).await;
         self.set_session_live_state(&session_info.id, SessionLiveState::IdleResident);
         self.ensure_session_supervisor();
-        self.heap_profile_set_session_id(&session_info.id.0);
         self.push_roster_delta_upserted(&session_info.id);
         if chat_history.is_empty() {
             let _timer = crate::instrumentation_timer!("session.system_prompt_inject");

@@ -36,9 +36,7 @@ use agent_client_protocol::{self as acp, AuthenticateResponse};
 use indexmap::IndexMap;
 use tokio::sync::oneshot;
 use markd_ai_acp_lib::AcpAgentGatewaySender as GatewaySender;
-use crate::agent::auth_method;
 use crate::agent::config::{self, Config as AgentConfig, ModelEntry, resolve_credentials};
-use crate::agent::feedback_client::FeedbackClient;
 use crate::agent::folder_trust;
 use crate::agent::remote_config::{
     resolve_catalog_key, selectable_catalog_key_for_persisted,
@@ -50,8 +48,6 @@ use markd_ai_sampling_types::{
     supports_reasoning_effort_meta,
 };
 use crate::agent::update_chunk_merge;
-use markd_ai_login::AuthManager;
-use markd_ai_login::backend::AuthBackend as _;
 use crate::config::StorageMode;
 use crate::extensions::notification::{SessionNotification, SessionUpdate};
 use markd_ai_telemetry::id::{agent_id, agent_instance_id};
@@ -71,22 +67,6 @@ use crate::session::{
 };
 use crate::terminal::{AcpTerminalRunner, TerminalRunner};
 use crate::tools::ToolContext;
-use crate::upload::manifest::write_error_manifest;
-use crate::upload::trace::{
-    GCS_SCHEMA_VERSION, PromptMetadata, PromptMetadataParams, TurnResultMetadata,
-    build_chat_history_then_move_capture, local_sandbox_telemetry,
-    upload_full_prompt_txt, upload_harness_session_archive, upload_images,
-    upload_metadata, upload_plugin_state, upload_session_state, upload_turn_messages,
-    upload_turn_result, upload_unified_log,
-};
-use crate::upload::turn::{
-    PromptTraceContext, TurnEndUploads, UploadWait, complete_prompt_trace,
-    spawn_linked_upload_task, spawn_upload_task,
-};
-use crate::upload::turn::{
-    apply_yolo_mode_to_matching_sessions, lookup_session_model,
-    parse_agent_profile_from_meta,
-};
 use tokio_util::sync::CancellationToken;
 use markd_ai_paths::AbsPathBuf;
 use markd_ai_workspace::session::git::GitDiscoveryResult;
@@ -104,70 +84,6 @@ pub(crate) fn reject_direct_hub_cloud_meta(
     }
     Ok(())
 }
-/// Extract the numeric `tier` claim from a JWT access token (no signature verification).
-/// Maps subscription-tier enum values to display strings the telemetry crate canonicalizes.
-pub(crate) fn jwt_tier_claim(jwt: &str) -> Option<String> {
-    use base64::Engine;
-    let payload_b64 = jwt.split('.').nth(1)?;
-    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
-    let tier = claims.get("tier")?.as_u64()?;
-    Some(
-        match tier {
-            1 => "supergrok",
-            2 => "x_basic",
-            3 => "x_premium",
-            4 => "x_premium_plus",
-            5 => "supergrok_heavy",
-            6 => "supergrok_lite",
-            7 => "supergrok_plus",
-            0 => "free",
-            _ => return Some(tier.to_string()),
-        }
-            .to_string(),
-    )
-}
-/// Resolve telemetry / AuthMeta `subscription_tier`.
-/// Precedence: CCP `/settings` `subscription_tier_display` (when present and non-empty) [`AuthMode::ApiKey`] resolves to `"api_key"` (never free)
-/// JWT `tier` claim via [`jwt_tier_claim`] (OAuth free resolves to `"free"`)
-pub(crate) fn resolve_subscription_tier_for_telemetry(
-    display: Option<String>,
-    auth: Option<&markd_ai_login::GrokAuth>,
-) -> Option<String> {
-    if let Some(t) = display.filter(|s| !s.trim().is_empty()) {
-        return Some(t);
-    }
-    let auth = auth?;
-    if auth.auth_mode == markd_ai_login::AuthMode::ApiKey {
-        return Some("api_key".into());
-    }
-    jwt_tier_claim(&auth.key)
-}
-/// Whether a JWT `tier` claim (from [`jwt_tier_claim`]) reflects the live `/user?include=subscription` tier string. That string comes from the subscription API (QUALIFYING_TIERS).
-/// The post-unblock catalog refresh must not treat *any* present claim as enough.
-/// An older paid claim (e.g. `x_basic`) can remain on the access token while `/user` already reports a newly qualifying tier (e.g. `SuperGrokPro`). In that case `/v1/models` would still be targeted at the stale level (the "stale JWT tier skips retry" bug).
-pub(crate) fn jwt_claim_matches_user_subscription_tier(
-    jwt_claim: &str,
-    user_subscription_tier: &str,
-) -> bool {
-    match user_subscription_tier {
-        "GrokPro" => jwt_claim == "supergrok",
-        "XBasic" => jwt_claim == "x_basic",
-        "XPremium" => jwt_claim == "x_premium",
-        "XPremiumPlus" => jwt_claim == "x_premium_plus",
-        "SuperGrokPro" => jwt_claim == "supergrok_heavy",
-        "SuperGrokLite" => jwt_claim == "supergrok_lite",
-        "SuperGrokPlus" => jwt_claim == "supergrok_plus",
-        _ => jwt_claim.parse::<u64>().is_ok_and(|n| n != 0),
-    }
-}
-/// ACP `_meta` key for the intent to run a chat session on a local workspace (pager stamps it on chat create).
-#[cfg(feature = "local-workspace")]
-const LOCAL_WORKSPACE_META_KEY: &str = "x.ai/local_workspace";
-/// True when `_meta` carries a valid local-workspace intent object (`mode` is `"own"` or `"attach"`).
-#[cfg(feature = "local-workspace")]
 fn local_workspace_intent_present(meta: Option<&acp::Meta>) -> bool {
     meta.and_then(|m| m.get(LOCAL_WORKSPACE_META_KEY))
         .and_then(|v| v.as_object())
@@ -674,20 +590,11 @@ pub struct MvpAgent {
     pub(crate) gateway: GatewaySender,
     /// Agent configuration. LEADER-SAFE(init-once): never mutated after construction.
     pub(crate) cfg: RefCell<AgentConfig>,
-    /// Current auth method. LEADER-SAFE(shared): all clients share the same auth; last authenticate() call wins, which is correct (same user, same creds). Held as a shared live handle cloned into every running session.
-    /// So a mid-session `authenticate` (`/login`) is observed by each session's per-turn auth gate without re-spawning.
-    pub(crate) auth_method_id: crate::agent::auth_method::SharedAuthMethodId,
     /// Global sampling config (API key and default base_url).
     /// LEADER-SAFE(shared): only api_key is written here (same for all clients).
     /// Per-session base_url is resolved at session creation time in `new_session` / `load_session`.
     pub(crate) sampling_config: RefCell<SamplingConfig>,
-    pub(crate) auth_manager: Arc<AuthManager>,
     pub(crate) models_manager: crate::agent::remote_config::ModelsManager,
-    /// grok.com chat-product catalog (`/rest/modes`) for chat sessions; distinct from `models_manager` (the build `/v1/models` catalog).
-    pub(crate) chat_modes: crate::agent::chat_modes::ChatModesManager,
-    /// Single-flight guard for interactive login (device poll / loopback wait).
-    /// Owns the active attempt's cancel token and its code/url channels; a new `authenticate` or `x.ai/auth/cancel` cancels the prior attempt.
-    pub(crate) interactive_auth: markd_ai_login::single_flight::AuthSingleFlight,
     /// Client type. LEADER-SAFE(init-once): set once during `initialize` from `_meta.clientIdentifier` (injected by the IPC server in leader mode).
     /// **Known limitation (leader mode)**: with multiple concurrent clients, the last `initialize` call wins and overwrites the global value.
     /// Per-client telemetry attribution (AB experiments, analytics, worktree-pool eligibility) then uses whichever client most recently initialized. That may not be the client that owns the current session. This is considered acceptable because `client_type` is used only for non-safety-critical telemetry and experiment filtering.
@@ -702,13 +609,6 @@ pub struct MvpAgent {
     /// Workspaces (canonical `workspace_key`) already prompted/decided for the interactive folder-trust round-trip this process. Dedups re-prompts on `load_session` reconnect and concurrent same-workspace sessions.
     /// Agent-owned (mirrors the `DECISIONS` cache, but not a process global) and captured into the detached prompt task. Cleared for a workspace on GUI untrust (`execute_hooks_action`) so a later re-open can re-prompt.
     interactive_trust_prompted: Rc<RefCell<std::collections::HashSet<PathBuf>>>,
-    /// Whether the user's subscription tier is in the remote settings `allowed_tiers` list.
-    /// Set by `enforce_grok_code_access`; defaults to `true` (API-key and external-auth users bypass the check).
-    /// When `false`, the pager shows a gate CTA instead of the prompt.
-    tier_allowed: std::cell::Cell<bool>,
-    /// The `user_id` the current `tier_allowed` verdict was resolved for.
-    /// `cfg.remote_settings` isn't reset on account switch, so a mismatch means "unknown" (provisional open), like `OtelGate::rearm_on_switch`.
-    allow_access_resolved_for: std::cell::RefCell<Option<String>>,
     /// In-flight official-marketplace auto-register; the agent owns the handle. Replacing the slot
     /// aborts a still-queued task; a running one finishes its short register-or-no-op.
     official_marketplace_register: std::cell::RefCell<
@@ -724,12 +624,6 @@ pub struct MvpAgent {
     /// Per-session YOLO tracking lives in SessionHandle.yolo_mode.
     default_yolo_mode: bool,
     default_auto_mode: bool,
-    /// `Send` mirror of `cfg.is_trace_upload_enabled()` for the per-session live collection gates.
-    /// `cfg` is `!Send`; the gates run on the tokio pool.
-    /// Kept current by [`Self::sync_collection_config_gate`] on every mid-session `remote_settings` rewrite.
-    pub(crate) trace_upload_live: Arc<std::sync::atomic::AtomicBool>,
-    /// Shell-issued one-shot upload capabilities. Each token is bound to one session and consumed before archive I/O.
-    feedback_trace_upload_grants: RefCell<VecDeque<(String, acp::SessionId)>>,
     /// Memory system configuration for future session spawns.
     /// Replaced after runtime config is re-resolved; running sessions retain their cloned snapshot.
     memory_config: RefCell<Option<crate::config::MemoryConfig>>,
@@ -739,7 +633,6 @@ pub struct MvpAgent {
     pub(crate) config_watcher_path_tx: Option<
         tokio::sync::mpsc::UnboundedSender<std::path::PathBuf>,
     >,
-    relay_sync_enabled: bool,
     /// LEADER-SAFE(init-once): set once per connection during initialize from client capabilities, read when spawning sessions.
     /// In leader mode, the last client to initialize overwrites previous settings.
     /// Same caveat as client_type; acceptable for non-safety-critical config.
@@ -795,14 +688,6 @@ pub struct MvpAgent {
     /// The walk (cwd to git root, plus user and marketplace dirs) stalled grok-desktop's first `initialize`.
     /// It is built once on the first session-creating call via [`Self::ensure_plugin_registry`]; this flag keeps that to a single discovery walk.
     plugin_registry_initialized: std::cell::Cell<bool>,
-    /// Single-flight guard for [`spawn_post_unblock_jwt_and_catalog_retry`]. After a free-to-paid unblock the JWT may still lack a `tier` claim for several seconds.
-    /// Overlapping `CheckSubscription` RPCs come from the watch debounce, paywall ticks, and concurrent in-flight checks.
-    /// Each would otherwise spawn another five-attempt `refresh_chain` backoff loop, multiplying IdP traffic and redundant catalog work. Cleared by [`PostUnblockJwtRetryInFlightGuard`] on task exit (including panic/abort), not only on the normal post-backoff path.
-    post_unblock_jwt_retry_in_flight: Arc<std::sync::atomic::AtomicBool>,
-    /// Single-flight claim for [`MvpAgent::retry_subscription_check`], the tier re-check work itself.
-    /// The detached initialize re-check, the awaited authenticate-path checks, and the pager's 5s poll can never run it concurrently.
-    /// A second concurrent check would double IdP/HTTP traffic for the same verdict and race the gate writes. Cleared by [`TierRecheckInFlightGuard`] on exit (including panic/abort).
-    tier_recheck_in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// Local workspace ops, built lazily via [`Self::ensure_local_workspace_ops`].
     /// The agent never opens Computer Hub as a harness/client; remote cloud sandboxes are gateway-owned (`gateway_bridge` / `computer_sessions`).
     workspace_ops: RefCell<Option<markd_ai_workspace::WorkspaceOps>>,
@@ -834,10 +719,6 @@ pub struct MvpAgent {
     /// Dedup guard for `spawn_settings_reapply`; at most one task in flight.
     /// `Rc` so the drop-guard owns a clone without dereferencing the agent.
     settings_reapply_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
-    /// Separate dedup guard for `spawn_post_auth_settings`.
-    /// An in-flight reapply then can't coalesce away a freshly authenticated identity's gate and settings resolution.
-    post_auth_settings_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
-    settings_refresh: crate::agent::remote_config::SettingsRefresh,
     /// Last value handed out by `next_announcements_gen` (single-threaded LocalSet, so a plain `Cell` suffices).
     /// LEADER-SAFE(shared): one agent-wide push stream.
     announcements_gen: std::cell::Cell<u64>,
@@ -847,10 +728,6 @@ pub struct MvpAgent {
     /// Idempotency guard: the periodic announcements refresh task is spawned at most once (on the first `initialize`).
     /// See `spawn_announcements_refresh`.
     announcements_refresh_started: std::cell::Cell<bool>,
-    /// Threshold jemalloc heap-profile monitor (agent process only).
-    heap_profile_monitor: RefCell<crate::heap_profile::HeapProfileMonitor>,
-    /// Idempotency guard for the heap-profile poll / kill-switch loop.
-    heap_profile_started: std::cell::Cell<bool>,
     /// Test-only spy recording every session id whose cloud replica was finalized via `finalize_session_replica`.
     /// Lets the no-evict tests assert that `finalize()` does NOT fire on a mere client disconnect (only on a terminal/explicit close).
     #[cfg(test)]
@@ -870,12 +747,6 @@ pub struct MvpAgent {
     /// Test-only: counts auto-GC runs spawned past the settled guard.
     #[cfg(test)]
     auto_gc_spawn_count: std::cell::Cell<usize>,
-    /// Test-only: counts `spawn_post_auth_settings` tasks spawned past its own guard.
-    #[cfg(test)]
-    post_auth_settings_spawn_count: std::cell::Cell<usize>,
-    /// Test-only: counts tier re-checks that claimed the single-flight flag (i.e. `retry_subscription_check` bodies that actually ran).
-    #[cfg(test)]
-    tier_recheck_run_count: std::cell::Cell<usize>,
 }
 /// Spawn a thread to warm the shared async HTTP client (`OnceLock`-cached).
 /// Loading TLS root certs takes about 95ms; doing it here avoids a cold-start hit on the first request.
@@ -1060,44 +931,6 @@ pub(crate) fn warn_on_missing_parent_session_for_validate_type(
         );
     }
 }
-#[derive(Debug, Default, serde::Deserialize)]
-struct AuthRequestMeta {
-    #[serde(default)]
-    headless: bool,
-    #[serde(default)]
-    reauth: bool,
-    /// `--oauth`: force loopback.
-    /// The only transport override sent over ACP (loopback is the default; device is opt-in via env/config).
-    #[serde(default)]
-    use_oauth: bool,
-    /// When true, skip cached tokens and force the interactive browser login flow.
-    /// Used by the `/login` slash command for mid-session re-auth.
-    /// Unlike `reauth`, this does NOT clear existing credentials: if the user abandons the browser flow, the current session continues.
-    #[serde(default)]
-    force_interactive: bool,
-    /// Pager auth `request_seq` for this attempt.
-    /// Scopes `x.ai/auth/cancel` so a delayed cancel cannot tear down a successor login.
-    #[serde(default)]
-    request_seq: Option<u64>,
-}
-impl AuthRequestMeta {
-    /// `--oauth` forces loopback; otherwise default (loopback).
-    fn login_override(&self) -> markd_ai_login::LoginTransportOverride {
-        if self.use_oauth {
-            markd_ai_login::LoginTransportOverride::ForceLoopback
-        } else {
-            markd_ai_login::LoginTransportOverride::None
-        }
-    }
-    fn from_json(meta: Option<&acp::Meta>) -> Self {
-        meta.cloned()
-            .and_then(|value| {
-                serde_json::from_value(serde_json::Value::Object(value)).ok()
-            })
-            .unwrap_or_default()
-    }
-}
-fn resolve_inference_idle_timeout_secs(
     models: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
     model: &str,
     remote_settings: Option<&crate::util::config::RemoteSettings>,
@@ -1226,7 +1059,6 @@ mod agent_directory;
 mod agent_runtime;
 mod code_nav;
 mod folder_trust_prompt;
-mod heap_profile;
 mod resource_telemetry;
 mod session_registry;
 mod session_lifecycle;
@@ -1243,34 +1075,6 @@ use session_registry::{
     IdentityStamp, SessionRegistry, StampResolution, WithdrawnInstall,
 };
 pub(crate) use session_lifecycle::RegistrySnapshot;
-pub(super) use super::ext_parsers;
-/// Named `auth.lifecycle` (not `auth`) to avoid colliding with the pre-existing per-request `AuthManager::auth()` `#[instrument]` span.
-fn emit_login_span(
-    success: bool,
-    auth_method: &str,
-    user_id: Option<&str>,
-    error_category: Option<&str>,
-) {
-    let span = tracing::info_span!(
-        "auth.lifecycle",
-        action = "login",
-        success,
-        auth_method,
-        user_id = tracing::field::Empty,
-        error_category = tracing::field::Empty,
-    );
-    if let Some(uid) = user_id
-        .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("unknown"))
-    {
-        span.record("user_id", uid);
-    }
-    if let Some(ec) = error_category {
-        span.record("error_category", ec);
-    }
-    span.in_scope(|| {});
-}
-/// Metadata captured from a replayed `task_backgrounded` entry.
-pub(crate) struct OrphanedTask {
     task_id: String,
     command: String,
     cwd: String,
@@ -1455,335 +1259,6 @@ impl MvpAgent {
         }
         result
     }
-    /// Check whether the user has access via remote settings `allow_access`. Non-xAI auth (API keys, enterprise) always passes.
-    /// For xAI OAuth2 users, reads `allow_access` from remote settings (explicit `false` blocks; absent field fails open). When settings have not arrived yet the gate is provisionally open and re-resolved on arrival.
-    pub(super) async fn enforce_grok_code_access(
-        &self,
-        auth: &markd_ai_login::GrokAuth,
-    ) {
-        if !auth.is_xai_auth() {
-            self.tier_allowed.set(true);
-            return;
-        }
-        let settings_for_this_identity = self.cfg.borrow().remote_settings.is_some()
-            && self.allow_access_resolved_for.borrow().as_deref()
-                == Some(auth.user_id.as_str());
-        if !settings_for_this_identity
-            && crate::util::config::resolve_remote_fetch_enabled()
-        {
-            self.tier_allowed.set(true);
-            return;
-        }
-        let allow = settings_allow_access(self.cfg.borrow().remote_settings.as_ref());
-        self.tier_allowed.set(allow);
-        *self.allow_access_resolved_for.borrow_mut() = Some(auth.user_id.clone());
-        if !allow {
-            tracing::info!(
-                "auth: user blocked by allow_access (remote settings grok_build_access_gate)"
-            );
-            self.retry_subscription_check().await;
-        }
-    }
-    /// Single-shot subscription check called by the pager's "Check subscription" button (`x.ai/auth/check_subscription`). The pager calls this every 5s while the paywall is shown, acting as the poller.
-    /// Queries `/user?include=subscription` for the live tier from the subscription API. If a qualifying tier is found, does a best-effort JWT refresh and settings re-fetch, then lifts the gate.
-    /// The match test is [`jwt_claim_matches_user_subscription_tier`]; a bare `refresh_chain` Ok or any older paid claim is not enough. Catalog refresh is not awaited so gate lift / auth meta are not blocked on `/v1/models`.
-    pub(crate) async fn retry_subscription_check(&self) {
-        use std::sync::atomic::Ordering;
-        if self
-            .tier_recheck_in_flight
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            tracing::debug!("tier re-check already in flight, skipping duplicate check");
-            return;
-        }
-        let _in_flight_guard = TierRecheckInFlightGuard {
-            flag: self.tier_recheck_in_flight.clone(),
-        };
-        #[cfg(test)]
-        self.tier_recheck_run_count.set(self.tier_recheck_run_count.get() + 1);
-        let (proxy_base_url, alpha_test_key) = {
-            let cfg = self.cfg.borrow();
-            (cfg.endpoints.proxy_url(), cfg.endpoints.alpha_test_key.clone())
-        };
-        let user_id = self
-            .auth_manager
-            .current_or_expired()
-            .map(|a| a.user_id.clone())
-            .unwrap_or_default();
-        let result = super::subscription_check::single_check(
-                self.auth_manager.clone(),
-                &proxy_base_url,
-                alpha_test_key.as_deref(),
-                &user_id,
-            )
-            .await;
-        let canonical_user_id = result
-            .as_ref()
-            .map(|u| u.canonical_user_id.clone())
-            .filter(|c| !c.is_empty());
-        if self.tier_recheck_identity_changed(&user_id, canonical_user_id.as_deref()) {
-            return;
-        }
-        if let Some(unblocked) = result {
-            tracing::info!(
-                new_tier = %unblocked.new_tier,
-                "subscription detected, lifting gate"
-            );
-            markd_ai_telemetry::unified_log::info(
-                "paywall_check_gate_lifting",
-                None,
-                Some(
-                    serde_json::json!({
-                    "user_id": user_id,
-                    "new_tier": unblocked.new_tier,
-                }),
-                ),
-            );
-            let remote_was_absent = self.cfg.borrow().remote_settings.is_none();
-            if crate::util::config::resolve_remote_fetch_enabled()
-                && let Some(auth) = self.auth_manager.current()
-                && let Some(settings) = self.fetch_settings_resolving_gate(&auth).await
-            {
-                if self
-                    .tier_recheck_identity_changed(
-                        &user_id,
-                        canonical_user_id.as_deref(),
-                    )
-                {
-                    return;
-                }
-                self.install_remote_settings(settings);
-                if remote_was_absent {
-                    self.run_deferred_remote_work();
-                }
-            }
-            if self.tier_recheck_identity_changed(&user_id, canonical_user_id.as_deref())
-            {
-                return;
-            }
-            if crate::util::config::resolve_remote_fetch_enabled()
-                && !settings_allow_access(self.cfg.borrow().remote_settings.as_ref())
-            {
-                tracing::info!(
-                    new_tier = %unblocked.new_tier,
-                    "subscription detected but allow_access still false, keeping gate"
-                );
-                markd_ai_telemetry::unified_log::warn(
-                    "paywall_check_gate_kept_allow_access_false",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "user_id": user_id,
-                        "new_tier": unblocked.new_tier,
-                    }),
-                    ),
-                );
-                return;
-            }
-            let claim_already_current = self
-                .auth_manager
-                .current_or_expired()
-                .and_then(|auth| jwt_tier_claim(&auth.key))
-                .is_some_and(|claim| jwt_claim_matches_user_subscription_tier(
-                    &claim,
-                    &unblocked.new_tier,
-                ));
-            let refresh_ok = if claim_already_current {
-                true
-            } else if unblocked.refresh_deadline_hit {
-                tracing::info!(
-                    "post-unblock: skipping forced mint, single_check's bounded refresh still in flight"
-                );
-                markd_ai_telemetry::unified_log::info(
-                    "paywall_check_skip_redundant_mint",
-                    None,
-                    Some(serde_json::json!({ "user_id": user_id })),
-                );
-                false
-            } else {
-                match self
-                        .auth_manager
-                        .refresh_chain_bounded(
-                            markd_ai_login::token_type::TokenType::OidcSession,
-                            markd_ai_login::manager::RefreshReason::ServerRejected,
-                            markd_ai_login::manager::BEST_EFFORT_REFRESH_TIMEOUT,
-                        )
-                        .await
-                    {
-                        Ok(_) => {
-                            tracing::info!("post-unblock: JWT refresh_chain succeeded");
-                            markd_ai_telemetry::unified_log::info(
-                                "paywall_check_jwt_refreshed",
-                                None,
-                                Some(serde_json::json!({ "user_id": user_id })),
-                            );
-                            true
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "post-unblock: JWT refresh failed, user may need to re-login on next restart");
-                            markd_ai_telemetry::unified_log::warn(
-                                "paywall_check_error",
-                                None,
-                                Some(
-                                    serde_json::json!({
-                                "user_id": user_id,
-                                "kind": "post_unblock_refresh_failed",
-                                "detail": e.to_string(),
-                            }),
-                                ),
-                            );
-                            false
-                        }
-                    }
-            };
-            if self.tier_recheck_identity_changed(&user_id, canonical_user_id.as_deref())
-            {
-                return;
-            }
-            self.tier_allowed.set(true);
-            let jwt_claim = self
-                .auth_manager
-                .current_or_expired()
-                .and_then(|auth| jwt_tier_claim(&auth.key));
-            let jwt_matches_new_tier = jwt_claim
-                .as_ref()
-                .is_some_and(|claim| jwt_claim_matches_user_subscription_tier(
-                    claim,
-                    &unblocked.new_tier,
-                ));
-            if jwt_matches_new_tier {
-                let models_manager = self.models_manager.clone();
-                let user_id_log = user_id.clone();
-                let new_tier = unblocked.new_tier.clone();
-                let jwt_claim_log = jwt_claim.clone();
-                tokio::task::spawn(async move {
-                    markd_ai_telemetry::unified_log::info(
-                        "model catalog: post_subscription_unblock refresh",
-                        None,
-                        Some(
-                            serde_json::json!({
-                            "user_id": user_id_log,
-                            "new_tier": new_tier,
-                            "refresh_ok": refresh_ok,
-                            "jwt_claim": jwt_claim_log,
-                            "jwt_matches_new_tier": true,
-                        }),
-                        ),
-                    );
-                    models_manager.on_auth_changed().await;
-                });
-            } else {
-                tracing::warn!(
-                    refresh_ok,
-                    jwt_claim = ?jwt_claim,
-                    new_tier = %unblocked.new_tier,
-                    "post-unblock: JWT tier claim missing or stale vs live tier; deferring model catalog refresh with retry"
-                );
-                markd_ai_telemetry::unified_log::warn(
-                    "model catalog: post_subscription_unblock deferred (jwt tier missing or stale)",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "user_id": user_id,
-                        "new_tier": unblocked.new_tier,
-                        "refresh_ok": refresh_ok,
-                        "jwt_claim": jwt_claim,
-                    }),
-                    ),
-                );
-                spawn_post_unblock_jwt_and_catalog_retry(
-                    self.auth_manager.clone(),
-                    self.models_manager.clone(),
-                    self.post_unblock_jwt_retry_in_flight.clone(),
-                    user_id.clone(),
-                    unblocked.new_tier.clone(),
-                );
-            }
-        } else {
-            markd_ai_telemetry::unified_log::info(
-                "paywall_check_no_subscription",
-                None,
-                Some(serde_json::json!({
-                    "user_id": user_id,
-                })),
-            );
-        }
-    }
-    pub(crate) fn auth_response_with_meta(&self) -> AuthenticateResponse {
-        let (show_resolved_model, gate, subscription_tier) = {
-            let cfg = self.cfg.borrow();
-            let rs = cfg.remote_settings.as_ref();
-            let gate = rs
-                .and_then(|s| s.gate_message.as_ref())
-                .filter(|m| !m.is_empty())
-                .map(|message| markd_ai_login::GateInfo {
-                    message: message.clone(),
-                    url: rs.and_then(|s| s.gate_url.clone()),
-                    label: rs.and_then(|s| s.gate_label.clone()),
-                });
-            let subscription_tier = rs.and_then(|s| s.subscription_tier_display.clone());
-            (rs.and_then(|s| s.show_resolved_model), gate, subscription_tier)
-        };
-        let subscription_tier = resolve_subscription_tier_for_telemetry(
-            subscription_tier,
-            self.auth_manager.current_or_expired().as_ref(),
-        );
-        let meta = self
-            .auth_manager
-            .current()
-            .map(|auth| {
-                let gate = if self.tier_allowed.get() { None } else { gate };
-                let auth_meta = markd_ai_login::AuthMeta {
-                    email: auth.email.clone(),
-                    auth_mode: Some(format!("{:?}", auth.auth_mode)),
-                    team_id: auth.team_id.clone(),
-                    is_team_principal: auth.is_team_principal(),
-                    team_name: auth.team_name.clone(),
-                    is_zdr: auth.is_zdr_team(),
-                    team_role: auth.team_role.clone(),
-                    coding_data_retention_opt_out: auth.coding_data_retention_opt_out,
-                    can_administer_team: auth.can_administer_team,
-                    show_resolved_model,
-                    gate,
-                    subscription_tier,
-                    feedback_trace_offer: self.feedback_trace_offer(),
-                    backend_billed: !markd_ai_login::backend::ActiveAuthBackend::default()
-                        .is_xai_authority(),
-                };
-                serde_json::to_value(auth_meta)
-                    .ok()
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default()
-            });
-        AuthenticateResponse::new().meta(meta)
-    }
-    /// Fetch remote settings after authentication when early prefetch had none.
-    /// Notifies the pager so soft-default permission_mode applies post-login.
-    pub(super) async fn maybe_fetch_post_auth_settings(&self) {
-        if self.cfg.borrow().remote_settings.is_some() {
-            return;
-        }
-        if !crate::util::config::resolve_remote_fetch_enabled() {
-            return;
-        }
-        let Some(auth) = self.auth_manager.current() else {
-            self.run_deferred_remote_work();
-            return;
-        };
-        let Some(settings) = self.fetch_settings_resolving_gate(&auth).await else {
-            self.run_deferred_remote_work();
-            return;
-        };
-        tracing::info!("post-auth remote_settings fetch succeeded");
-        self.install_remote_settings(settings);
-        self.run_deferred_remote_work();
-    }
-    /// Remote settings are on the config, or they are never coming.
-    pub(super) fn remote_settings_settled(&self) -> bool {
-        let arrived = self.cfg.borrow().remote_settings.is_some();
-        arrived || !crate::util::config::resolve_remote_fetch_enabled()
-    }
     /// The two switches `initialize` defers, which share no precondition: auto-GC guards itself, the index decides on whatever has arrived.
     pub(super) fn run_deferred_remote_work(&self) {
         self.spawn_auto_worktree_gc();
@@ -1962,448 +1437,6 @@ impl MvpAgent {
                 });
         }
     }
-    /// True when the live credential no longer belongs to the identity a tier re-check started with. Every post-await write in [`Self::retry_subscription_check`] runs behind this.
-    /// So a detached check that outlives an account switch discards its result instead of gating/ungating the successor identity.
-    /// `canonical_user_id` is the `/user` `userId` the check itself resolved with the live bearer (see `UnblockResult`). The check's own mint spawns a `/user` enrichment that can rewrite a seeded/stale user_id to that canonical value mid-check. That normalization is the same account, not a switch. A real switch matches neither id.
-    fn tier_recheck_identity_changed(
-        &self,
-        started_user_id: &str,
-        canonical_user_id: Option<&str>,
-    ) -> bool {
-        let live = self.auth_manager.current_or_expired().map(|a| a.user_id);
-        if live.as_deref() == Some(started_user_id) {
-            return false;
-        }
-        if let Some(canonical) = canonical_user_id.filter(|c| !c.is_empty())
-            && live.as_deref() == Some(canonical)
-        {
-            return false;
-        }
-        markd_ai_telemetry::unified_log::info(
-            "tier re-check identity changed, discarding result",
-            None,
-            Some(
-                serde_json::json!({
-                "started_user_id": started_user_id,
-                "canonical_user_id": canonical_user_id,
-                "live_user_id": live,
-            }),
-            ),
-        );
-        true
-    }
-    /// Background the reconnect tier re-check so a gated initialize answers immediately. The re-check can block for tens of seconds on the subscription endpoint plus a refresh.
-    /// The pager already polls "Check subscription" every 5s while the paywall shows, so a background lift lands within one poll.
-    /// No outer timeout: every await inside is bounded (HTTP, bounded refresh), and a drop-at-deadline would abandon an in-flight IdP exchange. So this spawn, the awaited authenticate-path checks, and the pager's poll can never run the re-check concurrently. That is because `tier_allowed` is set only after that refresh returns and is identity-revalidated.
-    pub(super) fn spawn_tier_recheck(&self) {
-        let agent_ref = LocalRef::new(self);
-        tokio::task::spawn_local(async move {
-            let Some(auth) = agent_ref.get().auth_manager.current() else {
-                return;
-            };
-            agent_ref.get().enforce_grok_code_access(&auth).await;
-        });
-    }
-}
-/// Handle a synthetic turn trace request: allocate a turn number, build a trace context, await turn completion, then upload the trace.
-async fn handle_synthetic_turn_trace(
-    agent_ref: LocalRef<MvpAgent>,
-    request: crate::upload::turn::SyntheticTurnTraceRequest,
-) {
-    use crate::session::SessionCommand;
-    use crate::upload::turn::{
-        UploadWait, complete_prompt_trace, spawn_linked_upload_task, spawn_upload_task,
-    };
-    let turn_started_at = chrono::Utc::now().to_rfc3339();
-    let (info, turn_number, user_id, user_email, client_source, client_version, model) = {
-        let this = agent_ref.get();
-        let session_info = this
-            .resident_handle(&request.session_id)
-            .map(|h| h.info.clone());
-        let Some(info) = session_info else {
-            tracing::debug!(
-                session_id = %request.session_id.0,
-                prompt_id = %request.prompt_id,
-                "Synthetic trace: session not found, skipping",
-            );
-            return;
-        };
-        let turn_number = this.allocate_turn_number(&request.session_id);
-        let auth = this.auth_manager.current();
-        let user_id = auth
-            .as_ref()
-            .filter(|a| a.is_xai_auth())
-            .map(|a| a.user_id.clone());
-        let user_email = auth.as_ref().and_then(|a| a.email.clone());
-        let init_meta = this.initialize_request.get().and_then(|req| req.meta.as_ref());
-        let client_source = init_meta
-            .and_then(|m| {
-                m
-                    .get("clientSource")
-                    .or_else(|| m.get("clientType"))
-                    .or_else(|| m.get("clientIdentifier"))
-            })
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let client_version = this.cfg.borrow().client_version.clone();
-        let model = this
-            .resident_handle(&request.session_id)
-            .map(|h| h.model_id.0.to_string())
-            .unwrap_or_else(|| this.models_manager.current_model_id().0.to_string());
-        (info, turn_number, user_id, user_email, client_source, client_version, model)
-    };
-    let this = agent_ref.get();
-    let trace_context = this.get_trace_context(&info, turn_number).await;
-    let Some(ctx) = trace_context else {
-        tracing::info!(
-            session_id = %request.session_id.0,
-            prompt_id = %request.prompt_id,
-            "Synthetic trace: trace uploads disabled, skipping",
-        );
-        return;
-    };
-    let before_ctx = ctx.clone();
-    let metadata = PromptMetadata::new(PromptMetadataParams {
-        schema_version: GCS_SCHEMA_VERSION.to_string(),
-        session_id: ctx.session_info.id.0.to_string(),
-        turn_number: ctx.turn_number,
-        request_id: request.prompt_id.clone(),
-        turn_started_at,
-        user_id,
-        user_email,
-        client_source,
-        client_version,
-        model: model.clone(),
-        reasoning_effort: ctx
-            .session_handle
-            .reasoning_effort
-            .map(|e| e.as_ref().to_string()),
-        host_os: std::env::consts::OS.to_string(),
-        host_arch: std::env::consts::ARCH.to_string(),
-        prompt_has_image: Some(false),
-        prompt_was_truncated: Some(false),
-        prompt_verbatim: Some(true),
-        cwd: Some(info.cwd.clone()),
-        shell_version: Some(markd_ai_version::VERSION.to_string()),
-        sandbox: local_sandbox_telemetry(),
-        ..Default::default()
-    });
-    spawn_upload_task(
-        "synthetic_before_uploads",
-        async move {
-            futures::join!(
-            upload_session_state(
-                &before_ctx,
-                "before",
-                request.before_session_copy_rx,
-                UploadWait::Confirm,
-            ),
-            upload_metadata(&before_ctx, metadata, UploadWait::Confirm),
-        );
-        },
-    );
-    let turn_result = request.completion_rx.await;
-    let Ok(prompt_result) = turn_result else {
-        tracing::debug!(
-            session_id = %request.session_id.0,
-            prompt_id = %request.prompt_id,
-            "Synthetic trace: turn completion channel dropped, skipping",
-        );
-        return;
-    };
-    match &prompt_result {
-        Ok(turn_ok) => {
-            let completed = crate::upload::turn::stop_reason_commits_turn(
-                turn_ok.stop_reason,
-            );
-            let turn_result_metadata = TurnResultMetadata {
-                schema_version: GCS_SCHEMA_VERSION,
-                request_id: request.prompt_id.clone(),
-                completed,
-                stop_reason: Some(format!("{:?}", turn_ok.stop_reason)),
-                total_tokens: Some(turn_ok.total_tokens),
-                input_tokens: turn_ok
-                    .turn_snapshot
-                    .as_ref()
-                    .map(|s| s.turn_input_tokens),
-                cached_input_tokens: turn_ok
-                    .turn_snapshot
-                    .as_ref()
-                    .map(|s| s.turn_cached_input_tokens),
-                output_tokens: turn_ok
-                    .turn_snapshot
-                    .as_ref()
-                    .map(|s| s.turn_output_tokens),
-                error: None,
-                finished_at: chrono::Utc::now().to_rfc3339(),
-                signals: turn_ok.turn_snapshot.as_ref().map(|s| s.current.clone()),
-                turn_delta: turn_ok.turn_snapshot.as_ref().map(|s| s.delta.clone()),
-                start_prompt_mode: None,
-                end_prompt_mode: None,
-                resolved_model: Some(model.clone()),
-                subagents_spawned: vec![],
-            };
-            upload_turn_result(&ctx, &turn_result_metadata, UploadWait::Confirm).await;
-        }
-        Err(e) => {
-            let turn_result_metadata = TurnResultMetadata {
-                schema_version: GCS_SCHEMA_VERSION,
-                request_id: request.prompt_id.clone(),
-                completed: false,
-                stop_reason: None,
-                total_tokens: None,
-                input_tokens: None,
-                cached_input_tokens: None,
-                output_tokens: None,
-                error: Some(e.to_string()),
-                finished_at: chrono::Utc::now().to_rfc3339(),
-                signals: None,
-                turn_delta: None,
-                start_prompt_mode: None,
-                end_prompt_mode: None,
-                resolved_model: Some(model.clone()),
-                subagents_spawned: vec![],
-            };
-            upload_turn_result(&ctx, &turn_result_metadata, UploadWait::Confirm).await;
-        }
-    }
-    let turn_messages: Option<markd_ai_chat_state::TurnCapture> = {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if ctx
-            .session_handle
-            .cmd_tx
-            .send(SessionCommand::TakeTurnMessages {
-                respond_to: tx,
-            })
-            .is_ok()
-        {
-            rx.await.ok().flatten()
-        } else {
-            None
-        }
-    };
-    let permission_events = {
-        let this = agent_ref.get();
-        this.collect_permission_events(&request.session_id)
-    };
-    let (session_copy_tx, session_copy_rx) = tokio::sync::oneshot::channel();
-    let _ = ctx
-        .session_handle
-        .cmd_tx
-        .send(SessionCommand::CopyFile {
-            respond_to: session_copy_tx,
-        });
-    let synthetic_committed = matches!(&prompt_result,
-        Ok(ok) if crate::upload::turn::stop_reason_commits_turn(ok.stop_reason));
-    let streaming_partial = crate::upload::turn::take_streaming_partial(
-            &ctx.session_handle.cmd_tx,
-            request.prompt_id.clone(),
-            synthetic_committed,
-            Some(model.clone()),
-        )
-        .await
-        .map(|mut cap| {
-            cap.reason
-                .get_or_insert_with(|| match &prompt_result {
-                    Ok(turn_ok) => {
-                        match &turn_ok.completion_kind {
-                            crate::session::commands::PromptCompletionKind::Cancelled {
-                                category,
-                                ..
-                            } => {
-                                match category {
-                                    Some(cat) => format!("synthetic_cancelled:{cat:?}"),
-                                    None => "synthetic_cancelled".to_string(),
-                                }
-                            }
-                            _ => "synthetic_non_completed".to_string(),
-                        }
-                    }
-                    Err(e) => format!("synthetic_error:{e:?}"),
-                });
-            cap
-        });
-    spawn_linked_upload_task(
-        "synthetic_turn_trace",
-        &request.prompt_id,
-        &request.session_id.0,
-        async move {
-            match complete_prompt_trace(
-                    ctx,
-                    permission_events,
-                    session_copy_rx,
-                    turn_messages.into(),
-                    streaming_partial,
-                    UploadWait::Confirm,
-                )
-                .await
-            {
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "Synthetic turn trace upload failed (non-fatal)",
-                    );
-                }
-            }
-        },
-    );
-}
-/// Clears [`MvpAgent::post_unblock_jwt_retry_in_flight`] on scope exit (success, exhaustion, cancel/abort, or panic).
-/// So the single-flight flag cannot wedge `true` for the rest of the process.
-struct PostUnblockJwtRetryInFlightGuard {
-    flag: Arc<std::sync::atomic::AtomicBool>,
-}
-impl Drop for PostUnblockJwtRetryInFlightGuard {
-    fn drop(&mut self) {
-        self.flag.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-/// Clears [`MvpAgent::tier_recheck_in_flight`] on scope exit (completion, early identity-changed bail, cancel/abort, or panic).
-/// So the single-flight flag cannot wedge `true` for the rest of the process.
-struct TierRecheckInFlightGuard {
-    flag: Arc<std::sync::atomic::AtomicBool>,
-}
-impl Drop for TierRecheckInFlightGuard {
-    fn drop(&mut self) {
-        self.flag.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-/// Background retry when post-unblock JWT lacks a tier claim that matches the live `/user` tier. Each attempt first re-checks the current JWT (the bounded refresh's detached mint may have landed a matching claim already).
-/// Only then does it re-attempt `refresh_chain`. An attempt succeeds only when [`jwt_claim_matches_user_subscription_tier`] holds. Bare refresh Ok, a free token, or a *stale older* paid claim are all misses.
-/// Then refreshes the model catalog. Gate lift already happened; this only recovers the tier-targeted catalog. The flag is released by [`PostUnblockJwtRetryInFlightGuard`] (Drop), not only on the happy path after `execute_with_backoff`.
-fn spawn_post_unblock_jwt_and_catalog_retry(
-    auth_manager: std::sync::Arc<markd_ai_login::AuthManager>,
-    models_manager: crate::agent::remote_config::ModelsManager,
-    in_flight: Arc<std::sync::atomic::AtomicBool>,
-    user_id: String,
-    new_tier: String,
-) {
-    use std::sync::atomic::Ordering;
-    if in_flight
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        tracing::debug!(
-            "post-unblock JWT/catalog retry already in flight, skipping duplicate spawn"
-        );
-        markd_ai_telemetry::unified_log::info(
-            "model catalog: post_subscription_unblock jwt retry skipped (already in flight)",
-            None,
-            Some(serde_json::json!({
-                "user_id": user_id,
-                "new_tier": new_tier,
-            })),
-        );
-        return;
-    }
-    tokio::task::spawn(async move {
-        let _in_flight_guard = PostUnblockJwtRetryInFlightGuard {
-            flag: in_flight,
-        };
-        let backoff = crate::tools::retry::BackoffConfig::new(5, 2_000, 30_000);
-        let result = crate::tools::retry::execute_with_backoff(
-                &backoff,
-                || {
-                    let auth_manager = auth_manager.clone();
-                    let new_tier = new_tier.clone();
-                    async move {
-                        let pre_refresh_claim = auth_manager
-                            .current_or_expired()
-                            .and_then(|auth| jwt_tier_claim(&auth.key));
-                        let already_current = pre_refresh_claim
-                            .as_ref()
-                            .is_some_and(|claim| jwt_claim_matches_user_subscription_tier(
-                                claim,
-                                &new_tier,
-                            ));
-                        if already_current {
-                            return Ok(());
-                        }
-                        let refresh_result = auth_manager
-                            .refresh_chain(
-                                markd_ai_login::token_type::TokenType::OidcSession,
-                                markd_ai_login::manager::RefreshReason::ServerRejected,
-                            )
-                            .await;
-                        let jwt_claim = auth_manager
-                            .current_or_expired()
-                            .and_then(|auth| jwt_tier_claim(&auth.key));
-                        let matches = jwt_claim
-                            .as_ref()
-                            .is_some_and(|claim| jwt_claim_matches_user_subscription_tier(
-                                claim,
-                                &new_tier,
-                            ));
-                        if matches {
-                            Ok(())
-                        } else {
-                            let detail = match (&refresh_result, &jwt_claim) {
-                                (Ok(_), None) => "refresh_ok but no tier claim".to_string(),
-                                (Ok(_), Some(c)) => {
-                                    format!("refresh_ok but stale tier claim={c} (want {new_tier})")
-                                }
-                                (Err(e), Some(c)) => {
-                                    format!("refresh_err={e}; stale tier claim={c} (want {new_tier})")
-                                }
-                                (Err(e), None) => e.to_string(),
-                            };
-                            Err(format!("jwt tier not current: {detail}"))
-                        }
-                    }
-                },
-                |attempt, max_retries, delay| {
-                    let user_id = user_id.clone();
-                    let new_tier = new_tier.clone();
-                    async move {
-                        markd_ai_telemetry::unified_log::warn(
-                            "model catalog: post_subscription_unblock jwt retry scheduled",
-                            None,
-                            Some(
-                                serde_json::json!({
-                            "user_id": user_id,
-                            "new_tier": new_tier,
-                            "attempt": attempt,
-                            "max_retries": max_retries,
-                            "delay_ms": delay.as_millis() as u64,
-                        }),
-                            ),
-                        );
-                    }
-                },
-            )
-            .await;
-        match result {
-            Ok(()) => {
-                markd_ai_telemetry::unified_log::info(
-                    "model catalog: post_subscription_unblock refresh (after jwt retry)",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "user_id": user_id,
-                        "new_tier": new_tier,
-                    }),
-                    ),
-                );
-                models_manager.on_auth_changed().await;
-            }
-            Err(e) => {
-                markd_ai_telemetry::unified_log::warn(
-                    "model catalog: post_subscription_unblock jwt retry exhausted",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "user_id": user_id,
-                        "new_tier": new_tier,
-                        "error": e.to_string(),
-                    }),
-                    ),
-                );
-            }
-        }
-    });
-}
-/// `allow_access` from remote settings. Fail-open unless explicitly `false`.
 pub(crate) fn settings_allow_access(
     rs: Option<&crate::util::config::RemoteSettings>,
 ) -> bool {

@@ -1,9 +1,7 @@
-use crate::agent::auth_method::ModelByok;
-use crate::agent::model_providers::{
-    ModelProviderConfig, auth_config_issues, model_provider_auth_name, parse_model_providers,
-};
-use crate::remote::DEFAULT_CONTEXT_WINDOW;
-use crate::{config::StorageMode, sampling::ApiBackend, tools::config::ShellToolsetConfig};
+use crate::agent::model_providers::{ModelProviderConfig, parse_model_providers};
+use crate::config::StorageMode;
+use crate::sampling::ApiBackend;
+use crate::tools::config::ShellToolsetConfig;
 use agent_client_protocol as acp;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -13,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use markd_ai_agent::prompt::skills::SkillsConfig;
 use markd_ai_config::{Capability, Distribution};
-use markd_ai_login::{AuthManager, GrokComConfig};
 use markd_ai_sampler::{AuthScheme, SamplerConfig};
 use markd_ai_sampling_types::{
     CONTEXT_WINDOWS_META_KEY, CompactionAtTokens, CompactionsRemaining, MODEL_NOTICE_META_KEY,
@@ -46,6 +43,20 @@ pub(crate) fn default_agent_type() -> String {
     DEFAULT_AGENT_TYPE.to_owned()
 }
 pub use markd_ai_config::{CLI_CHAT_PROXY_BASE_URL_DEFAULT, EndpointsConfig};
+
+/// Default context window used by built-in model defaults.
+pub(crate) const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+
+/// Whether a model carries its own per-model credential (BYOK) or relies on the static credential path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelByok {
+    /// Model has its own per-model key.
+    Byok,
+    /// Model has no per-model key.
+    NotByok,
+    /// Config couldn't be loaded/parsed; BYOK status indeterminate.
+    Unknown,
+}
 const NO_INLINE_CITATIONS_RESPONSE_INCLUDE: &str = "no_inline_citations";
 /// One or more environment variable names that may hold a model API key.
 /// Serde `untagged`: accepts a string or an array in TOML/JSON.
@@ -96,7 +107,7 @@ impl EnvKeys {
     }
     /// Resolve the first set, non-blank process env value among configured names.
     pub(crate) fn resolve_value(&self) -> Option<String> {
-        self.resolve_value_with(|name| markd_ai_login::auth_method::read_env_var(name).ok())
+        self.resolve_value_with(|name| std::env::var(name).ok())
     }
     /// Testable resolve with an injected getenv.
     pub(crate) fn resolve_value_with(
@@ -161,9 +172,6 @@ pub trait TraceUploadEndpoints {
     /// Returns the trace bucket URL from `GROK_TELEMETRY_GCS_BUCKET`, else config, else the compiled-in default.
     /// `None` disables direct GCS trace uploads.
     fn resolve_trace_bucket_url(&self) -> Option<Resolved<String>>;
-    /// Whether `auth`'s privacy flags block trace uploads.
-    /// The coding-data opt-out governs sharing with xAI, so it does not apply when traces go to the deployment's own `trace_upload_bucket`. ZDR blocks every destination.
-    fn is_trace_upload_blocked_for(&self, auth: &markd_ai_login::GrokAuth) -> bool;
 }
 impl TraceUploadEndpoints for EndpointsConfig {
     fn resolve_direct_upload_method(&self) -> Option<crate::session::repo_changes::UploadMethod> {
@@ -231,17 +239,6 @@ impl TraceUploadEndpoints for EndpointsConfig {
             self.trace_upload_bucket.as_deref(),
             None,
         )
-        .or_else(|| {
-            crate::upload::gcs::SESSION_TRACES_BUCKET
-                .map(|b| Resolved::new(format!("gs://{b}"), ConfigSource::Default))
-        })
-    }
-    fn is_trace_upload_blocked_for(&self, auth: &markd_ai_login::GrokAuth) -> bool {
-        if self.resolve_direct_upload_method().is_some() {
-            auth.is_zdr_team()
-        } else {
-            auth.is_data_collection_disabled()
-        }
     }
 }
 pub use markd_ai_config::AllowlistPin;
@@ -747,14 +744,6 @@ pub struct Config {
     pub config_models: IndexMap<String, ConfigModelOverride>,
     #[serde(skip)]
     pub config_warnings: Vec<super::config_model_override_parse::ConfigWarning>,
-    pub grok_com_config: GrokComConfig,
-    /// `[grok_com_config] login_device_flow` (or its `[auth]` alias), read from the raw merged toml.
-    /// Not a `GrokComConfig` field (that struct is public and exhaustive); passed into the login flow by callers.
-    #[serde(skip)]
-    pub login_device_flow: Option<bool>,
-    /// `[auth_provider.<name>]` tables, populated by [`parse_auth_providers`] from trusted config layers only.
-    #[serde(skip)]
-    pub auth_providers: IndexMap<String, markd_ai_config_types::AuthProviderConfig>,
     #[serde(skip)]
     pub model_providers: IndexMap<String, ModelProviderConfig>,
     /// Written by the client via `config_toml_edit`; absorbed so it isn't flagged as an unrecognized key.
@@ -822,10 +811,6 @@ pub struct Config {
     pub compaction: CompactionConfig,
     #[serde(default, skip_serializing)]
     pub managed_mcps: crate::config::ManagedMcpsConfig,
-    /// `[auth]` alias: consumed by `markd_ai_login::expand_auth_alias` before serde.
-    /// Typed as `GrokComConfig` (same schema) so sub-field typos are caught.
-    #[serde(default, skip_serializing)]
-    pub auth: Option<GrokComConfig>,
     /// `[desktop]` section: owned by grok-desktop (Electron app), opaque to the CLI agent.
     #[serde(default, skip_serializing)]
     pub desktop: Option<toml::Value>,
@@ -1134,9 +1119,6 @@ impl Default for Config {
             feature_values: BTreeMap::new(),
             config_models: IndexMap::new(),
             config_warnings: Vec::new(),
-            grok_com_config: GrokComConfig::default(),
-            login_device_flow: None,
-            auth_providers: IndexMap::new(),
             model_providers: IndexMap::new(),
             hints: None,
             ui: UiConfig::default(),
@@ -1262,7 +1244,6 @@ fn non_boolean_feature_error(path: &str, value: &toml::Value) -> String {
 /// Config paths read by raw-layer resolvers, not [`Config`] serde fields, so `serde_ignored` must not report them as unrecognized keys.
 const NON_SERDE_CONFIG_PATHS: &[&str] = &[
     crate::util::config::SLASH_COMMAND_TAGS_CONFIG_PATH,
-    "grok_com_config.login_device_flow",
     "cli.grove",
     "cli.grove_worktree",
     "cli.nfs_worktree",
@@ -1277,71 +1258,6 @@ fn is_non_serde_config_path(path: &str) -> bool {
         || path
             .strip_prefix("features.")
             .is_some_and(|key| UNMIRRORED_BOOLEAN_FEATURES.contains(&key))
-}
-/// Parse `[auth_provider.<name>]` tables leniently: a malformed entry warns (surfaced by `grok inspect`) and is skipped.
-/// Skipping fails closed for the models referencing the entry instead of failing the whole config.
-fn parse_auth_providers(
-    raw_config: &toml::Value,
-) -> (
-    IndexMap<String, markd_ai_config_types::AuthProviderConfig>,
-    Vec<super::config_model_override_parse::ConfigWarning>,
-) {
-    use super::config_model_override_parse::{ConfigWarning, ConfigWarningKind};
-    let mut providers = IndexMap::new();
-    let mut warnings = Vec::new();
-    let Some(section) = raw_config.get("auth_provider") else {
-        return (providers, warnings);
-    };
-    let Some(table) = section.as_table() else {
-        warnings.push(ConfigWarning::auth_provider_section(
-            ConfigWarningKind::NotATable,
-            format!(
-                "`auth_provider` must be a table of [auth_provider.<name>] entries, got {}; \
-                 all auth providers ignored",
-                section.type_str()
-            ),
-        ));
-        return (providers, warnings);
-    };
-    for (name, value) in table {
-        let mut unknown = Vec::new();
-        match serde_ignored::deserialize::<_, _, markd_ai_config_types::AuthProviderConfig>(
-            value.clone(),
-            |path| unknown.push(path.to_string()),
-        ) {
-            Ok(provider) => {
-                for key in unknown {
-                    warnings.push(ConfigWarning::auth_provider(
-                        name,
-                        Some(key.as_str()),
-                        ConfigWarningKind::UnknownField,
-                        "unrecognized key; field ignored".to_owned(),
-                    ));
-                }
-                for (field, kind, reason) in auth_config_issues(&provider) {
-                    warnings.push(ConfigWarning::auth_provider(
-                        name,
-                        Some(field),
-                        kind,
-                        reason,
-                    ));
-                }
-                providers.insert(name.clone(), provider);
-            }
-            Err(error) => {
-                warnings.push(ConfigWarning::auth_provider(
-                    name,
-                    None,
-                    ConfigWarningKind::InvalidValue,
-                    format!(
-                        "failed to parse ({error}); provider skipped, referencing models \
-                         resolve with no credential"
-                    ),
-                ));
-            }
-        }
-    }
-    (providers, warnings)
 }
 impl Config {
     /// Reject invalid glob patterns in the model-filter lists at config load, so a typo fails loudly instead of silently changing availability.
@@ -1359,14 +1275,6 @@ impl Config {
             }
         }
         Ok(())
-    }
-    /// Build an `AuthManager` with the configured proxy URL applied.
-    pub fn create_auth_manager(&self) -> AuthManager {
-        AuthManager::new_with_proxy_base_url(
-            &crate::util::grok_home::grok_home(),
-            self.grok_com_config.clone(),
-            self.endpoints.proxy_url(),
-        )
     }
     /// Deserialize the merged `base` document, also returning the ignored key paths whose top-level key appears in `user_config`.
     /// Paths outside it can only come from the serialized-defaults half of the merge and must not be blamed on the user.
@@ -1401,12 +1309,10 @@ impl Config {
         Ok((config, unrecognized_keys))
     }
     pub fn new_from_toml_cfg(raw_config: &toml::Value) -> Result<Self, String> {
-        let raw_config = &markd_ai_login::expand_auth_alias(raw_config);
         let super::config_model_override_parse::ParsedModelOverrides {
             models: config_models,
             warnings: config_warnings,
         } = super::config_model_override_parse::parse_model_overrides(raw_config);
-        let (mut auth_providers, auth_provider_warnings) = parse_auth_providers(raw_config);
         let (model_providers, mut model_provider_warnings) = parse_model_providers(raw_config);
         for (model_id, model) in &config_models {
             let Some(cert_dir) = model.mtls_cert_dir.as_deref() else {
@@ -1440,27 +1346,6 @@ impl Config {
                 ));
             }
         }
-        for (id, provider) in &model_providers {
-            if let Some(auth) = &provider.auth {
-                let synthetic = model_provider_auth_name(id);
-                if auth_providers.contains_key(&synthetic) {
-                    model_provider_warnings
-                        .push(
-                            super::config_model_override_parse::ConfigWarning::model_provider(
-                                id,
-                                Some("auth"),
-                                super::config_model_override_parse::ConfigWarningKind::ConflictingFields,
-                                format!(
-                                "inline auth overwrites a hand-written \
-                                 [auth_provider.\"{synthetic}\"]; the `model_provider:` prefix is \
-                                 a reserved namespace"
-                            ),
-                            ),
-                        );
-                }
-                auth_providers.insert(synthetic, auth.clone());
-            }
-        }
         let mut base = toml::Value::try_from(Self::default()).map_err(|e| e.to_string())?;
         if let toml::Value::Table(ref mut t) = base {
             t.remove("model");
@@ -1468,7 +1353,6 @@ impl Config {
         let mut raw_without_model_sections = raw_config.clone();
         if let toml::Value::Table(ref mut t) = raw_without_model_sections {
             t.remove("model");
-            t.remove("auth_provider");
             t.remove("model_providers");
         }
         let parsed_mcp_servers =
@@ -1487,7 +1371,6 @@ impl Config {
         config.config_models = config_models;
         drop_model_tables_under_external_auth(&mut config);
         config.config_warnings = config_warnings;
-        config.auth_providers = auth_providers;
         config.model_providers = model_providers;
         for spec in FEATURES {
             let Some(&value) = config.features.entries.flags.get(spec.key) else {
@@ -1495,7 +1378,6 @@ impl Config {
             };
             config.feature_values.insert(spec.id, value);
         }
-        config.config_warnings.extend(auth_provider_warnings);
         config.config_warnings.extend(model_provider_warnings);
         unrecognized_keys.sort();
         for key in unrecognized_keys {
@@ -1507,33 +1389,12 @@ impl Config {
                 ),
             );
         }
-        let declared_provider_names: std::collections::HashSet<&str> = raw_config
-            .get("auth_provider")
-            .and_then(toml::Value::as_table)
-            .map(|t| t.keys().map(String::as_str).collect())
-            .unwrap_or_default();
         let declared_model_provider_names: std::collections::HashSet<&str> = raw_config
             .get("model_providers")
             .and_then(toml::Value::as_table)
             .map(|t| t.keys().map(String::as_str).collect())
             .unwrap_or_default();
         for (model_key, model) in &config.config_models {
-            if let Some(ref name) = model.auth_provider
-                && !config.auth_providers.contains_key(name)
-                && !declared_provider_names.contains(name.as_str())
-            {
-                config.config_warnings.push(
-                    super::config_model_override_parse::ConfigWarning::model(
-                        model_key,
-                        Some("auth_provider"),
-                        super::config_model_override_parse::ConfigWarningKind::InvalidValue,
-                        format!(
-                            "references [auth_provider.{name}], which is not defined; \
-                             the model resolves with no provider credential"
-                        ),
-                    ),
-                );
-            }
             if let Some(ref id) = model.model_provider
                 && !config.model_providers.contains_key(id)
                 && !declared_model_provider_names.contains(id.as_str())
@@ -1547,24 +1408,6 @@ impl Config {
                             "references [model_providers.{id}], which is not defined; \
                              provider defaults are not applied — the model uses its own \
                              credential if set, otherwise fails closed on a custom endpoint"
-                        ),
-                    ),
-                );
-            }
-        }
-        for (id, provider) in &config.model_providers {
-            if let Some(ref name) = provider.auth_provider
-                && !config.auth_providers.contains_key(name)
-                && !declared_provider_names.contains(name.as_str())
-            {
-                config.config_warnings.push(
-                    super::config_model_override_parse::ConfigWarning::model_provider(
-                        id,
-                        Some("auth_provider"),
-                        super::config_model_override_parse::ConfigWarningKind::InvalidValue,
-                        format!(
-                            "references [auth_provider.{name}], which is not defined; \
-                             inheriting models fail closed with no provider credential"
                         ),
                     ),
                 );
@@ -1589,26 +1432,6 @@ impl Config {
             );
         }
         super::config_model_override_parse::log_config_warnings(&config.config_warnings);
-        config.grok_com_config =
-            GrokComConfig::from_effective_config(raw_config).map_err(|error| error.to_string())?;
-        config.login_device_flow = match raw_config
-            .get("grok_com_config")
-            .and_then(toml::Value::as_table)
-            .and_then(|t| t.get("login_device_flow"))
-        {
-            None => None,
-            Some(toml::Value::Boolean(value)) => Some(*value),
-            Some(other) => {
-                config.config_warnings.push(
-                    super::config_model_override_parse::ConfigWarning::config_key(
-                        "grok_com_config.login_device_flow".to_string(),
-                        super::config_model_override_parse::ConfigWarningKind::InvalidValue,
-                        format!("expected a boolean, got {}", other.type_str()),
-                    ),
-                );
-                None
-            }
-        };
         if config.client_version.is_none() {
             config.client_version = Self::default().client_version;
         }
@@ -1825,11 +1648,10 @@ impl Config {
         if let Some(mode) = env_telemetry_mode("GROK_TELEMETRY_ENABLED") {
             self.features.telemetry = Some(mode);
         }
-        self.grok_com_config.pin_login_team();
     }
     /// Whether product analytics may run. Every product analytics check calls this.
-    pub fn product_analytics_enabled(&self, auth: Option<&markd_ai_login::GrokAuth>) -> bool {
-        self.is_telemetry_enabled() && !auth.is_some_and(|auth| auth.is_zdr_team())
+    pub fn product_analytics_enabled(&self) -> bool {
+        self.is_telemetry_enabled()
     }
     pub(crate) fn is_telemetry_enabled(&self) -> bool {
         self.resolve_telemetry_mode().value.is_enabled()
@@ -2911,28 +2733,11 @@ pub(crate) fn resolve_model_list(
             base_url = %entry.info.base_url,
             has_api_key = entry.api_key.is_some(),
             env_key = ?entry.env_key,
-            auth_provider = entry.auth_provider.as_ref().map(|p| p.name.as_str()),
             model_provider = model_override.model_provider.as_deref(),
             had_base,
             "config model override applied"
         );
         resolved.insert(key.clone(), entry);
-    }
-    for (key, entry) in resolved.iter_mut() {
-        if let Some(ref mut provider) = entry.auth_provider {
-            if provider.is_fail_closed() {
-                continue;
-            }
-            let config = cfg.auth_providers.get(&provider.name);
-            if config.is_none() {
-                tracing::debug!(
-                    model_key = %key,
-                    provider = %provider.name,
-                    "provider ref has no trusted config; failing closed with an empty command"
-                );
-            }
-            provider.attach_trusted_config(config);
-        }
     }
     {
         let default_cw = DEFAULT_CONTEXT_WINDOW;
@@ -3459,9 +3264,6 @@ pub struct ConfigModelOverride {
     pub api_key: Option<String>,
     /// Env var name(s) for the provider key: string or array in config.toml.
     pub env_key: Option<EnvKeys>,
-    /// Name of a `[auth_provider.<name>]` credential helper that mints this model's bearer token.
-    /// Static `api_key` / `env_key` win when both are set.
-    pub auth_provider: Option<String>,
     pub model_provider: Option<String>,
     pub api_base_url: Option<String>,
     pub max_completion_tokens: Option<u32>,
@@ -3642,15 +3444,10 @@ impl ConfigModelOverride {
         if self.env_key.is_some() {
             entry.env_key.clone_from(&self.env_key);
         }
-        if let Some(ref name) = self.auth_provider {
-            entry.auth_provider = Some(markd_ai_login::AuthProviderRef::unresolved(name.clone()));
-        }
         if self.api_base_url.is_some() {
             entry.api_base_url.clone_from(&self.api_base_url);
         }
-        if self.supported_in_api.is_none()
-            && (self.api_key.is_some() || self.env_key.is_some() || self.auth_provider.is_some())
-        {
+        if self.supported_in_api.is_none() && (self.api_key.is_some() || self.env_key.is_some()) {
             entry.info.supported_in_api = true;
         }
         entry
@@ -3919,10 +3716,6 @@ pub struct ModelEntry {
     pub mtls_cert_dir: Option<PathBuf>,
     pub api_key: Option<String>,
     pub env_key: Option<EnvKeys>,
-    /// Named credential helper (`[model.<id>] auth_provider = "<name>"`), resolved against `[auth_provider.<name>]` by `resolve_model_list`.
-    /// Config-file models only: the built-in catalog never carries one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_provider: Option<markd_ai_login::AuthProviderRef>,
     /// When set, `base_url` is used for session auth, `api_base_url` for API-key auth.
     pub api_base_url: Option<String>,
 }
@@ -3936,7 +3729,6 @@ impl ModelEntry {
             mtls_cert_dir: None,
             api_key: None,
             env_key: None,
-            auth_provider: None,
             api_base_url: None,
         }
     }
@@ -3949,7 +3741,6 @@ impl ModelEntry {
             mtls_cert_dir: None,
             api_key: entry.api_key.clone(),
             env_key: entry.env_key.clone(),
-            auth_provider: None,
             api_base_url: entry.api_base_url.clone(),
         }
     }
@@ -3959,19 +3750,10 @@ impl ModelEntry {
     pub(crate) fn own_credential(&self) -> Option<String> {
         first_own_credential(self.api_key.as_deref(), self.env_key.as_ref())
     }
-    /// The provider governing this model's bearer: `None` when a static `api_key`/`env_key` resolves.
-    /// The turn paths consult this, so a shadowed provider never runs.
-    pub(crate) fn effective_auth_provider(&self) -> Option<&markd_ai_login::AuthProviderRef> {
-        if self.own_credential().is_some() {
-            return None;
-        }
-        self.auth_provider.as_ref()
-    }
-    /// `true` when the model has a non-empty `api_key`, an `env_key` that resolves to a non-empty value, or a named auth provider.
+    /// `true` when the model has a non-empty `api_key`, or an `env_key` that resolves to a non-empty value.
     /// Probes `std::env::var` at call time: result is not stable across env changes.
-    /// Never executes a provider command.
     pub(crate) fn has_own_credentials(&self) -> bool {
-        self.own_credential().is_some() || self.auth_provider.is_some()
+        self.own_credential().is_some()
     }
 }
 impl std::ops::Deref for ModelEntry {
@@ -4285,54 +4067,27 @@ pub(crate) fn first_own_credential(
         .map(str::to_owned)
         .or_else(|| env_key.and_then(EnvKeys::resolve_value))
 }
-/// Priority: model api_key/env_key > cached auth-provider token > session token > XAI_API_KEY.
-pub(crate) fn resolve_credentials(
-    model: &ModelEntry,
-    session_key: Option<&str>,
-) -> ResolvedCredentials {
+/// Resolve a model's static credential: `model.api_key` or the `model.env_key` env var.
+/// No session tokens, no auth providers: Markd injects keys via config.toml / environment only.
+pub(crate) fn resolve_credentials(model: &ModelEntry) -> ResolvedCredentials {
     let info = model.info();
-    let (api_key, base_url, auth_type) = if let Some(key) = model.own_credential() {
-        (
-            Some(key),
-            info.base_url.clone(),
-            markd_ai_chat_state::AuthType::ApiKey,
-        )
-    } else if let Some(provider) = model.auth_provider.as_ref() {
-        debug_assert!(model.effective_auth_provider().is_some());
-        (
-            provider.cached_token(),
-            info.base_url.clone(),
-            markd_ai_chat_state::AuthType::ApiKey,
-        )
-    } else if let Some(key) = session_key
-        && markd_ai_login::backend::AuthBackend::may_receive_session(
-            &markd_ai_login::backend::ActiveAuthBackend::default(),
-            &info.base_url,
-        )
-    {
-        (
-            Some(key.to_owned()),
-            info.base_url.clone(),
-            markd_ai_chat_state::AuthType::SessionToken,
-        )
-    } else {
-        if let Some(ref env_keys) = model.env_key
-            && !env_keys.is_empty()
-        {
-            tracing::warn!(
-                model = %info.model,
-                env_key = %env_keys,
-                "model has env_key configured but none of the environment variables are set — \
-                 requests will have no API key",
-            );
+    let api_key = match model.own_credential() {
+        Some(key) => Some(key),
+        None => {
+            if let Some(ref env_keys) = model.env_key
+                && !env_keys.is_empty()
+            {
+                tracing::warn!(
+                    model = %info.model,
+                    env_key = %env_keys,
+                    "model has env_key configured but none of the environment variables are set — \
+                     requests will have no API key",
+                );
+            }
+            None
         }
-        (
-            None,
-            info.base_url.clone(),
-            markd_ai_chat_state::AuthType::ApiKey,
-        )
     };
-    let auth_scheme = info.auth_scheme;
+    let auth_type = markd_ai_chat_state::AuthType::ApiKey;
     tracing::debug!(
         model = %info.model,
         auth_type = ?auth_type,
@@ -4340,54 +4095,15 @@ pub(crate) fn resolve_credentials(
     );
     ResolvedCredentials {
         api_key,
-        base_url,
+        base_url: info.base_url.clone(),
         auth_type,
-        auth_scheme,
+        auth_scheme: info.auth_scheme,
     }
-}
-/// `disable_api_key_auth` at the credential seam: swap a first-party xAI API key for the IdP session.
-/// When no session is available the request fails and forces a login.
-/// BYOK (non-xAI `base_url`) is untouched; no-op when the switch is off.
-pub(crate) fn enforce_disable_api_key_auth(
-    creds: &mut ResolvedCredentials,
-    disable_api_key_auth: bool,
-    session_key: Option<&str>,
-) {
-    if disable_api_key_auth
-        && creds.auth_type == markd_ai_chat_state::AuthType::ApiKey
-        && crate::util::is_xai_api_url(&creds.base_url)
-    {
-        creds.auth_type = markd_ai_chat_state::AuthType::SessionToken;
-        creds.api_key = session_key.map(str::to_owned);
-        markd_ai_telemetry::unified_log::debug(
-            "auth: kill switch blocked a first-party API key at the credential seam",
-            None,
-            Some(serde_json::json!({
-                "replaced_with_session": session_key.is_some(),
-                "base_url": creds.base_url,
-            })),
-        );
-    }
-}
-/// Resolve credentials for an auxiliary sampling path (web search, image description) with the first-party API-key kill switch applied.
-/// These paths then honor `disable_api_key_auth` exactly like the main chat path.
-fn resolve_credentials_enforced(
-    entry: &ModelEntry,
-    session_key: Option<&str>,
-    disable_api_key_auth: bool,
-) -> ResolvedCredentials {
-    let mut credentials = resolve_credentials(entry, session_key);
-    enforce_disable_api_key_auth(&mut credentials, disable_api_key_auth, session_key);
-    credentials
 }
 pub use markd_ai_telemetry::config::deployment_id_from_key;
 /// Try to resolve credentials for a model by loading the effective config.
 /// Returns `None` (with a warning) if config loading, parsing, or model lookup fails.
-/// `session_key` should only be passed when `auth_type` is `SessionToken`; callers must guard this.
-pub(crate) fn try_resolve_model_credentials(
-    model_id: &str,
-    session_key: Option<&str>,
-) -> Option<ResolvedCredentials> {
+pub(crate) fn try_resolve_model_credentials(model_id: &str) -> Option<ResolvedCredentials> {
     let raw = crate::config::load_effective_config()
         .map_err(|e| tracing::warn!(error = %e, "config load failed for credential resolution"))
         .ok()?;
@@ -4396,13 +4112,7 @@ pub(crate) fn try_resolve_model_credentials(
         .ok()?;
     let models = resolve_model_list(&cfg, None);
     let entry = find_model_by_id(&models, model_id)?;
-    let mut credentials = resolve_credentials(entry, session_key);
-    enforce_disable_api_key_auth(
-        &mut credentials,
-        cfg.grok_com_config.api_key_auth_disabled(),
-        session_key,
-    );
-    Some(credentials)
+    Some(resolve_credentials(entry))
 }
 /// Per-model auth facts (BYOK status and auth scheme) from one effective-config load, memoized by the session actor.
 #[derive(Clone, Copy)]
@@ -4410,34 +4120,22 @@ pub(crate) struct ModelAuthFacts {
     pub byok: ModelByok,
     pub auth_scheme: AuthScheme,
 }
-/// Resolve `model_id` to its auth facts and auth-provider reference from one effective-config load. Both ride the same memo (see `SessionActor::model_auth_memo`).
+/// Resolve `model_id` to its auth facts from one effective-config load. They ride the same memo (see `SessionActor::model_auth_memo`).
 /// A load/parse failure yields `byok = Unknown`; a model absent from the catalog yields `NotByok`.
 /// An empty `model_id` (no sampling config yet) yields `Unknown`, not `NotByok`, so the gate isn't activated for an unidentified model.
-pub(crate) fn resolve_model_auth_facts_and_provider(
-    model_id: &str,
-) -> (ModelAuthFacts, Option<markd_ai_login::AuthProviderRef>) {
+pub(crate) fn resolve_model_auth_facts(model_id: &str) -> ModelAuthFacts {
     if model_id.is_empty() {
-        return (
-            ModelAuthFacts {
-                byok: ModelByok::Unknown,
-                auth_scheme: AuthScheme::default(),
-            },
-            None,
-        );
+        return ModelAuthFacts {
+            byok: ModelByok::Unknown,
+            auth_scheme: AuthScheme::default(),
+        };
     }
-    with_resolved_model(model_id, |lookup| {
-        let facts = ModelAuthFacts {
-            byok: byok_from_lookup(&lookup),
-            auth_scheme: match lookup {
-                ModelLookup::Loaded(Some(e)) => e.info().auth_scheme,
-                _ => AuthScheme::default(),
-            },
-        };
-        let provider = match lookup {
-            ModelLookup::Loaded(Some(e)) => e.effective_auth_provider().cloned(),
-            _ => None,
-        };
-        (facts, provider)
+    with_resolved_model(model_id, |lookup| ModelAuthFacts {
+        byok: byok_from_lookup(&lookup),
+        auth_scheme: match lookup {
+            ModelLookup::Loaded(Some(e)) => e.info().auth_scheme,
+            _ => AuthScheme::default(),
+        },
     })
 }
 fn byok_from_lookup(lookup: &ModelLookup) -> ModelByok {
@@ -4477,99 +4175,21 @@ pub(crate) fn resolve_aux_model_sampling_config(
     model_id: &str,
     models: &IndexMap<String, ModelEntry>,
     endpoints: &EndpointsConfig,
-    session_key: Option<&str>,
-    disable_api_key_auth: bool,
     alpha_test_key: Option<String>,
     client_version: Option<String>,
 ) -> Option<SamplerConfig> {
-    let catalog_entry = find_model_by_id(models, model_id).cloned();
-    if let Some(entry) = &catalog_entry {
-        let credentials = resolve_credentials_enforced(entry, session_key, disable_api_key_auth);
-        let sampler = sampling_config_for_model(
-            entry,
-            credentials,
-            alpha_test_key.clone(),
-            client_version.clone(),
-            None,
-            None,
-        );
-        if sampler.api_key.is_some() {
-            return Some(sampler);
-        }
-        if entry.effective_auth_provider().is_some() {
-            tracing::warn!(
-                model = %model_id,
-                "aux model uses an auth provider with no cached token; the caller falls back to its session default"
-            );
-            return None;
-        }
-    }
-    let xai_bearer = session_key
-        .map(|s| s.to_owned())
-        .or_else(|| crate::agent::auth_method::read_xai_api_key_env().ok())
-        .or_else(|| endpoints.deployment_key.clone());
-    if let Some(bearer) = xai_bearer {
-        let entry = ModelEntry {
-            info: ModelInfo {
-                user_selectable: false,
-                id: None,
-                model_family: None,
-                model: catalog_entry
-                    .map(|e| e.info.model)
-                    .unwrap_or_else(|| model_id.to_owned()),
-                base_url: endpoints.resolve_inference_base_url(),
-                name: None,
-                description: None,
-                notice: None,
-                max_completion_tokens: None,
-                temperature: None,
-                top_p: None,
-                api_backend: ApiBackend::Responses,
-                auth_scheme: Default::default(),
-                extra_headers: IndexMap::new(),
-                query_params: IndexMap::new(),
-                env_http_headers: IndexMap::new(),
-                context_window: NonZeroU64::new(200_000).unwrap(),
-                context_windows: Vec::new(),
-                max_request_bytes: None,
-                auto_compact_threshold_percent: None,
-                system_prompt_label: None,
-                use_concise: false,
-                agent_type: default_agent_type(),
-                inference_idle_timeout_secs: None,
-                max_retries: None,
-                rate_limit_retry_threshold: None,
-                subagent_rate_limit_max_attempts: None,
-                hidden: true,
-                supported_in_api: true,
-                reasoning_effort: None,
-                supports_reasoning_effort: false,
-                reasoning_efforts: Vec::new(),
-                reasoning_effort_server_default: false,
-                variants: Vec::new(),
-                supports_backend_search: false,
-                compactions_remaining: None,
-                compaction_at_tokens: None,
-                show_model_fingerprint: false,
-                stream_tool_calls: None,
-                reasoning_summary: None,
-                laziness_detector: LazinessDetectorPerModelConfig::default(),
-            },
-            mtls_cert_dir: None,
-            api_key: Some(bearer),
-            env_key: None,
-            auth_provider: None,
-            api_base_url: None,
-        };
-        let credentials = resolve_credentials_enforced(&entry, session_key, disable_api_key_auth);
-        let sampler = sampling_config_for_model(
-            &entry,
-            credentials,
-            alpha_test_key,
-            client_version,
-            None,
-            None,
-        );
+    let _ = endpoints;
+    let entry = find_model_by_id(models, model_id)?.clone();
+    let credentials = resolve_credentials(&entry);
+    let sampler = sampling_config_for_model(
+        &entry,
+        credentials,
+        alpha_test_key,
+        client_version,
+        None,
+        None,
+    );
+    if sampler.api_key.is_some() {
         return Some(sampler);
     }
     tracing::warn!(
@@ -4578,24 +4198,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
     );
     None
 }
-/// Stamp the session-local identity, attribution, bearer resolver, and retries from the active session onto a routed aux `SamplerConfig`. A helper model then keeps the session's auth/attribution.
-/// Shared by image-describe and the auto-mode classifier so the two can't drift. The resolver gate is host-based, stricter than `session_token_auth_gate`.
-/// A session-token deployment on a custom `models_base_url` loses aux-sampler refresh, rather than risk the session bearer on a third-party endpoint.
-pub(crate) fn stamp_session_local_sampler_fields(
-    cfg: &mut SamplerConfig,
-    active_session_config: &SamplerConfig,
-    client_identifier: Option<String>,
-    max_retries: Option<u32>,
-) {
-    cfg.client_identifier = client_identifier;
-    cfg.conversation_group_id = active_session_config.conversation_group_id.clone();
-    cfg.attribution_callback = active_session_config.attribution_callback.clone();
-    if crate::util::is_xai_api_bearer_url(&cfg.base_url) {
-        cfg.bearer_resolver = active_session_config.bearer_resolver.clone();
-    }
-    cfg.max_retries = max_retries;
-}
-/// Finalize the image-describe model and sampler config for user attachments. Shared so the aux resolve happy path and the `None` fallback cannot diverge between those entry points.
+/// Stamp session-local fields onto an auxiliary `SamplerConfig` so a helper (e.g. image description) inherits credentials and routing from the active session.
 /// On aux resolve `Some`, stamp session-local fields onto the helper config. On `None`, fall back to the active session model and full config.
 /// That avoids forcing `image_description_model` onto the agent endpoint, which 404s on BYOK / non-proxy routes for internal slugs like `grok-build`.
 pub(crate) fn finalize_image_describe_sampler_config(
@@ -4625,12 +4228,10 @@ pub(crate) fn finalize_image_describe_sampler_config(
 /// Falls back to `fallback` when the model isn't in the on-disk catalog.
 pub(crate) fn resolve_chat_state_auth_type(
     model_id: &str,
-    session_key: Option<&str>,
-    fallback: markd_ai_chat_state::AuthType,
 ) -> markd_ai_chat_state::AuthType {
-    try_resolve_model_credentials(model_id, session_key)
+    try_resolve_model_credentials(model_id)
         .map(|r| r.auth_type)
-        .unwrap_or(fallback)
+        .unwrap_or(markd_ai_chat_state::AuthType::ApiKey)
 }
 /// Selects xAI-only Responses extensions for trusted backend-search routes.
 /// Third-party Responses providers reject `no_inline_citations`.
@@ -4740,8 +4341,6 @@ pub(crate) fn inject_url_derived_headers(
 }
 fn resolve_hidden_default_web_search_sampling_config(
     model_id: &str,
-    session_key: Option<&str>,
-    disable_api_key_auth: bool,
     alpha_test_key: Option<String>,
     client_version: Option<String>,
     endpoints: &EndpointsConfig,
@@ -4793,10 +4392,9 @@ fn resolve_hidden_default_web_search_sampling_config(
         mtls_cert_dir: None,
         api_key: None,
         env_key: None,
-        auth_provider: None,
         api_base_url: None,
     };
-    let credentials = resolve_credentials_enforced(&entry, session_key, disable_api_key_auth);
+    let credentials = resolve_credentials(&entry);
     sampling_config_for_model(
         &entry,
         credentials,
@@ -4809,21 +4407,12 @@ fn resolve_hidden_default_web_search_sampling_config(
 pub(crate) fn resolve_web_search_sampling_config(
     model_id: &str,
     models: &IndexMap<String, ModelEntry>,
-    session_key: Option<&str>,
-    disable_api_key_auth: bool,
     alpha_test_key: Option<String>,
     client_version: Option<String>,
     endpoints: &EndpointsConfig,
 ) -> Option<SamplerConfig> {
     let resolved = if let Some(entry) = find_model_by_id(models, model_id).cloned() {
-        let credentials = resolve_credentials_enforced(&entry, session_key, disable_api_key_auth);
-        if credentials.api_key.is_none() && entry.effective_auth_provider().is_some() {
-            tracing::warn!(
-                web_search_model = %model_id,
-                "web search model uses an auth provider with no cached token; disabling web search"
-            );
-            return None;
-        }
+        let credentials = resolve_credentials(&entry);
         Some(sampling_config_for_model(
             &entry,
             credentials,
@@ -4835,8 +4424,6 @@ pub(crate) fn resolve_web_search_sampling_config(
     } else if model_id == crate::models::default_web_search_model() {
         Some(resolve_hidden_default_web_search_sampling_config(
             model_id,
-            session_key,
-            disable_api_key_auth,
             alpha_test_key,
             client_version,
             endpoints,

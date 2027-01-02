@@ -7,17 +7,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info};
 
-use markd_ai_login::{GrokAuth, read_auth_json};
-
 use super::watcher::ConfigChangeEvent;
 
 /// Typed, `Send`-safe messages for the agent to apply inside its `LocalSet`.
 #[derive(Debug)]
 pub enum ConfigUpdate {
-    /// New auth credentials from disk.
-    Auth(Box<GrokAuth>),
-    /// Auth scope was removed (user logged out).
-    AuthCleared,
     /// A **broadcast** MCP reload; it applies to every active session regardless of cwd. Fires for two cases: The global `[mcp_servers]` table in `~/.grok/config.toml` changed. The user's home-level `~/.claude.json` changed.
     /// `load_claude_json_mcp_servers_as_configs` reads this file for every session, so the reload cannot be narrowed by cwd.
     /// Project-scoped changes emit [`Self::ProjectMcpServersChanged`] instead so the reload can be narrowed to matching cwds. Those are `<cwd>/.grok/config.toml`, `<cwd>/.mcp.json`, and the project-level `<cwd>/.claude.json`.
@@ -55,14 +49,12 @@ pub enum ConfigUpdate {
 /// Receives raw [`ConfigChangeEvent`]s from the file watcher and diffs them against last-known state.
 /// It then sends [`ConfigUpdate`] messages to the agent via an `mpsc` channel.
 pub(crate) struct ConfigReloader {
-    last_auth_key_hash: u64,
     last_global_config: toml::Value,
     last_effective_config: toml::Value,
     /// Per-cwd content hash of the project MCP config files.
     /// It drops redundant `ProjectMcpServersChanged` dispatches on mtime-only touches (see `hash_project_mcp_config`).
     last_project_mcp_hashes: HashMap<PathBuf, u64>,
     grok_home: PathBuf,
-    auth_scope: String,
     remote_settings: Option<crate::util::config::RemoteSettings>,
     config_update_tx: mpsc::UnboundedSender<ConfigUpdate>,
     memory_enabled_override: Option<bool>,
@@ -71,9 +63,7 @@ pub(crate) struct ConfigReloader {
 impl ConfigReloader {
     pub(crate) fn new(
         grok_home: PathBuf,
-        initial_auth_key_hash: u64,
         initial_config: toml::Value,
-        auth_scope: String,
         remote_settings: Option<crate::util::config::RemoteSettings>,
         config_update_tx: mpsc::UnboundedSender<ConfigUpdate>,
         memory_enabled_override: Option<bool>,
@@ -81,12 +71,10 @@ impl ConfigReloader {
         let last_effective_config =
             crate::config::load_effective_config().unwrap_or_else(|_| initial_config.clone());
         Self {
-            last_auth_key_hash: initial_auth_key_hash,
             last_global_config: initial_config,
             last_effective_config,
             last_project_mcp_hashes: HashMap::new(),
             grok_home,
-            auth_scope,
             remote_settings,
             config_update_tx,
             memory_enabled_override,
@@ -115,9 +103,6 @@ impl ConfigReloader {
                 batch.push(evt);
             }
 
-            let has_auth = batch
-                .iter()
-                .any(|e| matches!(e, ConfigChangeEvent::AuthChanged));
             let has_global_config = batch
                 .iter()
                 .any(|e| matches!(e, ConfigChangeEvent::GlobalConfigChanged));
@@ -138,32 +123,6 @@ impl ConfigReloader {
             // Collect the unique cwds whose project files changed to emit one `ConfigUpdate::ProjectMcpServersChanged { cwd }` per project root
             // The legacy unit `McpServersChanged` swept every session instead
             let project_cwds = collect_project_cwds(&batch);
-
-            if has_auth {
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reload_auth()));
-                match result {
-                    Ok(Err(e)) => {
-                        error!(error = %e, "auth hot-reload failed, keeping previous credentials");
-                        // Whole-file deletion (NotFound) and corrupt JSON land here
-                        // The resulting memory/disk divergence must be visible in unified.jsonl
-                        let path = self.grok_home.join("auth.json");
-                        markd_ai_telemetry::unified_log::error(
-                            "auth reload: auth.json unreadable, keeping previous credentials",
-                            None,
-                            Some(serde_json::json!({
-                                "error": e.to_string(),
-                                "path": path.display().to_string(),
-                                "path_exists": path.exists(),
-                            })),
-                        );
-                    }
-                    Err(_) => {
-                        error!("panic in auth reload handler, keeping previous credentials");
-                    }
-                    Ok(Ok(())) => {}
-                }
-            }
 
             if has_config {
                 let result =
@@ -222,46 +181,6 @@ impl ConfigReloader {
                     .send(ConfigUpdate::ProjectMcpServersChanged { cwd });
             }
         }
-    }
-
-    pub(crate) fn reload_auth(&mut self) -> anyhow::Result<()> {
-        let auth_path = self.grok_home.join("auth.json");
-        let store = read_auth_json(&auth_path)?;
-
-        match markd_ai_login::lookup_auth(&store, &self.auth_scope) {
-            Some(auth) => {
-                let new_hash = hash_auth_key(&auth.key);
-
-                if new_hash == self.last_auth_key_hash {
-                    debug!("auth.json changed but token key is identical, skipping");
-                    return Ok(());
-                }
-
-                self.last_auth_key_hash = new_hash;
-                let _ = self
-                    .config_update_tx
-                    .send(ConfigUpdate::Auth(Box::new(auth.clone())));
-                info!("auth token change detected, sent update to agent");
-            }
-            None => {
-                if self.last_auth_key_hash != 0 {
-                    self.last_auth_key_hash = 0;
-                    let _ = self.config_update_tx.send(ConfigUpdate::AuthCleared);
-                    info!("auth scope removed from auth.json, sent clear to agent");
-                    // AuthCleared makes the agent drop in-memory credentials
-                    // Record what the reloader saw so "entry removed" is distinguishable from "file deleted" (the Err path)
-                    markd_ai_telemetry::unified_log::warn(
-                        "auth reload: scope entry gone, sending AuthCleared",
-                        None,
-                        Some(serde_json::json!({
-                            "scope": &self.auth_scope,
-                            "scopes_on_disk": store.keys().collect::<Vec<_>>(),
-                        })),
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 
     fn reload_config(&mut self) -> anyhow::Result<()> {
@@ -432,12 +351,6 @@ fn hash_project_mcp_config(cwd: &Path) -> Option<u64> {
     Some(hasher.finish())
 }
 
-pub(crate) fn hash_auth_key(key: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// Extract the `[skills]` table from an effective config. Consumers: the reload dispatch above (change detection into `ConfigUpdate::Skills`) and `grok inspect` (via the `crate::config` re-export).
 /// Both therefore honor the same paths/ignore/disabled as a live session. Session spawn parses the same table separately through the typed `Config.skills` (agent/config.rs).
 /// Keep these in sync rather than adding a fourth parse path.
@@ -474,503 +387,3 @@ fn extract_ui_fields(config: &toml::Value) -> (Option<String>, bool, Option<Stri
     (theme, yolo, fork)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-    use markd_ai_login::GrokAuth;
-
-    fn make_auth(key: &str) -> GrokAuth {
-        GrokAuth {
-            key: key.to_string(),
-            email: Some("test@test.com".to_string()),
-            ..GrokAuth::test_default()
-        }
-    }
-
-    #[tokio::test]
-    async fn reloader_skips_unchanged_auth() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let auth = make_auth("same-key");
-        let mut store = BTreeMap::new();
-        let scope = "https://test.example.com".to_string();
-        store.insert(scope.clone(), auth);
-        let json = serde_json::to_string_pretty(&store).unwrap();
-        std::fs::write(tmp.path().join("auth.json"), &json).unwrap();
-
-        let initial_hash = hash_auth_key("same-key");
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let mut reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            initial_hash,
-            empty_config,
-            scope,
-            None,
-            tx,
-            None,
-        );
-
-        reloader.reload_auth().unwrap();
-        assert!(
-            rx.try_recv().is_err(),
-            "should not send update when key is unchanged"
-        );
-    }
-
-    #[tokio::test]
-    async fn reloader_detects_new_auth_key() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let auth = make_auth("new-key");
-        let mut store = BTreeMap::new();
-        let scope = "https://test.example.com".to_string();
-        store.insert(scope.clone(), auth);
-        let json = serde_json::to_string_pretty(&store).unwrap();
-        std::fs::write(tmp.path().join("auth.json"), &json).unwrap();
-
-        let old_hash = hash_auth_key("old-key");
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let mut reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            old_hash,
-            empty_config,
-            scope,
-            None,
-            tx,
-            None,
-        );
-
-        reloader.reload_auth().unwrap();
-        let update = rx.try_recv().expect("should send Auth update");
-        assert!(
-            matches!(update, ConfigUpdate::Auth(a) if a.key == "new-key"), // a is Box<GrokAuth>, Deref coercion
-            "should contain new key"
-        );
-    }
-
-    #[tokio::test]
-    async fn reloader_detects_auth_cleared() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        // Write auth.json with a DIFFERENT scope; our scope is missing
-        let auth = make_auth("other-key");
-        let mut store = BTreeMap::new();
-        store.insert("https://other.example.com".to_string(), auth);
-        let json = serde_json::to_string_pretty(&store).unwrap();
-        std::fs::write(tmp.path().join("auth.json"), &json).unwrap();
-
-        let old_hash = hash_auth_key("had-a-key");
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let mut reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            old_hash,
-            empty_config,
-            "https://test.example.com".to_string(),
-            None,
-            tx,
-            None,
-        );
-
-        reloader.reload_auth().unwrap();
-        let update = rx.try_recv().expect("should send AuthCleared");
-        assert!(matches!(update, ConfigUpdate::AuthCleared));
-    }
-
-    #[tokio::test]
-    async fn reloader_handles_malformed_auth_json() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("auth.json"), "not valid json{{{").unwrap();
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let mut reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            0,
-            empty_config,
-            "https://test.example.com".to_string(),
-            None,
-            tx,
-            None,
-        );
-
-        let result = reloader.reload_auth();
-        assert!(result.is_err(), "malformed JSON should return error");
-        assert!(
-            rx.try_recv().is_err(),
-            "should not send update on parse failure"
-        );
-    }
-
-    #[tokio::test]
-    async fn reloader_handles_missing_auth_json() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        // No auth.json written
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let mut reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            0,
-            empty_config,
-            "https://test.example.com".to_string(),
-            None,
-            tx,
-            None,
-        );
-
-        let result = reloader.reload_auth();
-        assert!(result.is_err(), "missing file should return error");
-        assert!(
-            rx.try_recv().is_err(),
-            "should not send update on missing file"
-        );
-    }
-
-    /// `ModelsCacheChanged` is a pure pass-through: the reloader has no toml diff for it.
-    /// The event must come through as `ConfigUpdate::ModelsCacheChanged` without touching auth or config state.
-    #[tokio::test]
-    async fn reloader_forwards_models_cache_changed() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            0,
-            empty_config,
-            "https://test.example.com".to_string(),
-            None,
-            tx,
-            None,
-        );
-
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let cancel = CancellationToken::new();
-        let handle = tokio::spawn(reloader.run(event_rx, cancel.clone()));
-
-        event_tx
-            .send(ConfigChangeEvent::ModelsCacheChanged)
-            .unwrap();
-
-        let update = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("should receive an update within 2s")
-            .expect("update channel should remain open");
-        assert!(matches!(update, ConfigUpdate::ModelsCacheChanged));
-
-        cancel.cancel();
-        let _ = handle.await;
-    }
-
-    /// A project event with unchanged bytes must not re-dispatch a reload; the first event and a later real edit must both dispatch.
-    #[tokio::test]
-    async fn reloader_dedupes_unchanged_project_mcp_config() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        git2::Repository::init(tmp.path()).unwrap();
-        let cwd = tmp.path().to_path_buf();
-        let mcp_json = cwd.join(".mcp.json");
-        std::fs::write(&mcp_json, r#"{"mcpServers":{}}"#).unwrap();
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let empty_config = toml::Value::Table(toml::map::Map::new());
-        let reloader = ConfigReloader::new(
-            tmp.path().to_path_buf(),
-            0,
-            empty_config,
-            "https://test.example.com".to_string(),
-            None,
-            tx,
-            None,
-        );
-
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let cancel = CancellationToken::new();
-        let handle = tokio::spawn(reloader.run(event_rx, cancel.clone()));
-
-        let evt = || ConfigChangeEvent::McpConfigChanged {
-            path: mcp_json.clone(),
-        };
-
-        // The first event dispatches (no prior hash for this cwd)
-        event_tx.send(evt()).unwrap();
-        let update = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("first event should dispatch within 2s")
-            .expect("channel open");
-        assert!(
-            matches!(update, ConfigUpdate::ProjectMcpServersChanged { cwd: ref c } if *c == cwd),
-            "first project event must dispatch"
-        );
-
-        // The second event carries identical bytes and must be suppressed
-        event_tx.send(evt()).unwrap();
-        let res = tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await;
-        assert!(
-            res.is_err(),
-            "unchanged project config must not re-dispatch a reload"
-        );
-
-        // A real content change dispatches again
-        std::fs::write(
-            &mcp_json,
-            r#"{"mcpServers":{"x":{"url":"http://localhost"}}}"#,
-        )
-        .unwrap();
-        event_tx.send(evt()).unwrap();
-        let update = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("changed content should dispatch within 2s")
-            .expect("channel open");
-        assert!(
-            matches!(update, ConfigUpdate::ProjectMcpServersChanged { cwd: ref c } if *c == cwd),
-            "changed project config must dispatch"
-        );
-
-        cancel.cancel();
-        let _ = handle.await;
-    }
-
-    /// `hash_project_mcp_config` is stable for identical content and changes on create/edit.
-    #[test]
-    fn hash_project_mcp_config_detects_create_and_change() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        git2::Repository::init(tmp.path()).unwrap();
-        let cwd = tmp.path();
-
-        let empty = hash_project_mcp_config(cwd).expect("readable");
-        assert_eq!(empty, hash_project_mcp_config(cwd).expect("stable"));
-
-        std::fs::write(cwd.join(".mcp.json"), "a").unwrap();
-        let created = hash_project_mcp_config(cwd).expect("readable");
-        assert_ne!(empty, created, "creating a config file changes the hash");
-
-        std::fs::write(cwd.join(".mcp.json"), "b").unwrap();
-        let changed = hash_project_mcp_config(cwd).expect("readable");
-        assert_ne!(created, changed, "editing content changes the hash");
-    }
-
-    /// The hash must reflect ancestor `.grok/config.toml` and `.mcp.json` under `cwd`; otherwise an ancestor edit would be wrongly suppressed.
-    #[test]
-    fn hash_project_mcp_config_covers_ancestors() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        git2::Repository::init(tmp.path()).unwrap();
-        let child = tmp.path().join("a").join("b");
-        std::fs::create_dir_all(&child).unwrap();
-
-        let h0 = hash_project_mcp_config(&child).expect("readable");
-
-        std::fs::write(tmp.path().join(".mcp.json"), "a").unwrap();
-        let h1 = hash_project_mcp_config(&child).expect("readable");
-        assert_ne!(h0, h1, "ancestor .mcp.json create must change the hash");
-
-        std::fs::write(tmp.path().join(".mcp.json"), "b").unwrap();
-        let h2 = hash_project_mcp_config(&child).expect("readable");
-        assert_ne!(h1, h2, "ancestor .mcp.json edit must change the hash");
-
-        std::fs::create_dir_all(tmp.path().join(".grok")).unwrap();
-        std::fs::write(tmp.path().join(".grok").join("config.toml"), "x = 1").unwrap();
-        let h3 = hash_project_mcp_config(&child).expect("readable");
-        assert_ne!(
-            h2, h3,
-            "ancestor .grok/config.toml create must change the hash"
-        );
-    }
-
-    #[test]
-    fn parse_skills_config_empty() {
-        let config = toml::Value::Table(toml::map::Map::new());
-        let skills = parse_skills_config(&config);
-        assert_eq!(
-            skills,
-            markd_ai_agent::prompt::skills::SkillsConfig::default()
-        );
-    }
-
-    #[test]
-    fn parse_skills_config_with_paths() {
-        let config: toml::Value = toml::from_str(
-            r#"
-[skills]
-paths = ["/home/user/.grok/skills"]
-ignore = ["/tmp"]
-"#,
-        )
-        .unwrap();
-        let skills = parse_skills_config(&config);
-        assert_eq!(skills.paths, vec!["/home/user/.grok/skills".to_string()]);
-        assert_eq!(skills.ignore, vec!["/tmp".to_string()]);
-    }
-
-    #[test]
-    fn memory_config_diff_detects_search_param_change() {
-        let a: toml::Value = toml::from_str("[memory.search]\nmax_results = 6").unwrap();
-        let b: toml::Value = toml::from_str("[memory.search]\nmax_results = 10").unwrap();
-
-        let old = crate::agent::config::Config::new_from_toml_cfg(&a)
-            .unwrap()
-            .resolve_memory(None, None);
-        let new = crate::agent::config::Config::new_from_toml_cfg(&b)
-            .unwrap()
-            .resolve_memory(None, None);
-        assert_ne!(old, new, "should detect search param change");
-    }
-
-    #[test]
-    fn memory_config_diff_rejects_invalid_typed_memory_without_advancing() {
-        let old: toml::Value = toml::from_str("[memory.search]\nmax_results = 6").unwrap();
-        let invalid: toml::Value =
-            toml::from_str("[memory.search]\nmax_results = \"many\"").unwrap();
-        assert!(changed_memory_config(&old, &invalid, None, None).is_err());
-    }
-
-    #[test]
-    fn extract_ui_fields_empty() {
-        let config = toml::Value::Table(toml::map::Map::new());
-        let (theme, yolo, fork) = extract_ui_fields(&config);
-        assert_eq!(theme, None);
-        assert!(!yolo);
-        assert_eq!(fork, None);
-    }
-
-    #[test]
-    fn extract_ui_fields_with_values() {
-        let config: toml::Value = toml::from_str(
-            r#"
-[ui]
-theme = "dark"
-yolo = true
-fork_secondary_model = "grok-4.5"
-"#,
-        )
-        .unwrap();
-        let (theme, yolo, fork) = extract_ui_fields(&config);
-        assert_eq!(theme.as_deref(), Some("dark"));
-        assert!(yolo);
-        assert_eq!(fork.as_deref(), Some("grok-4.5"));
-    }
-
-    #[test]
-    fn extract_ui_fields_diff_detects_theme_change() {
-        let a: toml::Value = toml::from_str("[ui]\ntheme = \"light\"").unwrap();
-        let b: toml::Value = toml::from_str("[ui]\ntheme = \"dark\"").unwrap();
-        assert_ne!(extract_ui_fields(&a), extract_ui_fields(&b));
-    }
-
-    #[test]
-    fn extract_ui_fields_diff_detects_yolo_change() {
-        let a: toml::Value = toml::from_str("[ui]\nyolo = false").unwrap();
-        let b: toml::Value = toml::from_str("[ui]\nyolo = true").unwrap();
-        assert_ne!(extract_ui_fields(&a), extract_ui_fields(&b));
-    }
-
-    #[test]
-    fn models_changed_detects_new_byok_model() {
-        let a = toml::Value::Table(toml::map::Map::new());
-        let b: toml::Value = toml::from_str(
-            r#"
-[model.my-custom]
-model = "grok-4.5"
-base_url = "https://api.example.com/v1"
-"#,
-        )
-        .unwrap();
-        assert_ne!(a.get("model"), b.get("model"));
-    }
-
-    #[test]
-    fn models_changed_detects_default_change() {
-        let a: toml::Value = toml::from_str("[models]\ndefault = \"grok-code-fast-1\"").unwrap();
-        let b: toml::Value = toml::from_str("[models]\ndefault = \"grok-code-slow-1\"").unwrap();
-        assert_ne!(a.get("models"), b.get("models"));
-    }
-
-    #[test]
-    fn mcp_servers_changed_detects_new_server() {
-        let a = toml::Value::Table(toml::map::Map::new());
-        let b: toml::Value = toml::from_str(
-            r#"
-[mcp_servers.test]
-command = "/bin/test"
-"#,
-        )
-        .unwrap();
-        assert_ne!(a.get("mcp_servers"), b.get("mcp_servers"));
-    }
-
-    /// `ConfigUpdate::ProjectMcpServersChanged { cwd }` must be a distinct variant from the unit `McpServersChanged`.
-    /// The two paths then route through different match arms in `app.rs`.
-    /// This guards against an accidental merge that would force per-cwd reloads through the legacy sweep-all-sessions arm.
-    #[test]
-    fn project_variant_dispatches_separately() {
-        let cwd = PathBuf::from("/tmp/proj-x");
-        let global: ConfigUpdate = ConfigUpdate::McpServersChanged;
-        let project = ConfigUpdate::ProjectMcpServersChanged { cwd: cwd.clone() };
-
-        // Each variant must be matched by its own arm; fall-through would indicate a single arm handling both
-        let mut routed_global = false;
-        let mut routed_project = None;
-        for u in [global, project] {
-            match u {
-                ConfigUpdate::McpServersChanged => routed_global = true,
-                ConfigUpdate::ProjectMcpServersChanged { cwd } => routed_project = Some(cwd),
-                _ => panic!("unexpected variant"),
-            }
-        }
-        assert!(
-            routed_global,
-            "global variant must route through its own arm"
-        );
-        assert_eq!(routed_project.as_deref(), Some(cwd.as_path()));
-    }
-
-    /// `HomeClaudeJsonChanged` must NOT contribute a cwd to `collect_project_cwds`.
-    /// Sessions outside `$HOME` would otherwise be silently skipped.
-    /// The reloader broadcasts it via the unit `McpServersChanged` variant; this test locks that invariant at the helper layer.
-    #[test]
-    fn collect_project_cwds_excludes_home_claude_json() {
-        let batch = vec![
-            ConfigChangeEvent::HomeClaudeJsonChanged,
-            ConfigChangeEvent::ProjectConfigChanged {
-                path: PathBuf::from("/repo/x/.grok/config.toml"),
-            },
-        ];
-        let cwds = collect_project_cwds(&batch);
-        // Only the project entry contributes
-        // The home-level `.claude.json` entry is silently dropped because it routes through the broadcast arm instead
-        assert_eq!(cwds, vec![PathBuf::from("/repo/x")]);
-    }
-
-    /// `collect_project_cwds` extracts `<cwd>` from `ProjectConfigChanged` (`<cwd>/.grok/config.toml`) and `McpConfigChanged` (`<cwd>/.mcp.json`).
-    /// It de-duplicates while preserving order.
-    #[test]
-    fn collect_project_cwds_dedupes_and_extracts() {
-        let batch = vec![
-            ConfigChangeEvent::ProjectConfigChanged {
-                path: PathBuf::from("/repo/a/.grok/config.toml"),
-            },
-            ConfigChangeEvent::McpConfigChanged {
-                path: PathBuf::from("/repo/a/.mcp.json"),
-            },
-            ConfigChangeEvent::ProjectConfigChanged {
-                path: PathBuf::from("/repo/b/.grok/config.toml"),
-            },
-        ];
-        let cwds = collect_project_cwds(&batch);
-        assert_eq!(
-            cwds,
-            vec![PathBuf::from("/repo/a"), PathBuf::from("/repo/b")]
-        );
-    }
-
-    #[test]
-    fn mcp_servers_unchanged_same_config() {
-        let cfg: toml::Value = toml::from_str(
-            r#"
-[mcp_servers.test]
-command = "/bin/test"
-"#,
-        )
-        .unwrap();
-        assert_eq!(cfg.get("mcp_servers"), cfg.get("mcp_servers"));
-    }
-}

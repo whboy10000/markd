@@ -13,8 +13,6 @@ dhat-heap = ["dep:dhat"]
 # `test-support` so downstream test builds see those crates' test seams
 # (`isolated_spawn_e2e` uses `WorkspaceOps::for_test`).
 test-support = [
-    "markd-ai-cloud-config/test-support",
-    "markd-ai-login/test-support",
     "markd-ai-sampler/test-support",
     "markd-ai-workspace/test-support",
 ]
@@ -157,7 +155,6 @@ markd-ai-foreign-sessions = { workspace = true }
 markd-ai-subagent-resolution = { path = "../markd-ai-subagent-resolution" }
 markd-ai-agent = { path = "../markd-ai-agent" }
 markd-ai-bundle = { workspace = true }
-markd-ai-cloud-config = { workspace = true }
 markd-ai-config = { workspace = true }
 markd-ai-external-agent-migration = { workspace = true }
 markd-ai-feedback = { workspace = true }
@@ -174,7 +171,6 @@ markd-ai-session-events = { workspace = true }
 markd-ai-auth = { workspace = true, features = ["middleware"] }
 markd-ai-telemetry = { workspace = true }
 markd-ai-http = { workspace = true }
-markd-ai-login = { workspace = true }
 markd-ai-models = { workspace = true }
 markd-ai-chat-proxy-types = { path = "../markd-ai-chat-proxy-types" }
 flate2 = { workspace = true }
@@ -186,6 +182,7 @@ walkdir = { workspace = true }
 tdigests = "1.0"
 semver = { workspace = true }
 parking_lot.workspace = true
+globset = { workspace = true }
 dashmap.workspace = true
 
 # Used by acp_session.rs and mcp_servers.rs for the unified
@@ -220,8 +217,6 @@ markd-ai-memory = { workspace = true, features = ["test-support"] }
 # sandbox-enforce: keep tests running against the enforcing sandbox build.
 markd-ai-workspace = { workspace = true, features = ["test-support", "sandbox-enforce"] }
 markd-ai-config = { workspace = true, features = [] }
-# Shell tests call the test-only functions in `markd_ai_cloud_config::settings_get`.
-markd-ai-cloud-config = { workspace = true, features = ["test-support"] }
 tar = { workspace = true }
 flate2 = { workspace = true }
 semver = { workspace = true }
@@ -229,9 +224,6 @@ serial_test = { workspace = true }
 # Test-only builds expose `env::EnvVarGuard` and the cpu_profile test seams to
 # this crate's test targets.
 markd-ai-shell-base = { workspace = true, features = ["test-support"] }
-# Exposes the login crate's `#[cfg(test)]`-only auth-provider helpers
-# (`test_counting_provider`, `test_backdate_provider_mint`) to shell tests.
-markd-ai-login = { workspace = true, features = ["test-support"] }
 # Exposes sampler's `notify_on_submit` mock to lib tests via feature unification.
 markd-ai-sampler = { path = "../markd-ai-sampler", features = ["test-support"] }
 markd-ai-test-support = { workspace = true, features = [] }

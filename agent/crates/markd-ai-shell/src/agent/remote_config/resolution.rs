@@ -86,14 +86,9 @@ pub(crate) fn fallback_model_id(cfg: &config::Config, preferred: Option<&str>) -
 }
 
 impl CatalogSource {
-    pub(crate) fn for_config(cfg: &config::Config) -> Self {
-        if cfg.grok_com_config.auth_provider_command.is_some()
-            && cfg.endpoints.has_custom_endpoint()
-        {
-            CatalogSource::ModelsEndpoint
-        } else {
-            CatalogSource::Standard
-        }
+    pub(crate) fn for_config(_cfg: &config::Config) -> Self {
+        // Markd 只用本地 config.toml 的 [model.*] + 内置目录，没有外部 models 端点。
+        CatalogSource::Standard
     }
 }
 
