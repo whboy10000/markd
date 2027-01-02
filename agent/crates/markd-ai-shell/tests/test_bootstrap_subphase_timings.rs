@@ -14,9 +14,7 @@ fn startup_completed_carries_bootstrap_subphase_fields() {
     runtime.block_on(async {
         let mut cfg = markd_ai_shell::agent::config::Config::default();
         cfg.remote_settings = Some(markd_ai_shell::util::config::RemoteSettings::default());
-        let auth_manager = std::sync::Arc::new(cfg.create_auth_manager());
-        markd_ai_shell::agent::init::bootstrap(&cfg, &auth_manager, None).expect("bootstrap");
-        drop(markd_ai_shell::managed_config::take_refresh_supervisor());
+        markd_ai_shell::agent::init::bootstrap(&cfg, None).expect("bootstrap");
     });
 
     markd_ai_telemetry::startup::PendingStartup::new()

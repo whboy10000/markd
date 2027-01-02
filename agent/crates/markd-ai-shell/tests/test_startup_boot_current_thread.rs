@@ -27,10 +27,9 @@ fn current_thread_boot_installs_settings_and_fetched_catalog() {
         server.set_models(vec![MockModelEntry::new("mock-catalog-model")]);
 
         let mut cfg = Config::default();
-        let auth_manager = std::sync::Arc::new(cfg.create_auth_manager());
         let cancel = CancellationToken::new();
 
-        let boot = resolve_boot_startup_settings(&mut cfg, &cancel, true, auth_manager.current())
+        let boot = resolve_boot_startup_settings(&mut cfg, &cancel, true)
             .await
             .expect("boot settings resolve");
 
@@ -42,7 +41,7 @@ fn current_thread_boot_installs_settings_and_fetched_catalog() {
         server.set_models(vec![MockModelEntry::new("resync-should-not-appear")]);
 
         let (resolved, models_manager) =
-            bootstrap_with_cancel(&cfg, &auth_manager, None, &cancel, Some(boot))
+            bootstrap_with_cancel(&cfg, None, &cancel, Some(boot))
                 .expect("current-thread bootstrap succeeds");
         drop(markd_ai_shell::managed_config::take_refresh_supervisor());
 

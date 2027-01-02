@@ -224,15 +224,13 @@ pub fn spawn_agent_thread(name: &str) -> (acp_harness::AgentPipes, AgentThread) 
             let local = tokio::task::LocalSet::new();
             local.block_on(&rt, async move {
                 let agent_config = AgentConfig::default();
-                let auth_manager = Arc::new(agent_config.create_auth_manager());
-                let (gw_tx, gw_rx) = tokio::sync::mpsc::unbounded_channel();
+                            let (gw_tx, gw_rx) = tokio::sync::mpsc::unbounded_channel();
                 let agent = MvpAgent::new(
-                    GatewaySender::new(gw_tx),
-                    &agent_config,
-                    auth_manager,
-                    None,
-                    None,
-                )
+        GatewaySender::new(gw_tx),
+        &agent_config,
+        None,
+        None,
+    )
                 .expect("valid config");
 
                 let agent_incoming = LineBufferedRead::spawn_local(c2a_agent.compat());

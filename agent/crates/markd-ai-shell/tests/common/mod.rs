@@ -315,18 +315,6 @@ pub async fn start_seeded_mock(
         .await
         .expect("start mock server");
     std::fs::write(home.join("agent_id"), "test-agent-id").expect("seed agent_id");
-    let scope = markd_ai_login::GrokComConfig::default().auth_scope();
-    let auth = serde_json::json!({
-        scope: {
-            "key": "test-session-token",
-            "auth_mode": "oidc",
-            "oidc_issuer": markd_ai_login::xai_oauth2_issuer(),
-            "create_time": "2026-01-01T00:00:00Z",
-            "expires_at": "2099-01-01T00:00:00Z",
-            "user_id": "test-user",
-        }
-    });
-    std::fs::write(home.join("auth.json"), auth.to_string()).expect("write auth.json");
     std::fs::write(
         home.join("config.toml"),
         format!(
@@ -342,8 +330,7 @@ pub async fn start_seeded_mock(
 pub async fn run_bootstrap() -> Result<markd_ai_shell::agent::config::Config, String> {
     tokio::task::spawn_blocking(|| {
         let cfg = markd_ai_shell::agent::config::Config::default();
-        let auth_manager = std::sync::Arc::new(cfg.create_auth_manager());
-        markd_ai_shell::agent::init::bootstrap(&cfg, &auth_manager, None)
+        markd_ai_shell::agent::init::bootstrap(&cfg, None)
             .map(|(resolved, _models_manager)| resolved)
             .map_err(|e| e.to_string())
     })

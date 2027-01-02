@@ -128,12 +128,10 @@ fn spawn_agent_local(remote: Option<markd_ai_shell::util::config::RemoteSettings
 
     let mut agent_config = AgentConfig::default();
     agent_config.remote_settings = remote;
-    let auth_manager = Arc::new(agent_config.create_auth_manager());
     let (gw_tx, gw_rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = MvpAgent::new(
         GatewaySender::new(gw_tx),
         &agent_config,
-        auth_manager,
         None,
         None,
     )
