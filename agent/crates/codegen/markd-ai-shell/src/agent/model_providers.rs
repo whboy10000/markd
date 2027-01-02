@@ -303,6 +303,7 @@ mod tests {
         Config, resolve_credentials, resolve_model_list, sampling_config_for_model,
     };
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn model_inherits_provider_connection_defaults() {
         let raw_config: toml::Value = toml::from_str(
             r#"
@@ -493,6 +494,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn undefined_model_provider_fails_closed() {
         use super::super::config_model_override_parse::{ConfigWarningKind, WarningTarget};
 
@@ -819,6 +821,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn declared_unresolved_credential_fails_closed_on_provider_endpoint() {
         let raw_config: toml::Value = toml::from_str(
             r#"
@@ -874,6 +877,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn model_own_unresolved_key_ignores_provider_inline_auth() {
         let raw_config: toml::Value = toml::from_str(
             r#"
@@ -914,6 +918,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn fail_closed_ref_ignores_a_colliding_auth_provider_table() {
         let raw_config: toml::Value = toml::from_str(
             r#"

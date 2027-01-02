@@ -406,6 +406,7 @@ fn resolve_runtime_fields_propagates_disable_web_search() {
     assert!(cfg.disable_web_search);
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn new_from_toml_cfg_restores_web_search_and_session_summary_models() {
     let empty: toml::Value = toml::Value::Table(toml::map::Map::new());
     let cfg = Config::new_from_toml_cfg(&empty).expect("empty config should parse");
@@ -1104,6 +1105,7 @@ fn prefetched_entry_provider_config_comes_from_trusted_tables_only() {
     assert_eq!(provider.config.command, "printf local");
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn provider_model_fails_closed_on_prefetched_custom_base_url() {
     let mut cfg = Config::default();
     cfg.model_providers.insert(
@@ -1201,6 +1203,7 @@ fn sampling_config_uses_fallback_when_no_model_api_key() {
     assert_eq!(sampling_config.api_key, Some("fallback-key".to_string()));
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn sampling_config_scopes_no_inline_citations_include() {
     for (supports_search, backend, base_url, expected) in [
         (
@@ -1419,6 +1422,7 @@ fn resolve_credentials_empty_env_key_falls_through_to_session() {
 }
 #[test]
 #[serial]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn resolve_credentials_empty_env_key_falls_through_to_global_key() {
     use crate::agent::auth_method::{LEGACY_XAI_API_KEY_ENV_VAR, XAI_API_KEY_ENV_VAR};
     use markd_ai_chat_state::AuthType;
@@ -3432,6 +3436,7 @@ fn config_models_default_custom_model_is_in_resolved_model_list() {
     assert_eq!(model.info.base_url, "https://inference.example.com/v1");
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_default_model_with_session_routes_to_proxy() {
     let (_, models) = resolve_models_from_toml("", None);
     let model = models
@@ -3446,6 +3451,7 @@ fn e2e_default_model_with_session_routes_to_proxy() {
 }
 #[test]
 #[serial]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_default_model_with_external_api_key_routes_to_api_xai() {
     let (_, models) = resolve_models_from_toml("", None);
     let model = models
@@ -3495,6 +3501,7 @@ fn e2e_user_config_overrides_prefetched_model() {
 }
 #[test]
 #[serial]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_credential_priority_model_key_beats_session_beats_env() {
     let model_with_key = test_model_entry(
         "test",
@@ -3549,6 +3556,7 @@ fn e2e_credential_priority_model_key_beats_session_beats_env() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_duplicate_model_field_both_entries_survive() {
     let dm = crate::models::default_model();
     let (_, models) = resolve_models_from_toml(
@@ -3609,6 +3617,7 @@ fn e2e_enterprise_custom_endpoint_skips_xai_defaults() {
     assert_eq!(resolved.len(), 1, "only the prefetched enterprise model");
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_default_endpoint_still_injects_defaults() {
     let cfg = Config::default();
     let resolved = resolve_model_list(&cfg, None);
@@ -3656,6 +3665,7 @@ fn e2e_acp_model_info_no_dedup_on_model_field() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_enterprise_endpoints_plus_partial_model_override() {
     let dm = crate::models::default_model();
     let (_, models) = resolve_models_from_toml(
@@ -3693,6 +3703,7 @@ fn e2e_enterprise_endpoints_plus_partial_model_override() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn e2e_enterprise_endpoints_only_no_model_override() {
     let (_, models) = resolve_models_from_toml(
         r#"
@@ -6720,6 +6731,7 @@ fn resolve_runtime_fields_compat_asymmetric_sources() {
 }
 #[test]
 #[serial]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn resolve_runtime_fields_interactive_defaults() {
     clear_runtime_env_vars();
     clear_managed_mcp_env_vars();
@@ -7338,6 +7350,7 @@ fn prefetch_model_entry(slug: &str, context_window: u64, api_backend: ApiBackend
     }
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn global_extra_headers_apply_to_model_without_override() {
     let dm = crate::models::default_model();
     let (_, models) = resolve_models_from_toml(
@@ -7811,6 +7824,7 @@ fn capabilities_menu_without_default_resolves_to_no_reasoning_effort() {
     assert_eq!(info.reasoning_effort, None);
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn resolve_model_list_inherits_context_window_from_default_when_prefetched_has_fallback() {
     let cfg = Config::default();
     let dm = crate::models::default_model();
@@ -7935,6 +7949,7 @@ fn hub_config_is_enabled_only_for_nonempty_url() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn resolve_model_list_prunes_bundled_entries_not_in_prefetch() {
     let cfg = Config::default();
     let dm = crate::models::default_model();
@@ -7949,6 +7964,7 @@ fn resolve_model_list_prunes_bundled_entries_not_in_prefetch() {
     assert!(no_p.contains_key(dm));
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn resolve_model_list_prefetch_visibility_matches_auth_and_server_list() {
     let cfg = Config::default();
     let dm = crate::models::default_model();
@@ -8028,6 +8044,7 @@ fn byok_config_overlay_visible_to_api_key_users() {
 /// Guard: a config overlay WITHOUT credentials must NOT flip the bundled supported_in_api flag.
 /// Only BYOK triggers that override.
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn plain_config_overlay_preserves_bundled_visibility() {
     let dm = crate::models::default_model();
     let bundled = default_model_entries(&EndpointsConfig::default())

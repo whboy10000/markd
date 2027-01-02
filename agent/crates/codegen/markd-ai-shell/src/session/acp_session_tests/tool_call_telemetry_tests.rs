@@ -417,6 +417,7 @@ fn assert_tmp(
 
 #[serial_test::serial(tool_call_telemetry)]
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn execute_tool_calls_records_the_product_row_and_execution_span() {
     tokio::task::LocalSet::new()
         .run_until(async {

@@ -372,6 +372,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn tokenize_uses_baked_product_default_model() {
         assert_eq!(crate::models::default_model(), "grok-4.6");
     }

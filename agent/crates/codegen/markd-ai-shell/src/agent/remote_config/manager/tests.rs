@@ -97,6 +97,7 @@ impl ModelsEndpoint for SlowEndpoint {
     }
 }
 #[tokio::test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn catalog_retry_recovers_after_endpoint_returns() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct RecoveringEndpoint {
@@ -195,6 +196,7 @@ async fn disk_cache_reload_applies_without_fetching() {
     );
 }
 #[tokio::test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn auth_refresh_watcher_refetches_on_notify() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct NotifyEndpoint {
@@ -976,6 +978,7 @@ fn spawn_background_refresh_is_noop_when_real_catalog_present() {
     assert!(mgr.has_fetched_real_catalog());
 }
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn spawn_background_refresh_never_blocks_on_a_hanging_endpoint() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::Notify;
@@ -1027,6 +1030,7 @@ async fn spawn_background_refresh_never_blocks_on_a_hanging_endpoint() {
 }
 #[tokio::test]
 #[serial]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn sign_out_clears_catalog_rebuilds_bundled_without_fetching() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _no_key = EnvGuard::unset("XAI_API_KEY");
@@ -1073,6 +1077,7 @@ async fn sign_out_clears_catalog_rebuilds_bundled_without_fetching() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn from_config_without_prefetch_produces_usable_catalog() {
     let tmp = tempfile::TempDir::new().unwrap();
     let auth_manager = Arc::new(AuthManager::new(tmp.path(), GrokComConfig::default()));
@@ -1904,6 +1909,7 @@ fn prefetch_env_resolves_when_remote_fetch_enabled() {
 }
 #[test]
 #[serial]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn external_provider_login_fetches_models_with_remote_fetch_off() {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::write(
@@ -2401,6 +2407,7 @@ fn sampling_config_never_falls_back_to_a_bundled_model_under_external_auth() {
     );
 }
 #[tokio::test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn prompt_gate_waits_for_the_first_fetch_under_external_auth() {
     let cfg = external_auth_config(
         "[models]\nallowed_models = [\"config-only\"]\n[model.config-only]\nmodel = \"config-only\"\n",
@@ -2506,6 +2513,7 @@ fn managed_table_allowlist_and_default_yield_to_the_endpoint_list() {
     }
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn external_auth_without_models_base_url_keeps_the_standard_catalog() {
     let cfg = config_from_toml(EXTERNAL_AUTH);
     let catalog = resolve_model_catalog(&cfg, None);

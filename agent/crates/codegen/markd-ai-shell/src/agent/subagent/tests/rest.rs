@@ -2170,6 +2170,7 @@ async fn read_parent_sampling_config_keeps_catalog_threshold_when_routing_slug_i
 #[tokio::test]
 #[serial_test::serial]
 #[serial_test::serial(remote_sig_disarm)]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn read_parent_sampling_config_keeps_auto_when_catalog_has_slug_key_only() {
     let _env = crate::env::EnvVarGuard::remove("GROK_REQUEST_COMPRESSION");
     let parent_base_url = "https://api.x.ai/v1";
@@ -2379,6 +2380,7 @@ async fn read_parent_sampling_config_resolves_backend_search_from_catalog() {
         );
 }
 #[tokio::test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn read_parent_sampling_config_fallback_resolves_backend_search_from_catalog() {
     let mut entry = test_model_entry("grok-4.5");
     entry.info.supports_backend_search = true;

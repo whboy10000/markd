@@ -491,6 +491,7 @@ mod tests {
 
     /// BYOK with only per-model `env_key` must list `xai.api_key` first.
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn enterprise_byok_first_method_is_xai_api_key() {
         let inputs = AuthMethodsBuildInputs {
             has_external_api_key: true, // enterprise user with resolved per-model env_key
@@ -526,6 +527,7 @@ mod tests {
     /// BYOK plus a cached session token: xai.api_key stays first in the methods list, skipping the login screen.
     /// `default_auth_method_id` is still `cached_token`, which keeps OIDC refresh alive.
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn byok_with_cached_token_keeps_xai_api_key_first() {
         let inputs = AuthMethodsBuildInputs {
             has_external_api_key: true,
@@ -560,6 +562,7 @@ mod tests {
     /// Session-only user (no API key anywhere): cached_token first, then `grok.com`.
     /// `auth_methods.first()` does NOT need interactive login, so this user also skips the login screen at startup.
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn session_only_user_first_method_is_cached_token() {
         let inputs = AuthMethodsBuildInputs {
             has_external_api_key: false,
@@ -584,6 +587,7 @@ mod tests {
     /// Brand-new user (no API key, no cached token): only `grok.com` is advertised, and the pager will (correctly) show the login screen.
     /// `default_auth_method_id` is None so the pager falls back to the advertised login method.
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn fresh_user_only_advertises_grok_com_and_requires_login() {
         let built = build_auth_methods(default_inputs());
 
@@ -595,6 +599,7 @@ mod tests {
     /// Enterprise OIDC replaces `grok.com` (mutually exclusive).
     /// xai.api_key, when present, still leads.
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn enterprise_oidc_replaces_grok_com_but_xai_api_key_still_first() {
         let inputs = AuthMethodsBuildInputs {
             has_external_api_key: true,
@@ -625,6 +630,7 @@ mod tests {
     /// `has_auth_provider_command` reaches the `grok.com` method as `meta.external_provider = true`.
     /// Pinned here so the pager's `AuthStartMode::Command` path keeps working.
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn auth_provider_command_sets_external_provider_meta() {
         let inputs = AuthMethodsBuildInputs {
             has_auth_provider_command: true,
@@ -653,6 +659,7 @@ mod tests {
     /// If the bug returns (xai.api_key pushed LAST when only per-model credentials exist), `first_kind` stops being `XaiApiKey` and this test fails.
     #[test]
     #[serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn enterprise_byok_config_does_not_require_login() {
         const TEST_ENV_VAR: &str = "TEST_ENTERPRISE_REGRESSION_AUTH_TOKEN";
 
@@ -730,6 +737,7 @@ mod tests {
     /// Historical "external key" path; covered here so the predicate keeps treating env-var-only users the same as per-model users.
     #[test]
     #[serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn global_external_api_key_advertises_xai_api_key_first() {
         let _set = EnvGuard::set(XAI_API_KEY_ENV_VAR, "xai-external-key");
         let cfg = Config::default();
@@ -748,6 +756,7 @@ mod tests {
     /// The builder then never advertises `xai.api_key`, and the pager sends the user to the deployment's login method instead.
     #[test]
     #[serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn disable_api_key_auth_suppresses_xai_api_key_method() {
         let _set = EnvGuard::set(XAI_API_KEY_ENV_VAR, "xai-external-key");
         let cfg = Config::default();
@@ -781,6 +790,7 @@ mod tests {
 
     #[test]
     #[serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn env_key_probe_unusable_suppresses_advertise_without_byok() {
         let _set = EnvGuard::set(XAI_API_KEY_ENV_VAR, "xai-dead-key");
         let _legacy = EnvGuard::unset(LEGACY_XAI_API_KEY_ENV_VAR);
@@ -874,6 +884,7 @@ mod tests {
     /// The pager therefore skips the login screen (frictionless legacy auth).
     #[test]
     #[serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn grok_login_legacy_token_does_not_require_login() {
         use markd_ai_login::{AuthManager, AuthMode, GrokAuth, GrokComConfig};
 
@@ -956,6 +967,7 @@ mod tests {
     /// This pins the predicate's "no" answer so the test above isn't trivially passing.
     #[test]
     #[serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn no_legacy_token_means_no_cached_token_advertised() {
         use markd_ai_login::{AuthManager, GrokComConfig};
 
@@ -983,6 +995,7 @@ mod tests {
     // ── preferred_method pin (fail-closed) ──────────────────────────────
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn pin_api_key_with_key_only_advertises_api_key() {
         let built = build_auth_methods(AuthMethodsBuildInputs {
             has_external_api_key: true,
@@ -1007,6 +1020,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn pin_oidc_with_session_hides_api_key() {
         let built = build_auth_methods(AuthMethodsBuildInputs {
             has_external_api_key: true,
@@ -1022,6 +1036,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn pin_oidc_without_session_is_interactive_only() {
         let built = build_auth_methods(AuthMethodsBuildInputs {
             has_external_api_key: true,

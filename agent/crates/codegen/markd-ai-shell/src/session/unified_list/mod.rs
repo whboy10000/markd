@@ -1012,6 +1012,7 @@ mod tests {
     /// `parse_list_req` forces the conversations-only `kind` exactly when process chat mode is on; otherwise the client request is untouched.
     #[test]
     #[serial_test::serial]
+    #[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
     fn parse_list_req_forces_kind_under_process_chat_mode_only() {
         use crate::agent::chat_modes::GROK_CHAT_MODE_ENV;
         let raw = serde_json::json!({

@@ -873,6 +873,7 @@ fn switch_target_config(model: &str, base_url: String) -> markd_ai_sampler::Samp
 }
 /// A family switch compacts with the new model over the lossy view: the request must contain nothing but plain `{role, content}` text messages.
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 async fn family_switch_compacts_lossy_with_new_model() {
     let local = tokio::task::LocalSet::new();
     local

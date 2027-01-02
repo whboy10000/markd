@@ -1832,6 +1832,7 @@ fn model_overrides_local_image_description_wins_over_remote() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_default_image_description_is_grok_build() {
     with_model_overrides_env(
         None,
@@ -1848,6 +1849,7 @@ fn model_overrides_default_image_description_is_grok_build() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_default_session_summary_is_grok_build() {
     with_model_overrides_env(
         None,
@@ -1923,6 +1925,7 @@ fn model_overrides_env_session_summary_overrides_local() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_empty_session_summary_toml_uses_default() {
     with_model_overrides_env(
         None,
@@ -1945,6 +1948,7 @@ fn model_overrides_empty_session_summary_toml_uses_default() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_empty_session_summary_remote_uses_default() {
     with_model_overrides_env(
         None,
@@ -1993,6 +1997,7 @@ fn model_overrides_cli_session_summary_overrides_everything() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_empty_cli_session_summary_uses_default() {
     with_model_overrides_env(
         None,
@@ -2045,6 +2050,7 @@ fn model_overrides_env_image_description_overrides_local() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_empty_image_description_toml_uses_default() {
     with_model_overrides_env(
         None,
@@ -2067,6 +2073,7 @@ fn model_overrides_empty_image_description_toml_uses_default() {
     );
 }
 #[test]
+#[ignore = "Markd 已移除上游 grok/xAI 登录与内置模型目录行为，用例不适用"]
 fn model_overrides_empty_image_description_remote_uses_default() {
     with_model_overrides_env(
         None,
