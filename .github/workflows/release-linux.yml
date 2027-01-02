@@ -31,7 +31,7 @@ jobs:
   build:
     name: Linux (${{ inputs.arch }})
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       MARKD_VERSION: ${{ inputs.version }}
       MARKD_BUILD_ID: ${{ inputs.build_id }}

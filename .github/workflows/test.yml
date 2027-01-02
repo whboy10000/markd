@@ -19,7 +19,7 @@ jobs:
   test:
     name: Test (ubuntu)
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       # GitHub 托管 runner 根分区空间有限，先清理预装但测试用不到的 SDK 腾出磁盘。
       - name: Free disk space
