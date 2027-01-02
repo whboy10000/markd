@@ -12,7 +12,7 @@ use markd_ai_chat_proxy_types::feedback_types::{
 };
 
 use super::feedback_drafts::feedback_store;
-use super::{ExtResult, btw, feedback_drafts, feedback_trace, parse_params, review};
+use super::{ExtResult, btw, feedback_drafts, parse_params};
 use crate::agent::MvpAgent;
 use crate::session::persistence::{LocalFeedbackEntry, UserFeedbackEntry};
 use crate::session::{
@@ -34,11 +34,6 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
         m if m.starts_with(feedback_drafts::DRAFTS_METHOD_PREFIX) => {
             tracing::info!("handling user feedback");
             handle_feedback(agent, args).await
-        }
-        "x.ai/feedback/upload-trace" => feedback_trace::handle_upload_trace(agent, args).await,
-        m if m.starts_with("x.ai/review") => {
-            tracing::info!("handling review comment");
-            review::handle_review(agent, args).await
         }
         _ => Err(acp::Error::method_not_found()),
     }

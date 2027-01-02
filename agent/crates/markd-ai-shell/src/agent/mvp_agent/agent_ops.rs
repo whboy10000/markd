@@ -2461,7 +2461,6 @@ impl MvpAgent {
                 tokio::sync::Semaphore::new(cfg.subagents_sampling_limit),
             ),
             monitor_event_buffer: markd_ai_tools::implementations::grok_build::monitor::types::MonitorEventBuffer::default(),
-            bundle_sync_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             post_unblock_jwt_retry_in_flight: Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),

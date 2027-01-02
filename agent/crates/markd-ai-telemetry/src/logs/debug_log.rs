@@ -57,7 +57,7 @@ pub const RMCP_SSE_NOISE_TARGET: &str = "rmcp::transport::common::client_side_ss
 // Broad firehose filter for the routing and GROK_DEBUG_LOG sources
 // Capture our crates at debug regardless of a narrowing RUST_LOG, with deps at info so they don't flood
 // Curated first-party allowlist: new grok crates default to `info` until added here
-const FIREHOSE_BASE_DIRECTIVES: &str = "info,xai_grok_pager=debug,markd_ai_shell=debug,xai_grok_gateway=debug,markd_ai_config=debug,markd_ai_cloud_config=debug,markd_ai_agent_config=debug,markd_ai_external_agent_migration=debug,markd_ai_login=debug,markd_ai_tools=debug,markd_ai_telemetry=debug,markd_ai_agent=debug,markd_ai_mcp=debug,markd_ai_session_search=debug,markd_ai_acp_lib=debug,sampling_log=off";
+const FIREHOSE_BASE_DIRECTIVES: &str = "info,xai_grok_pager=debug,markd_ai_shell=debug,xai_grok_gateway=debug,markd_ai_config=debug,markd_ai_cloud_config=debug,markd_ai_agent_config=debug,markd_ai_external_agent_migration=debug,markd_ai_tools=debug,markd_ai_telemetry=debug,markd_ai_agent=debug,markd_ai_mcp=debug,markd_ai_session_search=debug,markd_ai_acp_lib=debug,sampling_log=off";
 
 // Full firehose directives: the curated crate list plus the pager's ACP update target (built from the constant above, not a literal)
 fn firehose_directives() -> String {
