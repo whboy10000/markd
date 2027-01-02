@@ -15,7 +15,7 @@
 ### 0.1 目录与 workspace
 
 - 智能体源码整体位于 `markd/agent/`，不再存在 `agent/Cargo.toml` / 独立 `Cargo.lock`；Markd 根 `Cargo.toml` 统一管理两套 crate：
-  - `members = ["crates/*", "agent/crates/build/*", "agent/crates/codegen/*", "agent/crates/common/*", "agent/prod/mc/*"]`；
+  - `members = ["crates/*", "agent/crates/*", "agent/crates/*", "agent/crates/*", "agent/crates/*"]`；
   - 根 `[workspace.dependencies]` 合并了智能体原来的 253 个依赖（本地路径改写为 `agent/...`）；
   - 保留 `[patch.crates-io] async-openai` 的 git fork 覆盖与 `[workspace.lints.clippy]`；
   - 统一后的 `Cargo.lock` 随仓库提交。
@@ -212,7 +212,7 @@ exclude = ["agent", "xtask"]
 | `Cargo.toml` | `agent/Cargo.toml` | 保持 members、`[patch.crates-io]`、`[workspace.dependencies]`、`[workspace.package]`、`[profile.*]`、`[workspace.lints]` 原样；仅确认 `members` 路径仍相对 `agent/` 正确 |
 | `Cargo.lock` | `agent/Cargo.lock` | 迁移后重新 `cargo check` 确认 lock 与改名后的包一致并提交 |
 | `crates/` | `agent/crates/` | 包含 `build`、`codegen`、`common` 共 84 个 crate（含 `markd-ai-agent-bin`） |
-| `prod/` | `agent/prod/` | `markd-ai-chat-proxy-types` |
+| `prod/` | `agent/crates/markd-ai-chat-proxy-types` | 已随目录扁平化并入 `agent/crates/` |
 | `.cargo/config.toml` | **不整份复制**，按需合并 | 原文件内含大量 xAI 内部构建参数；只保留智能体编译确实需要的项，避免污染 Markd 的 linker 参数；若确认不需要则不迁 |
 | `rust-toolchain.toml` | 不复制到根 | Markd 已有自己的工具链配置；`agent/` 内如需要可保留一份，但需确认与 Markd 工具链版本一致（均为 1.94.0 则无冲突） |
 | `scripts/acp_smoke.py` | `agent/scripts/acp_smoke.py` | 默认二进制路径改为相对 `agent/` 或参数传入 |

@@ -17,7 +17,7 @@ strum = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 markd-ai-circuit-breaker = { workspace = true }
-markd-ai-compaction = { path = "../../common/markd-ai-compaction" }
+markd-ai-compaction = { path = "../markd-ai-compaction" }
 markd-ai-tool-types = { workspace = true }
 
 [dev-dependencies]

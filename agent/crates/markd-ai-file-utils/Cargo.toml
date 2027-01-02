@@ -35,7 +35,7 @@ reqwest-middleware = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "io-util", "fs"] }
 sha2 = { workspace = true, features = ["force-soft"] }
 markd-ai-auth = { path = "../markd-ai-auth", features = ["middleware"] }
-markd-ai-chat-proxy-types = { path = "../../../prod/mc/markd-ai-chat-proxy-types" }
+markd-ai-chat-proxy-types = { path = "../markd-ai-chat-proxy-types" }
 async-compression = { workspace = true, features = ["tokio"] }
 gcloud-storage = { workspace = true }
 reflink-copy = { workspace = true }

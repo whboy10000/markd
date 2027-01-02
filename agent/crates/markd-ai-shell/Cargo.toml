@@ -139,7 +139,7 @@ markd-ai-sandbox = { path = "../markd-ai-sandbox", default-features = false }
 markd-ai-chat-state = { path = "../markd-ai-chat-state" }
 # Segment markdown rendering + the `compaction/` store path convention.
 markd-ai-compaction-transcript = { workspace = true }
-markd-ai-compaction = { path = "../../common/markd-ai-compaction" }
+markd-ai-compaction = { path = "../markd-ai-compaction" }
 markd-ai-extra-ca = { workspace = true }
 # Leader lock: bounded flock polling behind the machine-local acquire slot.
 markd-ai-file-lock = { workspace = true }
@@ -176,7 +176,7 @@ markd-ai-telemetry = { workspace = true }
 markd-ai-http = { workspace = true }
 markd-ai-login = { workspace = true }
 markd-ai-models = { workspace = true }
-markd-ai-chat-proxy-types = { path = "../../../prod/mc/markd-ai-chat-proxy-types" }
+markd-ai-chat-proxy-types = { path = "../markd-ai-chat-proxy-types" }
 flate2 = { workspace = true }
 fs2 = { workspace = true }
 zstd = { workspace = true }

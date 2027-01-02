@@ -2,24 +2,45 @@
 resolver = "2"
 members = [
     "crates/*",
-    "agent/crates/build/*",
-    "agent/crates/codegen/*",
-    "agent/crates/common/*",
-    "agent/prod/mc/*",
+    "agent/crates/*",
 ]
+default-members = ["crates/markd-app"]
 
 [workspace.package]
 version = "2027.1.1"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 
-# 开发构建优化：GUI/文本排版大部分耗时在依赖（egui/epaint）里，
-# 只优化依赖就能让 cargo run 的帧率成倍提升，同时自己的代码仍可断点调试。
+# 开发构建优化：
+# - 自己的代码保持轻量优化，便于断点调试；
+# - 依赖默认只用 opt-level = 1，避免 gix/tonic/gcloud 等重型依赖在 debug
+#   构建里也按 O3 编译，显著缩短首次构建与依赖重建时间；
+# - 只对界面/渲染热路径依赖保留 O3，保证 GUI 交互帧率；
+# - 依赖不生成完整 DWARF，减少链接耗时和 target 体积。
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
+incremental = true
 
 [profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.dev.package.egui]
 opt-level = 3
+debug = false
+
+[profile.dev.package.epaint]
+opt-level = 3
+debug = false
+
+[profile.dev.package.eframe]
+opt-level = 3
+debug = false
+
+[profile.dev.package.wgpu]
+opt-level = 3
+debug = false
 
 [workspace.dependencies]
 # 启用默认字体：应用与单 crate 单测共用同一套字形度量，避免无字体时 0.1px 透明字被四舍五入成 2px。
@@ -290,69 +311,69 @@ wildmatch = "2"
 windows = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_System_Pipes"] }
 wiremock = "0.6"
 wl-clipboard-rs = "0.9"
-markd-ai-acp-lib = { path = "agent/crates/codegen/markd-ai-acp-lib" }
-markd-ai-agent-lifecycle = { path = "agent/crates/codegen/markd-ai-agent-lifecycle" }
-markd-ai-circuit-breaker = { path = "agent/crates/common/markd-ai-circuit-breaker" }
-markd-ai-compaction-transcript = { path = "agent/crates/codegen/markd-ai-compaction-transcript" }
-markd-ai-computer-hub-core = { path = "agent/crates/common/markd-ai-computer-hub-core" }
-markd-ai-computer-hub-sdk = { path = "agent/crates/common/markd-ai-computer-hub-sdk" }
-markd-ai-dirs = { path = "agent/crates/codegen/markd-ai-dirs" }
-markd-ai-fuzzy-file-search = { path = "agent/crates/codegen/markd-ai-fuzzy-file-search" }
-markd-ai-gix-status = { path = "agent/crates/codegen/markd-ai-gix-status" }
-markd-ai-agent = { path = "agent/crates/codegen/markd-ai-agent" }
-markd-ai-announcements = { path = "agent/crates/codegen/markd-ai-announcements" }
-markd-ai-auth = { path = "agent/crates/codegen/markd-ai-auth" }
-markd-ai-bundle = { path = "agent/crates/codegen/markd-ai-bundle" }
-markd-ai-cloud-config = { path = "agent/crates/codegen/markd-ai-cloud-config" }
-markd-ai-config = { path = "agent/crates/codegen/markd-ai-config" }
-markd-ai-config-types = { path = "agent/crates/codegen/markd-ai-config-types" }
-markd-ai-diag-server = { path = "agent/crates/codegen/markd-ai-diag-server" }
-markd-ai-env = { path = "agent/crates/codegen/markd-ai-env" }
-markd-ai-external-agent-migration = { path = "agent/crates/codegen/markd-ai-external-agent-migration" }
-markd-ai-extra-ca = { path = "agent/crates/codegen/markd-ai-extra-ca" }
-markd-ai-feedback = { path = "agent/crates/codegen/markd-ai-feedback" }
-markd-ai-file-lock = { path = "agent/crates/codegen/markd-ai-file-lock" }
-markd-ai-foreign-sessions = { path = "agent/crates/codegen/markd-ai-foreign-sessions" }
-markd-ai-http = { path = "agent/crates/codegen/markd-ai-http" }
-markd-ai-image = { path = "agent/crates/codegen/markd-ai-image" }
-markd-ai-lifecycle = { path = "agent/crates/codegen/markd-ai-lifecycle" }
-markd-ai-login = { path = "agent/crates/codegen/markd-ai-login" }
-markd-ai-mcp = { path = "agent/crates/codegen/markd-ai-mcp" }
-markd-ai-memory = { path = "agent/crates/codegen/markd-ai-memory" }
-markd-ai-models = { path = "agent/crates/codegen/markd-ai-models" }
-markd-ai-otel = { path = "agent/crates/codegen/markd-ai-otel" }
-markd-ai-permission-rules = { path = "agent/crates/codegen/markd-ai-permission-rules" }
-markd-ai-sampler = { path = "agent/crates/codegen/markd-ai-sampler" }
-markd-ai-secrets = { path = "agent/crates/codegen/markd-ai-secrets" }
-markd-ai-session-events = { path = "agent/crates/codegen/markd-ai-session-events" }
-markd-ai-session-search = { path = "agent/crates/codegen/markd-ai-session-search" }
-markd-ai-shared = { path = "agent/crates/codegen/markd-ai-shared" }
-markd-ai-shell-base = { path = "agent/crates/codegen/markd-ai-shell-base" }
-markd-ai-shell-session-support = { path = "agent/crates/codegen/markd-ai-shell-session-support" }
-markd-ai-shell-terminal = { path = "agent/crates/codegen/markd-ai-shell-terminal" }
-markd-ai-status-line = { path = "agent/crates/codegen/markd-ai-status-line" }
-markd-ai-telemetry = { path = "agent/crates/codegen/markd-ai-telemetry", default-features = false }
-markd-ai-test-support = { path = "agent/crates/codegen/markd-ai-test-support" }
-markd-ai-tools = { path = "agent/crates/codegen/markd-ai-tools" }
-markd-ai-tools-api = { path = "agent/crates/codegen/markd-ai-tools-api" }
-markd-ai-version = { path = "agent/crates/codegen/markd-ai-version" }
-markd-ai-workspace = { path = "agent/crates/codegen/markd-ai-workspace", default-features = false }
-markd-ai-workspace-types = { path = "agent/crates/codegen/markd-ai-workspace-types" }
-markd-ai-hooks-plugins-types = { path = "agent/crates/codegen/markd-ai-hooks-plugins-types" }
-markd-ai-interjection-core = { path = "agent/crates/common/markd-ai-interjection-core" }
-markd-ai-message-delivery-core = { path = "agent/crates/common/markd-ai-message-delivery-core" }
-markd-ai-mixpanel = { path = "agent/crates/codegen/markd-ai-mixpanel" }
-markd-ai-prompt-queue = { path = "agent/crates/codegen/markd-ai-prompt-queue" }
-markd-ai-proto-build = { path = "agent/crates/build/markd-ai-proto-build" }
-markd-ai-sqlite-journal = { path = "agent/crates/codegen/markd-ai-sqlite-journal" }
-markd-ai-system-power = { path = "agent/crates/codegen/markd-ai-system-power" }
-markd-ai-test-utils = { path = "agent/crates/common/markd-ai-test-utils" }
-markd-ai-token-estimation = { path = "agent/crates/codegen/markd-ai-token-estimation" }
-markd-ai-tool-protocol = { path = "agent/crates/common/markd-ai-tool-protocol" }
-markd-ai-tool-runtime = { path = "agent/crates/common/markd-ai-tool-runtime" }
-markd-ai-tool-types = { path = "agent/crates/common/markd-ai-tool-types" }
-markd-ai-tracing = { path = "agent/crates/common/markd-ai-tracing" }
-markd-ai-tty-utils = { path = "agent/crates/codegen/markd-ai-tty-utils" }
+markd-ai-acp-lib = { path = "agent/crates/markd-ai-acp-lib" }
+markd-ai-agent-lifecycle = { path = "agent/crates/markd-ai-agent-lifecycle" }
+markd-ai-circuit-breaker = { path = "agent/crates/markd-ai-circuit-breaker" }
+markd-ai-compaction-transcript = { path = "agent/crates/markd-ai-compaction-transcript" }
+markd-ai-computer-hub-core = { path = "agent/crates/markd-ai-computer-hub-core" }
+markd-ai-computer-hub-sdk = { path = "agent/crates/markd-ai-computer-hub-sdk" }
+markd-ai-dirs = { path = "agent/crates/markd-ai-dirs" }
+markd-ai-fuzzy-file-search = { path = "agent/crates/markd-ai-fuzzy-file-search" }
+markd-ai-gix-status = { path = "agent/crates/markd-ai-gix-status" }
+markd-ai-agent = { path = "agent/crates/markd-ai-agent" }
+markd-ai-announcements = { path = "agent/crates/markd-ai-announcements" }
+markd-ai-auth = { path = "agent/crates/markd-ai-auth" }
+markd-ai-bundle = { path = "agent/crates/markd-ai-bundle" }
+markd-ai-cloud-config = { path = "agent/crates/markd-ai-cloud-config" }
+markd-ai-config = { path = "agent/crates/markd-ai-config" }
+markd-ai-config-types = { path = "agent/crates/markd-ai-config-types" }
+markd-ai-diag-server = { path = "agent/crates/markd-ai-diag-server" }
+markd-ai-env = { path = "agent/crates/markd-ai-env" }
+markd-ai-external-agent-migration = { path = "agent/crates/markd-ai-external-agent-migration" }
+markd-ai-extra-ca = { path = "agent/crates/markd-ai-extra-ca" }
+markd-ai-feedback = { path = "agent/crates/markd-ai-feedback" }
+markd-ai-file-lock = { path = "agent/crates/markd-ai-file-lock" }
+markd-ai-foreign-sessions = { path = "agent/crates/markd-ai-foreign-sessions" }
+markd-ai-http = { path = "agent/crates/markd-ai-http" }
+markd-ai-image = { path = "agent/crates/markd-ai-image" }
+markd-ai-lifecycle = { path = "agent/crates/markd-ai-lifecycle" }
+markd-ai-login = { path = "agent/crates/markd-ai-login" }
+markd-ai-mcp = { path = "agent/crates/markd-ai-mcp" }
+markd-ai-memory = { path = "agent/crates/markd-ai-memory" }
+markd-ai-models = { path = "agent/crates/markd-ai-models" }
+markd-ai-otel = { path = "agent/crates/markd-ai-otel" }
+markd-ai-permission-rules = { path = "agent/crates/markd-ai-permission-rules" }
+markd-ai-sampler = { path = "agent/crates/markd-ai-sampler" }
+markd-ai-secrets = { path = "agent/crates/markd-ai-secrets" }
+markd-ai-session-events = { path = "agent/crates/markd-ai-session-events" }
+markd-ai-session-search = { path = "agent/crates/markd-ai-session-search" }
+markd-ai-shared = { path = "agent/crates/markd-ai-shared" }
+markd-ai-shell-base = { path = "agent/crates/markd-ai-shell-base" }
+markd-ai-shell-session-support = { path = "agent/crates/markd-ai-shell-session-support" }
+markd-ai-shell-terminal = { path = "agent/crates/markd-ai-shell-terminal" }
+markd-ai-status-line = { path = "agent/crates/markd-ai-status-line" }
+markd-ai-telemetry = { path = "agent/crates/markd-ai-telemetry", default-features = false }
+markd-ai-test-support = { path = "agent/crates/markd-ai-test-support" }
+markd-ai-tools = { path = "agent/crates/markd-ai-tools" }
+markd-ai-tools-api = { path = "agent/crates/markd-ai-tools-api" }
+markd-ai-version = { path = "agent/crates/markd-ai-version" }
+markd-ai-workspace = { path = "agent/crates/markd-ai-workspace", default-features = false }
+markd-ai-workspace-types = { path = "agent/crates/markd-ai-workspace-types" }
+markd-ai-hooks-plugins-types = { path = "agent/crates/markd-ai-hooks-plugins-types" }
+markd-ai-interjection-core = { path = "agent/crates/markd-ai-interjection-core" }
+markd-ai-message-delivery-core = { path = "agent/crates/markd-ai-message-delivery-core" }
+markd-ai-mixpanel = { path = "agent/crates/markd-ai-mixpanel" }
+markd-ai-prompt-queue = { path = "agent/crates/markd-ai-prompt-queue" }
+markd-ai-proto-build = { path = "agent/crates/markd-ai-proto-build" }
+markd-ai-sqlite-journal = { path = "agent/crates/markd-ai-sqlite-journal" }
+markd-ai-system-power = { path = "agent/crates/markd-ai-system-power" }
+markd-ai-test-utils = { path = "agent/crates/markd-ai-test-utils" }
+markd-ai-token-estimation = { path = "agent/crates/markd-ai-token-estimation" }
+markd-ai-tool-protocol = { path = "agent/crates/markd-ai-tool-protocol" }
+markd-ai-tool-runtime = { path = "agent/crates/markd-ai-tool-runtime" }
+markd-ai-tool-types = { path = "agent/crates/markd-ai-tool-types" }
+markd-ai-tracing = { path = "agent/crates/markd-ai-tracing" }
+markd-ai-tty-utils = { path = "agent/crates/markd-ai-tty-utils" }
 zbus = { version = "5" }
 
 [patch.crates-io]

@@ -1,0 +1,6 @@
+[alias]
+check-app = "check -p markd --offline"
+build-app = "build -p markd --offline"
+build-agent = "build -p markd-ai-agent-bin --bin markd-agent --offline"
+check-all = "check -p markd -p markd-ai-agent-bin --offline"
+dev = "run -p markd --offline"

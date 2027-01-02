@@ -113,7 +113,7 @@ Winc 的 CLA、PR 限流、issue triage、更新源签名、公证等是面向�
    - `cargo doc --workspace --no-deps` 且 `RUSTDOCFLAGS=-D warnings`（可选，先做 clippy/fmt）。
    - 注意：之前已给 44 个 crate 与 3 个 agent crate 补齐 `[lints] workspace = true` 并清理了 unused workspace dependency，此时开启 clippy 门禁成本最低。
 
-2. **按受影响 crate 过滤（`changes` job）**：Markd 主 workspace 有 37 个 crate + 智能体 crate 共 129 个 member，整体检查/构建耗时偏长。可沿用 Winc 思路：解析 `crates/*/Cargo.toml` 和 `agent/**/Cargo.toml` 依赖图，按 `git diff` 计算受影响包和反向依赖，输出 `cargo test -p ...` 参数；全局文件（根 `Cargo.toml`、`Cargo.lock`、`.cargo/`、`build.rs` 等）触发全量；文档类路径跳过。注意 agent 目录结构不是普通 `crates/*`（`agent/crates/build|codegen|common|prod`），脚本需要覆盖。
+2. **按受影响 crate 过滤（`changes` job）**：Markd 主 workspace 有 37 个 crate + 智能体 crate 共 129 个 member，整体检查/构建耗时偏长。可沿用 Winc 思路：解析 `crates/*/Cargo.toml` 和 `agent/**/Cargo.toml` 依赖图，按 `git diff` 计算受影响包和反向依赖，输出 `cargo test -p ...` 参数；全局文件（根 `Cargo.toml`、`Cargo.lock`、`.cargo/`、`build.rs` 等）触发全量；文档类路径跳过。agent crate 已扁平化到 `agent/crates/*`，脚本可统一按 `crates/*` 与 `agent/crates/*` 扫描。
 
 3. **发布改为 draft 流程**：
    - `release` job 先创建 draft release（含全部产物 + SHA256SUMS）；

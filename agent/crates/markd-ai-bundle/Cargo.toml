@@ -20,7 +20,7 @@ anyhow = { workspace = true }
 # Gzip layer of the bundle archive.
 flate2 = { workspace = true }
 # `SubagentBundle` is the wire shape the proxy serves; the cache writes it out.
-markd-ai-chat-proxy-types = { path = "../../../prod/mc/markd-ai-chat-proxy-types" }
+markd-ai-chat-proxy-types = { path = "../markd-ai-chat-proxy-types" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Manifest checksums are SHA-256 over file bytes.

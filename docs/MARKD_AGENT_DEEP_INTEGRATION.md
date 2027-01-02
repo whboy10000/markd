@@ -2,7 +2,7 @@
 
 > 状态：设计草案（评审稿）
 > 日期：2027-01-01
-> 适用代码：`crates/markd-*`（Markd 桌面端）、`agent/crates/codegen/markd-ai-*`（内置智能体）
+> 适用代码：`crates/markd-*`（Markd 桌面端）、`agent/crates/markd-ai-*`（内置智能体）
 > 前置文档：[MARKD_AGENT_NATIVE_INTEGRATION.md](MARKD_AGENT_NATIVE_INTEGRATION.md)（源码迁入与原生启动）、[agent/MARKD_AGENT_DESIGN.md](agent/MARKD_AGENT_DESIGN.md)（智能体本体改造）
 
 ---
@@ -29,7 +29,7 @@
 
 | 能力 | 现状 | 代码位置 |
 | --- | --- | --- |
-| 智能体随包构建 | 同仓单 Cargo workspace，`markd-agent` 随三平台打包，运行时按固定顺序定位 | `agent/crates/codegen/markd-ai-agent-bin`、`crates/markd-acp/src/markd_ai.rs` |
+| 智能体随包构建 | 同仓单 Cargo workspace，`markd-agent` 随三平台打包，运行时按固定顺序定位 | `agent/crates/markd-ai-agent-bin`、`crates/markd-acp/src/markd_ai.rs` |
 | 会话通信 | ACP stdio 子进程：会话、流式消息、工具调用状态、权限确认 | `crates/markd-acp/src/runtime.rs`、`crates/markd-ui-acp/src/panel.rs` |
 | 编辑器工具桥 | 主进程本机回环服务 + `markd mcp-bridge` stdio 桥；Agent 可调用 `markd_*` 工具修改编辑器 | `crates/markd-ui-acp/src/bridge.rs`、`host.rs` |
 | 多文档 | `MarkdAiHost` 持有全部打开的文档标签；输入卡有「写入目标」选择器；发送时可从指令自动识别目标文档 | `crates/markd-ui/src/app/acp.rs`、`markd_ai.rs`、`crates/markd-ui-acp/src/panel/markd_ai_page.rs` |
@@ -476,7 +476,7 @@ pub struct DocumentRef {
 - **中期（P2）**：
   - 利用 `markd-ai-tools` 的 MCP 客户端能力，把 `markd_*` 工具纳入统一权限与工具状态展示；
   - 复用 `markd-ai-memory` / `markd-ai-workflow` / `markd-ai-hooks` 支持 Markd 工作区级记忆与自定义工作流（例如「保存到云盘前自动校对」）。
-- **长期（P3，可选）**：新增原生宿主客户端 crate（如 `agent/crates/codegen/markd-ai-markd-host`），订阅主进程事件并支持流式 ChangeSet；MCP 桥仍保留给外部 Agent。
+- **长期（P3，可选）**：新增原生宿主客户端 crate（如 `agent/crates/markd-ai-markd-host`），订阅主进程事件并支持流式 ChangeSet；MCP 桥仍保留给外部 Agent。
 
 ### 5.3 关于「是否新增原生双向通道」的决策
 

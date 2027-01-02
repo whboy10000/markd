@@ -18,7 +18,7 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 # `CompactionDetail`, embedded in `CompactionMode::Segments`.
 markd-ai-compaction-transcript = { workspace = true }
-markd-ai-compaction = { path = "../../common/markd-ai-compaction" }
+markd-ai-compaction = { path = "../markd-ai-compaction" }
 markd-ai-sampling-types = { path = "../markd-ai-sampling-types" }
 markd-ai-token-estimation = { workspace = true }
 

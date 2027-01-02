@@ -14,7 +14,7 @@ dunce = { workspace = true }
 fs2 = { workspace = true }
 indexmap = { workspace = true }
 # Shared signed deployment-config envelope contract with the cli-chat-proxy signer.
-markd-ai-chat-proxy-types = { path = "../../../prod/mc/markd-ai-chat-proxy-types" }
+markd-ai-chat-proxy-types = { path = "../markd-ai-chat-proxy-types" }
 ring = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
