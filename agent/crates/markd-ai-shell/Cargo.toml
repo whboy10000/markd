@@ -270,14 +270,6 @@ name = "test_startup_prefetch_policy"
 required-features = ["test-support"]
 
 [[test]]
-name = "test_startup_prefetch_repair_overlap"
-required-features = ["test-support"]
-
-[[test]]
-name = "test_startup_prefetch_repair_skip"
-required-features = ["test-support"]
-
-[[test]]
 name = "mcp_toggle_gateway_persist"
 required-features = ["test-support"]
 
@@ -314,10 +306,6 @@ required-features = ["test-support"]
 
 [[test]]
 name = "test_startup_boot_current_thread"
-required-features = ["test-support"]
-
-[[test]]
-name = "test_startup_settings_unpersisted_session"
 required-features = ["test-support"]
 
 [[test]]
