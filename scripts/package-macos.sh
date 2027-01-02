@@ -20,11 +20,6 @@ VERSION="${MARKD_VERSION:-$(awk -F'\"' '/^version/{print $2; exit}' Cargo.toml)}
 # 编译用的是同一套工具链。
 export PATH="$HOME/.cargo/bin:$PATH"
 
-# 智能体编译需要 protoc（markd-ai-tools-api 的 proto 构建脚本）。
-if [[ -z "${PROTOC:-}" && -x "$HOME/.markd-tools/protoc-29.3/bin/protoc" ]]; then
-  export PROTOC="$HOME/.markd-tools/protoc-29.3/bin/protoc"
-fi
-
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cargo build --release --locked -p markd --target aarch64-apple-darwin
 cargo build --release --locked -p markd --target x86_64-apple-darwin

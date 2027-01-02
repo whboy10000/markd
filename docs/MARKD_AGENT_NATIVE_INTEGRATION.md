@@ -38,7 +38,7 @@
 ### 0.3 原生启动与打包
 
 - `markd-acp/src/markd_ai.rs::resolve_agent_command()` 查找顺序：`MARKD_AGENT_BIN` → 可执行文件同目录 `markd-agent(.exe)` → `<exe_dir>/agent/markd-agent(.exe)` → macOS `Contents/Resources/agent/markd-agent` → Linux `/usr/lib/markd/agent/markd-agent`、`/usr/local/lib/markd/agent/markd-agent` → `~/.markd/agent/bin/markd-agent` → PATH。
-- 开发模式：`cargo build -p markd` / `cargo build -p markd-ai-agent-bin --bin markd-agent` 都输出到同一 `target/debug/`，`markd` 启动 MarkdAI 标签页时自动拉起同目录 `markd-agent`。构建智能体需要 `PROTOC`（脚本默认 `$HOME/.markd-tools/protoc-29.3/bin/protoc`）；CI 通过 `arduino/setup-protoc@v3`（29.3）安装。
+- 开发模式：`cargo build -p markd` / `cargo build -p markd-ai-agent-bin --bin markd-agent` 都输出到同一 `target/debug/`，`markd` 启动 MarkdAI 标签页时自动拉起同目录 `markd-agent`。构建智能体不需要外部 protoc：`markd-ai-proto-build` 通过 `protoc-bin-vendored` 内置 protoc 二进制（CI 与本地一致，无需额外安装步骤）。
 - macOS `scripts/package-macos.sh`：一次产出三个 DMG——英特尔（`intel`，x86_64）、M 芯片（`apple-silicon`，arm64）、通用（`universal`，x86_64 + arm64）。脚本为两种架构分别构建 `markd` 与 `markd-agent`，打包时用 `lipo -archs` 校验每个 `.app` 内的 `markd` 与 `Contents/Resources/agent/markd-agent` 架构匹配，并用 `lipo -create` 合成通用版（`markd-agent` 合并失败直接中止，不回退单架构）；`MARKD_SKIP_AGENT=1` 仅本地调试用。
 - Windows `packaging/windows/installer.nsi`：安装 `markd-agent.exe` 到 `<安装目录>\agent\` 并随卸载清理；CI `cargo build --release -p markd -p markd-ai-agent-bin`。
 - Linux CI 打包：`.deb` / `.rpm` 安装到 `/usr/lib/markd/agent/markd-agent`，`.tar.gz` 带 `agent/markd-agent`。
@@ -116,7 +116,7 @@
 
 ### 2.3 智能体对构建环境的要求
 
-- **protoc**：`markd-ai-tools-api` 通过 `markd-ai-proto-build` 调 `tonic_prost_build`，编译依赖 `PROTOC`（当前本机在 `~/.markd-tools/protoc-29.3/bin/protoc`）。这是迁移后必须让脚本/CI 自动解决的环境依赖。
+- **protoc**：`markd-ai-tools-api` 通过 `markd-ai-proto-build` 调 `tonic_prost_build`，构建期 protoc 由 `protoc-bin-vendored` 随依赖提供，无需 `PROTOC` 环境变量或系统安装。
 - **git patch**：`grok-build-main/Cargo.toml` 有 `[patch.crates-io] async-openai = { git = "https://github.com/our-forks/async-openai.git", rev = "..." }`，必须随智能体 workspace 一起保留。
 - **许可证**：智能体各 crate 的 `Cargo.toml` 是显式 `license = "Apache-2.0"`（不继承 Markd 的 PolyForm 许可证），迁移后必须保持 Apache-2.0 声明与相应 LICENSE/NOTICE 文件。
 
@@ -306,10 +306,7 @@ exclude = ["agent", "xtask"]
 ### 6.1 工具链与 protoc
 
 - Markd 与智能体均要求 Rust 1.94.0 左右（当前两仓库工具链版本一致，迁移时核对一次）；
-- 新增 `scripts/ensure-protoc.sh`（或由 `xtask` 内置）：
-  - 优先读 `PROTOC` 环境变量；
-  - 不存在时自动下载固定版本 `protoc-29.3` 到 `~/.markd-tools/protoc-29.3/` 并校验（macOS/Linux/Windows 对应平台包）；
-  - CI 里可预装/缓存该目录，避免每次下载。
+- protoc 由 `protoc-bin-vendored` 随依赖内置（`markd-ai-proto-build` 直接取用其二进制与 well-known types）；macOS/Linux/Windows 的打包、CI 与本地开发都不需要 `PROTOC` 环境变量、`~/.markd-tools/` 或额外的 Action/脚本。
 - 智能体构建统一走 `agent/Cargo.toml`，使用独立 target 目录 `target/agent`（避免与 Markd 的 `target/` 混用导致 profile/指纹互相影响）。
 
 ### 6.2 开发入口：`xtask`
@@ -339,7 +336,7 @@ exclude = ["agent", "xtask"]
 
 CI（`.github/workflows/release*.yml`）改造要点：
 
-1. 三个平台打包前都需要构建 `markd-agent`，并为其准备 protoc（用 `ensure-protoc` 脚本或 Linux `apt-get install -y protobuf-compiler` + 固定版本校验）；
+1. 三个平台打包前都需要构建 `markd-agent`，protoc 由 `protoc-bin-vendored` 内置提供，无需额外准备步骤；
 2. 智能体 build 可单独拆 job 或与 Markd build 在同 job 串行，先缓存 `target/agent`；注意 `cargo build --manifest-path agent/Cargo.toml` 与 Markd 构建使用不同 target 目录，缓存 key 分开；
 3. 发布产物（DMG / NSIS exe / deb / rpm / tar.gz）里必须包含 agent 二进制，打包后加一步断言（检查文件存在且可执行、能 `--help` 或 ACP initialize 冒烟）；
 4. 可选：在 release 打包后跑一次无环境变量的启动冒烟（临时 HOME，确认 `resolve_agent_command` 命中内置路径）。
@@ -403,7 +400,7 @@ CI（`.github/workflows/release*.yml`）改造要点：
 ### Phase 2：原生启动与构建入口
 
 1. 修改 `resolve_agent_command()`：补 Windows `agent/` 子目录与 Linux `/usr/lib/markd/agent`、tar 包 `agent/` 候选；保留现有回退顺序；
-2. 新增 `xtask`（`build-agent` / `run` / `agent-smoke`）和 `scripts/ensure-protoc.sh`；
+2. 新增 `xtask`（`build-agent` / `run` / `agent-smoke`）；protoc 已由 `protoc-bin-vendored` 内置，无需 `ensure-protoc` 脚本；
 3. 更新 `scripts/package-macos.sh` 从仓库内 `agent/` 构建或使用 `target/agent/release/markd-agent` 并放入 `.app/Contents/Resources/agent/`；
 4. 更新 `packaging/windows/installer.nsi` 和 `.github/workflows/release-windows.yml` / `release-linux.yml` 的打包流程，打包时构建并内置 agent；
 5. 本地验证：删除/改名 `~/.markd/agent/bin/markd-agent` 后，用 `cargo xtask run` 和本地打包 App 各启动一次，确认 MarkdAI 能连上智能体并完成一次对话与联网搜索。

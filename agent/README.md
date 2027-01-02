@@ -10,8 +10,7 @@
 ## 构建
 
 ```bash
-# 在 Markd 仓库根目录执行；需要 protoc（可设置 PROTOC 环境变量）
-export PROTOC="$HOME/.markd-tools/protoc-29.3/bin/protoc"
+# 在 Markd 仓库根目录执行；无需安装 protoc（proto 构建脚本使用随依赖内置的 protoc-bin-vendored）
 cargo build -p markd-ai-agent-bin --bin markd-agent
 # 产物：target/debug/markd-agent
 ```

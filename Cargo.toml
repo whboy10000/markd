@@ -250,6 +250,7 @@ prometheus = { version = "0.14", features = ["process"] }
 prost = "0.14"
 prost-build = "0.14"
 prost-reflect = "0.16"
+protoc-bin-vendored = "3.3"
 pulldown-cmark = "0.13"
 quick-xml = "0.41"
 rand = "0.9"

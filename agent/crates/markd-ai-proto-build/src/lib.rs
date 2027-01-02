@@ -6,31 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, iter};
 
-/// Find the protoc well-known types include directory.
-///
-/// When PROTOC is set (e.g., in Bazel), the include directory is typically
-/// at `../include` relative to the `bin/protoc` binary. For example:
-/// - PROTOC = `/path/to/external/protoc_linux_x86_64/bin/protoc`
-/// - Include = `/path/to/external/protoc_linux_x86_64/include`
-///
-/// This is needed because Bazel places the protoc binary and include files
-/// in separate locations within the sandbox, and protoc doesn't automatically
-/// find them without an explicit -I flag.
-fn find_protoc_include_dir(protoc: Option<&Path>) -> Option<PathBuf> {
-    let protoc = protoc?;
-
-    // protoc is typically at .../bin/protoc, so include is at .../include
-    let parent = protoc.parent()?; // .../bin
-    let grandparent = parent.parent()?; // .../
-    let include_dir = grandparent.join("include");
-
-    if include_dir.is_dir() {
-        Some(include_dir)
-    } else {
-        None
-    }
-}
-
 pub struct XaiProtoBuilder {
     builder: tonic_prost_build::Builder,
     file_descriptor_set_path: Option<PathBuf>,
@@ -136,19 +111,17 @@ impl XaiProtoBuilder {
     // - also they compute paths incorrectly: assuming paths are relative to current directory
     //   rather than
     fn emit_rerun_if_changed<'a>(
-        protoc: Option<&Path>,
-        protoc_include_dir: Option<&Path>,
+        protoc: &Path,
+        protoc_include_dir: &Path,
         protos: impl IntoIterator<Item = &'a Path>,
         includes: impl IntoIterator<Item = &'a Path>,
     ) -> anyhow::Result<()> {
         let includes = Vec::from_iter(includes);
 
-        if let Some(protoc) = protoc {
-            println!(
-                "cargo:rerun-if-changed={}",
-                protoc.to_str().context("protoc path not UTF-8")?
-            );
-        }
+        println!(
+            "cargo:rerun-if-changed={}",
+            protoc.to_str().context("protoc path not UTF-8")?
+        );
 
         // Can only process one input file when using --dependency_out=FILE.
         // 用临时文件承载依赖清单与描述符输出，避免 /dev/stdout、/dev/null
@@ -161,23 +134,19 @@ impl XaiProtoBuilder {
             let dep_path = dep_file.path().to_path_buf();
             let descriptor_path = descriptor_file.path().to_path_buf();
 
-            let mut command = Command::new(protoc.unwrap_or(Path::new("protoc")));
+            let mut command = Command::new(protoc);
             command
                 .arg(format!("--dependency_out={}", dep_path.display()))
                 .arg(format!(
                     "--descriptor_set_out={}",
                     descriptor_path.display()
-                ));
-
-            // Add protoc's well-known types include directory first (if found).
-            // This is needed for Bazel sandboxed builds where protoc and its
-            // include files are in different locations.
-            if let Some(include_dir) = protoc_include_dir {
-                command.arg(format!(
+                ))
+                .arg(format!(
                     "-I{}",
-                    include_dir.to_str().context("include path not UTF-8")?
+                    protoc_include_dir
+                        .to_str()
+                        .context("include path not UTF-8")?
                 ));
-            }
 
             for include in &includes {
                 command.arg(format!("-I{}", include.to_str().context("path not UTF-8")?));
@@ -194,8 +163,8 @@ impl XaiProtoBuilder {
             }
 
             // `dep_file` / `descriptor_file` 在本轮循环结束前保持存活，避免临时文件被提前删除。
-            let output =
-                fs::read_to_string(dep_file.path()).context("protoc dependency output not UTF-8")?;
+            let output = fs::read_to_string(dep_file.path())
+                .context("protoc dependency output not UTF-8")?;
 
             let mut lines = output.lines();
             let first_line = lines.next().context("protoc command output is empty")?;
@@ -209,7 +178,10 @@ impl XaiProtoBuilder {
                 // Depending on absolute paths like
                 // /Users/user/homebrew/Cellar/protobuf/29.1/include/google/protobuf/timestamp.proto
                 // is valid, but we want to have output more deterministic.
-                if line.replace('\\', "/").contains("/include/google/protobuf/") {
+                if line
+                    .replace('\\', "/")
+                    .contains("/include/google/protobuf/")
+                {
                     continue;
                 }
 
@@ -252,22 +224,17 @@ impl XaiProtoBuilder {
         let mut config = prost_build::Config::new();
         config.enable_type_names();
 
+        // 使用随依赖内置的 protoc（protoc-bin-vendored），不查找系统安装或环境变量。
         let protoc = find_protoc::find_protoc()?;
+        config.protoc_executable(&protoc);
 
-        // Use fixed version of `protoc` binary.
-        if let Some(protoc) = &protoc {
-            config.protoc_executable(protoc);
-        }
-
-        // Find the protoc's well-known types include directory.
-        // This is needed for Bazel sandboxed builds where protoc and its
-        // include files are placed in different sandbox locations.
-        let protoc_include_dir = find_protoc_include_dir(protoc.as_deref());
+        // 内置的 well-known types（google/protobuf/*.proto）include 目录。
+        let protoc_include_dir = find_protoc::protoc_include_dir()?;
 
         let mut builder = builder.emit_rerun_if_changed(false);
         Self::emit_rerun_if_changed(
-            protoc.as_deref(),
-            protoc_include_dir.as_deref(),
+            &protoc,
+            &protoc_include_dir,
             protos.iter().map(|p| p.as_ref()),
             includes.iter().map(|i| i.as_ref()),
         )?;
@@ -286,11 +253,9 @@ impl XaiProtoBuilder {
                 None
             };
 
-        // Build the full includes list, prepending the protoc include directory
-        // if found (for well-known types like google/protobuf/timestamp.proto).
-        let all_includes: Vec<&Path> = protoc_include_dir
-            .as_deref()
-            .into_iter()
+        // Build the full includes list, prepending the bundled well-known types
+        // include directory (for imports like google/protobuf/timestamp.proto).
+        let all_includes: Vec<&Path> = iter::once(protoc_include_dir.as_path())
             .chain(includes.iter().map(|i| i.as_ref()))
             .collect();
 
@@ -301,14 +266,14 @@ impl XaiProtoBuilder {
             if honor_debug_redact {
                 debug_redact::apply(
                     &mut config,
-                    protoc.as_deref(),
-                    protoc_include_dir.as_deref(),
+                    &protoc,
+                    &protoc_include_dir,
                     &plain_includes,
                     &protos,
                 )?;
             } else if let Some(field) = debug_redact::first_marked_field(
-                protoc.as_deref(),
-                protoc_include_dir.as_deref(),
+                &protoc,
+                &protoc_include_dir,
                 &plain_includes,
                 &protos,
             )? {

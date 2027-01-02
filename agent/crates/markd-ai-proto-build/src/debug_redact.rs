@@ -17,8 +17,8 @@ const REDACT_VARIANT: &str = "#[redact(all, fixed = 3)]";
 
 pub(crate) fn apply(
     config: &mut prost_build::Config,
-    protoc: Option<&Path>,
-    protoc_include_dir: Option<&Path>,
+    protoc: &Path,
+    protoc_include_dir: &Path,
     includes: &[&Path],
     protos: &[&Path],
 ) -> anyhow::Result<()> {
@@ -69,8 +69,8 @@ pub(crate) fn apply(
 /// Returns the full name of the first field marked `debug_redact = true` in
 /// the crate's own protos (imports are their owners' responsibility), if any.
 pub(crate) fn first_marked_field(
-    protoc: Option<&Path>,
-    protoc_include_dir: Option<&Path>,
+    protoc: &Path,
+    protoc_include_dir: &Path,
     includes: &[&Path],
     protos: &[&Path],
 ) -> anyhow::Result<Option<String>> {
@@ -101,22 +101,20 @@ fn is_compiled_here(compiled: &[String], file_name: &str) -> bool {
 }
 
 fn compile_descriptor_pool(
-    protoc: Option<&Path>,
-    protoc_include_dir: Option<&Path>,
+    protoc: &Path,
+    protoc_include_dir: &Path,
     includes: &[&Path],
     protos: &[&Path],
 ) -> anyhow::Result<DescriptorPool> {
     let tmp = tempfile::TempDir::new()?;
     let fds_path = tmp.path().join("debug-redact.pbbin");
 
-    let mut command = Command::new(protoc.unwrap_or(Path::new("protoc")));
+    let mut command = Command::new(protoc);
     command
         .arg(format!("--descriptor_set_out={}", fds_path.display()))
         .arg("--include_imports")
-        .arg("--experimental_allow_proto3_optional");
-    if let Some(dir) = protoc_include_dir {
-        command.arg(format!("-I{}", dir.display()));
-    }
+        .arg("--experimental_allow_proto3_optional")
+        .arg(format!("-I{}", protoc_include_dir.display()));
     for include in includes {
         command.arg(format!("-I{}", include.display()));
     }
@@ -165,9 +163,10 @@ mod tests {
     fn field(name: &str) -> FieldDescriptor {
         let test_data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_data");
         let protoc = crate::find_protoc::find_protoc().unwrap();
+        let include_dir = crate::find_protoc::protoc_include_dir().unwrap();
         let pool = compile_descriptor_pool(
-            protoc.as_deref(),
-            None,
+            &protoc,
+            &include_dir,
             &[test_data.as_path()],
             &[Path::new("debug_redact_test.proto")],
         )
@@ -201,8 +200,9 @@ mod tests {
     fn first_marked_field_finds_annotations_and_ignores_comments() {
         let test_data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_data");
         let protoc = crate::find_protoc::find_protoc().unwrap();
+        let include_dir = crate::find_protoc::protoc_include_dir().unwrap();
         let find = |protos: &[&Path]| {
-            first_marked_field(protoc.as_deref(), None, &[test_data.as_path()], protos).unwrap()
+            first_marked_field(&protoc, &include_dir, &[test_data.as_path()], protos).unwrap()
         };
 
         // Marked fields in directly compiled protos are found.
