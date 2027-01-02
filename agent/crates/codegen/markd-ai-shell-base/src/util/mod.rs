@@ -294,14 +294,17 @@ pub fn process_cmdline_args(pid: u32) -> Option<Vec<String>> {
         None
     }
 }
-/// True if `pid` is a grok process; pairs with [`kill_process_by_pid`] to avoid killing a recycled PID.
+/// True if `pid` is a grok/markd process; pairs with [`kill_process_by_pid`] to avoid killing a recycled PID.
 /// Best-effort on macOS/BSD (liveness-only via `kill -0`), exact on Linux (/proc cmdline) and Windows (image path).
 pub fn is_grok_process(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         let cmdline_path = format!("/proc/{pid}/cmdline");
         match std::fs::read(&cmdline_path) {
-            Ok(data) => String::from_utf8_lossy(&data).contains("grok"),
+            Ok(data) => {
+                let cmdline = String::from_utf8_lossy(&data).to_ascii_lowercase();
+                cmdline.contains("grok") || cmdline.contains("markd")
+            }
             Err(_) => false,
         }
     }
@@ -334,9 +337,8 @@ pub fn is_grok_process(pid: u32) -> bool {
         let Some(name) = buf.get(..size as usize) else {
             return false;
         };
-        String::from_utf16_lossy(name)
-            .to_ascii_lowercase()
-            .contains("grok")
+        let name = String::from_utf16_lossy(name).to_ascii_lowercase();
+        name.contains("grok") || name.contains("markd")
     }
     #[cfg(all(not(target_os = "linux"), not(windows)))]
     {
@@ -368,7 +370,10 @@ pub fn is_grok_process_strict(pid: u32) -> bool {
                     .filter(|line| !line.is_empty())
                     .and_then(|line| std::path::Path::new(line).file_name())
                     .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.to_ascii_lowercase().contains("grok"))
+                    .is_some_and(|name| {
+                        let name = name.to_ascii_lowercase();
+                        name.contains("grok") || name.contains("markd")
+                    })
             }
             _ => false,
         }
