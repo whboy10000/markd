@@ -2432,13 +2432,13 @@ async fn test_relaunch_for_update_accepts_and_shuts_down() {
     // A strictly-newer target is accepted.
     let payload = client
         .send_control(ControlCommand::RelaunchForUpdate {
-            to_version: "999.0.0".to_string(),
+            to_version: "9999.0.0".to_string(),
         })
         .await
         .expect("control transport ok")
         .expect("control result ok");
     match payload {
-        ControlPayload::Relaunching { to_version, .. } => assert_eq!(to_version, "999.0.0"),
+        ControlPayload::Relaunching { to_version, .. } => assert_eq!(to_version, "9999.0.0"),
         other => panic!("expected Relaunching, got {other:?}"),
     }
 
@@ -2529,7 +2529,7 @@ async fn test_relaunch_for_update_waits_for_busy_then_exits() {
 
     let payload = client
         .send_control(ControlCommand::RelaunchForUpdate {
-            to_version: "999.0.0".to_string(),
+            to_version: "9999.0.0".to_string(),
         })
         .await
         .expect("control transport ok")
