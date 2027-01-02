@@ -1431,10 +1431,7 @@ mod tests {
             .unwrap();
         // Bump the mtime forward so the walkdir filter accepts it even on filesystems with one-second mtime granularity
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("hello.txt"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("hello.txt"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
             .await
@@ -1549,10 +1546,7 @@ mod tests {
             .await
             .unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("from_walkdir.txt"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("from_walkdir.txt"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
 
         // Layer 1 still tries `git diff` against the stale baseline (the file doesn't know there's no repo)
@@ -1585,10 +1579,7 @@ mod tests {
             .await
             .unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("parseable.txt"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("parseable.txt"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
 
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
@@ -1626,10 +1617,7 @@ mod tests {
             .await
             .unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("bin.dat"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("bin.dat"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
 
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
@@ -1656,15 +1644,9 @@ mod tests {
         tokio::fs::write(tmp.path().join("after.txt"), b"after\n")
             .await
             .unwrap();
-        filetime::set_file_mtime(
-            tmp.path().join("at_threshold.txt"),
-            filetime::FileTime::from_unix_time(goal_created_at, 0),
-        )
+        std::fs::set_times(tmp.path().join("at_threshold.txt"), std::fs::FileTimes::new().set_modified((std::time::UNIX_EPOCH + std::time::Duration::from_secs((goal_created_at) as u64))))
         .unwrap();
-        filetime::set_file_mtime(
-            tmp.path().join("after.txt"),
-            filetime::FileTime::from_unix_time(goal_created_at + 1, 0),
-        )
+        std::fs::set_times(tmp.path().join("after.txt"), std::fs::FileTimes::new().set_modified((std::time::UNIX_EPOCH + std::time::Duration::from_secs((goal_created_at + 1) as u64))))
         .unwrap();
 
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
@@ -1689,20 +1671,14 @@ mod tests {
                 .await
                 .unwrap();
             let later = SystemTime::now() + Duration::from_secs(30);
-            filetime::set_file_mtime(
-                dir.join("blob.bin"),
-                filetime::FileTime::from_system_time(later),
-            )
+            std::fs::set_times(dir.join("blob.bin"), std::fs::FileTimes::new().set_modified(later))
             .unwrap();
         }
         tokio::fs::write(tmp.path().join("real.txt"), b"keeper\n")
             .await
             .unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("real.txt"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("real.txt"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
 
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
@@ -1783,10 +1759,7 @@ mod tests {
             .await
             .unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("note.md"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("note.md"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
 
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
@@ -1807,10 +1780,7 @@ mod tests {
             .await
             .unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        filetime::set_file_mtime(
-            tmp.path().join("big.txt"),
-            filetime::FileTime::from_system_time(later),
-        )
+        std::fs::set_times(tmp.path().join("big.txt"), std::fs::FileTimes::new().set_modified(later))
         .unwrap();
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
             .await
@@ -1838,7 +1808,7 @@ mod tests {
                 .await
                 .unwrap();
             let later = SystemTime::now() + Duration::from_secs(30);
-            filetime::set_file_mtime(&path, filetime::FileTime::from_system_time(later)).unwrap();
+            std::fs::set_times(&path, std::fs::FileTimes::new().set_modified(later)).unwrap();
         }
         let diff = capture_changes_diff(None, tmp.path(), goal_created_at)
             .await

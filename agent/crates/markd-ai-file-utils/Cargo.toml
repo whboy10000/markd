@@ -57,7 +57,6 @@ axum-server = { workspace = true, features = ["tls-rustls"] }
 rcgen = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "net", "time"] }
 markd-ai-test-utils = { workspace = true }
-filetime = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [lints]

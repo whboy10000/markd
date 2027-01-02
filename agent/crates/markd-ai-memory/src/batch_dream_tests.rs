@@ -33,7 +33,7 @@ impl Fixture {
         let relative = format!("{INBOX_DIR}/{name}.md");
         let path = self.workspace.join(&relative);
         std::fs::write(&path, body).unwrap();
-        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(modified, 0)).unwrap();
+        std::fs::set_times(&path, std::fs::FileTimes::new().set_modified((std::time::UNIX_EPOCH + std::time::Duration::from_secs((modified) as u64)))).unwrap();
         relative
     }
 

@@ -221,7 +221,6 @@ jsonschema = "0.30.0"
 kamadak-exif = "0.5"
 libc = "0.2"
 log = { version = "0.4", features = ["kv", "kv_unstable"] }
-loom = "0.7"
 md5 = "0.8"
 minijinja = "2.9"
 mockito = "1"
@@ -261,7 +260,6 @@ reqwest = { version = "0.12", features = ["rustls-tls", "stream", "json", "multi
 reqwest-middleware = { version = "0.4.1", features = ["json", "multipart"] }
 rhai = { version = "1.25", features = ["serde"] }
 ring = "0.17"
-rsa = "0.9"
 rstest = "0.25"
 runfiles = "0.1"
 rustc-hash = "2"
@@ -365,7 +363,6 @@ markd-ai-mixpanel = { path = "agent/crates/markd-ai-mixpanel" }
 markd-ai-prompt-queue = { path = "agent/crates/markd-ai-prompt-queue" }
 markd-ai-proto-build = { path = "agent/crates/markd-ai-proto-build" }
 markd-ai-sqlite-journal = { path = "agent/crates/markd-ai-sqlite-journal" }
-markd-ai-system-power = { path = "agent/crates/markd-ai-system-power" }
 markd-ai-test-utils = { path = "agent/crates/markd-ai-test-utils" }
 markd-ai-token-estimation = { path = "agent/crates/markd-ai-token-estimation" }
 markd-ai-tool-protocol = { path = "agent/crates/markd-ai-tool-protocol" }
